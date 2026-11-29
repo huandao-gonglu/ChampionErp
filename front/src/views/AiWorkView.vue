@@ -23,12 +23,14 @@ import {
 } from '@/api/aiWork'
 import WorkspaceHint from '@/components/shared/WorkspaceHint.vue'
 import AiChatPanel from '@/components/ai-work/AiChatPanel.vue'
+import AiContextDebugDrawer from '@/components/ai-work/AiContextDebugDrawer.vue'
 import AiMessageList from '@/components/ai-work/AiMessageList.vue'
 import AiImageBatchProgress from '@/components/ai-work/AiImageBatchProgress.vue'
 import type { ImageBatchSnapshot } from '@/api/imageBatches'
 import { useAiPageContext } from '@/composables/useAiPageContext'
 import { workflowNavItems } from '@/constants/navigation'
 import { useAiChatStore } from '@/stores'
+import { useAccountStore } from '@/stores/account'
 import {
   GLOBAL_CHAT_CONVERSATION_PREFIX,
   type PydanticConversationDetailResponse,
@@ -42,6 +44,8 @@ interface ConversationListEntry extends PydanticConversationSummary {
 
 const route = useRoute()
 const router = useRouter()
+const accountStore = useAccountStore()
+const contextDebugOpen = ref(false)
 useAiPageContext(() => ({ page: 'ai_work' }))
 const chatStore = useAiChatStore()
 
@@ -851,6 +855,21 @@ onBeforeUnmount(() => {
             新对话
           </button>
           <button
+            v-if="accountStore.isAdmin && selectedId"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 dark:border-dark-700 dark:text-accent-200 dark:hover:bg-dark-800"
+            data-testid="ai-work-context-debug"
+            @click="contextDebugOpen = true"
+          >
+            上下文
+            <span
+              v-if="selectedIsActive && chatStore.contextUsage"
+              class="rounded bg-primary-500/10 px-1 text-[10px] font-semibold tabular-nums text-primary-700 dark:text-primary-300"
+            >
+              {{ Math.round(chatStore.contextUsage.fraction * 100) }}%
+            </span>
+          </button>
+          <button
             type="button"
             class="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 dark:border-dark-700 dark:text-accent-200 dark:hover:bg-dark-800"
             data-testid="ai-work-refresh"
@@ -950,6 +969,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+
+    <AiContextDebugDrawer
+      v-if="accountStore.isAdmin && selectedId"
+      :open="contextDebugOpen"
+      :conversation-id="selectedId"
+      :history-version="selectedIsActive ? chatStore.historyVersion : 0"
+      :live-usage="selectedIsActive ? chatStore.contextUsage : null"
+      @close="contextDebugOpen = false"
+    />
   </div>
 </template>
 

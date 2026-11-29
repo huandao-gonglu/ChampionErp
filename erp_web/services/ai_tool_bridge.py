@@ -240,6 +240,11 @@ class PydanticToolBridge:
                     **metadata,
                     "summary": snapshot.summary,
                     "approval_tier": snapshot.approval_tier,
+                    **(
+                        {"review": snapshot.canonical_payload["review"]}
+                        if isinstance(snapshot.canonical_payload.get("review"), dict)
+                        else {}
+                    ),
                     "approval_revision": revision,
                     "approval_digest": approval_binding_digest(
                         snapshot=snapshot,

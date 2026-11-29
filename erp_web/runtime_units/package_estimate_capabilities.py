@@ -1,12 +1,15 @@
-"""包装外尺寸估算只在副本上试算；用户确认后按商品版本写入缺失边长。"""
+"""包装外尺寸估算只在副本上试算；先生成短期提议校验覆盖，再经顶层确认按商品版本写入。"""
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
+import hashlib
+import json
 from typing import Annotated, Any, Protocol
+from uuid import uuid4
 
 from erp_web.international_shipping.tables import extra_small_size_excess
-from erp_web.product_model.sku_model import positive_measurement
+from erp_web.product_model.sku_model import PACKAGE_FIELDS, positive_measurement
 from erp_web.runtime_units.draft_pricing import DraftPricingStore, prepare_pricing_inputs
 from erp_web.runtime_units.market_capability_support import load_draft
 from erp_web.runtime_units.pricing_batch import calculate_sku_prices
@@ -14,16 +17,28 @@ from erp_web.schemas.ai_tools import ToolApprovalSnapshot
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.draft_pricing import DraftPricingRequest
 from erp_web.schemas.package_estimates import (
-    FreightSample, FreightScenario, PackageEstimatesRequest, PackageFreightPreview, PackageFreightPreviewRequest,
+    EdgeEstimate,
+    FreightSample,
+    FreightScenario,
+    PackageEstimateGroupSummary,
+    PackageEstimatesConfirmRequest,
+    PackageEstimatesProposeRequest,
+    PackageEstimatesProposeResult,
+    PackageFreightPreview,
+    PackageFreightPreviewRequest,
+    SkuPackageEstimate,
 )
 from erp_web.schemas.product import ConfirmedEdgeEstimate
 from erp_web.schemas.product_facts import ProductSkuFactsUpdateResult
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
+from erp_web.services.pricing_cache import ExpiringCache
 from erp_web.services.tool_approval import verify_execution_approval
 
+PROPOSE = "draft_package_estimates_propose"
 CONFIRM = "draft_package_estimates_confirm"
 EDGE_LABELS = {"length_cm": "长", "width_cm": "宽", "height_cm": "高"}
+_WRITE_CHUNK_SIZE = 500
 
 
 class PackageEstimateStore(DraftPricingStore, Protocol):
@@ -36,15 +51,24 @@ class PackageEstimateStore(DraftPricingStore, Protocol):
 class PackageEstimateScope:
     products: PackageEstimateStore
     load_tariff: Callable[..., dict]
+    proposals: ExpiringCache = field(default_factory=lambda: ExpiringCache(ttl=1800, capacity=256))
 
 
-def _estimate_context(request, scope):
-    draft, product = load_draft(scope.products, request.draft_id)
-    if product["updated_at"] != request.expected_product_updated_at:
+def _validate_estimates(
+    *,
+    draft_id: str,
+    expected_product_updated_at: str,
+    estimates: list[SkuPackageEstimate],
+    scope: PackageEstimateScope,
+    require_full_coverage: bool = False,
+):
+    draft, product = load_draft(scope.products, draft_id)
+    if product["updated_at"] != expected_product_updated_at:
         raise BusinessCapabilityError("PACKAGE_ESTIMATE_STALE", "商品资料已更新，请重新读取并核对估算。")
     selected = {row["sku_id"] for row in draft["sku_items"] if row.get("selected")}
     rows = {row["id"]: row for row in product["sku_items"] if row.get("active", True)}
-    for item in request.estimates:
+    covered_edges: dict[str, set[str]] = {}
+    for item in estimates:
         if item.sku_id not in selected or item.sku_id not in rows:
             raise BusinessCapabilityError("PACKAGE_ESTIMATE_SCOPE", "估算只能用于当前草稿已选且启用的 SKU。")
         row = rows[item.sku_id]
@@ -53,52 +77,323 @@ def _estimate_context(request, scope):
         dims = row["package_dimensions"]
         for key in item.dimensions:
             if positive_measurement(dims.get(key)) is not None:
-                raise BusinessCapabilityError("PACKAGE_DIMENSION_EXISTS", f"{item.sku_id} 已有包装{EDGE_LABELS[key]}，请保留已有值；错误资料需单独更正。")
+                raise BusinessCapabilityError(
+                    "PACKAGE_DIMENSION_EXISTS",
+                    f"{item.sku_id} 已有包装{EDGE_LABELS[key]}，请保留已有值；错误资料需单独更正。",
+                )
+        covered_edges[item.sku_id] = set(item.dimensions.keys())
+    if require_full_coverage:
+        missing_skus = []
+        for sku_id in selected:
+            row = rows.get(sku_id)
+            if not row:
+                continue
+            dims = row["package_dimensions"]
+            needed = [
+                edge for edge in PACKAGE_FIELDS[:3]
+                if positive_measurement(dims.get(edge)) is None
+            ]
+            if not needed:
+                continue
+            uncovered = [edge for edge in needed if edge not in covered_edges.get(sku_id, set())]
+            if uncovered:
+                missing_skus.append({
+                    "sku_id": sku_id,
+                    "sku_name": str(row.get("name") or ""),
+                    "missing_edges": uncovered,
+                })
+        if missing_skus:
+            sample = "、".join(
+                f"{item['sku_name'] or item['sku_id']}({item['sku_id']})" for item in missing_skus[:5]
+            )
+            raise BusinessCapabilityError(
+                "PACKAGE_ESTIMATE_INCOMPLETE",
+                f"提议未覆盖全部缺失包装尺寸的已选 SKU：仍缺 {len(missing_skus)} 个（如 {sample}）。请补齐后重新提议。",
+                details={"missing_count": len(missing_skus), "missing_skus": missing_skus[:30]},
+            )
     return draft, product, rows
 
 
-def _review_snapshot(request, product, rows):
-    names = "、".join(str(rows[item.sku_id].get("name") or item.sku_id)[:60] for item in request.estimates[:3])
-    return ToolApprovalSnapshot(
-        summary=f"将建议的包装外尺寸保存到 {names} 等 {len(request.estimates)} 个规格的商品资料，供引用该商品的草稿核价。",
-        approval_tier="local",
-        canonical_payload={"product_id": product["product_id"], "proposal": request.model_dump(mode="json")},
+def _estimate_context(request, scope):
+    return _validate_estimates(
+        draft_id=request.draft_id,
+        expected_product_updated_at=request.expected_product_updated_at,
+        estimates=list(request.estimates),
+        scope=scope,
+        require_full_coverage=False,
     )
 
 
-def _prepare_review(request, scope):
-    with scope.products.mutation_scope({"draft_id": request.draft_id}):
-        _, product, rows = _estimate_context(request, scope)
-        return _review_snapshot(request, product, rows)
+def _expand_proposal_request(
+    request: PackageEstimatesProposeRequest,
+    rows: dict[str, dict[str, Any]],
+) -> tuple[list[SkuPackageEstimate], list[dict[str, Any]]]:
+    """把分组与单项统一展开为逐 SKU 估算与审批分组展示结构。"""
+    expanded: list[SkuPackageEstimate] = []
+    review_groups: list[dict[str, Any]] = []
+    for group in request.groups:
+        items_meta = []
+        for sku_id in group.sku_ids:
+            expanded.append(
+                SkuPackageEstimate(
+                    sku_id=sku_id,
+                    dimensions=group.dimensions,
+                    basis=group.basis,
+                )
+            )
+            name = str((rows.get(sku_id) or {}).get("name") or "")
+            items_meta.append({"sku_id": sku_id, "sku_name": name})
+        review_groups.append(
+            {
+                "label": group.label,
+                "sku_count": len(group.sku_ids),
+                "sample_names": [
+                    item["sku_name"] or item["sku_id"] for item in items_meta[:3]
+                ],
+                "dimensions": {
+                    key: edge.model_dump(mode="json")
+                    for key, edge in group.dimensions.items()
+                },
+                "basis": group.basis,
+                "items": items_meta,
+            }
+        )
+    if request.estimates:
+        buckets: dict[str, dict[str, Any]] = {}
+        for item in request.estimates:
+            expanded.append(item)
+            dims_json = {key: edge.model_dump(mode="json") for key, edge in item.dimensions.items()}
+            sig = json.dumps({"d": dims_json, "b": item.basis}, ensure_ascii=False, sort_keys=True)
+            row_name = item.sku_name or str((rows.get(item.sku_id) or {}).get("name") or "")
+            bucket = buckets.get(sig)
+            if bucket is None:
+                bucket = {
+                    "label": row_name or item.sku_id,
+                    "dimensions": dims_json,
+                    "basis": item.basis,
+                    "items": [],
+                }
+                buckets[sig] = bucket
+            bucket["items"].append({"sku_id": item.sku_id, "sku_name": row_name})
+        for idx, bucket in enumerate(buckets.values(), start=1):
+            items_meta = bucket["items"]
+            label = (
+                items_meta[0]["sku_name"] or items_meta[0]["sku_id"]
+                if len(items_meta) == 1
+                else f"规格组 {idx}"
+            )
+            review_groups.append(
+                {
+                    "label": label,
+                    "sku_count": len(items_meta),
+                    "sample_names": [
+                        item["sku_name"] or item["sku_id"] for item in items_meta[:3]
+                    ],
+                    "dimensions": bucket["dimensions"],
+                    "basis": bucket["basis"],
+                    "items": items_meta,
+                }
+            )
+    return expanded, review_groups
+
+
+def _estimates_digest(estimates: list[dict[str, Any]]) -> str:
+    encoded = json.dumps(estimates, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _load_stored_proposal(proposal_id: str, scope: PackageEstimateScope) -> dict[str, Any]:
+    stored = scope.proposals.get(proposal_id)
+    if not isinstance(stored, dict):
+        raise BusinessCapabilityError(
+            "PACKAGE_ESTIMATE_PROPOSAL_EXPIRED",
+            "包装估算提议不存在或已过期，请重新调用 draft_package_estimates_propose 生成。",
+        )
+    return stored
+
+
+def _review_snapshot_from_proposal(stored: dict[str, Any], product: dict[str, Any]) -> ToolApprovalSnapshot:
+    groups = stored["review_groups"]
+    group_names = "、".join(
+        f"{group['label']}（{group['sku_count']} 个）" for group in groups[:3]
+    )
+    suffix = f"等 {len(groups)} 组，共 {stored['sku_count']} 个规格" if len(groups) > 3 else f"（共 {stored['sku_count']} 个规格）"
+    return ToolApprovalSnapshot(
+        summary=f"将建议的包装外尺寸保存到 {group_names}{suffix}的商品资料，供引用该商品的草稿核价。",
+        approval_tier="local",
+        canonical_payload={
+            "proposal_id": stored["proposal_id"],
+            "draft_id": stored["draft_id"],
+            "product_id": product["product_id"],
+            "expected_product_updated_at": stored["expected_product_updated_at"],
+            "sku_count": stored["sku_count"],
+            "estimates_digest": stored["estimates_digest"],
+            "review": {
+                "proposal_id": stored["proposal_id"],
+                "draft_id": stored["draft_id"],
+                "product_id": product["product_id"],
+                "sku_count": stored["sku_count"],
+                "groups": groups,
+            },
+        },
+    )
+
+
+def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstimateScope) -> ToolApprovalSnapshot:
+    stored = _load_stored_proposal(request.proposal_id, scope)
+    estimates = [SkuPackageEstimate.model_validate(item) for item in stored["estimates"]]
+    with scope.products.mutation_scope({"draft_id": stored["draft_id"]}):
+        _, product, _ = _validate_estimates(
+            draft_id=stored["draft_id"],
+            expected_product_updated_at=stored["expected_product_updated_at"],
+            estimates=estimates,
+            scope=scope,
+            require_full_coverage=False,
+        )
+        return _review_snapshot_from_proposal(stored, product)
 
 
 @ai_tool(
-    name=CONFIRM, permission="product.write", side_effect="write", approval_required=True,
-    approval_snapshot=_prepare_review, idempotency="required", idempotency_keys=("operation_key",),
-    recovery_policy="manual", version="1",
-    description="将已选 SKU 缺失的包装外尺寸估算提交审批。每条边填写厘米的 low、suggested、high 和该 SKU 的依据。相同商品的一批 SKU 合并提交。审批通过后（询问审批需用户确认，自动审批或完全授权自动批准）保存建议值、区间及依据；拒绝后等待用户修改要求。先读取 product_read 中商品版本。不要用普通商品写工具保存推断。",
+    name=PROPOSE,
+    permission="product.read",
+    side_effect="none",
+    version="1",
+    description=(
+        "在 run_code 内生成并校验包装外尺寸估算提议（不写入商品资料），返回 proposal_id 供顶层 "
+        "draft_package_estimates_confirm(proposal_id=...) 审批写入。优先用 groups 按同尺寸规格分组提交，"
+        "服务端自动展开到逐 SKU 并校验完整覆盖、范围、版本与区间合法性（不受 100 项限制）。"
+    ),
+)
+def draft_package_estimates_propose(
+    request: PackageEstimatesProposeRequest,
+    scope: Annotated[PackageEstimateScope, Injected()],
+) -> PackageEstimatesProposeResult:
+    with scope.products.mutation_scope({"draft_id": request.draft_id}):
+        draft, product = load_draft(scope.products, request.draft_id)
+        rows = {row["id"]: row for row in product["sku_items"] if row.get("active", True)}
+        expanded, review_groups = _expand_proposal_request(request, rows)
+        _validate_estimates(
+            draft_id=request.draft_id,
+            expected_product_updated_at=request.expected_product_updated_at,
+            estimates=expanded,
+            scope=scope,
+            require_full_coverage=request.require_full_coverage,
+        )
+    estimates_dump = [item.model_dump(mode="json") for item in expanded]
+    proposal_id = f"pkg_{uuid4().hex}"
+    stored = {
+        "proposal_id": proposal_id,
+        "draft_id": request.draft_id,
+        "product_id": product["product_id"],
+        "expected_product_updated_at": request.expected_product_updated_at,
+        "sku_count": len(expanded),
+        "estimates": estimates_dump,
+        "estimates_digest": _estimates_digest(estimates_dump),
+        "review_groups": review_groups,
+    }
+    scope.proposals.put(proposal_id, stored)
+    return PackageEstimatesProposeResult(
+        proposal_id=proposal_id,
+        draft_id=request.draft_id,
+        product_id=product["product_id"],
+        expected_product_updated_at=request.expected_product_updated_at,
+        sku_count=len(expanded),
+        group_count=len(review_groups),
+        groups=[
+            PackageEstimateGroupSummary(
+                label=group["label"],
+                sku_count=group["sku_count"],
+                sample_names=group["sample_names"],
+                dimensions={
+                    key: EdgeEstimate.model_validate(edge)
+                    for key, edge in group["dimensions"].items()
+                },
+                basis=group["basis"],
+            )
+            for group in review_groups
+        ],
+    )
+
+
+@ai_tool(
+    name=CONFIRM,
+    permission="product.write",
+    side_effect="write",
+    approval_required=True,
+    approval_snapshot=_prepare_review,
+    idempotency="required",
+    idempotency_keys=("operation_key",),
+    recovery_policy="manual",
+    version="2",
+    description=(
+        "提交由 draft_package_estimates_propose 生成的包装估算提议（只传 proposal_id）等待审批并写入商品资料。"
+        "审批框按组展示各规格尺寸区间与依据；审批通过后（询问审批需用户确认，自动审批或完全授权自动批准）服务端逐 SKU 保存"
+        "建议值、区间与依据；拒绝后按用户要求重新生成提议。不要用普通商品写工具保存推断。"
+    ),
 )
 def draft_package_estimates_confirm(
-    request: PackageEstimatesRequest, scope: Annotated[PackageEstimateScope, Injected()],
+    request: PackageEstimatesConfirmRequest,
+    scope: Annotated[PackageEstimateScope, Injected()],
     execution: Annotated[AiExecutionContext, Injected()],
 ) -> ProductSkuFactsUpdateResult:
-    with scope.products.mutation_scope({"draft_id": request.draft_id}):
+    stored = _load_stored_proposal(request.proposal_id, scope)
+    estimates = [SkuPackageEstimate.model_validate(item) for item in stored["estimates"]]
+    with scope.products.mutation_scope({"draft_id": stored["draft_id"]}):
         execution.bounded_timeout_seconds()
-        _, product, rows = _estimate_context(request, scope)
-        verify_execution_approval(execution, snapshot=_review_snapshot(request, product, rows),
-                                  capability_name=CONFIRM, capability_version="1", stale_code="PACKAGE_ESTIMATE_STALE")
+        _, product, _ = _validate_estimates(
+            draft_id=stored["draft_id"],
+            expected_product_updated_at=stored["expected_product_updated_at"],
+            estimates=estimates,
+            scope=scope,
+            require_full_coverage=False,
+        )
+        verify_execution_approval(
+            execution,
+            snapshot=_review_snapshot_from_proposal(stored, product),
+            capability_name=CONFIRM,
+            capability_version="2",
+            stale_code="PACKAGE_ESTIMATE_STALE",
+        )
         changes = []
         origins = {}
-        for item in request.estimates:
-            changes.append({"sku_id": item.sku_id, "package_dimensions": {
-                key: edge.suggested for key, edge in item.dimensions.items()
-            }})
-            origins[item.sku_id] = {key: {**edge.model_dump(), "basis": item.basis} for key, edge in item.dimensions.items()}
-        result = scope.products.update_product_sku_facts(
-            {"product_id": product["product_id"], "expected_updated_at": request.expected_product_updated_at, "changes": changes},
-            confirmed_estimates=origins,
+        for item in estimates:
+            changes.append({
+                "sku_id": item.sku_id,
+                "package_dimensions": {
+                    key: edge.suggested for key, edge in item.dimensions.items()
+                },
+            })
+            origins[item.sku_id] = {
+                key: {**edge.model_dump(), "basis": item.basis}
+                for key, edge in item.dimensions.items()
+            }
+        expected_updated_at = stored["expected_product_updated_at"]
+        total_changed = 0
+        updated_sku_ids: list[str] = []
+        last_result: dict[str, Any] = {}
+        for start in range(0, len(changes), _WRITE_CHUNK_SIZE):
+            chunk = changes[start : start + _WRITE_CHUNK_SIZE]
+            chunk_origins = {row["sku_id"]: origins[row["sku_id"]] for row in chunk}
+            last_result = scope.products.update_product_sku_facts(
+                {
+                    "product_id": product["product_id"],
+                    "expected_updated_at": expected_updated_at,
+                    "changes": chunk,
+                },
+                confirmed_estimates=chunk_origins,
+            )
+            expected_updated_at = last_result["updated_at"]
+            total_changed += int(last_result.get("changed_count") or 0)
+            updated_sku_ids.extend(last_result.get("sku_ids") or [])
+        scope.proposals.discard(request.proposal_id)
+        return ProductSkuFactsUpdateResult.model_validate(
+            {
+                "product_id": product["product_id"],
+                "updated_at": expected_updated_at,
+                "changed_count": total_changed,
+                "sku_ids": updated_sku_ids,
+            }
         )
-        return ProductSkuFactsUpdateResult.model_validate(result)
 
 
 def _size_check(item, dims, policy):
@@ -203,4 +498,8 @@ def draft_package_estimates_preview(
     return PackageFreightPreview(yandex_extra_small_checks=checks, scenarios=scenarios)
 
 
-PACKAGE_ESTIMATE_CAPABILITIES = (draft_package_estimates_preview, draft_package_estimates_confirm)
+PACKAGE_ESTIMATE_CAPABILITIES = (
+    draft_package_estimates_preview,
+    draft_package_estimates_propose,
+    draft_package_estimates_confirm,
+)

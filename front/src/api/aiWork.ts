@@ -1,5 +1,6 @@
 import { apiClient } from './client'
 import type {
+  AiContextDiagnosticsResponse,
   AiWorkUiMessagesResponse,
   AiChatCancelResponse,
   PydanticConversationDetailResponse,
@@ -45,6 +46,15 @@ export async function fetchUiMessages(
 ): Promise<AiWorkUiMessagesResponse> {
   const response = await apiClient.get<AiWorkUiMessagesResponse>(
     `${CONVERSATIONS_PATH}/${encodeURIComponent(conversationId)}/ui-messages`, { signal },
+  )
+  return response.data
+}
+
+export async function fetchConversationContextUsage(
+  conversationId: string, signal?: AbortSignal,
+): Promise<AiContextDiagnosticsResponse> {
+  const response = await apiClient.get<AiContextDiagnosticsResponse>(
+    `${CONVERSATIONS_PATH}/${encodeURIComponent(conversationId)}/context-usage`, { signal },
   )
   return response.data
 }

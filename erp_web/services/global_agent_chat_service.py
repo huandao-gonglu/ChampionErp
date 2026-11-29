@@ -9,7 +9,12 @@ from collections.abc import Callable
 
 from pydantic_ai import DeferredToolRequests, ModelRetry, RunContext
 from erp_web.services.ai_agent_dependencies import AiAgentDependencies
-from erp_web.services.chat_reply_text import has_unclosed_think, is_tool_call_text, visible_reply
+from erp_web.services.chat_reply_text import (
+    has_unclosed_think,
+    is_internal_summary_markup,
+    is_tool_call_text,
+    visible_reply,
+)
 from erp_web.ai_capability_composition import application_capability_permissions
 from erp_web.services.ai_agent_factory import AiAgentExecutionProfile, AiAgentFactory
 from erp_web.services.ai_prompt_templates import load_ai_use_case_prompt_pair
@@ -51,7 +56,7 @@ NATIVE_INSTRUCTIONS = """缺少用户资料或需要选择时调用 request_user
 用户要求添加采集链接时用 collection_links_add 提交原链接或完整分享文案，按回执区分新增和重复；仅用户要求采集才执行采集工具。
 缺字段先查同域详情与分页，搜索为空不等于不存在；仅确需关联且有可信依据时跨域读。
 一段 run_code 完成连续统计、差异、保存与回执核对，复用本轮 REPL 数据，不按属性反复读整批 SKU。按用户指定规则核对所有已填/未填值，旧值非正确答案；编码提取只保留匹配本体。
-Python 仅支持部分标准库；计数用 len/sum/min/max，不写 next(生成器)；末行分支外返回字典/列表及回执，不用 json.dumps；TypedDict 声明真实类型。检查 ok=false，异常先核回执，取消即停，不重放成功或未知写；单次 draft_changes_apply 失败不保存，多次写非事务。多草稿优先用批量工具（draft_attributes_read_batch(scope=sku)、category_match_batch、category_attributes_query_batch(scope=writable)、copy_generate_batch、draft_sku_variants_check_batch、draft_pricing_preview_batch、draft_pricing_apply_batch、product_publish_validate_batch），写属性直接用 draft_changes_apply 省去反复搜工具；脚本内 asyncio.gather(*tasks) 并发 ≤8（无关键字参数、async def 内 try/except）；不同草稿可并发，同草稿写须串行沿用回执 updated_at；跨回合或恢复后重读。禁访问宿主文件/DB/环境/外网；审批和后台任务在脚本外调用。
+Python 仅支持部分标准库；计数用 len/sum/min/max，不写 next(生成器)；末行返回汇总/异常，不打印全量 SKU 清单，不用 json.dumps；TypedDict 声明真实类型。检查 ok=false，异常先核回执，取消即停，不重放成功或未知写；单次 draft_changes_apply 失败不保存，多次写非事务。多草稿用批量工具（draft_attributes_read_batch、category_match_batch、category_attributes_query_batch(scope=writable)、copy_generate_batch、draft_changes_apply、draft_sku_variants_check_batch、draft_pricing_preview_batch/apply_batch、product_publish_validate_batch）；包装估算在 run_code 分组调 draft_package_estimates_propose 取 proposal_id，顶层仅传 proposal_id 调 draft_package_estimates_confirm；gather 并发 ≤8；同草稿串行沿用 updated_at；回复/恢复/压缩后 REPL 清空，重读草稿进度。禁访问宿主/DB/外网；审批和长任务在脚本外调用。
 在线批改先固定 SKU/操作/仓库并按 next_page 读齐，用 online_products_changes_apply 同操作合批，超限分批核对；单项用 online_products_change。统计以 total/accepted_count/failed_count 为准，警告用 Python 去重计数。恢复按实际回执：终态不 close，旧任务结束后读新版本，版本过期先重读，已入队不主动轮询。
 完整准备先做类目匹配与禁售筛查（无类目用 category_match(_batch)，内置禁售检查；已有类目先确认非禁售）；status=forbidden 立即移出后续全流程（不做文案/图片/属性/包装/核价），unresolved/failed 暂不生图填属性；合规草稿推进主图、SKU 套图、文案（copy_generate(_batch)）、公共/差异属性、库存、包装估算、核价（多草稿用 draft_pricing_preview_batch/apply_batch）及预检（product_publish_validate(_batch)）；仅处理选定目标，发布须明确要求。
 通过类目筛查的合规草稿（未排除图片时）先读 draft_read.image_preparation，需套图时同轮直接调 draft_images_prepare(decision="auto")（图片工具不在 run_code 中调用）；generated/kept 复用，needs_confirmation 问保留/重做（默认保留，传最新 fingerprint），要求桌面时提示“在桌面继续”。queued 后并行准备文案、属性与包装，缺毛重只阻塞相关核价并集中补问；独立工作后同轮 draft_images_wait 核对原批次，仅全批采用算完成，失败/未知保留原图不自动重做。有效售价可复用，依据变化再核价。资料和图齐备后用 product_publish_prepare 准备水印/上传，IMAGE_NOT_PREPARED/IMAGE_PUBLIC_URL_STALE/IMAGE_DELIVERY_STALE 只修交付不重绘；缺选图请用户选择。
@@ -82,7 +87,7 @@ def _is_user_input_only_deferred(requests: DeferredToolRequests) -> bool:
 
 
 _LAST_CHANCE_SUMMARY_PROMPT = (
-    "这是最后一次回复机会：严禁输出任何工具调用标记（如 <｜DSML｜...>）或 <think> 标签，也不要继续调用工具。"
+    "这是最后一次回复机会：严禁输出任何工具调用标记（如 <｜DSML｜...>）或 <think>/<thinking>/<analysis>/<summary> 标签，也不要继续调用工具。"
     "请直接用清晰中文正文，基于已有回执汇总已完成、跳过、失败及需要用户补充确认的清单，不要重放已完成的写操作。"
 )
 
@@ -95,12 +100,18 @@ def validate_chat_output(ctx: RunContext[AiAgentDependencies], output: Any):
                 raise ModelRetry(_LAST_CHANCE_SUMMARY_PROMPT)
             raise ModelRetry("刚才返回的是工具调用标记，未执行。已有回执足以回答时，请直接给用户结论；"
                              "仍缺数据时通过原生工具调用补查，不要重放已完成的操作。")
+        if is_internal_summary_markup(output):
+            if last_chance:
+                raise ModelRetry(_LAST_CHANCE_SUMMARY_PROMPT)
+            raise ModelRetry("刚才返回的是内部摘要/分析标签（<analysis>/<summary>），不是面向用户的回复。"
+                             "请不要输出这些标签：如仍有未完成的收尾步骤请通过原生工具推进，"
+                             "否则直接用清晰中文正文汇总已完成、跳过、失败及待确认清单，不要重放已完成的写操作。")
         if has_unclosed_think(output) or (output.strip() and not visible_reply(output)):
             if last_chance:
                 raise ModelRetry(_LAST_CHANCE_SUMMARY_PROMPT)
-            raise ModelRetry("刚才的回复包含未闭合的 <think> 标签或缺少可见正文，用户无法看到答复。"
-                             "请不要在正文中输出 <think> 标签：如任务未完成请继续通过原生工具调用推进，"
-                             "否则直接用清晰正文给出结论，不要重放已完成的写操作。")
+            raise ModelRetry("刚才的回复包含未闭合的 <think>/<thinking> 标签或缺少可见正文，用户无法看到答复。"
+                             "请不要在正文中输出 <think>/<thinking> 标签：如任务未完成请继续通过原生工具调用推进，"
+                             "否则直接用清晰中文正文给出结论，不要重放已完成的写操作。")
     return validate_online_completion(ctx, output)
 
 

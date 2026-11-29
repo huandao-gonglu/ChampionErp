@@ -354,7 +354,7 @@ def build_python_capabilities(
         },
     )
     # 官方输出限制只作用于脚本汇总，不裁剪传给脚本的业务数据或审计 metadata。
-    max_chars = max(1, max_output_bytes // 4)
+    max_chars = min(16_000, max(1, max_output_bytes // 4))
     return [
         code_mode,
         PythonToolBudget(),

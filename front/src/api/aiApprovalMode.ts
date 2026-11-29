@@ -9,15 +9,25 @@ function readMode(value: unknown): AiToolApprovalMode {
   return value
 }
 
+const APPROVAL_MODE_TIMEOUT_MS = 15_000
+
 export async function fetchAiApprovalMode(): Promise<AiToolApprovalMode> {
-  const { data } = await apiClient.get<{ appConfig: { ai_tool_approval_mode: AiToolApprovalMode } }>('/api/state')
+  const { data } = await apiClient.get<{ appConfig: { ai_tool_approval_mode: AiToolApprovalMode } }>(
+    '/api/state?view=settings',
+    { timeout: APPROVAL_MODE_TIMEOUT_MS },
+  )
   return readMode(data.appConfig?.ai_tool_approval_mode)
 }
 
 export async function saveAiApprovalMode(mode: AiToolApprovalMode): Promise<AiToolApprovalMode> {
-  const { data: state } = await apiClient.get<{ approvalToken: string }>('/api/state')
+  const { data: state } = await apiClient.get<{ approvalToken: string }>(
+    '/api/state?view=settings',
+    { timeout: APPROVAL_MODE_TIMEOUT_MS },
+  )
   const { data } = await apiClient.post<{ ok: boolean; mode: AiToolApprovalMode; error?: string }>(
-    '/api/ai/approval-mode', { mode }, { headers: { 'X-Approval-Token': state.approvalToken } },
+    '/api/ai/approval-mode',
+    { mode },
+    { headers: { 'X-Approval-Token': state.approvalToken }, timeout: APPROVAL_MODE_TIMEOUT_MS },
   )
   if (!data.ok) throw new Error(data.error || '审批模式未保存')
   return readMode(data.mode)

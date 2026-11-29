@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { PhCaretDown, PhCheck, PhShield, PhShieldCheck, PhShieldWarning } from '@phosphor-icons/vue'
 import type { AiToolApprovalMode } from '@/api/aiApprovalMode'
+import WorkspaceHint from '@/components/shared/WorkspaceHint.vue'
 import { useAiApprovalModeStore } from '@/stores/aiApprovalMode'
 
 const store = useAiApprovalModeStore()
@@ -30,13 +31,13 @@ const options: { mode: AiToolApprovalMode; label: string; hint: string }[] = [
   { mode: 'full', label: '完全授权', hint: '全部审批操作均自动批准，无需逐次确认。' },
 ]
 
-onClickOutside(root, () => { open.value = false })
-onMounted(() => { void store.refresh() })
-useEventListener(window, 'focus', () => { void store.refresh() })
+onClickOutside(root, () => { open.value = false }, { ignore: ['.workspace-hint-panel'] })
+onMounted(() => { void store.refresh({ silent: store.mode !== null }) })
+useEventListener(window, 'focus', () => { void store.refresh({ silent: store.mode !== null }) })
 
 function toggle(): void {
   open.value = !open.value
-  if (open.value) void store.refresh()
+  if (open.value) void store.refresh({ silent: store.mode !== null })
 }
 
 async function choose(mode: AiToolApprovalMode): Promise<void> {
@@ -59,35 +60,37 @@ async function choose(mode: AiToolApprovalMode): Promise<void> {
       <PhShieldWarning v-if="store.mode === 'full'" :size="20" />
       <PhShield v-else-if="store.mode === 'auto'" :size="20" />
       <PhShieldCheck v-else :size="20" />
-      <span>{{ store.busy ? '读取或保存中…' : label }}</span>
+      <span>{{ store.saving ? '保存中…' : store.mode === null && store.refreshing ? '读取中…' : label }}</span>
       <PhCaretDown :size="12" />
     </button>
     <div
       v-if="open"
       role="menu"
-      class="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-4rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-dark-600 dark:bg-dark-800"
+      class="absolute bottom-full left-0 z-30 mb-2 w-44 max-w-[calc(100vw-4rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-dark-600 dark:bg-dark-800"
       data-testid="ai-approval-mode-menu"
     >
-      <button
+      <div
         v-for="option in options"
         :key="option.mode"
-        type="button"
-        role="menuitemradio"
-        :aria-checked="store.mode === option.mode"
-        :disabled="store.busy || store.mode === null"
-        class="flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-dark-700"
-        :data-testid="`ai-approval-mode-${option.mode}`"
-        @click="choose(option.mode)"
+        class="flex items-center gap-1 rounded-lg px-2.5 py-2 hover:bg-slate-100 dark:hover:bg-dark-700"
       >
-        <span class="flex-1">
-          <span class="block text-sm font-bold text-slate-800 dark:text-white">{{ option.label }}</span>
-          <span class="mt-1 block text-xs leading-5 text-slate-500 dark:text-accent-300">{{ option.hint }}</span>
-        </span>
-        <PhCheck v-if="store.mode === option.mode" :size="17" class="shrink-0 text-primary-600" />
-      </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          :aria-checked="store.mode === option.mode"
+          :disabled="store.saving || store.mode === null"
+          class="flex min-w-0 flex-1 items-center justify-between gap-2 text-left disabled:opacity-50"
+          :data-testid="`ai-approval-mode-${option.mode}`"
+          @click="choose(option.mode)"
+        >
+          <span class="truncate text-sm font-bold text-slate-800 dark:text-white">{{ option.label }}</span>
+          <PhCheck v-if="store.mode === option.mode" :size="16" class="shrink-0 text-primary-600" />
+        </button>
+        <WorkspaceHint :label="`${option.label}说明`" :content="option.hint" />
+      </div>
     </div>
     <p v-if="store.error" role="alert" class="absolute bottom-full left-0 z-40 mb-2 w-64 rounded-lg bg-rose-50 p-3 text-xs text-rose-700 dark:bg-rose-950 dark:text-rose-200">
-      {{ store.error }} <button type="button" class="underline" :disabled="store.busy" @click="store.refresh">重试</button>
+      {{ store.error }} <button type="button" class="underline" :disabled="store.busy" @click="store.refresh()">重试</button>
     </p>
   </div>
 </template>

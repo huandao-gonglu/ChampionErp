@@ -26,7 +26,7 @@ const approvals = computed(() => (props.reply?.messages ?? chat.messages).flatMa
   if (!pending) return []
   const input = 'input' in part ? part.input : {}
   const rule = pending.tool_name === 'user_agents_update' ? ruleChange(input) : null
-  return [{ id: part.approval.id, callId, tool: pending.tool_name, summary: pending.summary, input, rule }]
+  return [{ id: part.approval.id, callId, tool: pending.tool_name, summary: pending.summary, input, review: pending.review, rule }]
 })))
 
 const actionDisabled = computed(() => Boolean(props.submitting) || (!props.reply && chat.isBusy))
@@ -40,7 +40,7 @@ const actionDisabled = computed(() => Boolean(props.submitting) || (!props.reply
           {{ approval.summary }}
         </p>
 
-        <PackageEstimateReview v-if="approval.tool === 'draft_package_estimates_confirm'" :input="approval.input" />
+        <PackageEstimateReview v-if="approval.tool === 'draft_package_estimates_confirm'" :input="approval.input" :review="approval.review" />
 
         <dl v-if="approval.rule" class="space-y-2 border-t border-slate-200/80 pt-2 text-xs dark:border-dark-700">
           <template v-if="approval.rule.current">

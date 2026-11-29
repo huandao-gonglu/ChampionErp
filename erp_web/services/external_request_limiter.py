@@ -1,14 +1,15 @@
-"""外部请求的进程内并发闸门、速率令牌桶与共享背压冷却（零 SQLite 写锁）。"""
+"""外部请求的进程内并发闸门、速率令牌桶、AIMD 自适应上限与共享背压冷却（零 SQLite 写锁）。"""
 from __future__ import annotations
 
 from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
+import logging
 import random
 from threading import Condition
 import time
 from typing import Callable, Literal
 
-from erp_web.schemas.external_requests import ExternalRequestBlocked, RequestContext, RequestFailure
+from erp_web.schemas.external_requests import ExternalRequestBlocked, QuotaPace, RequestContext, RequestFailure
 
 RATE_BACKOFF_STEPS = (2.0, 5.0, 15.0, 60.0)
 TRANSIENT_COOLDOWN_INITIAL = 60.0
@@ -18,6 +19,11 @@ OZON_403_ESCALATION_WINDOW = 600.0
 OZON_403_ESCALATION_INTERFACES = 3
 DEFAULT_CONSECUTIVE_FAILURE_LIMIT = 5
 FAILURE_STREAK_WINDOW = 600.0
+# AIMD：429 时有效并发/RPS 乘性减半（下限为上限的 1/4），之后每 10 秒有成功就加回上限的 1/8，直到恢复满额。
+ADAPTIVE_DECREASE_FACTOR = 0.5
+ADAPTIVE_MIN_SCALE = 0.25
+ADAPTIVE_INCREASE_STEP = 0.125
+ADAPTIVE_INCREASE_INTERVAL = 10.0
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,22 @@ class _CooldownState:
     kind: Literal["rate_limit", "transient", "interface_403"]
     probe_id: str = ""
     probe_until: float = 0.0
+
+
+@dataclass
+class _AdaptiveState:
+    """平台上限之下的当前有效比例；只在内存中存在，满额时删除。"""
+
+    scale: float
+    changed_at: float
+    decreased_at: float
+
+
+@dataclass
+class _PaceState:
+    interval: float
+    until: float
+    next_at: float
 
 
 @dataclass(frozen=True)
@@ -85,6 +107,8 @@ class ExternalRequestLimiter:
         self._cred_read_success: set[tuple[str, str, str, str]] = set()
         self._cred_last_success: dict[tuple[str, str, str], float] = {}
         self._cred_403_interfaces: dict[tuple[str, str, str], dict[str, float]] = {}
+        self._adaptive: dict[tuple[str, str, str], _AdaptiveState] = {}
+        self._paces: dict[tuple[str, str, str], _PaceState] = {}
 
     def set_limit(
         self,
@@ -123,6 +147,46 @@ class ExternalRequestLimiter:
             return (ctx.platform, ctx.account_id, ctx.quota_key)
         return (ctx.platform, ctx.account_id)
 
+    @staticmethod
+    def _adaptive_key(ctx: RequestContext, limit: PlatformLimit) -> tuple[str, str, str]:
+        return (ctx.platform, ctx.account_id, ctx.quota_key if limit.concurrency_by_quota_key else "")
+
+    def _scale(self, ctx: RequestContext, limit: PlatformLimit) -> float:
+        state = self._adaptive.get(self._adaptive_key(ctx, limit))
+        return state.scale if state is not None else 1.0
+
+    def _effective_concurrency(self, ctx: RequestContext, limit: PlatformLimit) -> int:
+        return max(1, int((limit.concurrency or 1) * self._scale(ctx, limit)))
+
+    def _decrease_unlocked(self, ctx: RequestContext, *, sent_at: float, now: float) -> None:
+        """乘性减：同一批在途请求晚到的 429 只减一次。"""
+        limit = self._limits.get(ctx.platform, PlatformLimit())
+        if not limit.concurrency and not limit.rps:
+            return
+        key = self._adaptive_key(ctx, limit)
+        state = self._adaptive.get(key)
+        if state is not None and sent_at <= state.decreased_at:
+            return
+        scale = max(ADAPTIVE_MIN_SCALE, (state.scale if state else 1.0) * ADAPTIVE_DECREASE_FACTOR)
+        self._adaptive[key] = _AdaptiveState(scale=scale, changed_at=now, decreased_at=now)
+        logging.getLogger(__name__).info(
+            "外部请求自适应降速：平台=%s，账号=%s，有效比例=%.3f", ctx.platform, ctx.account_id, scale,
+        )
+
+    def _increase_unlocked(self, ctx: RequestContext, *, now: float) -> None:
+        """加性增：每个恢复间隔最多加一步，回到满额后删除状态。"""
+        limit = self._limits.get(ctx.platform, PlatformLimit())
+        key = self._adaptive_key(ctx, limit)
+        state = self._adaptive.get(key)
+        if state is None or now - state.changed_at < ADAPTIVE_INCREASE_INTERVAL:
+            return
+        scale = state.scale + ADAPTIVE_INCREASE_STEP
+        if scale >= 1.0:
+            self._adaptive.pop(key, None)
+        else:
+            state.scale = scale
+            state.changed_at = now
+
     def _matching_scopes(self, ctx: RequestContext) -> tuple[tuple[str, str, str, str], ...]:
         return (
             (ctx.platform, ctx.account_id, "account", ""),
@@ -150,6 +214,9 @@ class ExternalRequestLimiter:
         if self._clock() >= deadline:
             raise ExternalRequestBlocked(RequestFailure("EXTERNAL_REQUEST_DEADLINE", "请求等待超过任务时间边界，尚未发送"))
 
+    def _pace_keys(self, ctx: RequestContext) -> tuple[tuple[str, str, str], ...]:
+        return ((ctx.platform, ctx.account_id, ""), (ctx.platform, ctx.account_id, ctx.interface))
+
     def _consume_token(self, ctx: RequestContext, limit: PlatformLimit) -> float:
         """返回需要等待的秒数；返回 0 表示已消耗一个令牌。"""
         now_wall = self._clock()
@@ -157,17 +224,31 @@ class ExternalRequestLimiter:
         pause_until = self._rate_pause_until.get(bucket_key, 0.0)
         if pause_until > now_wall:
             return pause_until - now_wall
-        if not limit.rps or limit.rps <= 0:
-            return 0.0
-        now_mono = self._monotonic()
-        capacity = max(1.0, float(limit.concurrency or 1))
-        tokens, last = self._tokens.get(bucket_key, (capacity, now_mono))
-        tokens = min(capacity, tokens + max(0.0, now_mono - last) * limit.rps)
-        if tokens >= 1.0:
+        # 配额余量偏低时的均匀节奏。
+        paces: list[_PaceState] = []
+        for pace_key in self._pace_keys(ctx):
+            pace = self._paces.get(pace_key)
+            if pace is None:
+                continue
+            if now_wall >= pace.until:
+                self._paces.pop(pace_key, None)
+                continue
+            if now_wall < pace.next_at:
+                return pace.next_at - now_wall
+            paces.append(pace)
+        rps = (limit.rps or 0.0) * self._scale(ctx, limit)
+        if rps > 0:
+            now_mono = self._monotonic()
+            capacity = max(1.0, float(self._effective_concurrency(ctx, limit)))
+            tokens, last = self._tokens.get(bucket_key, (capacity, now_mono))
+            tokens = min(capacity, tokens + max(0.0, now_mono - last) * rps)
+            if tokens < 1.0:
+                self._tokens[bucket_key] = (tokens, now_mono)
+                return (1.0 - tokens) / rps
             self._tokens[bucket_key] = (tokens - 1.0, now_mono)
-            return 0.0
-        self._tokens[bucket_key] = (tokens, now_mono)
-        return (1.0 - tokens) / limit.rps
+        for pace in paces:
+            pace.next_at = now_wall + pace.interval
+        return 0.0
 
     def acquire(
         self,
@@ -257,14 +338,14 @@ class ExternalRequestLimiter:
                     self._wait(ctx, wait_seconds, deadline)
                     continue
 
-                # 5. 并发闸门。
+                # 5. 并发闸门（上限之下按自适应比例收紧）。
                 limit = self._limits.get(ctx.platform, PlatformLimit())
                 conc_key = self._concurrency_key(ctx, limit)
-                if conc_key is not None and self._inflight.get(conc_key, 0) >= (limit.concurrency or 1):
+                if conc_key is not None and self._inflight.get(conc_key, 0) >= self._effective_concurrency(ctx, limit):
                     self._wait(ctx, 0.05, deadline)
                     continue
 
-                # 6. 速率令牌桶 + Ratelimit-Remaining 暂停。
+                # 6. 速率令牌桶 + Ratelimit-Remaining 暂停 + 配额余量均匀节奏。
                 token_wait = self._consume_token(ctx, limit)
                 if token_wait > 0:
                     if now + token_wait >= deadline:
@@ -320,9 +401,16 @@ class ExternalRequestLimiter:
         *,
         rate_pause_until: float | None = None,
         quota_pause: RequestFailure | None = None,
+        quota_pace: QuotaPace | None = None,
     ) -> None:
         now = self._clock()
         with self._cond:
+            self._increase_unlocked(ctx, now=now)
+            if quota_pace is not None and quota_pace.until > now and quota_pace.interval > 0:
+                pace_key = (ctx.platform, ctx.account_id, "" if quota_pace.scope == "account" else ctx.interface)
+                existing = self._paces.get(pace_key)
+                next_at = max(existing.next_at if existing else 0.0, now + quota_pace.interval)
+                self._paces[pace_key] = _PaceState(interval=quota_pace.interval, until=quota_pace.until, next_at=next_at)
             # 成功响应解除所有匹配的冷却与故障序列。
             for key in self._matching_scopes(ctx):
                 cd = self._cooldowns.get(key)
@@ -418,6 +506,9 @@ class ExternalRequestLimiter:
                     until = now + RATE_BACKOFF_STEPS[0] + max(0.0, self._jitter())
                     created_at = now
                 effective = replace(failure, scope=scope, resume_at=until)
+                # 账号/并发配额级限流同时乘性收紧有效上限；单接口资源配额只冷却该接口。
+                if scope in {"account", "quota"}:
+                    self._decrease_unlocked(ctx, sent_at=sent_at, now=now)
                 self._cooldowns[key] = _CooldownState(
                     failure=effective,
                     until=until,

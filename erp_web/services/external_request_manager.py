@@ -23,6 +23,7 @@ from erp_web.services.external_request_limiter import ExternalRequestLimiter
 from erp_web.services.platform_request_policy import (
     classify_response,
     platform_error_codes,
+    response_quota_pace,
     response_quota_pause,
     response_rate_pause,
 )
@@ -74,6 +75,7 @@ class ExternalRequestManager:
     def result(self, request_id: str, ctx: RequestContext, status: int, headers, raw: bytes, *, method="", sent_at: float | None = None):
         failure = classify_response(ctx.platform, status, headers, raw, method=method, interface=ctx.interface)
         quota_pause = None if failure else response_quota_pause(ctx.platform, headers)
+        quota_pace = None if failure else response_quota_pace(ctx.platform, headers)
         rate_pause_until = None if failure else response_rate_pause(ctx.platform, headers)
         effective = failure
         if failure is not None:
@@ -102,6 +104,7 @@ class ExternalRequestManager:
                 request_id,
                 rate_pause_until=rate_pause_until,
                 quota_pause=quota_pause,
+                quota_pace=quota_pace,
             )
         # 不保存错误原文、URL 参数、请求体或任意响应字段。
         request_id_header = str(headers.get("X-Request-Id") or headers.get("Request-Id") or "")

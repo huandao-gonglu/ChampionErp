@@ -10,7 +10,7 @@ import { apiClient } from '@/api/client'
 import { matchChatCommand } from '@/services/chatCommands'
 import type { ChatCommandContext } from '@/services/chatCommands'
 import { GLOBAL_CHAT_CONVERSATION_PREFIX } from '@/types/aiWork'
-import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
+import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { useAiPageContextStore } from './aiPageContext'
 import { projectChatMessages } from '@/utils/aiChatMessages'
 import { handoffModelOperation, type DesktopChatState } from '@/utils/desktopHandoff'
@@ -49,6 +49,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const latestMessageId = ref<string | null>(null)
   const pendingToolCalls = ref<PendingToolCall[]>([])
   const codeProgress = ref<Record<string, CodeProgressSnapshot>>({})
+  const contextUsage = ref<ContextUsageSnapshot | null>(null)
   const receivedNotice = ref('')
   const localError = ref<AiChatError>()
   const targetDraftIds = ref<string[]>([])
@@ -314,7 +315,19 @@ export const useAiChatStore = defineStore('aiChat', () => {
         },
       }),
       onData: (part) => {
-        if (activeConversationId.value !== conversationId || part?.type !== 'data-code-progress') return
+        if (activeConversationId.value !== conversationId || !part) return
+        if (part.type === 'data-context-usage') {
+          const payload = part.data as Partial<ContextUsageSnapshot> | undefined
+          if (!payload || typeof payload.used_tokens !== 'number') return
+          contextUsage.value = {
+            used_tokens: Number(payload.used_tokens ?? 0),
+            window_tokens: Number(payload.window_tokens ?? 0),
+            resolved: Boolean(payload.resolved),
+            fraction: Number(payload.fraction ?? 0),
+          }
+          return
+        }
+        if (part.type !== 'data-code-progress') return
         const payload = part.data as Partial<CodeProgressSnapshot> | undefined
         if (!payload || typeof payload.tool_call_id !== 'string' || !payload.tool_call_id) return
         codeProgress.value = {
@@ -373,6 +386,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     stopRequestVersion++
     const id = createChatConversationId()
     activeConversationId.value = id
+    contextUsage.value = null
     historyVersion.value = 0
     pendingToolCalls.value = []
     codeProgress.value = {}
@@ -637,6 +651,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     disconnectEvents()
     stopRequestVersion++
     activeConversationId.value = id
+    contextUsage.value = null
     chat.value = createChat(id, detail.messages)
     historyVersion.value = detail.history_version
     runActive.value = detail.run_active ?? false
@@ -726,7 +741,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
   function clearError(): void { localError.value = undefined; chat.value?.clearError() }
   return { images, resumeOpen, openResume, activeTitle, conversationListVersion, applyConversationChange, activeConversationId, conversationLinkId, chat, input, floatingOpen, historyVersion, stopping, canStop, status, messages,
-    error, isBusy, isRunning, canSend, pendingToolCalls, pendingUserActionsCount, codeProgress, receivedNotice, receivedMessages, startConversation,
+    error, isBusy, isRunning, canSend, pendingToolCalls, pendingUserActionsCount, codeProgress, contextUsage, receivedNotice, receivedMessages, startConversation,
     restoring, restoreError, restoreConversation, actOnQueue, queueAction, queueRows, parallelReplies, stopParallelReply, respondToParallelApproval,
     sendMessage, stopStreaming, respondToApproval, answerQuestion, clearError, openConversation, connectEvents, disconnectEvents,
     prepareDrafts, estimatePackageDimensions, restoreDesktopInput, refreshHistory, startManualAction, finishManualAction, forking, forkConversation,

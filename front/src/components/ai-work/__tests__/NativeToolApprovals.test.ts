@@ -271,4 +271,61 @@ describe('原生工具审批与步进问答卡', () => {
       wrapper.unmount()
     }
   })
+
+  it('包装估算提议审批按分组展示规格数、尺寸区间、示例名与可展开明细', () => {
+    const store = useAiChatStore()
+    store.chat = new Chat<UIMessage>({
+      id: 'grouped-proposal',
+      messages: [{
+        id: 'assistant',
+        role: 'assistant',
+        parts: [{
+          type: 'tool-draft_package_estimates_confirm',
+          toolCallId: 'grouped-call',
+          state: 'approval-requested',
+          input: { proposal_id: 'pkg_abc123' },
+          approval: { id: 'grouped-call' },
+        }],
+      }],
+    })
+    store.pendingToolCalls = [{
+      tool_call_id: 'grouped-call',
+      tool_name: 'draft_package_estimates_confirm',
+      kind: 'approval',
+      summary: '将建议的包装外尺寸保存到 100只盒装（79 个）的商品资料',
+      review: {
+        proposal_id: 'pkg_abc123',
+        sku_count: 79,
+        groups: [{
+          label: '100只盒装',
+          sku_count: 79,
+          sample_names: ['黑色/S', '黑色/M', '黑色/L'],
+          dimensions: {
+            length_cm: { low: 24, suggested: 26, high: 28 },
+            width_cm: { low: 12, suggested: 14, high: 16 },
+          },
+          basis: '100只盒装按外盒推算',
+          items: [
+            { sku_id: 'sku-1', sku_name: '黑色/S' },
+            { sku_id: 'sku-2', sku_name: '黑色/M' },
+          ],
+        }],
+      },
+    }]
+
+    const wrapper = mount(AiChatPanel, {
+      props: { layout: 'page', messages: store.messages, busy: false, input: '' },
+      global: { stubs: { AiChatComposer: true } },
+    })
+    try {
+      const text = wrapper.get('[data-testid="package-estimate-groups"]').text()
+      expect(text).toContain('100只盒装')
+      expect(text).toContain('79 个规格')
+      expect(text).toContain('包装长 26 cm')
+      expect(text).toContain('示例：黑色/S、黑色/M、黑色/L')
+      expect(text).toContain('展开全部 2 个规格明细')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

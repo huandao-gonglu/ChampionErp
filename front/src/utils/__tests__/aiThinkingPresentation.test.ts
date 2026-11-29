@@ -33,4 +33,18 @@ describe('思考文本的展示投影', () => {
     expect(splitAssistantText(leaked, true)).toEqual([{ kind: 'tool-markup', text: leaked }])
     expect(visibleAssistantText(leaked, true)).toBe('')
   })
+
+  it('兼容 <thinking>、<analysis>、<summary> 内部标签块并在流式开头前缀时隐藏', () => {
+    const withThinking = '<thinking>Remaining 65 SKUs</thinking>包装尺寸已保存。'
+    expect(splitAssistantText(withThinking)).toEqual([
+      { kind: 'thinking', text: 'Remaining 65 SKUs' },
+      { kind: 'text', text: '包装尺寸已保存。' },
+    ])
+    expect(visibleAssistantText(withThinking)).toBe('包装尺寸已保存。')
+
+    const compacted = '<analysis>step 1</analysis>\n<summary>done</summary>'
+    expect(visibleAssistantText(compacted)).toBe('')
+    expect(visibleAssistantText('<anal', true)).toBe('')
+    expect(visibleAssistantText('<thinking>未闭合')).toBe('')
+  })
 })

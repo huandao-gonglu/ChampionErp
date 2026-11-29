@@ -22,6 +22,7 @@ RETAINED_GET_READS = {
         '/api/v1/ai-work/conversations/<conversation_id>/ui-messages',
         '/api/v1/ai-work/conversations/<conversation_id>/events',
         '/api/v1/ai-work/conversations/<conversation_id>/image-batch',
+        '/api/v1/ai-work/conversations/<conversation_id>/context-usage',
     )},
     **{path: ('领域读取', '已有领域查询包含对象归属、快照、分页或远端只读操作，继续复用其领域能力。') for path in (
         '/api/tasks', '/api/orders', '/api/orders/summary', '/api/orders/detail', '/api/orders/address-note',

@@ -72,6 +72,77 @@ export interface CodeProgressSnapshot {
   fatal_errors?: CodeProgressFatalError[]
 }
 
+/** 服务端经瞬态 data-context-usage 事件推送的实时上下文占用快照。 */
+export interface ContextUsageSnapshot {
+  used_tokens: number
+  window_tokens: number
+  resolved: boolean
+  fraction: number
+}
+
+export interface ContextBreakdownItem {
+  key: string
+  group: string
+  label: string
+  chars: number
+  share: number
+  estimated_tokens: number
+}
+
+export interface ContextTimelineEntry {
+  step: number
+  message_index: number
+  timestamp: string
+  model_name: string
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  cache_hit_rate: number
+  history_chars: number
+  tool_calls: string[]
+  top_items: ContextBreakdownItem[]
+}
+
+export interface ContextCompactionRecord {
+  timestamp: string
+  tier: string
+  strategy: string
+  stage: string
+  before_tokens: number
+  after_tokens: number
+  reclaimed_tokens: number
+  replaced_range: [number, number]
+  detail: string
+}
+
+export interface AiContextDiagnosticsResponse {
+  ok: boolean
+  conversation_id: string
+  summary: {
+    model_name: string
+    message_count: number
+    request_count: number
+    used_tokens: number
+    window_tokens: number
+    window_resolved: boolean
+    used_fraction: number
+    latest_input_tokens: number
+    latest_cache_read_tokens: number
+    latest_cache_hit_rate: number
+    total_input_tokens: number
+    total_output_tokens: number
+    total_cache_read_tokens: number
+    total_cache_write_tokens: number
+    overall_cache_hit_rate: number
+    history_chars: number
+    compaction_count: number
+  }
+  breakdown: ContextBreakdownItem[]
+  timeline: ContextTimelineEntry[]
+  compactions: ContextCompactionRecord[]
+}
+
 /**
  * `/ui-messages` 派生读取响应。`messages` 是官方 Adapter `dump_messages()`
  * 以 JSON alias 序列化出的 Vercel `UIMessage[]`。
@@ -107,6 +178,7 @@ export interface PendingToolCall {
   options?: string[]
   summary: string
   progress?: string
+  review?: Record<string, unknown>
 }
 export interface ManualAiAction {
   title: string

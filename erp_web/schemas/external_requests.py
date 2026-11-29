@@ -53,6 +53,15 @@ class RequestFailure:
     retryable: bool = False
 
 
+@dataclass(frozen=True)
+class QuotaPace:
+    """平台配额余量偏低时的均匀发送节奏：在 until 前每隔 interval 秒最多放行一次。"""
+
+    scope: Literal["account", "interface"]
+    interval: float
+    until: float
+
+
 class ExternalRequestBlocked(PublishAdapterError):
     def __init__(self, failure: RequestFailure, *, sent: bool = False):
         unknown = failure.code == "EXTERNAL_WRITE_OUTCOME_UNKNOWN"

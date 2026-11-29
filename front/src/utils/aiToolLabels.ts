@@ -79,6 +79,7 @@ const toolLabels: Record<string, string> = {
   draft_sku_variants_check_batch: '批量核对规格差异',
   draft_sku_selection_update: '选择商品规格',
   draft_package_estimates_preview: '比较尺寸区间运费',
+  draft_package_estimates_propose: '生成包装估算提议',
   draft_package_estimates_confirm: '确认包装尺寸估算',
   draft_package_estimates_apply: '应用包装估算',
   product_sku_facts_update: '更新商品 SKU 资料',

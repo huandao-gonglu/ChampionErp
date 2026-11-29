@@ -156,6 +156,7 @@ GLOBAL_CHAT_CAPABILITIES = frozenset(
         "draft_pricing_preview",
         "draft_pricing_preview_batch",
         "draft_package_estimates_preview",
+        "draft_package_estimates_propose",
         "store_auth_checklist",
         "store_auth_check",
         "research_run_status_query",

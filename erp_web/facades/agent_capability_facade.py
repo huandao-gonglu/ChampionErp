@@ -202,7 +202,11 @@ def build_capability_binding_scope(
                 ),
                 product_loader=context.products.load_required_product_from_body,
             ),
-            PackageEstimateScope: PackageEstimateScope(context.products, lambda platform: context.tariffs.load(platform)),
+            PackageEstimateScope: PackageEstimateScope(
+                context.products,
+                lambda platform: context.tariffs.load(platform),
+                proposals=context.pricing_cache.package_proposals,
+            ),
             DraftPricingCapabilityScope: DraftPricingCapabilityScope(products=context.products),
             UpcCapabilityScope: UpcCapabilityScope(
                 products=context.products,
@@ -397,6 +401,10 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
 
                 check_targets(arguments)
             requested = arguments.get("draft_id") or arguments.get("target_draft_id")
+            if not requested and isinstance(arguments.get("proposal_id"), str):
+                proposal = active.pricing_cache.package_proposals.get(arguments["proposal_id"])
+                if isinstance(proposal, dict):
+                    requested = proposal.get("draft_id")
             if ids and requested and requested not in ids:
                 raise AiToolExecutionError(
                     "DRAFT_OUTSIDE_AUTHORIZED_SCOPE", "该草稿不在用户所选范围内。"

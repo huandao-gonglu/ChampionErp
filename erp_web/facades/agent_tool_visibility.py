@@ -15,7 +15,25 @@ from erp_web.stores.product_store import ProductStore
 
 
 PACKAGE_TOOLS = frozenset({
-    "product_read", "product_image_read", "draft_package_estimates_preview", "draft_package_estimates_confirm",
+    "product_read",
+    "product_image_read",
+    "draft_package_estimates_preview",
+    "draft_package_estimates_propose",
+    "draft_package_estimates_confirm",
+})
+
+# 多草稿批量场景首轮即常驻沙箱/工具目录，避免长上下文中途 search_tools 击穿前缀缓存。
+BATCH_DRAFT_TOOLS = frozenset({
+    "draft_attributes_read_batch",
+    "category_match_batch",
+    "category_attributes_query_batch",
+    "copy_generate_batch",
+    "draft_changes_apply",
+    "draft_sku_variants_check_batch",
+    "draft_pricing_preview_batch",
+    "draft_pricing_apply_batch",
+    "product_publish_validate_batch",
+    "product_sku_facts_update",
 })
 
 
@@ -37,53 +55,55 @@ def prepare_chat_tools(products: ProductStore):
 
     async def prepare(ctx: RunContext[AiAgentDependencies], tools: list[ToolDefinition]) -> list[ToolDefinition]:
         # 通用读取是稳定的基础入口，避免为普通查询搜索出一批无关业务工具。
-        tools = [replace(tool, defer_loading=False) if tool.name in {'business_data_catalog', 'business_data_read'} else tool for tool in tools]
+        disclosed: set[str] = {'business_data_catalog', 'business_data_read'}
         support = ctx.deps.tool_runtime.run_support
         if support is None or not {"product.read", "draft.read"} <= ctx.deps.permissions:
-            return tools
+            return [replace(tool, defer_loading=False) if tool.name in disclosed else tool for tool in tools]
         page = support.page_context or {}
         draft_ids = support.target_draft_ids or (
             (page["draft_id"],) if page.get("draft_id") else tuple(page.get("selected_draft_ids") or ())
         )
-        # 一旦本会话内曾暴露或调用过包装估算工具，后续跨用户回复或写入尺寸后单调保持可见，
-        # 避免顶层 function_tools 反复增删导致前缀缓存连续击穿。
-        if getattr(support, "_package_tools_disclosed", False):
-            return [replace(tool, defer_loading=False) if tool.name in PACKAGE_TOOLS else tool for tool in tools]
+        batch_disclosed = bool(getattr(support, "_batch_draft_tools_disclosed", False)) or len(draft_ids) >= 2
+        package_disclosed = bool(getattr(support, "_package_tools_disclosed", False))
         # 用户也可以在文字中指定其他草稿。跨整个会话扫描实际业务回执（不因用户回答 request_user_input 截断）。
         observed: list[str] = []
-        already_used = False
-        for message in reversed(ctx.messages):
-            for part in iter_message_parts(message):
-                if isinstance(part, (ToolCallPart, ToolReturnPart)) and part.tool_name in PACKAGE_TOOLS:
-                    already_used = True
-                    break
-                if not isinstance(part, ToolReturnPart) or not isinstance(part.content, dict):
-                    continue
-                if part.tool_name == "draft_read":
-                    draft = part.content.get("draft") or {}
-                    if draft_id := draft.get("draft_id"):
-                        observed.append(draft_id)
-                elif part.tool_name == "draft_pricing_preview":
-                    error = part.content.get("error") or {}
-                    if error.get("code") == "PRICING_INPUT_INVALID" and (draft_id := (error.get("details") or {}).get("draft_id")):
-                        observed.append(draft_id)
-                elif part.tool_name == "draft_pricing_preview_batch":
-                    for item in part.content.get("items") or ():
-                        if (
-                            isinstance(item, dict)
-                            and item.get("error_code") == "PRICING_INPUT_INVALID"
-                            and (draft_id := item.get("draft_id"))
-                        ):
+        if not package_disclosed or not batch_disclosed:
+            for message in reversed(ctx.messages):
+                for part in iter_message_parts(message):
+                    if isinstance(part, (ToolCallPart, ToolReturnPart)):
+                        if part.tool_name in PACKAGE_TOOLS:
+                            package_disclosed = True
+                        if part.tool_name in BATCH_DRAFT_TOOLS:
+                            batch_disclosed = True
+                    if not isinstance(part, ToolReturnPart) or not isinstance(part.content, dict):
+                        continue
+                    if part.tool_name == "draft_read":
+                        draft = part.content.get("draft") or {}
+                        if draft_id := draft.get("draft_id"):
                             observed.append(draft_id)
-            if already_used or len(observed) >= 50:
-                break
-        if already_used:
+                    elif part.tool_name == "draft_pricing_preview":
+                        error = part.content.get("error") or {}
+                        if error.get("code") == "PRICING_INPUT_INVALID" and (draft_id := (error.get("details") or {}).get("draft_id")):
+                            observed.append(draft_id)
+                    elif part.tool_name == "draft_pricing_preview_batch":
+                        for item in part.content.get("items") or ():
+                            if (
+                                isinstance(item, dict)
+                                and item.get("error_code") == "PRICING_INPUT_INVALID"
+                                and (draft_id := item.get("draft_id"))
+                            ):
+                                observed.append(draft_id)
+                if (package_disclosed and batch_disclosed) or len(observed) >= 50:
+                    break
+        if batch_disclosed:
+            support._batch_draft_tools_disclosed = True
+            disclosed.update(BATCH_DRAFT_TOOLS)
+        all_draft_ids = tuple(dict.fromkeys((*observed, *draft_ids)))
+        if not package_disclosed and all_draft_ids and await to_thread(missing_size, ctx.run_id, ctx.run_step, all_draft_ids):
+            package_disclosed = True
+        if package_disclosed:
             support._package_tools_disclosed = True
-            return [replace(tool, defer_loading=False) if tool.name in PACKAGE_TOOLS else tool for tool in tools]
-        draft_ids = tuple(dict.fromkeys((*observed, *draft_ids)))
-        if draft_ids and await to_thread(missing_size, ctx.run_id, ctx.run_step, draft_ids):
-            support._package_tools_disclosed = True
-            return [replace(tool, defer_loading=False) if tool.name in PACKAGE_TOOLS else tool for tool in tools]
-        return tools
+            disclosed.update(PACKAGE_TOOLS)
+        return [replace(tool, defer_loading=False) if tool.name in disclosed else tool for tool in tools]
 
     return prepare

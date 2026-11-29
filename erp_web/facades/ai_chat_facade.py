@@ -14,6 +14,7 @@ from erp_web.services.vercel_ai_ui_service import (
     VercelAiUiService,
     VercelUiProtocolError,
 )
+from erp_web.services.ai_context_diagnostics import build_context_diagnostics
 from erp_web.services.ai_conversation_event_stream import ConversationEventStream
 from erp_web.services.agent_job_service import AgentJobService
 
@@ -152,3 +153,16 @@ def ui_messages_payload(conversation_id):
         return build_ui_service().dump_ui_messages(conversation_id), 200
     except VercelUiProtocolError as exc:
         return {"ok": False, "error": str(exc), "error_code": exc.code}, exc.status_code
+
+
+def conversation_context_usage(conversation_id):
+    active = get_context()
+    history = active.pydantic_messages.get(conversation_id)
+    if history is None:
+        return {"ok": False, "error": "Pydantic 对话不存在。", "error_code": "CHAT_NOT_FOUND"}, 404
+    app_config = active.config.load_app_config()
+    return build_context_diagnostics(
+        conversation_id,
+        history.model_messages(),
+        app_config=app_config,
+    ), 200

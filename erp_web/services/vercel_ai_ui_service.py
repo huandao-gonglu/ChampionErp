@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter, VercelAIEventStream
 from pydantic_ai.ui.vercel_ai.response_types import DataChunk
+from erp_web.services.ai_context_compaction import ContextUsageEvent
 from pydantic_ai.ui.vercel_ai.request_types import (
     FileUIPart,
     RegenerateMessage,
@@ -77,6 +78,18 @@ class _ErpVercelAIEventStream(VercelAIEventStream):
                     "active": event.active,
                     "tools": event.tools,
                     **({"fatal_errors": event.fatal_errors} if event.fatal_errors else {}),
+                },
+                transient=True,
+            )
+            return
+        if isinstance(event, ContextUsageEvent):
+            yield DataChunk(
+                type="data-context-usage",
+                data={
+                    "used_tokens": event.used_tokens,
+                    "window_tokens": event.window_tokens,
+                    "resolved": event.resolved,
+                    "fraction": round(event.fraction, 4),
                 },
                 transient=True,
             )
@@ -136,10 +149,12 @@ def _pending_tool_calls(pending, history):
     for kind, calls in (("approval", remaining.approvals), ("external", remaining.calls)):
         for call in calls:
             call_id = call.tool_call_id
+            call_meta = remaining.metadata.get(call_id, {})
             row = {
                 "tool_call_id": call_id, "tool_name": call.tool_name, "kind": kind,
                 "requested_at": positions.get(call_id, ("", 0))[0],
-                "summary": remaining.metadata.get(call_id, {}).get("summary", ""),
+                "summary": call_meta.get("summary", ""),
+                **({"review": call_meta["review"]} if isinstance(call_meta.get("review"), dict) else {}),
             }
             if call.tool_name == "request_user_input":
                 args = call.args_as_dict()

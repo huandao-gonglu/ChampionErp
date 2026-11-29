@@ -7,7 +7,7 @@ import json
 import re
 import time
 
-from erp_web.schemas.external_requests import RequestFailure
+from erp_web.schemas.external_requests import QuotaPace, RequestFailure
 
 _ACCOUNT_DISABLED_MARKERS = ("api access disabled", "account suspended", "account blocked")
 _CST = timezone(timedelta(hours=8))
@@ -301,22 +301,63 @@ def response_quota_pause(platform, headers, *, now=None):
     return None
 
 
+def _ozon_reset_at(headers, *, now: float) -> float | None:
+    """解析 Ozon 限流窗口重置时间，兼容相对秒数、Unix 时间戳与 HTTP 日期；最多向后 60 秒。"""
+    reset_raw = _header(headers, "Ratelimit-Reset") or _header(headers, "X-RateLimit-Reset")
+    if not reset_raw:
+        return None
+    try:
+        value = float(reset_raw)
+    except ValueError:
+        parsed = _parse_retry_value(reset_raw, now=now)
+        return min(parsed, now + 60) if parsed is not None else None
+    if value > 1_000_000_000:
+        return max(now + 0.1, min(value, now + 60))
+    if 0 < value <= 60:
+        return now + value
+    return None
+
+
 def response_rate_pause(platform, headers, *, now=None) -> float | None:
     """Ozon 响应头 Ratelimit-Remaining: 0 时仅暂停进程内存令牌桶，不落阻断表。"""
     now = time.time() if now is None else now
     if platform == "ozon" and _header(headers, "Ratelimit-Remaining") == "0":
-        reset_raw = _header(headers, "Ratelimit-Reset") or _header(headers, "X-RateLimit-Reset")
-        if reset_raw:
-            try:
-                value = float(reset_raw)
-                # 兼容秒数相对值与 Unix 时间戳。
-                if value > 1_000_000_000:
-                    return max(now + 0.1, min(value, now + 60))
-                if 0 < value <= 60:
-                    return now + value
-            except ValueError:
-                parsed = _parse_retry_value(reset_raw, now=now)
-                if parsed is not None:
-                    return min(parsed, now + 60)
-        return now + 1.0
+        return _ozon_reset_at(headers, now=now) or now + 1.0
     return None
+
+
+# 余量低于上限的 20%（无上限头时低于 10 次）才开始均匀放行，配额充足时不影响突发吞吐。
+PACE_LOW_RATIO = 0.2
+PACE_LOW_REMAINING = 10
+
+
+def _non_negative_int(value: str) -> int | None:
+    try:
+        number = int(str(value).strip())
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+def response_quota_pace(platform, headers, *, now=None) -> QuotaPace | None:
+    """配额将尽但未归零时，把剩余次数均匀摊到重置前，避免一口气打到 0 再被动冷却。"""
+    now = time.time() if now is None else now
+    if platform == "ozon":
+        scope = "account"
+        remaining = _non_negative_int(_header(headers, "Ratelimit-Remaining"))
+        limit = _non_negative_int(_header(headers, "Ratelimit-Limit") or _header(headers, "X-RateLimit-Limit"))
+        until = _ozon_reset_at(headers, now=now)
+    elif platform == "yandex":
+        scope = "interface"
+        remaining = _non_negative_int(_header(headers, "X-RateLimit-Resource-Remaining"))
+        limit = _non_negative_int(_header(headers, "X-RateLimit-Resource-Limit"))
+        until = _parse_retry_value(_header(headers, "X-RateLimit-Resource-Until"), now=now)
+    else:
+        return None
+    # 余量为 0 由暂停/冷却处理；缺少重置时间无法计算节奏。
+    if not remaining or until is None or until <= now:
+        return None
+    threshold = max(1.0, limit * PACE_LOW_RATIO) if limit else PACE_LOW_REMAINING
+    if remaining > threshold:
+        return None
+    return QuotaPace(scope, (until - now) / remaining, until)

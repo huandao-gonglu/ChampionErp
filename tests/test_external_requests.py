@@ -807,3 +807,132 @@ def test_read_max_attempts_applies_only_to_reads_and_resets_per_attempt_timeout(
     with pytest.raises(TimeoutError):
         request(manager, context(max_attempts=3, timeout=0.05, retry_delay=0.05, deadline_at=time.time() + 0.06), always_timeout)
     assert len(attempts) == 1
+
+
+def test_429_halves_effective_concurrency_and_recovers_additively():
+    from erp_web.services import external_request_limiter as limiter_module
+
+    now = [1000.0]
+    limiter = ExternalRequestLimiter(clock=lambda: now[0], monotonic=lambda: now[0], jitter=lambda: 0.0)
+    ozon = limiter_module.PLATFORM_LIMITS["ozon"]
+    ctx = context(interface="/v3/product/list")
+    leases = [limiter.acquire(f"r{i}", ctx, now[0] + 10) for i in range(3)]
+    for lease in leases:
+        limiter.record_failure(ctx, lease.request_id, RequestFailure("OZON_RATE_LIMITED", "限流", "account", status=429), sent_at=lease.sent_at)
+        limiter.release(lease)
+    # 同一批在途的 3 个 429 只减半一次：3 并发 → 1，15 RPS → 7.5。
+    assert limiter._scale(ctx, ozon) == pytest.approx(0.5)
+    assert limiter._effective_concurrency(ctx, ozon) == 1
+
+    # 减速后新发出的请求再次 429 才继续减，且不低于 1/4。
+    for step in range(3):
+        now[0] += 100
+        lease = limiter.acquire(f"again{step}", ctx, now[0] + 100)
+        limiter.record_failure(ctx, lease.request_id, RequestFailure("OZON_RATE_LIMITED", "限流", "account", status=429), sent_at=lease.sent_at)
+        limiter.release(lease)
+    assert limiter._scale(ctx, ozon) == pytest.approx(0.25)
+
+    # 恢复：每 10 秒内的成功最多加 1/8；6 步后回到满额并删除状态。
+    now[0] += 120
+    for expected in (0.375, 0.5, 0.625, 0.75, 0.875, 1.0):
+        lease = limiter.acquire(f"ok{expected}", ctx, now[0] + 10)
+        limiter.record_success(ctx, lease.request_id)
+        limiter.record_success(ctx, lease.request_id)
+        limiter.release(lease)
+        assert limiter._scale(ctx, ozon) == pytest.approx(expected)
+        now[0] += 10
+    assert limiter._scale(ctx, ozon) == 1.0
+    assert limiter._adaptive == {}
+
+    # Yandex 单接口资源配额（interface）只冷却接口，不收紧整店并发。
+    yandex_ctx = context(platform="yandex", interface="/v2/campaigns/:id/offers", quota_key="campaigns:7")
+    lease = limiter.acquire("y1", yandex_ctx, now[0] + 10)
+    limiter.record_failure(yandex_ctx, "y1", RequestFailure("YANDEX_RATE_LIMITED", "限流", "interface", status=420), sent_at=lease.sent_at)
+    limiter.release(lease)
+    assert limiter._adaptive == {}
+
+
+def test_after_429_cooldown_requests_resume_at_reduced_concurrency():
+    manager = ExternalRequestManager(
+        ExternalRequestStore(get_context().paths.data_dir / "adaptive-concurrency.sqlite3"),
+        limiter=ExternalRequestLimiter(jitter=lambda: 0.0),
+    )
+    limiter = manager.limiter
+    ctx = context(interface="/v3/product/list")
+    lease = limiter.acquire("first", ctx, time.time() + 2)
+    limiter.record_failure(
+        ctx, "first", RequestFailure("OZON_RATE_LIMITED", "限流", "account", resume_at=time.time() + 0.05, status=429),
+        sent_at=lease.sent_at,
+    )
+    limiter.release(lease)
+    # 冷却到期后的单飞探测成功，解除冷却但不恢复满额。
+    time.sleep(0.06)
+    request(manager, context(interface="/p/probe"), lambda *a, **k: Response()).close()
+
+    active = 0
+    peak = 0
+    lock = Lock()
+
+    def slow(*args, **kwargs):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.03)
+        with lock:
+            active -= 1
+        return Response()
+
+    with ThreadPoolExecutor(6) as pool:
+        futures = [pool.submit(request, manager, context(interface=f"/p/{i}"), slow) for i in range(6)]
+        for f in futures:
+            f.result().close()
+    # 冷却结束不再一把按到底：有效并发从 3 收紧到 1。
+    assert peak == 1
+
+
+def test_low_quota_headers_produce_even_pacing():
+    from email.utils import formatdate
+
+    from erp_web.services.platform_request_policy import response_quota_pace
+
+    now = 1_800_000_000.0
+    pace = response_quota_pace("ozon", {"Ratelimit-Remaining": "2", "Ratelimit-Limit": "50", "Ratelimit-Reset": "1"}, now=now)
+    assert pace.scope == "account"
+    assert pace.interval == pytest.approx(0.5)
+    assert pace.until == pytest.approx(now + 1)
+    # 余量充足、已归零或缺少重置时间时不介入。
+    assert response_quota_pace("ozon", {"Ratelimit-Remaining": "40", "Ratelimit-Limit": "50", "Ratelimit-Reset": "1"}, now=now) is None
+    assert response_quota_pace("ozon", {"Ratelimit-Remaining": "0", "Ratelimit-Reset": "1"}, now=now) is None
+    assert response_quota_pace("ozon", {"Ratelimit-Remaining": "2"}, now=now) is None
+    yandex = response_quota_pace(
+        "yandex",
+        {"X-RateLimit-Resource-Remaining": "4", "X-RateLimit-Resource-Until": formatdate(now + 60, usegmt=True)},
+        now=now,
+    )
+    assert yandex.scope == "interface"
+    assert yandex.interval == pytest.approx(15.0)
+    assert response_quota_pace("mercadolibre", {"Ratelimit-Remaining": "1", "Ratelimit-Reset": "1"}, now=now) is None
+
+
+def test_low_quota_pacing_spaces_next_requests_until_reset():
+    manager = ExternalRequestManager(
+        ExternalRequestStore(get_context().paths.data_dir / "quota-pace.sqlite3"),
+        limiter=ExternalRequestLimiter(jitter=lambda: 0.0),
+    )
+    low = {"Ratelimit-Remaining": "1", "Ratelimit-Limit": "50", "Ratelimit-Reset": "0.3"}
+    request(manager, context(interface="/p/low"), lambda *a, **k: Response(headers=low)).close()
+    start = time.time()
+    request(manager, context(interface="/p/next"), lambda *a, **k: Response()).close()
+    assert time.time() - start >= 0.2
+
+    # Yandex 按接口节奏：同店其他接口不受影响。
+    yandex_headers = {"X-RateLimit-Resource-Remaining": "1", "X-RateLimit-Resource-Until": "5"}
+    yandex_ctx = context(platform="yandex", interface="/v2/campaigns/:id/stats", quota_key="campaigns:7")
+    request(manager, yandex_ctx, lambda *a, **k: Response(headers=yandex_headers)).close()
+    start = time.time()
+    request(manager, replace(yandex_ctx, interface="/v2/campaigns/:id/offers"), lambda *a, **k: Response()).close()
+    assert time.time() - start < 0.2
+    with pytest.raises(ExternalRequestBlocked) as err:
+        request(manager, replace(yandex_ctx, deadline_at=time.time() + 0.3), lambda *a, **k: Response())
+    assert err.value.code == "EXTERNAL_REQUEST_DEADLINE"

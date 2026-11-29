@@ -53,6 +53,8 @@ from .chat_user_input import USER_INPUT_TOOL
 from .ai_agent_budget import agent_budget_error, agent_budget_instructions
 from .ai_agent_dependencies import AiAgentDependencies
 from .ai_code_mode import build_python_capabilities
+from .ai_context_compaction import build_context_usage_capability
+from .ai_context_diagnostics import resolve_model_context_window
 from .ai_tool_discovery import match_tool_queries
 from .ai_agent_instrumentation import AiAgentInstrumentation, AiAgentTrace
 from .ai_model_factory import (
@@ -691,6 +693,21 @@ class AiAgentFactory:
             return "\n\n".join(filter(None, (instructions, background, agent_budget_instructions(ctx))))
 
         allow_text_output = profile.output_type is str or str in get_args(profile.output_type)
+        configured_window, window_resolved = resolve_model_context_window(
+            self.app_config,
+            model_name=str(binding.model_name or binding.model_id or ""),
+            model_config=binding.model_config,
+        )
+        context_usage_capabilities = (
+            [
+                build_context_usage_capability(
+                    window_tokens=configured_window,
+                    resolved=window_resolved,
+                )
+            ]
+            if profile.python_tools
+            else []
+        )
         agent: Agent[AiAgentDependencies, OutputT] = Agent(
             model_override or binding.model,
             output_type=profile.output_type,
@@ -714,6 +731,7 @@ class AiAgentFactory:
                     toolset, max_tool_calls=profile.max_tool_calls, retries=profile.python_retries,
                     max_output_bytes=profile.max_tool_output_bytes,
                 ) if profile.python_tools else []),
+                *context_usage_capabilities,
             ],
         )
         agent.instrument = self.instrumentation.settings
@@ -845,6 +863,13 @@ class AiAgentFactory:
                 max_output_bytes=profile.max_tool_output_bytes,
             )
             runtime.run_support = run_support
+            configured_window, _ = resolve_model_context_window(
+                self.app_config,
+                model_name=str(binding.model_name or binding.model_id or ""),
+                model_config=binding.model_config,
+            )
+            runtime.context_window = configured_window
+            runtime.compaction_enabled = bool(profile.python_tools)
             dependencies = AiAgentDependencies(
                 use_case_id=profile.use_case_id,
                 execution_context=execution_context,

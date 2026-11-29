@@ -21,6 +21,7 @@ CONVERSATIONS_PATH = "/api/v1/ai-work/conversations"
 UI_MESSAGES_SUFFIX = "/ui-messages"
 EVENTS_SUFFIX = "/events"
 IMAGE_BATCH_SUFFIX = "/image-batch"
+CONTEXT_USAGE_SUFFIX = "/context-usage"
 GET_API_ROUTES = frozenset({CONVERSATIONS_PATH})
 
 
@@ -226,6 +227,27 @@ def handle_image_batch(handler: JsonRequestHandler, parsed: object) -> None:
     handler.send_json(image_facade.image_batch_payload(conversation_id))
 
 
+def handle_conversation_context_usage(handler: JsonRequestHandler, parsed: object) -> None:
+    """开发者/管理员只读上下文诊断视图。"""
+    conversation_id = _conversation_id(parsed.path[:-len(CONTEXT_USAGE_SUFFIX)])
+    if conversation_id is None or parsed.query:
+        handler.send_json({"ok": False, "error": "未知的 AI Work 操作。"}, 404)
+        return
+    session = getattr(handler, "account_session", None)
+    if session is not None and session.user.get("role") != "admin":
+        handler.send_json({"ok": False, "error": "需要管理员权限。", "error_code": "FORBIDDEN"}, 403)
+        return
+    try:
+        result, status = ai_chat_facade.conversation_context_usage(conversation_id)
+    except PydanticMessageStoreError as exc:
+        handler.send_json(
+            {"ok": False, "error": str(exc), "error_code": exc.code},
+            500,
+        )
+        return
+    handler.send_json(result, status)
+
+
 def handle_get(handler: JsonRequestHandler, parsed: object) -> bool:
     if parsed.path == CONVERSATIONS_PATH:
         handle_conversation_list(handler, parsed)
@@ -235,6 +257,8 @@ def handle_get(handler: JsonRequestHandler, parsed: object) -> bool:
             handle_title(handler, parsed)
         elif parsed.path.endswith(IMAGE_BATCH_SUFFIX):
             handle_image_batch(handler, parsed)
+        elif parsed.path.endswith(CONTEXT_USAGE_SUFFIX):
+            handle_conversation_context_usage(handler, parsed)
         elif parsed.path.endswith(UI_MESSAGES_SUFFIX):
             handle_conversation_ui_messages(handler, parsed)
         elif parsed.path.endswith(EVENTS_SUFFIX):
@@ -249,6 +273,7 @@ GET_HANDLERS = {CONVERSATIONS_PATH: handle_conversation_list}
 DYNAMIC_GET_HANDLERS = {
     f"{CONVERSATIONS_PATH}/<conversation_id>/title": handle_title,
     f"{CONVERSATIONS_PATH}/<conversation_id>{IMAGE_BATCH_SUFFIX}": handle_image_batch,
+    f"{CONVERSATIONS_PATH}/<conversation_id>{CONTEXT_USAGE_SUFFIX}": handle_conversation_context_usage,
     f"{CONVERSATIONS_PATH}/": handle_conversation,
     f"{CONVERSATIONS_PATH}/<conversation_id>{UI_MESSAGES_SUFFIX}": (
         handle_conversation_ui_messages
@@ -261,6 +286,7 @@ HANDLED_PATHS = frozenset(GET_HANDLERS) | frozenset(DYNAMIC_GET_HANDLERS)
 
 
 __all__ = [
+    "CONTEXT_USAGE_SUFFIX",
     "CONVERSATIONS_PATH",
     "DYNAMIC_GET_HANDLERS",
     "EVENTS_SUFFIX",

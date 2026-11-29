@@ -37,6 +37,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import RunContext
 
+from .ai_context_compaction import apply_tiered_context_compaction
 from .ai_tool_result_projection import share_repeated_json_values
 
 
@@ -241,10 +242,17 @@ async def project_model_request(
                     part = dataclasses.replace(part, content=content)
             parts.append(part)
         shared_messages.append(dataclasses.replace(message, parts=parts))
-    # 将脚本失败回执与额度耗尽收尾提示附加到最后一条请求消息尾部，避免动态修改系统前缀击穿前缀缓存，
-    # 同时让耗尽工具额度的 Agent 在紧邻历史尾部收到明确禁止继续调用业务工具的信号。
     deps = getattr(ctx, "deps", None)
     tool_runtime = getattr(deps, "tool_runtime", None)
+    if getattr(tool_runtime, "compaction_enabled", False):
+        shared_messages = await apply_tiered_context_compaction(
+            ctx,
+            request_context,
+            shared_messages,
+            window_tokens=getattr(tool_runtime, "context_window", None),
+        )
+    # 将脚本失败回执与额度耗尽收尾提示附加到最后一条请求消息尾部，避免动态修改系统前缀击穿前缀缓存，
+    # 同时让耗尽工具额度的 Agent 在紧邻历史尾部收到明确禁止继续调用业务工具的信号。
     if shared_messages and isinstance(shared_messages[-1], ModelRequest):
         last = shared_messages[-1]
         tail_parts = list(last.parts)

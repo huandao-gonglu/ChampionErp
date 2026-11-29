@@ -4,29 +4,41 @@ export interface AssistantTextSegment {
   text: string
 }
 
+const HIDDEN_OPEN_TAGS = ['<think>', '<thinking>', '<analysis>', '<summary>'] as const
+const OPEN_TAG_RE = /^<(think|thinking|analysis|summary)>/i
+
 export function splitAssistantText(text: string, streaming = false): AssistantTextSegment[] {
   const segments: AssistantTextSegment[] = []
   let rest = text
   while (rest) {
     const prefix = rest.trimStart()
-    if (streaming && prefix && '<think>'.startsWith(prefix)) {
+    const lowerPrefix = prefix.toLowerCase()
+    if (
+      streaming
+      && lowerPrefix
+      && HIDDEN_OPEN_TAGS.some(tag => tag.startsWith(lowerPrefix) && lowerPrefix.length < tag.length)
+    ) {
       segments.push({ kind: 'unseparated', text: rest })
       break
     }
     // 只处理开头的标签块；正文提及标签或代码示例不做解释。
-    if (!prefix.startsWith('<think>')) {
+    const openMatch = OPEN_TAG_RE.exec(prefix)
+    if (!openMatch) {
       const toolMarkup = /^<run_code>\s*<code>|^<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke)\b|<\/[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke|parameter)\s*>/i.test(prefix)
       segments.push({ kind: toolMarkup ? 'tool-markup' : 'text', text: rest })
       break
     }
-    const end = prefix.indexOf('</think>', '<think>'.length)
-    if (end < 0) {
+    const tag = openMatch[1].toLowerCase()
+    const closeRe = new RegExp(`</${tag}>`, 'i')
+    const afterOpen = prefix.slice(openMatch[0].length)
+    const closeMatch = closeRe.exec(afterOpen)
+    if (!closeMatch) {
       // 没有可靠分界时保留整段，包括可能混在里面的答复；不猜测语言或标题。
       segments.push({ kind: 'unseparated', text: rest })
       break
     }
-    segments.push({ kind: 'thinking', text: prefix.slice('<think>'.length, end) })
-    rest = prefix.slice(end + '</think>'.length)
+    segments.push({ kind: 'thinking', text: afterOpen.slice(0, closeMatch.index) })
+    rest = afterOpen.slice(closeMatch.index + closeMatch[0].length)
   }
   return segments
 }

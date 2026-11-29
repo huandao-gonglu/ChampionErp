@@ -709,7 +709,10 @@ def test_python_execution_uses_official_code_mode_at_one_boundary() -> None:
         for path, target in imported_targets(python_files(ROOT / "erp_web"))
         if target.startswith("pydantic_ai_harness")
     }
-    assert owners == {"erp_web/services/ai_code_mode.py"}
+    assert owners == {
+        "erp_web/services/ai_code_mode.py",
+        "erp_web/services/ai_context_compaction.py",
+    }
     source = (ROOT / "erp_web/services/ai_code_mode.py").read_text(encoding="utf-8")
     assert "CodeMode(" in source and "check_before_tool_call" in source
     assert "definition.approval_required" in source

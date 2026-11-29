@@ -6,7 +6,7 @@
 
 - `schemas/external_requests.py`：定义 `RequestContext`、`RequestFailure`、`ExternalRequestBlocked`、`ExternalRequestNotSent`、`ExternalRequestOutcomeUnknown`；平台错误公共类型在 `schemas/platform_errors.py`。
 - `services/external_request_context.py`：关联 HTTP、后台 Job、AI Tool 的来源、取消、期限、单轮请求上限与授权穿透标记。仅读取本地身份，不做远端预检查；凭据只存 SHA-256 指纹。
-- `services/external_request_limiter.py`：进程内纯内存并发闸门、速率令牌桶、共享背压退避、短熔断、单轮 AI 预算与鉴权熔断。使用 `threading.Condition` 精确等待，零 SQLite 轮询写锁。
+- `services/external_request_limiter.py`：进程内纯内存并发闸门、速率令牌桶、AIMD 自适应有效上限、配额余量均匀节奏、共享背压退避、短熔断、单轮 AI 预算与鉴权熔断。使用 `threading.Condition` 精确等待，零 SQLite 轮询写锁。
 - `services/platform_request_policy.py`：纯函数，优先按 HTTP 状态码和平台结构化业务 `code` 识别拒绝、限流与响应配额头（Ozon `Ratelimit-Remaining`、Yandex `X-RateLimit-Resource-Remaining/Until`）。
 - `services/external_request_manager.py`：业务 urllib 外发唯一入口。本机 Chrome CDP（`services/browser_debug_http.py`）、New API 内部桥接、Turnstile 与原生 AI Provider/SDK 推理保持独立边界。AI 发起的业务工具经本管理器约束，单轮默认最多 **40 次**真实外发。
 - `stores/external_request_store.py`：独立观测审计库 `external-requests.sqlite3`（schema v3、WAL、`0600`），仅保留脱敏后的 `external_attempts` 单表，供事后查账、24 小时写入 `outcome_unknown` 防重放及同凭据只读历史核验。保留期清理（30 天 / 100,000 条）节流执行，不拖慢每次请求。
@@ -21,6 +21,8 @@
 | **Mercado Libre** | 每账号默认并发 **4**，不猜测官方 RPS |
 | **万邦 1688** | 识别 HTTP 200 的 `error_code`：4013 冷却至北京时间次日 00:00 并持久化到 `onebound-quota.sqlite3`；4016/4007/4005 内存熔断并持久停用，管理员在设置中点「恢复使用」（`POST /api/alibaba/onebound/key/restore`，不发探测）解除；4008 走纯内存退避；4006/4012 单接口 60s 防重撞；4009 维护中对写入保留 `outcome_unknown`；发送前经 `before_send` 校验两层额度与分级放行 |
 | **429 / 420 / Ozon `code 8`** | 纯内存共享冷却：有有效 `Retry-After` 按其等待；无恢复时间按**轮次**退避 `2s → 5s → 15s → 60s`（并发在途的晚到 429 不重复升级）；到期单飞放行，超任务 deadline 快速失败停止，**不落库、不要求人工点恢复** |
+| **自适应上限（AIMD）** | 平台常量只作上限。账号级或 Yandex 并发配额（`quota`）限流时，按 `(平台, 账号[, quota_key])` 把有效并发与 RPS 乘性减半，下限为上限的 1/4，并发 1 为底；减速前已发出的晚到 429 不重复减。之后每 10 秒内有成功响应加回上限的 1/8，回到满额删除状态。Yandex 单接口资源配额（`interface`）只冷却该接口，不收紧整店。纯内存，重启即满额 |
+| **配额余量均匀节奏** | Ozon `Ratelimit-Remaining`（店铺级）与 Yandex `X-RateLimit-Resource-Remaining`（接口级）大于 0 但低于上限头的 20%（无上限头时 ≤ 10）时，按“剩余时间 ÷ 剩余次数”的间隔放行至重置时间，避免打到 0 后被动冷却；余量充足时不影响突发 |
 | **401 / 凭据失效** | 内存按 `credential_id` 熔断（不阻断刷新后的新凭据）；Ozon/Yandex 同步将匹配店铺的 `auth_status` 标为异常，引导到「授权配置」更换并测试 |
 | **Ozon 403 / `code 7`** | 单接口 403 仅报错缺权限并设 60s 内存防重撞，不锁整店；命中 `/v1/seller/info`、明确停用文案、**同 `credential_id` 此前成功过的只读接口突报 403**、或 10 分钟内同凭据无成功且 **≥ 3 个不同接口 403** 时，升级为整号熔断并持久化到店铺 `auth_status` |
 | **恢复方式** | 401/账号受限统一在「授权配置」修正权限或换 Key 后点击「测试连接」（允许穿透熔断验证），测试通过后自动恢复 |
