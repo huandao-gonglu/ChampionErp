@@ -79,8 +79,6 @@ _TOOL_STAGE: dict[str, str] = {
     "draft_changes_apply": "attributes",
     "product_attributes_update": "attributes",
     "draft_sku_attributes_update": "attributes",
-    "draft_sku_variants_check": "attributes",
-    "draft_sku_variants_check_batch": "attributes",
     "draft_package_estimates_propose": "package",
     "draft_package_estimates_confirm": "package",
     "product_sku_facts_update": "package",
@@ -91,12 +89,23 @@ _TOOL_STAGE: dict[str, str] = {
     "product_publish_validate": "validate",
     "product_publish_validate_batch": "validate",
 }
+# 只读准备/核对工具不推进阶段，且在其服务的阶段尚未结束前禁止被前序阶段收口误删。
+_STAGE_PREP_READ_TOOLS: dict[str, str] = {
+    "category_attributes_query": "attributes",
+    "category_attributes_query_batch": "attributes",
+    "category_attribute_values_query": "attributes",
+    "draft_sku_variants_check": "attributes",
+    "draft_sku_variants_check_batch": "attributes",
+}
+_SKU_READ_TOOLS = frozenset({"draft_attributes_read", "draft_attributes_read_batch"})
 
 STAGE_CLOSURE_MIN_CHARS = 12_000
+STAGE_CLOSURE_TRIGGER_FRACTION = 0.38
 CLEAR_TOOL_RESULTS_FRACTION = 0.40
 SUMMARIZING_COMPACTION_FRACTION = 0.60
 WARN_NEAR_LIMIT_FRACTION = 0.85
 MIN_TAIL_MESSAGES = 4
+_MAX_LISTED_RECEIPT_ITEMS = 100
 
 _ERP_SUMMARY_PROMPT = """\
 你是 ERP 批量工作流的上下文压缩助手。下方对话将被你的中文摘要替换，必须完整保留续跑所需事实。
@@ -194,18 +203,163 @@ def _message_chars(messages: Sequence[ModelMessage]) -> int:
     return total
 
 
+def _parse_tool_args(raw: Any) -> Mapping[str, Any]:
+    if isinstance(raw, Mapping):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return {}
+        if isinstance(parsed, Mapping):
+            return parsed
+    return {}
+
+
+def _tool_call_args_map(messages: Sequence[ModelMessage]) -> dict[str, Mapping[str, Any]]:
+    args_by_call_id: dict[str, Mapping[str, Any]] = {}
+    for message in messages:
+        for part in iter_message_parts(message):
+            if isinstance(part, ToolCallPart) and part.tool_call_id:
+                args_by_call_id[str(part.tool_call_id)] = _parse_tool_args(part.args)
+    return args_by_call_id
+
+
+def _effective_context_tokens(
+    messages: Sequence[ModelMessage],
+    *,
+    model_request_parameters: Any = None,
+) -> int:
+    """结合字符估算与最近一轮 Provider 实测 input_tokens，避免低估中文/JSON 上下文水位。"""
+    estimated = estimate_context_tokens(
+        list(messages),
+        model_request_parameters=model_request_parameters,
+    )
+    observed = 0
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, ModelResponse):
+            continue
+        usage = getattr(msg, "usage", None)
+        input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+        if input_tokens > 0:
+            observed = input_tokens + estimate_token_count(list(messages[idx:]))
+            break
+    return max(estimated, observed)
+
+
+def _short_product_name(name: Any) -> str:
+    text = str(name or "").strip()
+    if not text:
+        return ""
+    return text[:20] + ("…" if len(text) > 20 else "")
+
+
+def _format_draft_ref(did: str, draft_names: Mapping[str, str]) -> str:
+    name = draft_names.get(did, "")
+    return f"{did}({name})" if name else did
+
+
+def _extract_initial_target_drafts(messages: Sequence[ModelMessage]) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        metadata = getattr(message, "metadata", None)
+        if not isinstance(metadata, Mapping):
+            continue
+        page_ctx = metadata.get("page_context")
+        candidates: list[Any] = []
+        if isinstance(page_ctx, Mapping):
+            if page_ctx.get("draft_id"):
+                candidates.append(page_ctx.get("draft_id"))
+            selected = page_ctx.get("selected_draft_ids")
+            if isinstance(selected, (list, tuple)):
+                candidates.extend(selected)
+        explicit_targets = metadata.get("target_draft_ids")
+        if isinstance(explicit_targets, (list, tuple)):
+            candidates.extend(explicit_targets)
+        for raw in candidates:
+            did = str(raw or "").strip()
+            if did and did not in seen:
+                seen.add(did)
+                ordered.append(did)
+    return ordered
+
+
 def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str], str]:
-    """从实际工具回执中提取各已完成阶段的确定性摘要（不依赖模型自述）。"""
+    """从实际工具回执中提取各已完成阶段的确定性、无损清单摘要（不依赖模型自述）。"""
     stages_seen: list[str] = []
     stage_stats: dict[str, dict[str, Any]] = {}
     latest_updated: dict[str, str] = {}
-    target_drafts: set[str] = set()
+    initial_drafts = _extract_initial_target_drafts(messages)
+    target_drafts: list[str] = list(initial_drafts)
+    target_seen: set[str] = set(initial_drafts)
+    draft_names: dict[str, str] = {}
+    read_errors: dict[str, str] = {}
+
+    def _remember_draft(did: str) -> None:
+        if did and did not in target_seen:
+            target_seen.add(did)
+            target_drafts.append(did)
+
+    def _record_product_name(did: str, payload: Mapping[str, Any]) -> None:
+        if not did or did in draft_names:
+            return
+        product = payload.get("product")
+        if isinstance(product, Mapping):
+            short = _short_product_name(product.get("name"))
+            if short:
+                draft_names[did] = short
+                return
+        short = _short_product_name(payload.get("title") or payload.get("name"))
+        if short:
+            draft_names[did] = short
 
     for message in messages:
         for part in iter_message_parts(message):
             if not isinstance(part, ToolReturnPart):
                 continue
             tool_name = str(part.tool_name or "")
+            content = part.content
+            if not isinstance(content, Mapping):
+                continue
+
+            # 记录草稿读取中的商品名与读取异常（如拼错 draft_id 导致 DRAFT_NOT_FOUND），防止收口后遗忘。
+            if tool_name in _SKU_READ_TOOLS:
+                single_did = str(content.get("draft_id") or "")
+                if single_did:
+                    _remember_draft(single_did)
+                    _record_product_name(single_did, content)
+                    if content.get("ok") is False or content.get("error") or content.get("error_code"):
+                        code = content.get("error_code") or (
+                            content["error"].get("code") if isinstance(content.get("error"), Mapping) else content.get("error")
+                        )
+                        read_errors[single_did] = str(code or "READ_ERROR")[:60]
+                    else:
+                        read_errors.pop(single_did, None)
+                items = content.get("items")
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, Mapping):
+                            continue
+                        did = str(item.get("draft_id") or "")
+                        if not did:
+                            continue
+                        _remember_draft(did)
+                        res = item.get("result")
+                        if isinstance(res, Mapping):
+                            _record_product_name(did, res)
+                        if item.get("ok") is False or item.get("error") or item.get("error_code"):
+                            code = item.get("error_code") or (
+                                item["error"].get("code") if isinstance(item.get("error"), Mapping) else item.get("error")
+                            )
+                            read_errors[did] = str(code or "READ_ERROR")[:60]
+                        else:
+                            read_errors.pop(did, None)
+                continue
+
             stage = _TOOL_STAGE.get(tool_name)
             if stage is None:
                 continue
@@ -213,21 +367,28 @@ def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str]
                 stages_seen.append(stage)
             bucket = stage_stats.setdefault(
                 stage,
-                {"ok": set(), "failed": {}, "forbidden": set(), "tools": set()},
+                {"ok": set(), "failed": {}, "forbidden": set(), "unresolved": {}, "tools": set()},
             )
             bucket["tools"].add(tool_name)
-            content = part.content
-            if not isinstance(content, Mapping):
-                continue
             if isinstance(content.get("draft_id"), str) and content["draft_id"]:
                 did = content["draft_id"]
-                target_drafts.add(did)
-                if content.get("ok") is False or content.get("error"):
+                _remember_draft(did)
+                _record_product_name(did, content)
+                status = str(content.get("status") or "").lower()
+                if status == "forbidden":
+                    bucket["forbidden"].add(did)
+                    bucket["failed"].pop(did, None)
+                elif status == "unresolved":
+                    code = content.get("error_code") or "UNRESOLVED"
+                    bucket["unresolved"][did] = str(code)[:60]
+                elif content.get("ok") is False or content.get("error"):
                     err = content.get("error")
                     code = err.get("code") if isinstance(err, Mapping) else str(err or "ERROR")
                     bucket["failed"][did] = str(code)[:60]
                 else:
                     bucket["ok"].add(did)
+                    bucket["failed"].pop(did, None)
+                    bucket["unresolved"].pop(did, None)
                 if isinstance(content.get("updated_at"), str) and content["updated_at"]:
                     latest_updated[did] = content["updated_at"]
             if isinstance(content.get("product_id"), str) and content["product_id"]:
@@ -240,6 +401,7 @@ def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str]
                     bucket["failed"][f"product:{pid}"] = str(code)[:60]
                 else:
                     bucket["ok"].add(f"product:{pid}")
+                    bucket["failed"].pop(f"product:{pid}", None)
             items = content.get("items")
             if isinstance(items, list):
                 for item in items:
@@ -248,10 +410,15 @@ def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str]
                     did = str(item.get("draft_id") or "")
                     if not did:
                         continue
-                    target_drafts.add(did)
+                    _remember_draft(did)
+                    _record_product_name(did, item)
                     status = str(item.get("status") or "").lower()
                     if status == "forbidden":
                         bucket["forbidden"].add(did)
+                        bucket["failed"].pop(did, None)
+                    elif status == "unresolved" or item.get("needs_confirmation"):
+                        code = item.get("error_code") or "UNRESOLVED"
+                        bucket["unresolved"][did] = str(code)[:60]
                     elif item.get("ok") is False or item.get("error") or item.get("error_code"):
                         code = item.get("error_code") or (
                             item["error"].get("code") if isinstance(item.get("error"), Mapping) else item.get("error")
@@ -259,6 +426,8 @@ def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str]
                         bucket["failed"][did] = str(code or "ERROR")[:60]
                     else:
                         bucket["ok"].add(did)
+                        bucket["failed"].pop(did, None)
+                        bucket["unresolved"].pop(did, None)
                     upd = item.get("updated_at") or (
                         item.get("result", {}).get("updated_at")
                         if isinstance(item.get("result"), Mapping)
@@ -269,25 +438,55 @@ def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str]
 
     lines = ["[阶段边界收口回执 — 前序已完成阶段的脚本、思考与中间回执已省略以节省上下文]"]
     if target_drafts:
-        sorted_ids = sorted(target_drafts)
-        preview = ", ".join(sorted_ids[:40])
-        suffix = f" 等共 {len(sorted_ids)} 份" if len(sorted_ids) > 40 else ""
-        lines.append(f"- 涉及草稿：{preview}{suffix}")
+        shown = target_drafts[:_MAX_LISTED_RECEIPT_ITEMS]
+        preview = ", ".join(shown)
+        suffix = f" 等共 {len(target_drafts)} 份" if len(target_drafts) > _MAX_LISTED_RECEIPT_ITEMS else ""
+        lines.append(f"- 初始/涉及草稿（共 {len(target_drafts)} 份）：{preview}{suffix}")
+    if read_errors:
+        err_items = [
+            f"{_format_draft_ref(k, draft_names)}:{v}"
+            for k, v in list(read_errors.items())[:_MAX_LISTED_RECEIPT_ITEMS]
+        ]
+        lines.append(f"- 草稿读取异常（{len(read_errors)} 项）：{'；'.join(err_items)}")
     for stage in STAGE_ORDER:
         if stage not in stage_stats:
             continue
         stat = stage_stats[stage]
         label = STAGE_LABELS[stage]
-        parts = [f"成功 {len(stat['ok'])} 项"]
+        ok_sorted = sorted(stat["ok"])
+        ok_detail = (
+            f"（{', '.join(ok_sorted[:_MAX_LISTED_RECEIPT_ITEMS])}）"
+            if ok_sorted and (stat["failed"] or stat["forbidden"] or stat["unresolved"])
+            else ""
+        )
+        parts = [f"成功 {len(ok_sorted)} 项{ok_detail}"]
         if stat["forbidden"]:
-            parts.append(f"禁售排除 {len(stat['forbidden'])} 项（{', '.join(sorted(stat['forbidden'])[:10])}）")
+            forb_refs = [_format_draft_ref(d, draft_names) for d in sorted(stat["forbidden"])[:_MAX_LISTED_RECEIPT_ITEMS]]
+            parts.append(f"禁售排除 {len(stat['forbidden'])} 项（{'、'.join(forb_refs)}）")
+        if stat["unresolved"]:
+            unres_refs = [
+                f"{_format_draft_ref(k, draft_names)}:{v}"
+                for k, v in list(stat["unresolved"].items())[:_MAX_LISTED_RECEIPT_ITEMS]
+            ]
+            parts.append(f"待人工确认 {len(stat['unresolved'])} 项（{'；'.join(unres_refs)}）")
         if stat["failed"]:
-            failed_sample = "; ".join(f"{k}:{v}" for k, v in list(stat["failed"].items())[:8])
-            parts.append(f"失败 {len(stat['failed'])} 项（{failed_sample}）")
+            # 按错误码分组并保留全部草稿 ID（上限 100），紧凑且不丢失未完成清单。
+            by_code: dict[str, list[str]] = {}
+            for did, code in list(stat["failed"].items())[:_MAX_LISTED_RECEIPT_ITEMS]:
+                by_code.setdefault(code, []).append(_format_draft_ref(did, draft_names))
+            grouped = "；".join(
+                f"{code}×{len(refs)}: {'、'.join(refs)}"
+                for code, refs in by_code.items()
+            )
+            parts.append(f"失败 {len(stat['failed'])} 项（{grouped}）")
         lines.append(f"- {label}：{'；'.join(parts)}")
     if latest_updated:
-        recent_versions = "; ".join(f"{k}={v}" for k, v in list(latest_updated.items())[:25])
+        recent_versions = "; ".join(f"{k}={v}" for k, v in list(latest_updated.items())[:40])
         lines.append(f"- 已知最新版本号（局部参考，写入前如不确定请重读）：{recent_versions}")
+    lines.append(
+        "- 最终向用户汇总时，必须完整交代全部初始目标草稿的处理结果（含已完成、禁售排除、待确认、失败及读取异常草稿），"
+        "不得只汇报成功子集。"
+    )
     lines.append(
         "- 如需查看已完成阶段的详细字段、属性或最新进度，请调用 `draft_attributes_read_batch` / `drafts_query` 重新读取；"
         "不要重放已成功的写操作。"
@@ -295,8 +494,23 @@ def _stage_receipts_summary(messages: Sequence[ModelMessage]) -> tuple[list[str]
     return stages_seen, "\n".join(lines)
 
 
+def _prep_read_needed_stage(
+    tool_name: str,
+    call_id: str,
+    args_by_call_id: Mapping[str, Mapping[str, Any]],
+) -> str | None:
+    """返回只读准备工具在哪个阶段结束前仍被需要，防止在活跃阶段中途被前序收口误删。"""
+    if tool_name in _STAGE_PREP_READ_TOOLS:
+        return _STAGE_PREP_READ_TOOLS[tool_name]
+    if tool_name in _SKU_READ_TOOLS:
+        args = args_by_call_id.get(call_id, {})
+        if str(args.get("scope") or "").strip().lower() == "sku":
+            return "package"
+    return None
+
+
 def _find_stage_closure_cutoff(messages: Sequence[ModelMessage], protected_start: int) -> tuple[int, list[str]]:
-    """查找可安全收口的已完成前序阶段切分点。"""
+    """查找可安全收口的已完成前序阶段切分点（保护当前活跃阶段依赖的只读查询）。"""
     if protected_start <= 2:
         return 0, []
     stage_last_index: dict[str, int] = {}
@@ -314,21 +528,46 @@ def _find_stage_closure_cutoff(messages: Sequence[ModelMessage], protected_start
                 highest_rank = stage_rank[stage]
     if highest_rank <= 0:
         return 0, []
-    # 只收口严格早于当前最高阶段的已完成阶段，避免打断正在推进的当前阶段。
+
+    # 查找当前最高阶段仍依赖的只读查询（例如属性阶段的类目属性定义与 SKU 事实），禁止切分点越过它们。
+    args_by_call_id = _tool_call_args_map(messages)
+    active_dep_start = protected_start
+    for idx, message in enumerate(messages):
+        if idx >= active_dep_start:
+            break
+        for part in iter_message_parts(message):
+            if not isinstance(part, (ToolCallPart, ToolReturnPart)):
+                continue
+            needed_stage = _prep_read_needed_stage(
+                str(part.tool_name or ""),
+                str(getattr(part, "tool_call_id", "") or ""),
+                args_by_call_id,
+            )
+            if needed_stage is not None and stage_rank[needed_stage] >= highest_rank:
+                active_dep_start = idx
+                break
+
+    # 只收口严格早于当前最高阶段、且不越过活跃只读依赖的已完成阶段。
+    max_allowed = min(protected_start, active_dep_start)
     candidate_cutoff = 0
-    closed_stages: list[str] = []
     for stage in STAGE_ORDER[:highest_rank]:
         end_idx = stage_last_index.get(stage)
-        if end_idx is not None and end_idx + 1 <= protected_start:
+        if end_idx is not None and end_idx + 1 <= max_allowed:
             candidate_cutoff = max(candidate_cutoff, end_idx + 1)
-            closed_stages.append(stage)
     if candidate_cutoff <= 0:
         return 0, []
     # 向下回退到最近的安全消息边界（不割裂 tool-call / tool-return 对）。
-    cutoff = min(candidate_cutoff, protected_start)
+    cutoff = min(candidate_cutoff, max_allowed)
     while cutoff > 0 and not _is_safe_split(messages, cutoff):
         cutoff -= 1
     if cutoff <= 0:
+        return 0, []
+    closed_stages = [
+        stage
+        for stage in STAGE_ORDER[:highest_rank]
+        if (end_idx := stage_last_index.get(stage)) is not None and end_idx < cutoff
+    ]
+    if not closed_stages:
         return 0, []
     return cutoff, closed_stages
 
@@ -359,19 +598,52 @@ def compact_completed_stages(
     conversation_id: str = "",
     support: Any = None,
     min_chars: int = STAGE_CLOSURE_MIN_CHARS,
+    min_total_tokens: int = 0,
+    model_request_parameters: Any = None,
 ) -> tuple[list[ModelMessage], bool]:
-    """Tier 0：在已完成阶段边界收口前序上下文（按切分点缓存，单阶段仅断一次前缀缓存）。"""
+    """Tier 0：在高水位时于已完成阶段边界收口前序上下文（按切分点单调缓存，保住前缀缓存）。"""
     protected_start = _protected_suffix_start(messages)
     cutoff, closed_stages = _find_stage_closure_cutoff(messages, protected_start)
-    if cutoff <= 0 or not closed_stages:
-        return messages, False
-    prefix = messages[:cutoff]
-    if _message_chars(prefix) < min_chars:
-        return messages, False
 
     cache = getattr(support, "_stage_closure_cache", None) if support is not None else None
-    if isinstance(cache, dict) and cache.get("cutoff") == cutoff and isinstance(cache.get("prefix"), list):
-        return [*cache["prefix"], *messages[cutoff:]], True
+    has_valid_cache = (
+        isinstance(cache, dict)
+        and isinstance(cache.get("cutoff"), int)
+        and 0 < cache["cutoff"] <= protected_start
+        and isinstance(cache.get("prefix"), list)
+    )
+
+    if cutoff <= 0 or not closed_stages:
+        if has_valid_cache:
+            return [*cache["prefix"], *messages[cache["cutoff"]:]], True
+        return messages, False
+
+    if has_valid_cache:
+        cached_cutoff = int(cache["cutoff"])
+        cached_view = [*cache["prefix"], *messages[cached_cutoff:]]
+        if cutoff <= cached_cutoff:
+            return cached_view, True
+        # 已有收口前缀时，仅当当前投影水位再次达到门槛才推进到更晚切分点，避免反复击穿前缀缓存。
+        if min_total_tokens > 0:
+            current_tokens = _effective_context_tokens(
+                cached_view,
+                model_request_parameters=model_request_parameters,
+            )
+            if current_tokens < min_total_tokens:
+                return cached_view, True
+    elif min_total_tokens > 0:
+        total_tokens = _effective_context_tokens(
+            messages,
+            model_request_parameters=model_request_parameters,
+        )
+        if total_tokens < min_total_tokens:
+            return messages, False
+
+    prefix = messages[:cutoff]
+    if _message_chars(prefix) < min_chars:
+        if has_valid_cache:
+            return [*cache["prefix"], *messages[cache["cutoff"]:]], True
+        return messages, False
 
     stages_seen, summary_text = _stage_receipts_summary(prefix)
     compacted_prefix = _extract_preserved_prefix_messages(prefix, summary_text)
@@ -379,6 +651,8 @@ def compact_completed_stages(
     before_tokens = estimate_token_count(messages)
     after_tokens = estimate_token_count(compacted)
     if after_tokens >= before_tokens:
+        if has_valid_cache:
+            return [*cache["prefix"], *messages[cache["cutoff"]:]], True
         return messages, False
 
     if support is not None:
@@ -393,7 +667,7 @@ def compact_completed_stages(
         after_tokens=after_tokens,
         replaced_start=0,
         replaced_end=cutoff - 1,
-        detail=f"收口已完成阶段（{stage_label}），保留用户原话与最新回执",
+        detail=f"收口已完成阶段（{stage_label}），保留用户原话与完整回执",
     )
     return compacted, True
 
@@ -405,7 +679,7 @@ async def apply_tiered_context_compaction(
     *,
     window_tokens: int | None = None,
 ) -> list[ModelMessage]:
-    """在模型请求副本上依次执行：阶段收口 → 40% ClearToolResults → 60% SummarizingCompaction → 85% 收尾提醒。"""
+    """在模型请求副本上依次执行：38% 阶段收口 → 40% ClearToolResults → 60% SummarizingCompaction → 85% 收尾提醒。"""
     if len(messages) <= MIN_TAIL_MESSAGES:
         return messages
     deps = getattr(ctx, "deps", None)
@@ -419,11 +693,13 @@ async def apply_tiered_context_compaction(
         model_name = str(getattr(request_context.model, "model_name", "") or "")
         resolved_window, _ = resolve_model_context_window(model_name=model_name)
 
-    # Tier 0: 阶段边界收口（主力）
+    # Tier 0: 阶段边界收口（主力，仅当上下文水位达到 38% 门槛后触发，避免低水位击穿前缀缓存）
     current, _ = compact_completed_stages(
         messages,
         conversation_id=conversation_id,
         support=support,
+        min_total_tokens=int(resolved_window * STAGE_CLOSURE_TRIGGER_FRACTION),
+        model_request_parameters=request_context.model_request_parameters,
     )
 
     estimated = estimate_context_tokens(
@@ -548,6 +824,7 @@ __all__ = [
     "ContextUsageEvent",
     "DEFAULT_CONTEXT_WINDOW",
     "STAGE_CLOSURE_MIN_CHARS",
+    "STAGE_CLOSURE_TRIGGER_FRACTION",
     "STAGE_LABELS",
     "STAGE_ORDER",
     "SUMMARIZING_COMPACTION_FRACTION",

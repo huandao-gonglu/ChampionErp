@@ -381,6 +381,32 @@ def _safe_agent_error(
             safe_model_error_text(str(exc)) or exc.__class__.__name__,
             **correlation,
         )
+    exc_module = str(getattr(exc.__class__, "__module__", "") or "")
+    if exc_module.startswith(("openai", "anthropic", "google.genai", "httpx", "httpcore")):
+        raw_status = getattr(exc, "status_code", None)
+        status_int = raw_status if isinstance(raw_status, int) else None
+        is_retryable = status_int is None or status_int in {408, 425, 429} or status_int >= 500
+        detail = safe_model_error_text(getattr(exc, "message", None) or str(exc))
+        message = (
+            f"模型服务接口异常（{exc.__class__.__name__}）：{detail}"
+            if detail
+            else f"模型服务接口异常（{exc.__class__.__name__}）。"
+        )
+        return AiAgentExecutionError(
+            "AI_PROVIDER_API_ERROR",
+            message,
+            retryable=is_retryable,
+            details={
+                **model_error_attribution(
+                    use_case_id=use_case_id,
+                    model_id=model_id,
+                    model_name=model_name,
+                ),
+                "exception_type": f"{exc_module}.{exc.__class__.__name__}",
+                **({"status_code": status_int} if status_int is not None else {}),
+            },
+            **correlation,
+        )
     return AiAgentExecutionError(
         "AI_AGENT_RUN_FAILED",
         "AI Agent 运行失败。",

@@ -284,3 +284,192 @@ def test_reply_guard_rejects_analysis_summary_and_thinking_tags(tmp_path):
     ]
     assert any("已完成 21 份草稿准备" in text for text in final_texts)
     assert not any("<analysis>" in text for text in final_texts)
+
+
+def test_stage_closure_gates_on_watermark_protects_active_reads_and_keeps_lossless_receipts():
+    """回归：低水位不提前打断缓存；只读变体检查不推进阶段；属性阶段不抹掉属性定义与 SKU 事实；全部失败/禁售/缺失项无损保留。"""
+    clear_compaction_events("conv_reg_test")
+    selected_ids = [f"d{i:02d}" for i in range(1, 24)]
+    cat_items = (
+        [{"draft_id": f"d{i:02d}", "ok": True, "status": "matched", "updated_at": f"2026-11-29T06:18:0{i}Z"} for i in range(1, 7)]
+        + [{"draft_id": "d07", "ok": False, "status": "forbidden", "error_code": "CATEGORY_FORBIDDEN_NO_ALTERNATIVE"}]
+        + [{"draft_id": f"d{i:02d}", "ok": False, "status": "failed", "error_code": "AI_PROVIDER_API_ERROR"} for i in range(8, 12)]
+        + [{"draft_id": "d12", "ok": False, "status": "failed", "error_code": "UnexpectedModelBehavior"}]
+        + [{"draft_id": f"d{i:02d}", "ok": False, "status": "failed", "error_code": "CATEGORY_SERVICE_UNAVAILABLE"} for i in range(13, 23)]
+    )
+    read_common_items = [
+        {"draft_id": f"d{i:02d}", "ok": True, "result": {"product": {"name": f"测试商品{i:02d}"}}}
+        for i in range(1, 23)
+    ] + [
+        {"draft_id": "d23_typo", "ok": False, "error_code": "DRAFT_NOT_FOUND", "error": "草稿不存在"}
+    ]
+    base_history = [
+        ModelRequest(
+            parts=[UserPromptPart(content="处理选中的草稿 除开图片")],
+            metadata={"page_context": {"page": "drafts", "selected_draft_ids": selected_ids}},
+            instructions="I" * 2000,
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="draft_attributes_read_batch", args={"draft_ids": selected_ids, "scope": "common"}, tool_call_id="rc1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=30_000, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="draft_attributes_read_batch", content={"items": read_common_items, "pad": "P" * 10000}, tool_call_id="rc1")]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="category_match_batch", args={"draft_ids": selected_ids[:22]}, tool_call_id="cm1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=42_000, output_tokens=400),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="category_match_batch", content={"items": cat_items, "pad": "C" * 8000}, tool_call_id="cm1")]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="draft_attributes_read_batch", args={"draft_ids": selected_ids[:6], "scope": "sku"}, tool_call_id="rs1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=48_000, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="draft_attributes_read_batch", content={"items": [{"draft_id": "d01", "ok": True}], "sku_blob": "S" * 12000}, tool_call_id="rs1")]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="category_attributes_query_batch", args={"category_ids": ["90463"]}, tool_call_id="qa1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=55_000, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="category_attributes_query_batch", content={"items": [{"category_id": "90463"}], "schema_blob": "Q" * 15000}, tool_call_id="qa1")]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="draft_sku_variants_check_batch", args={"draft_ids": selected_ids[:6]}, tool_call_id="vc1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=65_000, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="draft_sku_variants_check_batch", content={"items": [{"draft_id": "d01", "ok": True}]}, tool_call_id="vc1")]
+        ),
+    ]
+
+    # 1. 只读 draft_sku_variants_check_batch 不得把最高阶段推进到 attributes，因此此时不收口。
+    _, changed_on_variants = compact_completed_stages(base_history, conversation_id="conv_reg_test", min_chars=4_000)
+    assert changed_on_variants is False
+
+    # 追加文案与属性写入（模拟真实乱序：先查属性表，再写文案，再写属性）。
+    attrs_history = [
+        *base_history,
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="copy_generate_batch", args={"draft_ids": selected_ids[:6]}, tool_call_id="cp1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=68_000, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="copy_generate_batch", content={"items": [{"draft_id": "d01", "ok": True}]}, tool_call_id="cp1")]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="draft_changes_apply", args={"draft_id": "d01"}, tool_call_id="da1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=70_800, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="draft_changes_apply", content={"draft_id": "d01", "ok": False, "error": {"code": "ATTRIBUTE_VALUE_INVALID"}}, tool_call_id="da1")]
+        ),
+        ModelResponse(parts=[TextPart(content="正在修正属性")], model_name="deepseek-flash"),
+        ModelRequest(parts=[UserPromptPart(content="继续")]),
+    ]
+
+    # 2. 低水位（70.8K < 76K = 38% of 200K）时不触发阶段收口，保住前缀缓存。
+    _, changed_low_water = compact_completed_stages(
+        attrs_history,
+        conversation_id="conv_reg_test",
+        min_chars=4_000,
+        min_total_tokens=76_000,
+    )
+    assert changed_low_water is False
+
+    # 3. 达到水位时（min_total_tokens=60_000），在 attributes 阶段只收口 category，严禁删掉后续的 SKU 读取与类目属性定义表！
+    support = SimpleNamespace()
+    compacted_attrs, changed_attrs = compact_completed_stages(
+        attrs_history,
+        conversation_id="conv_reg_test",
+        support=support,
+        min_chars=4_000,
+        min_total_tokens=60_000,
+    )
+    assert changed_attrs is True
+    kept_tool_returns = [
+        p.tool_name
+        for m in compacted_attrs
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    ]
+    assert "draft_attributes_read_batch" in kept_tool_returns
+    assert "category_attributes_query_batch" in kept_tool_returns
+    assert "category_match_batch" not in kept_tool_returns
+
+    # 4. 收口回执必须无损保留全部 15 个失败草稿 ID、禁售项商品名以及 DRAFT_NOT_FOUND 缺失项。
+    receipt_text = next(
+        p.content
+        for m in compacted_attrs
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, SystemPromptPart) and "阶段边界收口回执" in str(p.content)
+    )
+    assert "d07(测试商品07)" in receipt_text
+    assert "d23_typo:DRAFT_NOT_FOUND" in receipt_text
+    for idx in range(8, 23):
+        assert f"d{idx:02d}" in receipt_text
+    assert "不得只汇报成功子集" in receipt_text
+
+    # 5. 进入 pricing 阶段且再次超过水位后，属性定义表与 SKU 读取才允许一并收口。
+    pricing_history = [
+        *attrs_history[:-2],
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="draft_pricing_preview_batch", args={"draft_ids": selected_ids[:6]}, tool_call_id="pr1")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=85_000, output_tokens=300),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="draft_pricing_preview_batch", content={"items": [{"draft_id": "d01", "ok": True}]}, tool_call_id="pr1")]
+        ),
+        ModelResponse(parts=[TextPart(content="准备应用核价")], model_name="deepseek-flash"),
+        ModelRequest(parts=[UserPromptPart(content="继续")]),
+    ]
+    compacted_pricing, changed_pricing = compact_completed_stages(
+        pricing_history,
+        conversation_id="conv_reg_test",
+        support=support,
+        min_chars=4_000,
+        min_total_tokens=60_000,
+    )
+    assert changed_pricing is True
+    kept_after_pricing = [
+        p.tool_name
+        for m in compacted_pricing
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    ]
+    assert "category_attributes_query_batch" not in kept_after_pricing
+    assert "draft_pricing_preview_batch" in kept_after_pricing
+
+
+def test_ai_agent_factory_classifies_provider_sdk_api_error_as_retryable():
+    """回归：流式阶段抛出的 openai.APIError 应识别为 AI_PROVIDER_API_ERROR (retryable=True) 而非笼统 AI_AGENT_RUN_FAILED。"""
+    from erp_web.services.ai_agent_factory import _safe_agent_error
+
+    FakeOpenAiApiError = type("APIError", (Exception,), {"__module__": "openai._exceptions"})
+    err = _safe_agent_error(
+        FakeOpenAiApiError("upstream stream interrupted"),
+        validator=None,
+        conversation_id="conv_err_test",
+        task_run_id="run_1",
+        use_case_id="category.product_match",
+        model_id="deepseek-flash",
+        model_name="deepseek-flash",
+    )
+    assert err.code == "AI_PROVIDER_API_ERROR"
+    assert err.retryable is True
+    assert "APIError" in str(err)
+    assert "upstream stream interrupted" in str(err)

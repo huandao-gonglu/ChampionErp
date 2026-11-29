@@ -47,9 +47,18 @@ function formatTime(value: string): string {
   return date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+function isNotPersistedChatError(cause: unknown): boolean {
+  if (!cause || typeof cause !== 'object') return false
+  const err = cause as { status?: unknown; code?: unknown; response?: { status?: unknown; data?: { error_code?: unknown } } }
+  const status = err.status ?? err.response?.status
+  const code = err.code ?? err.response?.data?.error_code
+  return status === 404 || code === 'CHAT_NOT_FOUND'
+}
+
 async function loadDiagnostics() {
   if (!props.conversationId) {
     diagnostics.value = null
+    error.value = ''
     return
   }
   controller?.abort()
@@ -60,6 +69,11 @@ async function loadDiagnostics() {
     diagnostics.value = await fetchConversationContextUsage(props.conversationId, controller.signal)
   } catch (cause) {
     if ((cause as { name?: string })?.name === 'CanceledError' || (cause as { code?: string })?.code === 'ERR_CANCELED') {
+      return
+    }
+    if (isNotPersistedChatError(cause)) {
+      diagnostics.value = null
+      error.value = ''
       return
     }
     error.value = cause instanceof Error ? cause.message : '读取上下文诊断失败。'
@@ -313,6 +327,14 @@ const donutSegments = computed(() => {
           <p v-else class="text-slate-400 dark:text-accent-400">暂无模型请求记录。</p>
         </section>
       </template>
+
+      <div
+        v-else
+        class="rounded-xl border border-dashed border-slate-200 px-4 py-10 text-center text-slate-500 dark:border-dark-700 dark:text-accent-300"
+        data-testid="ai-context-debug-empty"
+      >
+        当前对话尚未产生模型请求，发送首条消息后将自动展示上下文占用与构成。
+      </div>
     </div>
   </WorkspaceDialog>
 </template>

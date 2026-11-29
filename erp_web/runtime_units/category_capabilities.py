@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import threading
+import time
 from typing import Annotated, Any
 
 from erp_web.context import get_context
@@ -404,6 +405,8 @@ CATEGORY_MATCH_BATCH_TOOL = "category_match_batch"
 # 每个草稿内部会连续触发标准化与类目精排两次以上模型调用；6 并发兼顾 20 品吞吐与上游连接稳定，避免 10 路瞬时尖峰引发 5xx/断流。
 _CATEGORY_MATCH_BATCH_MAX_WORKERS = 6
 _CATEGORY_MATCH_BATCH_RETRYABLE_FAILURE_LIMIT = 3
+_CATEGORY_MATCH_BATCH_ITEM_RETRIES = 1
+_CATEGORY_MATCH_BATCH_RETRY_DELAY_SECONDS = 0.5
 
 
 def match_categories_for_drafts(
@@ -413,95 +416,121 @@ def match_categories_for_drafts(
     matcher: CategoryMatcher,
     category_record_loader: CategoryRecordLoader = fetch_category_record,
     max_workers: int = _CATEGORY_MATCH_BATCH_MAX_WORKERS,
+    item_retries: int = _CATEGORY_MATCH_BATCH_ITEM_RETRIES,
+    retry_delay_seconds: float = _CATEGORY_MATCH_BATCH_RETRY_DELAY_SECONDS,
 ) -> CategoryMatchBatchResult:
-    """用滑动窗口线程池并发匹配多份草稿类目，避免分批同步屏障被单个慢尾阻塞。"""
+    """用滑动窗口线程池并发匹配多份草稿类目，支持单条瞬时重试与真连续失败熔断。"""
 
     platform = require_platform(request.target_platform)
     draft_ids = list(dict.fromkeys(request.draft_ids))
     failure_lock = threading.Lock()
-    retryable_failures = 0
+    consecutive_retryable_failures = 0
+    max_retries = max(0, int(item_retries))
+    delay_seconds = max(0.0, float(retry_delay_seconds))
+
+    def _service_unavailable_item(draft_id: str) -> CategoryMatchBatchItem:
+        return CategoryMatchBatchItem(
+            draft_id=draft_id,
+            ok=False,
+            status="failed",
+            platform=platform,
+            site=request.site,
+            error_code="CATEGORY_SERVICE_UNAVAILABLE",
+            error="本批该平台类目服务已连续失败多次，停止继续请求相同依赖；网络或服务恢复后可重试未完成项。",
+        )
 
     def _run_one(draft_id: str) -> CategoryMatchBatchItem:
-        nonlocal retryable_failures
-        check_cancellation()
-        with failure_lock:
-            if retryable_failures >= _CATEGORY_MATCH_BATCH_RETRYABLE_FAILURE_LIMIT:
+        nonlocal consecutive_retryable_failures
+        for attempt in range(max_retries + 1):
+            check_cancellation()
+            with failure_lock:
+                if consecutive_retryable_failures >= _CATEGORY_MATCH_BATCH_RETRYABLE_FAILURE_LIMIT:
+                    return _service_unavailable_item(draft_id)
+            if attempt > 0 and delay_seconds > 0:
+                time.sleep(delay_seconds)
+                check_cancellation()
+                with failure_lock:
+                    if consecutive_retryable_failures >= _CATEGORY_MATCH_BATCH_RETRYABLE_FAILURE_LIMIT:
+                        return _service_unavailable_item(draft_id)
+            try:
+                matched = match_category(
+                    CategoryMatchRequest(
+                        draft_id=draft_id,
+                        target_platform=platform,
+                        site=request.site,
+                    ),
+                    product_store=product_store,
+                    matcher=matcher,
+                    category_record_loader=category_record_loader,
+                )
+                with failure_lock:
+                    consecutive_retryable_failures = 0
+                return CategoryMatchBatchItem(
+                    draft_id=matched.draft_id,
+                    ok=True,
+                    status="matched",
+                    platform=matched.platform,
+                    site=matched.site,
+                    category_id=matched.category_id,
+                    category_path=matched.category_path,
+                    query=matched.query,
+                    model_confidence=matched.model_confidence,
+                    changed=matched.changed,
+                    updated_at=matched.updated_at,
+                )
+            except CapabilityInputRequired as exc:
+                with failure_lock:
+                    consecutive_retryable_failures = 0
+                options = [
+                    CategoryMatchBatchOption(value=opt.value, label=opt.label)
+                    for opt in exc.options
+                    if opt.value
+                ]
+                return CategoryMatchBatchItem(
+                    draft_id=draft_id,
+                    ok=False,
+                    status="unresolved",
+                    platform=platform,
+                    site=request.site,
+                    error_code=exc.code,
+                    error=str(exc),
+                    needs_confirmation=True,
+                    candidate_options=options,
+                )
+            except BusinessCapabilityError as exc:
+                is_forbidden = exc.code in {"CATEGORY_FORBIDDEN", "CATEGORY_FORBIDDEN_NO_ALTERNATIVE"}
+                if is_forbidden:
+                    with failure_lock:
+                        consecutive_retryable_failures = 0
+                elif exc.retryable:
+                    if attempt < max_retries:
+                        continue
+                    with failure_lock:
+                        consecutive_retryable_failures += 1
+                return CategoryMatchBatchItem(
+                    draft_id=draft_id,
+                    ok=False,
+                    status="forbidden" if is_forbidden else "failed",
+                    platform=platform,
+                    site=request.site,
+                    error_code=exc.code,
+                    error=str(exc),
+                )
+            except Exception as exc:
+                if attempt < max_retries:
+                    continue
+                with failure_lock:
+                    consecutive_retryable_failures += 1
                 return CategoryMatchBatchItem(
                     draft_id=draft_id,
                     ok=False,
                     status="failed",
                     platform=platform,
                     site=request.site,
-                    error_code="CATEGORY_SERVICE_UNAVAILABLE",
-                    error="本批该平台类目服务已连续失败多次，停止继续请求相同依赖；网络或服务恢复后可重试未完成项。",
+                    error_code="CATEGORY_MATCH_EXECUTION_FAILED",
+                    error=str(exc) or "类目匹配执行失败",
                 )
-        try:
-            matched = match_category(
-                CategoryMatchRequest(
-                    draft_id=draft_id,
-                    target_platform=platform,
-                    site=request.site,
-                ),
-                product_store=product_store,
-                matcher=matcher,
-                category_record_loader=category_record_loader,
-            )
-            return CategoryMatchBatchItem(
-                draft_id=matched.draft_id,
-                ok=True,
-                status="matched",
-                platform=matched.platform,
-                site=matched.site,
-                category_id=matched.category_id,
-                category_path=matched.category_path,
-                query=matched.query,
-                model_confidence=matched.model_confidence,
-                changed=matched.changed,
-                updated_at=matched.updated_at,
-            )
-        except CapabilityInputRequired as exc:
-            options = [
-                CategoryMatchBatchOption(value=opt.value, label=opt.label)
-                for opt in exc.options
-                if opt.value
-            ]
-            return CategoryMatchBatchItem(
-                draft_id=draft_id,
-                ok=False,
-                status="unresolved",
-                platform=platform,
-                site=request.site,
-                error_code=exc.code,
-                error=str(exc),
-                needs_confirmation=True,
-                candidate_options=options,
-            )
-        except BusinessCapabilityError as exc:
-            if exc.retryable:
-                with failure_lock:
-                    retryable_failures += 1
-            is_forbidden = exc.code in {"CATEGORY_FORBIDDEN", "CATEGORY_FORBIDDEN_NO_ALTERNATIVE"}
-            return CategoryMatchBatchItem(
-                draft_id=draft_id,
-                ok=False,
-                status="forbidden" if is_forbidden else "failed",
-                platform=platform,
-                site=request.site,
-                error_code=exc.code,
-                error=str(exc),
-            )
-        except Exception as exc:
-            with failure_lock:
-                retryable_failures += 1
-            return CategoryMatchBatchItem(
-                draft_id=draft_id,
-                ok=False,
-                status="failed",
-                platform=platform,
-                site=request.site,
-                error_code="CATEGORY_MATCH_EXECUTION_FAILED",
-                error=str(exc) or "类目匹配执行失败",
-            )
+        return _service_unavailable_item(draft_id)
 
     workers = min(max(1, int(max_workers or 1)), len(draft_ids))
     if workers > 1:

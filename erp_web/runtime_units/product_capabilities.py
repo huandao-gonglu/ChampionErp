@@ -776,11 +776,17 @@ def draft_attributes_read_batch(
             )
             return DraftAttributesReadBatchItem(draft_id=draft_id, ok=True, result=result)
         except BusinessCapabilityError as exc:
+            message = str(exc)
+            if exc.code == "DRAFT_NOT_FOUND":
+                message = (
+                    f"{message}（请核对传入的 draft_id 是否与当前选中列表 selected_draft_ids "
+                    "或草稿查询结果逐字一致，不要遗漏）"
+                )
             return DraftAttributesReadBatchItem(
                 draft_id=draft_id,
                 ok=False,
                 error_code=exc.code,
-                error=str(exc),
+                error=message,
             )
         except Exception as exc:
             return DraftAttributesReadBatchItem(

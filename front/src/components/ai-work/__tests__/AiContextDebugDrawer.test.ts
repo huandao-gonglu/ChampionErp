@@ -110,4 +110,27 @@ describe('AiContextDebugDrawer 开发者上下文面板', () => {
     expect(document.body.textContent).toContain('draft_package_estimates_confirm')
     wrapper.unmount()
   })
+
+  it('新建未落库对话返回 404 CHAT_NOT_FOUND 时展示空态而非错误告警', async () => {
+    fetchConversationContextUsage.mockRejectedValue(
+      Object.assign(new Error('Pydantic 对话不存在。'), { status: 404, code: 'CHAT_NOT_FOUND' }),
+    )
+
+    const wrapper = mount(AiContextDebugDrawer, {
+      props: {
+        open: true,
+        conversationId: 'conversation_global_chat_new',
+        historyVersion: 0,
+        liveUsage: null,
+      },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    expect(document.body.querySelector('[role="alert"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="ai-context-debug-empty"]')?.textContent).toContain(
+      '当前对话尚未产生模型请求',
+    )
+    wrapper.unmount()
+  })
 })

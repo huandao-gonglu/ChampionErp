@@ -248,8 +248,10 @@ def test_category_match_batch_circuit_breaks_repeated_retryable_failures(monkeyp
         product_store=SimpleNamespace(),
         matcher=lambda *a, **kw: {},
         max_workers=1,
+        retry_delay_seconds=0,
     )
-    assert calls == 3
+    # 默认每条重试 1 次，连续 3 条均失败（共 6 次调用）后熔断剩余 2 条。
+    assert calls == 6
     assert result.failed_count == 5
     assert [item.error_code for item in result.items] == [
         "UPSTREAM_TIMEOUT",
@@ -258,6 +260,51 @@ def test_category_match_batch_circuit_breaks_repeated_retryable_failures(monkeyp
         "CATEGORY_SERVICE_UNAVAILABLE",
         "CATEGORY_SERVICE_UNAVAILABLE",
     ]
+
+
+def test_category_match_batch_resets_consecutive_failures_and_recovers_transient_error(monkeypatch):
+    attempts: dict[str, int] = {}
+
+    def flaky_match(req, *, product_store, matcher, category_record_loader):
+        del product_store, matcher, category_record_loader
+        attempts[req.draft_id] = attempts.get(req.draft_id, 0) + 1
+        # d1/d2 永久瞬时报错（连续失败 2 次）；d3 正常成功应将连续失败清零；
+        # d4 首次瞬时报错、重试一次后恢复成功；d5/d6 永久报错但不应触发 3 次连续熔断，d7 仍能正常匹配。
+        if req.draft_id in {"d1", "d2", "d5", "d6"}:
+            raise BusinessCapabilityError("AI_PROVIDER_API_ERROR", "stream broken", retryable=True)
+        if req.draft_id == "d4" and attempts[req.draft_id] == 1:
+            raise BusinessCapabilityError("AI_PROVIDER_API_ERROR", "transient", retryable=True)
+        return CategoryMatchCapabilityResult(
+            draft_id=req.draft_id,
+            platform="yandex",
+            site="global",
+            category_id=f"cat-{req.draft_id}",
+            category_path=f"Root / {req.draft_id}",
+            model_confidence=0.9,
+            changed=True,
+            updated_at="2026-11-29T06:30:00Z",
+        )
+
+    monkeypatch.setattr(cat_cap, "match_category", flaky_match)
+    result = cat_cap.match_categories_for_drafts(
+        CategoryMatchBatchRequest(
+            draft_ids=["d1", "d2", "d3", "d4", "d5", "d6", "d7"],
+            target_platform="yandex",
+            site="global",
+        ),
+        product_store=SimpleNamespace(),
+        matcher=lambda *a, **kw: {},
+        max_workers=1,
+        item_retries=1,
+        retry_delay_seconds=0,
+    )
+    assert result.matched_count == 3
+    assert result.failed_count == 4
+    assert attempts["d4"] == 2
+    assert [item.status for item in result.items] == [
+        "failed", "failed", "matched", "matched", "failed", "failed", "matched",
+    ]
+    assert all(item.error_code != "CATEGORY_SERVICE_UNAVAILABLE" for item in result.items)
 
 
 def test_product_publish_validate_batch_shares_session_and_isolates_errors(monkeypatch):
