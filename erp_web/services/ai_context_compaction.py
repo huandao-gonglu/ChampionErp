@@ -106,6 +106,7 @@ SUMMARIZING_COMPACTION_FRACTION = 0.60
 WARN_NEAR_LIMIT_FRACTION = 0.85
 MIN_TAIL_MESSAGES = 4
 _MAX_LISTED_RECEIPT_ITEMS = 100
+_CLEARED_TOOL_PLACEHOLDER = "[旧工具结果已省略；如需当前字段请调用对应读取工具重新读取]"
 
 _ERP_SUMMARY_PROMPT = """\
 你是 ERP 批量工作流的上下文压缩助手。下方对话将被你的中文摘要替换，必须完整保留续跑所需事实。
@@ -672,6 +673,73 @@ def compact_completed_stages(
     return compacted, True
 
 
+def _apply_cleared_tool_call_ids(
+    messages: list[ModelMessage],
+    cleared_ids: set[str],
+) -> list[ModelMessage]:
+    """单调回放已清理的 tool_call_id，确保投影式清理永不回弹、避免奇数/偶数轮锯齿乒乓。"""
+    if not cleared_ids:
+        return messages
+    projected: list[ModelMessage] = []
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            projected.append(message)
+            continue
+        changed = False
+        new_parts = []
+        for part in message.parts:
+            if (
+                isinstance(part, ToolReturnPart)
+                and str(part.tool_call_id) in cleared_ids
+                and part.content != _CLEARED_TOOL_PLACEHOLDER
+            ):
+                new_parts.append(replace(part, content=_CLEARED_TOOL_PLACEHOLDER))
+                changed = True
+            else:
+                new_parts.append(part)
+        projected.append(replace(message, parts=new_parts) if changed else message)
+    return projected
+
+
+def _collect_cleared_tool_call_ids(messages: Sequence[ModelMessage]) -> set[str]:
+    cleared: set[str] = set()
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if isinstance(part, ToolReturnPart) and part.content == _CLEARED_TOOL_PLACEHOLDER:
+                cleared.add(str(part.tool_call_id))
+    return cleared
+
+
+def _active_prep_read_tool_names(messages: Sequence[ModelMessage]) -> set[str]:
+    """返回当前活跃阶段仍依赖的只读准备工具名，供 Tier 1 在 60% 以下水位保护免被提前清空。"""
+    stage_rank = {name: idx for idx, name in enumerate(STAGE_ORDER)}
+    highest_rank = -1
+    for message in messages:
+        for part in iter_message_parts(message):
+            if not isinstance(part, ToolReturnPart):
+                continue
+            stage = _TOOL_STAGE.get(str(part.tool_name or ""))
+            if stage is not None and stage_rank[stage] > highest_rank:
+                highest_rank = stage_rank[stage]
+    args_by_call_id = _tool_call_args_map(messages)
+    protected_names: set[str] = set()
+    for message in messages:
+        for part in iter_message_parts(message):
+            if not isinstance(part, ToolReturnPart):
+                continue
+            tool_name = str(part.tool_name or "")
+            needed_stage = _prep_read_needed_stage(
+                tool_name,
+                str(part.tool_call_id or ""),
+                args_by_call_id,
+            )
+            if needed_stage is not None and stage_rank[needed_stage] >= highest_rank:
+                protected_names.add(tool_name)
+    return protected_names
+
+
 async def apply_tiered_context_compaction(
     ctx: RunContext[Any],
     request_context: ModelRequestContext,
@@ -702,23 +770,40 @@ async def apply_tiered_context_compaction(
         model_request_parameters=request_context.model_request_parameters,
     )
 
-    estimated = estimate_context_tokens(
-        current,
-        model_request_parameters=request_context.model_request_parameters,
+    # Tier 1 单调回放：若之前轮次已清理过旧工具回执，先无条件维持其已清理态，防止锚点回落引发锯齿乒乓。
+    existing_cleared_ids: set[str] = (
+        set(getattr(support, "_cleared_tool_call_ids", ()) or ())
+        if support is not None
+        else set()
+    )
+    if existing_cleared_ids:
+        current = _apply_cleared_tool_call_ids(current, existing_cleared_ids)
+
+    estimated = max(
+        estimate_context_tokens(
+            current,
+            model_request_parameters=request_context.model_request_parameters,
+        ),
+        estimate_token_count(current),
     )
 
-    # Tier 1: 40% 窗口兜底 — 官方 ClearToolResults（不调模型）
-    if estimated > int(resolved_window * CLEAR_TOOL_RESULTS_FRACTION):
+    # Tier 1: 40% 窗口兜底 — 官方 ClearToolResults（不调模型；60% 以下保护活跃阶段只读依赖，单调记录已清理 ID）
+    clear_threshold = int(resolved_window * CLEAR_TOOL_RESULTS_FRACTION)
+    summary_threshold = int(resolved_window * SUMMARIZING_COMPACTION_FRACTION)
+    if estimated > clear_threshold:
         protected = _protected_suffix_start(current)
         if protected > 2:
             prefix = current[:protected]
             suffix = current[protected:]
+            exclude_tools = {"request_user_input"}
+            if estimated < summary_threshold:
+                exclude_tools.update(_active_prep_read_tool_names(current))
             cleaner = ClearToolResults(
                 max_fraction=CLEAR_TOOL_RESULTS_FRACTION,
                 context_window=resolved_window,
                 keep_pairs=3,
-                exclude_tools=frozenset({"request_user_input"}),
-                placeholder="[旧工具结果已省略；如需当前字段请调用对应读取工具重新读取]",
+                exclude_tools=frozenset(exclude_tools),
+                placeholder=_CLEARED_TOOL_PLACEHOLDER,
                 min_clear_tokens=1500,
             )
             before_tokens = estimate_token_count(current)
@@ -728,11 +813,11 @@ async def apply_tiered_context_compaction(
             if after_tokens < before_tokens:
                 current = candidate
                 estimated = max(0, estimated - (before_tokens - after_tokens))
-                last_clear_sig = (protected, before_tokens - after_tokens)
-                prev_sig = getattr(support, "_last_clear_compaction_sig", None) if support is not None else None
-                if prev_sig != last_clear_sig:
+                newly_cleared = _collect_cleared_tool_call_ids(cleared_prefix) - existing_cleared_ids
+                if newly_cleared:
+                    merged_cleared = existing_cleared_ids | newly_cleared
                     if support is not None:
-                        support._last_clear_compaction_sig = last_clear_sig
+                        support._cleared_tool_call_ids = merged_cleared
                     record_compaction_event(
                         conversation_id,
                         tier="40% 工具回执清理",
@@ -741,69 +826,80 @@ async def apply_tiered_context_compaction(
                         after_tokens=after_tokens,
                         replaced_start=0,
                         replaced_end=protected - 1,
-                        detail="清理较早工具回执，保留最近 3 组调用",
+                        detail=f"清理 {len(newly_cleared)} 组较早工具回执，保留最近 3 组调用",
                     )
 
-    # Tier 2: 60% 窗口兜底 — 官方 SummarizingCompaction（带切分点缓存，避免每轮重压）
-    if estimated > int(resolved_window * SUMMARIZING_COMPACTION_FRACTION):
+    # Tier 2 单调回放：若之前已做过 60% 摘要压缩，按原始消息索引沿用已缓存前缀，兼容 Tier 0 长度变化且绝不回弹。
+    summary_cache = getattr(support, "_summary_compaction_cache", None) if support is not None else None
+    cached_raw_cutoff = 0
+    if (
+        isinstance(summary_cache, dict)
+        and isinstance(summary_cache.get("raw_cutoff"), int)
+        and 0 < summary_cache["raw_cutoff"] <= len(messages)
+        and isinstance(summary_cache.get("prefix"), list)
+    ):
+        cached_raw_cutoff = int(summary_cache["raw_cutoff"])
+        replayed_suffix = _apply_cleared_tool_call_ids(
+            list(messages[cached_raw_cutoff:]),
+            set(getattr(support, "_cleared_tool_call_ids", ()) or ()) if support is not None else existing_cleared_ids,
+        )
+        current = [*summary_cache["prefix"], *replayed_suffix]
+        estimated = max(
+            estimate_context_tokens(
+                current,
+                model_request_parameters=request_context.model_request_parameters,
+            ),
+            estimate_token_count(current),
+        )
+
+    # Tier 2: 60% 窗口兜底 — 官方 SummarizingCompaction（仅在水位再次超 60% 时推进切分点）
+    if estimated > summary_threshold:
         protected = _protected_suffix_start(current, min_tail=6)
         cutoff = find_safe_cutoff(current[:protected], 0) if protected > 2 else 0
         # 尽量只压到 protected 之前的安全边界
         cutoff = protected
         while cutoff > 0 and not _is_safe_split(current, cutoff):
             cutoff -= 1
-        if cutoff >= 2:
-            summary_cache = getattr(support, "_summary_compaction_cache", None) if support is not None else None
-            if (
-                isinstance(summary_cache, dict)
-                and summary_cache.get("cutoff") == cutoff
-                and isinstance(summary_cache.get("prefix"), list)
-            ):
-                compacted = [*summary_cache["prefix"], *current[cutoff:]]
-                estimated = estimate_context_tokens(
-                    compacted,
-                    model_request_parameters=request_context.model_request_parameters,
+        new_raw_cutoff = len(messages) - (len(current) - cutoff)
+        if cutoff >= 2 and new_raw_cutoff > cached_raw_cutoff:
+            before_tokens = estimate_token_count(current)
+            summarized_prefix: list[ModelMessage] | None = None
+            try:
+                summarizer = SummarizingCompaction(
+                    max_fraction=SUMMARIZING_COMPACTION_FRACTION,
+                    context_window=resolved_window,
+                    keep_messages=0,
+                    keep_user_messages=True,
+                    preserve_first_user_message=True,
+                    summary_prompt=_ERP_SUMMARY_PROMPT,
+                    receipts=False,
                 )
-                current = compacted
-            else:
-                before_tokens = estimate_token_count(current)
-                summarized_prefix: list[ModelMessage] | None = None
-                try:
-                    summarizer = SummarizingCompaction(
-                        max_fraction=SUMMARIZING_COMPACTION_FRACTION,
-                        context_window=resolved_window,
-                        keep_messages=0,
-                        keep_user_messages=True,
-                        preserve_first_user_message=True,
-                        summary_prompt=_ERP_SUMMARY_PROMPT,
-                        receipts=False,
+                summarized_prefix = await summarizer.compact(current[:cutoff], ctx)
+            except Exception as exc:
+                _logger.warning("SummarizingCompaction 降级为确定性阶段摘要：%s", exc)
+                _, fallback_text = _stage_receipts_summary(current[:cutoff])
+                summarized_prefix = _extract_preserved_prefix_messages(current[:cutoff], fallback_text)
+            if summarized_prefix:
+                candidate = [*summarized_prefix, *current[cutoff:]]
+                after_tokens = estimate_token_count(candidate)
+                if after_tokens < before_tokens:
+                    current = candidate
+                    estimated = max(0, estimated - (before_tokens - after_tokens))
+                    if support is not None:
+                        support._summary_compaction_cache = {
+                            "raw_cutoff": new_raw_cutoff,
+                            "prefix": summarized_prefix,
+                        }
+                    record_compaction_event(
+                        conversation_id,
+                        tier="60% 对话摘要压缩",
+                        strategy="SummarizingCompaction",
+                        before_tokens=before_tokens,
+                        after_tokens=after_tokens,
+                        replaced_start=0,
+                        replaced_end=new_raw_cutoff - 1,
+                        detail="将前序整段对话压缩为中文续跑摘要并保留用户原话",
                     )
-                    summarized_prefix = await summarizer.compact(current[:cutoff], ctx)
-                except Exception as exc:
-                    _logger.warning("SummarizingCompaction 降级为确定性阶段摘要：%s", exc)
-                    _, fallback_text = _stage_receipts_summary(current[:cutoff])
-                    summarized_prefix = _extract_preserved_prefix_messages(current[:cutoff], fallback_text)
-                if summarized_prefix:
-                    candidate = [*summarized_prefix, *current[cutoff:]]
-                    after_tokens = estimate_token_count(candidate)
-                    if after_tokens < before_tokens:
-                        current = candidate
-                        estimated = max(0, estimated - (before_tokens - after_tokens))
-                        if support is not None:
-                            support._summary_compaction_cache = {
-                                "cutoff": cutoff,
-                                "prefix": summarized_prefix,
-                            }
-                        record_compaction_event(
-                            conversation_id,
-                            tier="60% 对话摘要压缩",
-                            strategy="SummarizingCompaction",
-                            before_tokens=before_tokens,
-                            after_tokens=after_tokens,
-                            replaced_start=0,
-                            replaced_end=cutoff - 1,
-                            detail="将前序整段对话压缩为中文续跑摘要并保留用户原话",
-                        )
 
     # Tier 3: 85% 临近满窗收尾提醒
     if estimated > int(resolved_window * WARN_NEAR_LIMIT_FRACTION) and current and isinstance(current[-1], ModelRequest):

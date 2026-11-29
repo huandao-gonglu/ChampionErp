@@ -23,8 +23,10 @@ def _strip_leading_hidden_blocks(text: str) -> tuple[str, bool]:
 
 
 def visible_reply(text: str) -> str:
-    """与网页一致，只隐藏开头的思考/内部摘要标签；不改写原生历史。"""
+    """与网页一致，隐藏开头的思考/内部摘要标签及未执行工具协议封装；不改写原生历史。"""
     reply, _ = _strip_leading_hidden_blocks(text)
+    if _TOOL_CALL_PREFIX_RE.match(reply) is not None or _LEAKED_TOOL_MARKUP_RE.search(reply) is not None:
+        return ""
     return reply
 
 
@@ -40,19 +42,23 @@ def is_internal_summary_markup(text: str) -> bool:
 
 
 _TOOL_CALL_PREFIX_RE = re.compile(
-    r"<run_code>\s*<code>|<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke)\b",
+    r"<run_code>\s*<code>"
+    r"|<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke)\b"
+    r"|<final>\s*<parameter\b"
+    r"|<parameter\s+name=[\"'][^\"']+[\"']\s*>",
     re.IGNORECASE,
 )
-_DSML_MARKUP_RE = re.compile(
-    r"</?[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke|parameter)\b",
+_LEAKED_TOOL_MARKUP_RE = re.compile(
+    r"</?[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke|parameter)\b"
+    r"|</parameter>\s*</result>",
     re.IGNORECASE,
 )
 
 
 def is_tool_call_text(text: str) -> bool:
-    """识别工具协议封装或残留的 DSML 标记（含未闭合 <think> 后的泄露），普通说明和围栏内的代码示例可原样显示。"""
-    reply = visible_reply(text)
-    return _TOOL_CALL_PREFIX_RE.match(reply) is not None or _DSML_MARKUP_RE.search(text) is not None
+    """识别工具协议封装或残留的 DSML/<final><parameter> 标记（含未闭合 <think> 后的泄露），普通说明和围栏内的代码示例可原样显示。"""
+    reply, _ = _strip_leading_hidden_blocks(text)
+    return _TOOL_CALL_PREFIX_RE.match(reply) is not None or _LEAKED_TOOL_MARKUP_RE.search(text) is not None
 
 
 __all__ = [

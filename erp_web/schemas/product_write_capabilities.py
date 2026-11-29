@@ -238,6 +238,7 @@ class DraftSkuSelectionUpdateResult(BaseModel):
     draft_id: str
     selected_count: int = Field(ge=0, le=100)
     changed: bool
+    updated_at: str = Field(default="", max_length=64)
 
 
 class DraftDeleteResult(BaseModel):

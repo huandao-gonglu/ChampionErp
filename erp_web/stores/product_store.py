@@ -1480,14 +1480,16 @@ class ProductStore:
             for row in rows
         )
         if not changed:
-            return {"changed": False}, None, 200
+            return {"changed": False, "updated_at": str(existing.get("updated_at") or "")}, None, 200
         for row in rows:
             row["selected"] = row["sku_id"] in selected
         # 复用编辑器保存的归一化和预检失效规则，不在能力层读改写整份草稿。
-        _result, error, status = self.save_draft_content(
+        saved_result, error, status = self.save_draft_content(
             {"draft_id": draft_id, "sku_items": rows}
         )
-        return {"changed": error is None}, error, status
+        saved_draft = saved_result.get("draft") if isinstance(saved_result, dict) else None
+        updated_at = str((saved_draft or {}).get("updated_at") or "")
+        return {"changed": error is None, "updated_at": updated_at}, error, status
 
     @product_mutation("product")
     def update_product_sku_facts(

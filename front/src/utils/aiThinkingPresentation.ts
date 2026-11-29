@@ -4,8 +4,9 @@ export interface AssistantTextSegment {
   text: string
 }
 
-const HIDDEN_OPEN_TAGS = ['<think>', '<thinking>', '<analysis>', '<summary>'] as const
+const HIDDEN_OPEN_TAGS = ['<think>', '<thinking>', '<analysis>', '<summary>', '<final>'] as const
 const OPEN_TAG_RE = /^<(think|thinking|analysis|summary)>/i
+const TOOL_MARKUP_RE = /^<run_code>\s*<code>|^<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke)\b|<\/[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke|parameter)\s*>|^<final>\s*<parameter\b|^<parameter\s+name=["'][^"']+["']\s*>|<\/parameter>\s*<\/result>/i
 
 export function splitAssistantText(text: string, streaming = false): AssistantTextSegment[] {
   const segments: AssistantTextSegment[] = []
@@ -16,7 +17,10 @@ export function splitAssistantText(text: string, streaming = false): AssistantTe
     if (
       streaming
       && lowerPrefix
-      && HIDDEN_OPEN_TAGS.some(tag => tag.startsWith(lowerPrefix) && lowerPrefix.length < tag.length)
+      && (
+        HIDDEN_OPEN_TAGS.some(tag => tag.startsWith(lowerPrefix) && lowerPrefix.length < tag.length)
+        || /^<final>\s*(?:<p[a-z]*)?$/i.test(prefix)
+      )
     ) {
       segments.push({ kind: 'unseparated', text: rest })
       break
@@ -24,7 +28,7 @@ export function splitAssistantText(text: string, streaming = false): AssistantTe
     // 只处理开头的标签块；正文提及标签或代码示例不做解释。
     const openMatch = OPEN_TAG_RE.exec(prefix)
     if (!openMatch) {
-      const toolMarkup = /^<run_code>\s*<code>|^<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke)\b|<\/[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke|parameter)\s*>/i.test(prefix)
+      const toolMarkup = TOOL_MARKUP_RE.test(prefix)
       segments.push({ kind: toolMarkup ? 'tool-markup' : 'text', text: rest })
       break
     }

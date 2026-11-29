@@ -47,4 +47,12 @@ describe('思考文本的展示投影', () => {
     expect(visibleAssistantText('<anal', true)).toBe('')
     expect(visibleAssistantText('<thinking>未闭合')).toBe('')
   })
+
+  it('正文泄露 <final><parameter ...></parameter></result> 协议封装时按未执行工具文本折叠', () => {
+    const leaked = '<final>\n<parameter name="code">Check findings:\n- ok\n</parameter>\n</result>'
+    expect(splitAssistantText(leaked)).toEqual([{ kind: 'tool-markup', text: leaked }])
+    expect(visibleAssistantText(leaked)).toBe('')
+    expect(visibleAssistantText('<final>\n<param', true)).toBe('')
+    expect(visibleAssistantText('<final>普通说明文本')).toBe('<final>普通说明文本')
+  })
 })

@@ -127,13 +127,14 @@ def test_selection_is_atomic_idempotent_and_preserves_other_sku_fields():
     result, error, _ = app.products.update_draft_sku_selection(source_id, ["sku-1", "sku-3"])
     assert error is None and result["changed"]
     after = app.db.load_draft_model(source_id)
+    assert result["updated_at"] == after["updated_at"] and result["updated_at"]
     for target in [after, *after["target_sites"]]:
         assert target["last_precheck"] == {}
         assert target["publish_status"] == ""
     for row, original in zip(after["sku_items"], before["sku_items"]):
         assert {k: v for k, v in row.items() if k != "selected"} == {k: v for k, v in original.items() if k != "selected"}
     result, error, _ = app.products.update_draft_sku_selection(source_id, ["sku-3", "sku-1"])
-    assert error is None and result["changed"] is False
+    assert error is None and result["changed"] is False and result["updated_at"] == after["updated_at"]
     assert app.db.load_draft_model(source_id) == after
     for ids in (["sku-1", "foreign"], ["sku-1", "sku-1"]):
         _, error, status = app.products.update_draft_sku_selection(source_id, ids)
@@ -173,7 +174,9 @@ def test_only_successful_same_conversation_copy_receipts_extend_scope():
     with pytest.raises(AiToolExecutionError, match="范围"):
         select_tool.executor(args, execution(source_id))
     app.agent_calls.finish(CONVERSATION, "copy", copied)
-    assert select_tool.executor(args, execution(source_id))["changed"] is True
+    updated = select_tool.executor(args, execution(source_id))
+    assert updated["changed"] is True
+    assert updated["updated_at"] == app.db.load_draft_model(copy_id)["updated_at"]
     grandchild = copy_tool.executor({"draft_id": copy_id}, execution(source_id))
     app.agent_calls.begin_write(CONVERSATION, "grandchild", "draft_duplicate", {"draft_id": copy_id})
     app.agent_calls.finish(CONVERSATION, "grandchild", grandchild)

@@ -63,7 +63,7 @@ def draft_duplicate(
     description=(
         "设置指定草稿最终勾选的完整 SKU ID 集合，未列出的取消勾选，空列表表示全不选。"
         "先用 draft_read 确认 SKU ID；只修改这份草稿的发布选择，不删除商品 SKU、不修改其他草稿。"
-        "可在复制草稿后仅选择一个 SKU 或任意分组，以形成独立刊登。"
+        "可在复制草稿后仅选择一个 SKU 或任意分组，以形成独立刊登。返回最新 updated_at，后续同草稿写入请沿用该版本。"
     ),
     permission="draft.write",
     side_effect="write",
@@ -86,6 +86,7 @@ def draft_sku_selection_update(
         draft_id=request.draft_id,
         selected_count=len(request.selected_sku_ids),
         changed=result["changed"],
+        updated_at=str(result.get("updated_at") or ""),
     )
 
 
