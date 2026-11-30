@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import gzip
 import json
 import logging
 import re
@@ -138,11 +139,40 @@ class Handler(BaseHTTPRequestHandler):
             size,
         )
 
+    def _accepts_gzip(self) -> bool:
+        headers = getattr(self, "headers", None)
+        if headers is None or not hasattr(headers, "get"):
+            return False
+        raw_header = str(headers.get("Accept-Encoding", "") or "")
+        for part in raw_header.split(","):
+            tokens = [item.strip().lower() for item in part.split(";") if item.strip()]
+            if not tokens or tokens[0] != "gzip":
+                continue
+            q_value = 1.0
+            for param in tokens[1:]:
+                if param.startswith("q="):
+                    try:
+                        q_value = float(param[2:])
+                    except ValueError:
+                        q_value = 0.0
+            if q_value > 0:
+                return True
+        return False
+
     def send_json(self, data: Any, status: int = 200) -> None:
         self._log_json_response(data, status)
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        use_gzip = False
+        if len(raw) >= 1024 and self._accepts_gzip():
+            compressed = gzip.compress(raw, compresslevel=5)
+            if len(compressed) < len(raw):
+                raw = compressed
+                use_gzip = True
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)

@@ -1064,7 +1064,7 @@ def import_drafts_archive(
         "ok": True,
         "imported": len(imported_draft_ids),
         "importedDraftIds": imported_draft_ids,
-        "draftsIndex": products_store.load_drafts_index(scope="all"),
+        "draftsIndex": products_store.load_draft_list_rows(scope="all"),
         "message": f"已成功导入 {len(imported_draft_ids)} 份草稿，请核对核价与 SKU 编码并重新预检。",
     }
 

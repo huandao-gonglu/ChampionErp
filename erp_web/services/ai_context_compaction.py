@@ -1,13 +1,13 @@
 """长批量任务上下文收口与官方 Harness 分层压缩（仅作用于模型请求投影，不改写原生历史）。
 
-分层顺序：
-0. 阶段边界收口（主力）：类目 → 文案 → 属性/变体 → 包装 → 核价 → 预检，
+分层顺序（所有前序改写均受最小净回收缓存 ROI 守卫约束，避免为省少量 token 击穿大前缀 KV 缓存）：
+0. 55% 阶段边界收口（主力）：类目 → 文案 → 属性/变体 → 包装 → 核价 → 预检，
    当后续阶段已启动且前序已完成阶段超过最小回收阈值时，将前序阶段整段替换为确定性阶段回执，
    保留所有用户原话、系统工具发现公告及最近活动尾部。
-1. 40% 窗口兜底：复用官方 ``pydantic_ai_harness.compaction.ClearToolResults`` 清理旧工具回执。
-2. 60% 窗口兜底：复用官方 ``pydantic_ai_harness.compaction.SummarizingCompaction`` 摘要更早对话，
+1. 65% 窗口兜底：复用官方 ``pydantic_ai_harness.compaction.ClearToolResults``（带 ``min_clear_tokens``）清理旧工具回执。
+2. 78% 窗口兜底：复用官方 ``pydantic_ai_harness.compaction.SummarizingCompaction`` 摘要更早对话，
    并按切分点缓存结果以避免每轮重复摘要或反复击穿前缀缓存。
-3. 85% 窗口收尾提醒：临近窗口上限时附加中文阶段汇总提醒，防止模型在满窗时退化。
+3. 90% 窗口收尾提醒：临近窗口上限时附加中文阶段汇总提醒，防止模型在满窗时退化（并放宽回收下限避免爆窗）。
 """
 
 from __future__ import annotations
@@ -100,13 +100,22 @@ _STAGE_PREP_READ_TOOLS: dict[str, str] = {
 _SKU_READ_TOOLS = frozenset({"draft_attributes_read", "draft_attributes_read_batch"})
 
 STAGE_CLOSURE_MIN_CHARS = 12_000
-STAGE_CLOSURE_TRIGGER_FRACTION = 0.38
-CLEAR_TOOL_RESULTS_FRACTION = 0.40
-SUMMARIZING_COMPACTION_FRACTION = 0.60
-WARN_NEAR_LIMIT_FRACTION = 0.85
+STAGE_CLOSURE_TRIGGER_FRACTION = 0.55
+CLEAR_TOOL_RESULTS_FRACTION = 0.65
+SUMMARIZING_COMPACTION_FRACTION = 0.78
+WARN_NEAR_LIMIT_FRACTION = 0.90
+MIN_RECLAIM_WINDOW_FRACTION = 0.06
+MIN_RECLAIM_TOKENS_FLOOR = 1_500
 MIN_TAIL_MESSAGES = 4
 _MAX_LISTED_RECEIPT_ITEMS = 100
 _CLEARED_TOOL_PLACEHOLDER = "[旧工具结果已省略；如需当前字段请调用对应读取工具重新读取]"
+
+
+def _min_reclaim_tokens(window_tokens: int, *, emergency: bool = False) -> int:
+    """缓存 ROI 守卫：常规水位要求净回收至少窗口的 6%（下限 1500），临近满窗放宽至下限防爆窗。"""
+    if emergency or window_tokens <= 0:
+        return MIN_RECLAIM_TOKENS_FLOOR
+    return max(MIN_RECLAIM_TOKENS_FLOOR, int(window_tokens * MIN_RECLAIM_WINDOW_FRACTION))
 
 _ERP_SUMMARY_PROMPT = """\
 你是 ERP 批量工作流的上下文压缩助手。下方对话将被你的中文摘要替换，必须完整保留续跑所需事实。
@@ -600,9 +609,10 @@ def compact_completed_stages(
     support: Any = None,
     min_chars: int = STAGE_CLOSURE_MIN_CHARS,
     min_total_tokens: int = 0,
+    min_reclaim_tokens: int = 0,
     model_request_parameters: Any = None,
 ) -> tuple[list[ModelMessage], bool]:
-    """Tier 0：在高水位时于已完成阶段边界收口前序上下文（按切分点单调缓存，保住前缀缓存）。"""
+    """Tier 0：在高水位时于已完成阶段边界收口前序上下文（按切分点单调缓存，带净回收守卫保住前缀缓存）。"""
     protected_start = _protected_suffix_start(messages)
     cutoff, closed_stages = _find_stage_closure_cutoff(messages, protected_start)
 
@@ -619,6 +629,7 @@ def compact_completed_stages(
             return [*cache["prefix"], *messages[cache["cutoff"]:]], True
         return messages, False
 
+    cached_view: list[ModelMessage] | None = None
     if has_valid_cache:
         cached_cutoff = int(cache["cutoff"])
         cached_view = [*cache["prefix"], *messages[cached_cutoff:]]
@@ -642,18 +653,21 @@ def compact_completed_stages(
 
     prefix = messages[:cutoff]
     if _message_chars(prefix) < min_chars:
-        if has_valid_cache:
-            return [*cache["prefix"], *messages[cache["cutoff"]:]], True
+        if cached_view is not None:
+            return cached_view, True
         return messages, False
 
     stages_seen, summary_text = _stage_receipts_summary(prefix)
     compacted_prefix = _extract_preserved_prefix_messages(prefix, summary_text)
     compacted = [*compacted_prefix, *messages[cutoff:]]
-    before_tokens = estimate_token_count(messages)
+    # 若已有缓存收口前缀，净回收必须相对当前活跃前缀计算，防止为省几百 token 推进切分点击穿已有缓存。
+    baseline = cached_view if cached_view is not None else messages
+    before_tokens = estimate_token_count(baseline)
     after_tokens = estimate_token_count(compacted)
-    if after_tokens >= before_tokens:
-        if has_valid_cache:
-            return [*cache["prefix"], *messages[cache["cutoff"]:]], True
+    required_reclaim = max(1, int(min_reclaim_tokens))
+    if before_tokens - after_tokens < required_reclaim:
+        if cached_view is not None:
+            return cached_view, True
         return messages, False
 
     if support is not None:
@@ -747,7 +761,7 @@ async def apply_tiered_context_compaction(
     *,
     window_tokens: int | None = None,
 ) -> list[ModelMessage]:
-    """在模型请求副本上依次执行：38% 阶段收口 → 40% ClearToolResults → 60% SummarizingCompaction → 85% 收尾提醒。"""
+    """在模型请求副本上依次执行：55% 阶段收口 → 65% ClearToolResults → 78% SummarizingCompaction → 90% 收尾提醒。"""
     if len(messages) <= MIN_TAIL_MESSAGES:
         return messages
     deps = getattr(ctx, "deps", None)
@@ -761,12 +775,20 @@ async def apply_tiered_context_compaction(
         model_name = str(getattr(request_context.model, "model_name", "") or "")
         resolved_window, _ = resolve_model_context_window(model_name=model_name)
 
-    # Tier 0: 阶段边界收口（主力，仅当上下文水位达到 38% 门槛后触发，避免低水位击穿前缀缓存）
+    warn_threshold = int(resolved_window * WARN_NEAR_LIMIT_FRACTION)
+    initial_tokens = _effective_context_tokens(
+        messages,
+        model_request_parameters=request_context.model_request_parameters,
+    )
+    tier0_min_reclaim = _min_reclaim_tokens(resolved_window, emergency=initial_tokens >= warn_threshold)
+
+    # Tier 0: 阶段边界收口（主力，仅当上下文水位达到 55% 门槛且净回收达标后触发，避免击穿前缀缓存）
     current, _ = compact_completed_stages(
         messages,
         conversation_id=conversation_id,
         support=support,
         min_total_tokens=int(resolved_window * STAGE_CLOSURE_TRIGGER_FRACTION),
+        min_reclaim_tokens=tier0_min_reclaim,
         model_request_parameters=request_context.model_request_parameters,
     )
 
@@ -787,7 +809,7 @@ async def apply_tiered_context_compaction(
         estimate_token_count(current),
     )
 
-    # Tier 1: 40% 窗口兜底 — 官方 ClearToolResults（不调模型；60% 以下保护活跃阶段只读依赖，单调记录已清理 ID）
+    # Tier 1: 65% 窗口兜底 — 官方 ClearToolResults（不调模型；78% 以下保护活跃阶段只读依赖，单调记录已清理 ID + 净回收 ROI 守卫）
     clear_threshold = int(resolved_window * CLEAR_TOOL_RESULTS_FRACTION)
     summary_threshold = int(resolved_window * SUMMARIZING_COMPACTION_FRACTION)
     if estimated > clear_threshold:
@@ -798,19 +820,20 @@ async def apply_tiered_context_compaction(
             exclude_tools = {"request_user_input"}
             if estimated < summary_threshold:
                 exclude_tools.update(_active_prep_read_tool_names(current))
+            tier1_min_reclaim = _min_reclaim_tokens(resolved_window, emergency=estimated >= warn_threshold)
             cleaner = ClearToolResults(
                 max_fraction=CLEAR_TOOL_RESULTS_FRACTION,
                 context_window=resolved_window,
                 keep_pairs=3,
                 exclude_tools=frozenset(exclude_tools),
                 placeholder=_CLEARED_TOOL_PLACEHOLDER,
-                min_clear_tokens=1500,
+                min_clear_tokens=tier1_min_reclaim,
             )
             before_tokens = estimate_token_count(current)
             cleared_prefix = await cleaner.compact(prefix, ctx)
             candidate = [*cleared_prefix, *suffix]
             after_tokens = estimate_token_count(candidate)
-            if after_tokens < before_tokens:
+            if before_tokens - after_tokens >= tier1_min_reclaim:
                 current = candidate
                 estimated = max(0, estimated - (before_tokens - after_tokens))
                 newly_cleared = _collect_cleared_tool_call_ids(cleared_prefix) - existing_cleared_ids
@@ -820,7 +843,7 @@ async def apply_tiered_context_compaction(
                         support._cleared_tool_call_ids = merged_cleared
                     record_compaction_event(
                         conversation_id,
-                        tier="40% 工具回执清理",
+                        tier=f"{int(CLEAR_TOOL_RESULTS_FRACTION * 100)}% 工具回执清理",
                         strategy="ClearToolResults",
                         before_tokens=before_tokens,
                         after_tokens=after_tokens,
@@ -829,7 +852,7 @@ async def apply_tiered_context_compaction(
                         detail=f"清理 {len(newly_cleared)} 组较早工具回执，保留最近 3 组调用",
                     )
 
-    # Tier 2 单调回放：若之前已做过 60% 摘要压缩，按原始消息索引沿用已缓存前缀，兼容 Tier 0 长度变化且绝不回弹。
+    # Tier 2 单调回放：若之前已做过 78% 摘要压缩，按原始消息索引沿用已缓存前缀，兼容 Tier 0 长度变化且绝不回弹。
     summary_cache = getattr(support, "_summary_compaction_cache", None) if support is not None else None
     cached_raw_cutoff = 0
     if (
@@ -852,7 +875,7 @@ async def apply_tiered_context_compaction(
             estimate_token_count(current),
         )
 
-    # Tier 2: 60% 窗口兜底 — 官方 SummarizingCompaction（仅在水位再次超 60% 时推进切分点）
+    # Tier 2: 78% 窗口兜底 — 官方 SummarizingCompaction（仅在水位再次超 78% 且净回收达标时推进切分点）
     if estimated > summary_threshold:
         protected = _protected_suffix_start(current, min_tail=6)
         cutoff = find_safe_cutoff(current[:protected], 0) if protected > 2 else 0
@@ -861,7 +884,9 @@ async def apply_tiered_context_compaction(
         while cutoff > 0 and not _is_safe_split(current, cutoff):
             cutoff -= 1
         new_raw_cutoff = len(messages) - (len(current) - cutoff)
-        if cutoff >= 2 and new_raw_cutoff > cached_raw_cutoff:
+        tier2_min_reclaim = _min_reclaim_tokens(resolved_window, emergency=estimated >= warn_threshold)
+        prefix_tokens = estimate_token_count(current[:cutoff]) if cutoff >= 2 else 0
+        if cutoff >= 2 and new_raw_cutoff > cached_raw_cutoff and prefix_tokens >= tier2_min_reclaim + 400:
             before_tokens = estimate_token_count(current)
             summarized_prefix: list[ModelMessage] | None = None
             try:
@@ -882,7 +907,7 @@ async def apply_tiered_context_compaction(
             if summarized_prefix:
                 candidate = [*summarized_prefix, *current[cutoff:]]
                 after_tokens = estimate_token_count(candidate)
-                if after_tokens < before_tokens:
+                if before_tokens - after_tokens >= tier2_min_reclaim:
                     current = candidate
                     estimated = max(0, estimated - (before_tokens - after_tokens))
                     if support is not None:
@@ -892,7 +917,7 @@ async def apply_tiered_context_compaction(
                         }
                     record_compaction_event(
                         conversation_id,
-                        tier="60% 对话摘要压缩",
+                        tier=f"{int(SUMMARIZING_COMPACTION_FRACTION * 100)}% 对话摘要压缩",
                         strategy="SummarizingCompaction",
                         before_tokens=before_tokens,
                         after_tokens=after_tokens,
@@ -901,10 +926,11 @@ async def apply_tiered_context_compaction(
                         detail="将前序整段对话压缩为中文续跑摘要并保留用户原话",
                     )
 
-    # Tier 3: 85% 临近满窗收尾提醒
-    if estimated > int(resolved_window * WARN_NEAR_LIMIT_FRACTION) and current and isinstance(current[-1], ModelRequest):
+    # Tier 3: 90% 临近满窗收尾提醒
+    if estimated > warn_threshold and current and isinstance(current[-1], ModelRequest):
+        warn_pct = int(WARN_NEAR_LIMIT_FRACTION * 100)
         warn_text = (
-            "[上下文窗口接近上限] 当前上下文已超过窗口的 85%。请停止发散读取，"
+            f"[上下文窗口接近上限] 当前上下文已超过窗口的 {warn_pct}%。请停止发散读取，"
             "若当前关键步骤无法在 1–2 步内结束，请立即用清晰中文输出阶段汇总（已完成、跳过、失败及待确认清单），"
             "切勿输出英文分析模板或原始标签。"
         )
@@ -919,6 +945,8 @@ __all__ = [
     "CLEAR_TOOL_RESULTS_FRACTION",
     "ContextUsageEvent",
     "DEFAULT_CONTEXT_WINDOW",
+    "MIN_RECLAIM_TOKENS_FLOOR",
+    "MIN_RECLAIM_WINDOW_FRACTION",
     "STAGE_CLOSURE_MIN_CHARS",
     "STAGE_CLOSURE_TRIGGER_FRACTION",
     "STAGE_LABELS",

@@ -1587,3 +1587,147 @@ def test_guarantee_period_survives_draft_save_and_reload():
     loaded, error, status = products.load_draft_detail_from_index(draft["draft_id"])
     assert error is None and status == 200
     assert loaded["draft"]["guarantee_period"] == period
+
+
+def test_batch_delete_drafts_skips_full_draft_loads_and_returns_lightweight_index(monkeypatch):
+    context = get_context()
+    products = context.products
+
+    kept_product = products.save_product(
+        _sample_product("product-keep", "https://example.com/product-keep")
+    )
+    orphan_seed = _sample_product("product-orphan", "https://example.com/product-orphan")
+    orphan_seed["in_library"] = False
+    orphan_product = products.save_product(orphan_seed)
+
+    keep_draft_id = kept_product["drafts"]["mercadolibre"]["draft_id"]
+    delete_draft_1 = context.db.upsert_draft_model(
+        kept_product["product_id"],
+        "ozon",
+        {"title": "待删草稿 1", "platform": "ozon", "site": "global"},
+    )
+    delete_draft_orphan = orphan_product["drafts"]["mercadolibre"]["draft_id"]
+    publishing_draft_id = context.db.upsert_draft_model(
+        kept_product["product_id"],
+        "yandex",
+        {"title": "发布中草稿", "platform": "yandex", "site": "global"},
+    )
+    context.db.create_publish_job(
+        {
+            "job_id": "running-yandex-job",
+            "idempotency_key": "test:running-yandex-job",
+            "status": "running",
+            "draft_id": publishing_draft_id,
+            "product": {"product_id": kept_product["product_id"]},
+            "platforms": {"yandex": {"status": "running", "draft_id": publishing_draft_id}},
+        }
+    )
+
+    def forbid_heavy(*args, **kwargs):
+        pytest.fail("批量删除草稿不应触发全量 load_draft_model 或带 raw 的 load_drafts_index")
+
+    monkeypatch.setattr(context.db, "load_draft_model", forbid_heavy)
+    monkeypatch.setattr(products, "load_drafts_index", forbid_heavy)
+
+    result = products.delete_draft_from_index(
+        [delete_draft_1, delete_draft_orphan, publishing_draft_id, "draft-missing-id"]
+    )
+
+    assert result["ok"] is True
+    assert result["deleted"] == 2
+    assert result["deletedDraftIds"] == [delete_draft_1, delete_draft_orphan]
+    assert result["blockedIds"] == [publishing_draft_id]
+    assert result["missingIds"] == ["draft-missing-id"]
+    assert set(result["affectedProductIds"]) == {
+        kept_product["product_id"],
+        orphan_product["product_id"],
+    }
+    assert context.db.load_product_model(orphan_product["product_id"]) == {}
+    assert context.db.load_product_model(kept_product["product_id"]) != {}
+
+    remaining_ids = {item["draft_id"] for item in result["draftsIndex"]}
+    assert remaining_ids == {keep_draft_id, publishing_draft_id}
+    for row in result["draftsIndex"]:
+        assert not {"raw", "sku_items", "pricing", "description"}.intersection(row)
+
+
+def test_batch_delete_without_indexes_skips_index_scans_and_handles_mixed_products(monkeypatch):
+    context = get_context()
+    products = context.products
+
+    prod_with_draft = products.save_product(
+        _sample_product("product-detach", "https://example.com/product-detach")
+    )
+    prod_without_draft_seed = _sample_product(
+        "product-hard-delete", "https://example.com/product-hard-delete"
+    )
+    prod_without_draft_seed["drafts"] = {}
+    prod_without_draft = products.save_product(prod_without_draft_seed)
+    for row in context.db.list_draft_rows("all"):
+        if row["product_id"] == prod_without_draft["product_id"]:
+            context.db.delete_draft_model(row["draft_id"])
+
+    def forbid_index(*args, **kwargs):
+        pytest.fail("include_indexes=False 不应扫描全库索引或加载默认商品")
+
+    monkeypatch.setattr(products, "load_products_index", forbid_index)
+    monkeypatch.setattr(products, "load_drafts_index", forbid_index)
+    monkeypatch.setattr(products, "load_draft_list_rows", forbid_index)
+    monkeypatch.setattr(products, "load_product", forbid_index)
+
+    removed = products.delete_products_from_index(
+        [prod_with_draft["product_id"], prod_without_draft["product_id"], "product-missing"],
+        include_indexes=False,
+    )
+    assert removed["ok"] is True
+    assert removed["deleted"] == 2
+    assert removed["detachedIds"] == [prod_with_draft["product_id"]]
+    assert removed["missingIds"] == ["product-missing"]
+    assert "productsIndex" not in removed
+    assert context.db.load_product_model(prod_without_draft["product_id"]) == {}
+    detached_model = context.db.load_product_model(prod_with_draft["product_id"])
+    assert detached_model.get("in_library") is False
+
+    draft_id = prod_with_draft["drafts"]["mercadolibre"]["draft_id"]
+    deleted_draft = products.delete_draft_from_index([draft_id], include_indexes=False)
+    assert deleted_draft["ok"] is True
+    assert deleted_draft["deleted"] == 1
+    assert "draftsIndex" not in deleted_draft
+    assert context.db.load_product_model(prod_with_draft["product_id"]) == {}
+
+
+def test_normalize_platform_draft_keeps_caller_inputs_immutable():
+    from erp_web.product_model.merge_model import normalize_platform_draft
+
+    original_draft = {
+        "draft_id": "draft-immut",
+        "product_id": "product-immut",
+        "platform": "ozon",
+        "site": "global",
+        "title": "Immutable Test",
+        "attributes": {"brand": "ACME"},
+        "target_sites": [
+            {
+                "platform": "ozon",
+                "site": "global",
+                "category_id": "123",
+                "attributes": {"brand": "ACME"},
+            }
+        ],
+        "sku_items": [
+            {
+                "sku_id": "sku-1",
+                "selected": True,
+                "sku": "SKU-1",
+                "attributes_by_target": {"ozon:global": {"color": "red"}},
+                "pricing": {"targets": {"ozon:global": {"applied_price": {"amount": "99"}}}},
+            }
+        ],
+    }
+    snapshot = deepcopy(original_draft)
+    normalized = normalize_platform_draft(original_draft, "ozon", {"product_id": "product-immut"})
+    assert original_draft == snapshot
+
+    normalized["attributes"]["brand"] = "CHANGED"
+    assert original_draft["attributes"]["brand"] == "ACME"
+    assert normalized["target_sites"][0]["attributes"]["brand"] == "ACME"

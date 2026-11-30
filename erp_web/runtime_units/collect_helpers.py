@@ -31,7 +31,10 @@ from erp_web.services import image_service
 from erp_web.services.desktop_connection_service import desktop_unavailable_reason
 from erp_web.services.local_urls import file_url
 from erp_web.services.mercadolibre_target_contract import mercadolibre_sales_target_selectors
-from erp_web.stores.product_store import normalize_product_fields
+from erp_web.stores.product_store import (
+    normalize_persisted_product_fields,
+    normalize_product_fields,
+)
 
 from .source_sites import detect_source_site, source_site
 
@@ -357,8 +360,13 @@ def apply_claimed_platform_drafts(product: dict[str, Any], claim_platforms: list
     return get_context().products.sync_product_workflow_statuses(normalized)
 
 
-def draft_copy_from_product(product: dict[str, Any], platform: str) -> dict[str, Any]:
-    normalized = normalize_product_fields(product)
+def draft_copy_from_product(
+    product: dict[str, Any],
+    platform: str,
+    *,
+    prenormalized: bool = False,
+) -> dict[str, Any]:
+    normalized = product if prenormalized else normalize_product_fields(product)
     source = normalized.get("source") if isinstance(normalized.get("source"), dict) else {}
     product_id = str(normalized.get("product_id") or "").strip()
     draft = default_draft(platform)
@@ -463,19 +471,20 @@ def claim_products_to_platforms(
         return {"ok": False, "claimed_count": 0, "items": [], "error": "没有可用的草稿目标"}
     items: list[dict[str, Any]] = []
     for product_id in dict.fromkeys(str(item or "").strip() for item in product_ids if str(item or "").strip()):
-        product = products.load_product_from_index(
+        loaded = active_context.db.load_product_model(
             product_id,
-            "",
+            include_drafts=False,
         )
-        loaded_id = str(product.get("product_id") or "").strip() if isinstance(product, dict) else ""
-        if not product or loaded_id != product_id:
+        loaded_id = str(loaded.get("product_id") or "").strip() if isinstance(loaded, dict) else ""
+        if not loaded or loaded_id != product_id:
             items.append({"product_id": product_id, "ok": False, "error": "商品不存在"})
             continue
+        product = normalize_persisted_product_fields(loaded)
         draft_ids: list[str] = []
         for group in groups:
             primary = group[0]
             platform = primary["platform"]
-            draft = draft_copy_from_product(product, platform)
+            draft = draft_copy_from_product(product, platform, prenormalized=True)
             draft.update({
                 "platforms": list(dict.fromkeys(target["platform"] for target in group)),
                 "language": primary["language"],
@@ -505,7 +514,7 @@ def claim_products_to_platforms(
         "draft_count": sum(len(item.get("draft_ids", [])) for item in items),
         "items": items,
         "productsIndex": products.load_products_index(),
-        "draftsIndex": products.load_drafts_index(scope="all"),
+        "draftsIndex": products.load_draft_list_rows(scope="all"),
     }
 
 

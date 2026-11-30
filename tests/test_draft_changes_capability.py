@@ -292,3 +292,79 @@ for row in draft_data["skus"]:
         }
         assert row["attributes_by_target"]["yandex:global"] == {"old": "保留"}
         assert row["stock"] == "5"
+
+
+def test_draft_changes_apply_collects_all_validation_errors_across_common_and_skus(subject):
+    """一次提交含多个错误属性（公共 + 多 SKU）时收集并去重全部错误，给出精确格式诊断且整组不保存。"""
+    app, draft_id, _ = subject
+    before = app.products.draft_record(draft_id)
+    changes = [
+        {"attributes": {"85": "Нет бренда", "7199": ["Сталь"], "readonly": "bad"}},
+        {"sku_id": "s0", "attributes": {"color": "黑色"}},
+        {"sku_id": "s1", "attributes": {"color": "黑色"}},
+    ]
+    with pytest.raises(BusinessCapabilityError) as exc:
+        run(app, request(app, draft_id, changes))
+    assert app.products.draft_record(draft_id) == before
+    details = exc.value.details or {}
+    errors = details.get("errors") or []
+    assert details.get("error_count") == 4
+    by_attr = {item["attribute_id"]: item for item in errors}
+    assert set(by_attr) == {"85", "7199", "readonly", "color"}
+    assert "严格枚举" in by_attr["85"]["message"]
+    assert "不接受裸列表" in by_attr["7199"]["message"]
+    assert by_attr["7199"]["write_format"] == "string"
+    assert by_attr["readonly"]["code"] == "ATTRIBUTE_OUTSIDE_SCOPE"
+    # s0 与 s1 相同错误去重合并并记录受影响 SKU 数量。
+    assert by_attr["color"]["code"] == "ATTRIBUTE_LANGUAGE_INVALID"
+    assert by_attr["color"]["sku_count"] == 2
+    assert by_attr["color"]["sku_ids"] == ["s0", "s1"]
+    assert "本次属性提交有 4 项未通过校验" in str(exc.value)
+
+
+def test_attribute_value_invalid_message_diagnoses_collection_and_unit_mistakes():
+    """裸列表、单值多传、超 max_value_count、拼接多值与带单位非数字值均应返回精确原因与期望 write_format。"""
+    collection_def = {
+        "id": "17352891",
+        "name": "Материал",
+        "value_mode": "dictionary_with_custom",
+        "is_collection": True,
+        "max_value_count": 2,
+        "options": ["пластик", "сталь", "силикон"],
+    }
+    msg_list = validation._attribute_value_invalid_message("17352891", collection_def, ["пластик"])
+    assert "不接受裸列表" in msg_list and '{"values": [{"value": "..."}]}' in msg_list
+
+    msg_max = validation._attribute_value_invalid_message(
+        "17352891",
+        collection_def,
+        {"values": [{"value": "пластик"}, {"value": "сталь"}, {"value": "силикон"}]},
+    )
+    assert "最多允许 2 个值" in msg_max
+
+    msg_joined = validation._attribute_value_invalid_message("17352891", collection_def, "пластик, сталь")
+    assert "请勿用逗号/分号拼接" in msg_joined
+
+    single_def = {
+        "id": "200",
+        "name": "Форма",
+        "value_mode": "free_text",
+        "is_collection": False,
+    }
+    msg_single = validation._attribute_value_invalid_message(
+        "200",
+        single_def,
+        {"values": [{"value": "круг"}, {"value": "квадрат"}]},
+    )
+    assert "仅允许 1 个值" in msg_single
+
+    num_unit_def = {
+        "id": "300",
+        "name": "Длина",
+        "value_type": "number_unit",
+        "unit_options": [{"id": 1, "name": "см"}],
+    }
+    msg_bad_num = validation._attribute_value_invalid_message(
+        "300", num_unit_def, {"value": "15 см", "unit": "см"},
+    )
+    assert "纯有限数值" in msg_bad_num and "15 см" in msg_bad_num

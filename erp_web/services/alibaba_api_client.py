@@ -46,12 +46,28 @@ _NAMESPACES = {
     LOGISTICS_INFO: "com.alibaba.logistics",
     LOGISTICS_TRACE: "com.alibaba.logistics",
 }
+_API_ERROR_LABELS = {
+    ORDER_DETAIL: "订单详情查询",
+    LOGISTICS_INFO: "运单查询",
+    LOGISTICS_TRACE: "物流轨迹查询",
+    ORDER_LIST: "订单列表查询",
+    PRODUCT_DETAIL: "商品详情查询",
+    SELF_PRODUCT_DETAIL: "商品详情查询",
+    ADDRESSES: "收货地址查询",
+    PREVIEW: "订单预览",
+    CREATE: "订单创建",
+    PAY_URL: "收银台链接获取",
+    "alibaba.alipay.url.get": "收银台链接获取",
+    PAY_STATUS: "免密签约状态查询",
+    PAY: "免密支付",
+    BUYER_IDENTITY: "买家身份核验",
+}
 
 
 def _known_rejection(payload, api=""):
     if not isinstance(payload, dict):
         return None
-    code = payload.get("errorCode") or payload.get("error_code")
+    code = payload.get("errorCode") or payload.get("error_code") or payload.get("errCode")
     messages = {
         "gw.APIACLDecline": f"当前应用未获 1688 接口 {api or '（未识别）'} 的权限（gw.APIACLDecline），请核对应用解决方案与接口授权",
         "500_005": "购买数量不满足该交易流程的起批限制（500_005），请调整数量后重新预览",
@@ -67,15 +83,24 @@ def validate_order_number(value: str) -> str:
 
 
 def _response_error(api, payload, credentials):
-    """只从买家查询的业务错误字段提取原因，不回显请求、网关地址或附加数据。"""
+    """只从业务错误字段提取脱敏后的错误码与原因，不回显请求、网关地址或附加数据。"""
+    if not isinstance(payload, dict):
+        return None
     rejection = _known_rejection(payload, api)
-    if api not in _NAMESPACES or not isinstance(payload, dict):
+    label = _API_ERROR_LABELS.get(api)
+    if not label:
         return AlibabaApiRejected(rejection) if rejection else None
-    code = payload.get("errorCode") or payload.get("error_code")
+    code = payload.get("errorCode") or payload.get("error_code") or payload.get("errCode")
     code = str(code) if isinstance(code, (str, int)) and not isinstance(code, bool) else ""
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,79}", code) or any(s and s in code for s in credentials):
         code = ""
-    message = payload.get("errorMessage") or payload.get("error_message")
+    message = (
+        payload.get("errorMessage")
+        or payload.get("error_message")
+        or payload.get("errMsg")
+        or payload.get("errorMsg")
+        or payload.get("message")
+    )
     message = message.strip() if isinstance(message, str) else ""
     for secret in credentials:
         if secret:
@@ -86,8 +111,7 @@ def _response_error(api, payload, credentials):
     if rejection:
         return AlibabaApiRejected(f"{rejection}。{message[:300]}" if message else rejection)
     reason = " ".join(part for part in (code, message[:300]) if part)
-    label = {ORDER_DETAIL: "订单详情", LOGISTICS_INFO: "运单", LOGISTICS_TRACE: "物流轨迹"}[api]
-    return AlibabaApiError(f"1688 {label}查询失败：{reason}") if reason else None
+    return AlibabaApiError(f"1688 {label}失败：{reason}") if reason else None
 
 
 def _parse_response(api, payload, *, credentials=()):

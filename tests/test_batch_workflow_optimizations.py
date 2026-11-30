@@ -902,3 +902,210 @@ def test_category_attributes_query_batch_paginates_compacts_and_isolates_errors(
     assert [attr["id"] for attr in single_compact.attributes] == ["100"]
     assert single_compact.excluded_attributes == ()
     assert "description" not in single_compact.attributes[0]
+    assert "dictionary_id" not in single_compact.attributes[0]
+    assert single_compact.attributes[0]["write_format"].startswith('{"values": [{"dictionary_value_id"')
+    assert by_id["100"]["has_more_values"] is True
+    assert "write_format" not in by_id["14871214"]  # 紧凑视图普通 string 省略默认 write_format
+
+
+def test_category_attributes_query_batch_slims_optional_large_dicts_and_prioritizes_cyrillic():
+    """批量类目查询默认最多 6 条内联候选、俄语站点西里尔候选优先、可选大字典省略内联 options 并输出自描述 write_format。"""
+    from erp_web.runtime_units.category_query_capabilities import (
+        CategoryQueryCapabilityScope,
+        category_attributes_query_batch,
+    )
+    from erp_web.schemas.category_query_capabilities import CategoryAttributesQueryBatchRequest
+
+    req = CategoryAttributesQueryBatchRequest(platform="yandex", site="global", category_ids=["cat-ru"])
+    assert req.max_options_per_attribute == 6
+
+    payload = {
+        "platform": "yandex",
+        "site": "global",
+        "category_id": "cat-ru",
+        "category_path": "Дом / Кухня",
+        "attributes": [
+            {
+                "id": "14871214",
+                "name": "Цвет товара для карточки",
+                "required": False,
+                "variation_role": "variant",
+                "value_type": "string",
+                "value_mode": "dictionary_with_custom",
+                "is_collection": False,
+                "has_more_values": True,
+                "options": [
+                    {"value": "beige", "dictionary_value_id": "1"},
+                    {"value": "black", "dictionary_value_id": "2"},
+                    {"value": "белый", "dictionary_value_id": "3"},
+                    {"value": "чёрный", "dictionary_value_id": "4"},
+                    {"value": "синий", "dictionary_value_id": "5"},
+                    {"value": "blue", "dictionary_value_id": "6"},
+                    {"value": "красный", "dictionary_value_id": "7"},
+                ],
+            },
+            {
+                "id": "20001",
+                "name": "Доп. словарь",
+                "required": False,
+                "value_type": "enum",
+                "value_mode": "strict_enum",
+                "dictionary_id": "yandex-parameter-20001",
+                "has_more_values": True,
+                "options": [{"value": f"opt-{i}", "dictionary_value_id": str(i)} for i in range(15)],
+            },
+            {
+                "id": "13887626",
+                "name": "Цвет для фильтра",
+                "required": False,
+                "value_type": "enum",
+                "value_mode": "open_enum",
+                "is_collection": True,
+                "dictionary_id": "yandex-parameter-13887626",
+                # 即使上游原始标记 has_more_values=False，只要超过 max_options 的可选非变体字典也应省略内联 options。
+                "has_more_values": False,
+                "options": [{"value": f"цвет-{i}", "dictionary_value_id": str(i)} for i in range(12)],
+            },
+            {
+                "id": "30001",
+                "name": "Длина",
+                "required": True,
+                "value_type": "number_unit",
+                "format_hint": '带单位数值属性，请传对象 {"value": "数值", "unit": "см"}，不要传纯数字',
+                "unit_options": [{"id": "u1", "name": "см"}],
+            },
+            {
+                "id": "40001",
+                "name": "Дополнительная информация",
+                "required": False,
+                "value_type": "string",
+                "text_format": "name_value_lines",
+                "format_hint": "每行填写“属性名:属性值”，使用英文冒号",
+            },
+        ],
+        "next_cursor": "",
+        "has_more": False,
+    }
+    scope = CategoryQueryCapabilityScope(
+        searcher=lambda *a, **kw: [],
+        attributes_loader=lambda *a, **kw: payload,
+        attribute_values_loader=lambda *a, **kw: {},
+        record_loader=lambda *a, **kw: {},
+        draft_context_loader=lambda body: ({}, None, 200),
+        product_loader=lambda body: ({}, None, 200),
+    )
+    exec_ctx = AiExecutionContext.create(timeout_seconds=30, budget_profile="test")
+    batch = category_attributes_query_batch(req, scope, exec_ctx)
+    by_id = {attr["id"]: attr for attr in batch.items[0].attributes}
+
+    # 变体颜色属性按俄语西里尔优先排序，且截断到默认 6 条；普通 string 省略默认 write_format。
+    color_opts = [opt["value"] for opt in by_id["14871214"]["options"]]
+    assert len(color_opts) == 6
+    assert color_opts[:4] == ["белый", "чёрный", "синий", "красный"]
+    assert "write_format" not in by_id["14871214"]
+
+    # 可选非变体大字典（无论原始 has_more_values 真假，只要超上限）均省略内联 options 与 dictionary_id，并保留 has_more_values=True。
+    assert "options" not in by_id["20001"]
+    assert "dictionary_id" not in by_id["20001"]
+    assert by_id["20001"]["has_more_values"] is True
+    assert "dictionary_value_id" in by_id["20001"]["write_format"]
+    assert "options" not in by_id["13887626"]
+    assert "dictionary_id" not in by_id["13887626"]
+    assert by_id["13887626"]["has_more_values"] is True
+    assert '{"values": [{"value": "..."}]}' in by_id["13887626"]["write_format"]
+
+    # 紧凑视图下常规带单位属性省略冗长 format_hint，由 write_format + unit_options 表达；特殊 text_format 保留 format_hint。
+    assert "format_hint" not in by_id["30001"]
+    assert by_id["30001"]["write_format"] == '{"value": "数值", "unit": "см"}'
+    assert "format_hint" in by_id["40001"]
+
+
+def test_python_tool_budget_blocks_typing_cast_and_clarifies_utf8_panic():
+    """Monty 沙箱运行期不支持 typing.cast 且会触发 ruff_source_file UTF-8 panic：须经原生 Capability hook 拦截并解释非 OOM。"""
+    import asyncio
+    from types import SimpleNamespace
+    from pydantic_ai import ModelRetry
+    from pydantic_ai.messages import ToolCallPart
+    from pydantic_ai.tools import ToolDefinition
+    from pydantic_ai.usage import RunUsage, UsageLimits
+    from erp_web.services.ai_code_mode import PythonToolBudget, _uses_unsupported_typing_cast
+
+    assert _uses_unsupported_typing_cast("from typing import Any, cast\nx = cast(Any, 1)\n") is True
+    assert _uses_unsupported_typing_cast("import typing\nx = typing.cast(int, 1)\n") is True
+    assert _uses_unsupported_typing_cast('msg = "from typing import cast"\nx = 1\n') is False
+    assert _uses_unsupported_typing_cast("assert x is not None\n") is False
+
+    budget = PythonToolBudget()
+    ctx = SimpleNamespace(usage=RunUsage(), usage_limits=UsageLimits(tool_calls_limit=100))
+    call = ToolCallPart(tool_name="run_code", args={"code": ""}, tool_call_id="c1")
+    tool_def = ToolDefinition(name="run_code", description="")
+
+    async def should_not_run(_args):
+        raise AssertionError("handler should not execute for typing.cast")
+
+    with pytest.raises(ModelRetry) as exc:
+        asyncio.run(
+            budget.wrap_tool_execute(
+                ctx,
+                call=call,
+                tool_def=tool_def,
+                args={"code": "from typing import Any, cast\nx = cast(Any, {})"},
+                handler=should_not_run,
+            )
+        )
+    assert "Type error in code:" in exc.value.message
+    assert "typing.cast" in exc.value.message
+    assert "assert x is not None" in exc.value.message
+
+    # 验证当上游 Monty 仍抛出 char boundary panic 时，改写为明确的诊断说明而非笼统 worker crash。
+    async def fake_utf8_crash(_args):
+        try:
+            raise RuntimeError("panicked at ruff_source_file-0.0.9: end byte index 4975 is not a char boundary")
+        except RuntimeError as cause:
+            raise ModelRetry("The code crashed the sandbox worker and the session was reset.") from cause
+
+    with pytest.raises(ModelRetry) as exc2:
+        asyncio.run(
+            budget.wrap_tool_execute(
+                ctx,
+                call=call,
+                tool_def=tool_def,
+                args={"code": "x = '颜色'\n"},
+                handler=fake_utf8_crash,
+            )
+        )
+    assert "Type error in code:" in exc2.value.message
+    assert "并非内存不足" in exc2.value.message
+
+
+def test_draft_attributes_read_reports_missing_stock_and_package_counts_across_all_skus(monkeypatch):
+    """draft_attributes_read 在 scope=common 或分页读取时仍应准确统计全部已选启用 SKU 的缺库存与缺包装数量。"""
+    from erp_web.runtime_units.product_capabilities import ProductCapabilityScope, draft_attributes_read
+    from erp_web.schemas.product_capabilities import DraftAttributesReadRequest
+    from tests.test_draft_edit_capabilities import seed_draft
+
+    app, draft_id = seed_draft()
+    draft = app.products.draft_record(draft_id)
+    product = app.products.load_product_from_index(draft["product_id"])
+    product["sku_items"] = [
+        {"id": "s0", "active": True, "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "5", "weight_kg": "0.2"}},
+        {"id": "s1", "active": True, "package_dimensions": {"length_cm": "", "width_cm": "10", "height_cm": "5", "weight_kg": "0.2"}},
+        {"id": "s2", "active": True, "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "5", "weight_kg": ""}},
+    ]
+    product["drafts"][draft["platform"]]["sku_items"] = [
+        {"sku_id": "s0", "selected": True, "stock": "10"},
+        {"sku_id": "s1", "selected": True, "stock": ""},
+        {"sku_id": "s2", "selected": True, "stock": "0"},
+    ]
+    app.products.save_product(product)
+
+    scope = ProductCapabilityScope(app.products)
+    common_res = draft_attributes_read(DraftAttributesReadRequest(draft_id=draft_id, scope="common"), scope)
+    assert common_res.sku_count == 3
+    assert common_res.missing_stock_sku_count == 1  # s1 缺库存，s2="0" 为有效非负整数
+    assert common_res.missing_package_sku_count == 2  # s1 缺长，s2 缺重
+
+    paged_res = draft_attributes_read(DraftAttributesReadRequest(draft_id=draft_id, scope="sku", limit=1), scope)
+    assert len(paged_res.skus) == 1
+    assert paged_res.missing_stock_sku_count == 1
+    assert paged_res.missing_package_sku_count == 2

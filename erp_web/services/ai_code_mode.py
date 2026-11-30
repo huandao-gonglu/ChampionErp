@@ -1,12 +1,13 @@
 """通用 Python 工具编排；执行与嵌套调用均由官方 CodeMode 负责。"""
 
+import ast
 from dataclasses import dataclass, field, replace
 from collections.abc import Awaitable, Callable, Sequence
 import time
 from typing import Any
 
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai import RunContext, UserError
+from pydantic_ai import ModelRetry, RunContext, UserError
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
     CapabilityEvent,
@@ -49,6 +50,32 @@ _DIRECT_AND_PYTHON_SEARCH_NOTE = (
     "inside `run_code`; approval-required, persistent-job, or direct-only tools must be called "
     "directly as top-level tool calls."
 )
+
+
+def _uses_unsupported_typing_cast(code: str) -> bool:
+    """检测脚本是否导入或调用 typing.cast。
+
+    Monty 0.0.23 运行期未提供 typing.cast（必报 ImportError），且其内置类型检查器
+    ruff_source_file 0.0.9 在对含中文多字节字符的长脚本格式化 redundant-cast 诊断时
+    可能触发 UTF-8 char-boundary Rust panic；上游升级修复后可移除此预检。
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "typing":
+            if any(alias.name == "cast" for alias in node.names):
+                return True
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "cast"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "typing"
+        ):
+            return True
+    return False
 
 
 class DirectAndPythonToolset(CodeModeToolset[AiAgentDependencies]):
@@ -278,6 +305,14 @@ class PythonToolBudget(AbstractCapability[AiAgentDependencies]):
                 call.tool_name,
                 force=state["started"] == 1 or is_new_tool,
             )
+        if call.tool_name == "run_code" and isinstance(args, dict):
+            code = args.get("code")
+            if isinstance(code, str) and _uses_unsupported_typing_cast(code):
+                raise ModelRetry(
+                    "Type error in code:\n"
+                    "Monty 沙箱不支持 `typing.cast`（运行期会报 ImportError，且类型检查在含非 ASCII 字符时可能触发上游诊断崩溃）。"
+                    "窄化 `T | None` 请改用 `assert x is not None` 或 `if x is None: continue`，不要导入或调用 `cast`。"
+                )
         failed = False
         fatal_error: dict[str, Any] | None = None
         try:
@@ -286,6 +321,16 @@ class PythonToolBudget(AbstractCapability[AiAgentDependencies]):
             if is_nested and failed:
                 fatal_error = _extract_fatal_model_error(result, call.tool_name)
             return result
+        except ModelRetry as exc:
+            failed = True
+            cause = exc.__cause__
+            if call.tool_name == "run_code" and cause is not None and "char boundary" in str(cause):
+                raise ModelRetry(
+                    "Type error in code:\n"
+                    "沙箱类型检查在格式化含非 ASCII 字符的诊断位置时发生上游崩溃（并非内存不足或数据过大，无需拆成单条慢跑），"
+                    "REPL 会话已重置。请修正类型问题（如用 `assert x is not None` 窄化可空返回值、勿用 `typing.cast`）后重试。"
+                ) from cause
+            raise
         except BaseException:
             failed = True
             raise

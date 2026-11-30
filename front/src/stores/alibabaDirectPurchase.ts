@@ -103,6 +103,49 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     selectedItems.value.reduce((sum, item) => sum + item.quantity, 0),
   )
 
+  const selectedSummaryItems = computed(() => {
+    if (!resolvedProduct.value) return []
+    const byId = new Map(resolvedProduct.value.skus.map((sku) => [sku.sku_id, sku]))
+    return selectedItems.value.map((item) => {
+      const sku = byId.get(item.sku_id)!
+      const unitPrice = Number(sku.price)
+      const validPrice = sku.price.trim() !== '' && Number.isFinite(unitPrice) && unitPrice > 0
+      return {
+        sku_id: item.sku_id,
+        specification: sku.specification,
+        price: sku.price,
+        quantity: item.quantity,
+        subtotal: validPrice ? unitPrice * item.quantity : null,
+      }
+    })
+  })
+
+  const selectedEstimatedTotal = computed(() => {
+    let amount = 0
+    let pricedCount = 0
+    for (const item of selectedSummaryItems.value) {
+      if (item.subtotal !== null) {
+        amount += item.subtotal
+        pricedCount += 1
+      }
+    }
+    return {
+      amount,
+      hasAny: pricedCount > 0,
+      partial: pricedCount > 0 && pricedCount < selectedSummaryItems.value.length,
+    }
+  })
+
+  const unpaidRecordCount = computed(() =>
+    (state.value?.records || []).filter(
+      (row) =>
+        row.state === 'created' &&
+        !PAID_STATUS_CODES.has(row.order_status_code) &&
+        row.payment?.state !== 'succeeded' &&
+        row.payment?.state !== 'settled',
+    ).length,
+  )
+
   const selectedSavedAddress = computed(
     () => savedAddresses.value.find((item) => item.id === selectedAddressId.value) || null,
   )
@@ -238,6 +281,52 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     }
   }
 
+  function stepSkuQuantity(skuId: string, delta: number, purchasable: boolean) {
+    if (!purchasable) return
+    const checked = selectedSkuIds.value.includes(skuId)
+    const raw = Number(String(skuQuantities[skuId] ?? '').trim())
+    const current = Number.isInteger(raw) && raw >= 1 ? raw : 1
+    if (!checked) {
+      if (delta > 0) {
+        skuQuantities[skuId] = Math.min(10000, delta)
+        selectedSkuIds.value = [...selectedSkuIds.value, skuId]
+      }
+      return
+    }
+    const next = current + delta
+    if (next <= 0) {
+      selectedSkuIds.value = selectedSkuIds.value.filter((id) => id !== skuId)
+      skuQuantities[skuId] = 1
+      return
+    }
+    skuQuantities[skuId] = Math.min(10000, next)
+  }
+
+  function clearPreview() {
+    if (submissionUncertain.value) return
+    if (activeRecord.value?.state === 'preview') {
+      activeRecord.value = null
+      payChannel.value = ''
+      createConfirmed.value = false
+    }
+  }
+
+  function startNextPurchase() {
+    urlInput.value = ''
+    resolvedProduct.value = null
+    selectedSkuIds.value = []
+    for (const key of Object.keys(skuQuantities)) delete skuQuantities[key]
+    for (const key of Object.keys(brokenImages)) delete brokenImages[key]
+    activeRecord.value = null
+    payChannel.value = ''
+    createConfirmed.value = false
+    submissionUncertain.value = false
+    agreement.value = null
+    payConfirmed.value = false
+    actionError.value = ''
+    actionNotice.value = ''
+  }
+
   function selectAllPurchasable() {
     const ids = purchasableSkus.value.map((sku) => sku.sku_id)
     for (const id of ids) {
@@ -349,9 +438,12 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
       if (usable.length === 1) {
         selectedSkuIds.value = [usable[0]!.sku_id]
       }
-      if (activeRecord.value?.state === 'preview') {
-        activeRecord.value = null
-      }
+      activeRecord.value = null
+      payChannel.value = ''
+      createConfirmed.value = false
+      submissionUncertain.value = false
+      agreement.value = null
+      payConfirmed.value = false
       if (savedAddresses.value.length === 0 && state.value?.authorized) {
         void loadAddresses()
       }
@@ -536,6 +628,9 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     purchasableSkus,
     selectedItems,
     selectedTotalQuantity,
+    selectedSummaryItems,
+    selectedEstimatedTotal,
+    unpaidRecordCount,
     selectedSavedAddress,
     manualAddressComplete,
     addressSelection,
@@ -548,8 +643,11 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     isSkuChecked,
     toggleSku,
     updateSkuQuantity,
+    stepSkuQuantity,
     selectAllPurchasable,
     clearSkuSelection,
+    clearPreview,
+    startNextPurchase,
     loadState,
     ensureLoaded,
     loadAddresses,

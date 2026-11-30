@@ -111,10 +111,10 @@ class CategoryAttributesQueryBatchRequest(BaseModel):
         description="是否附带被排除的托管/只读属性摘要；默认 false 保持回执紧凑。",
     )
     max_options_per_attribute: int = Field(
-        default=20,
+        default=6,
         ge=0,
         le=50,
-        description="紧凑模式下每个属性最多内联返回的 options 预览条数（0 表示仅返回字段元数据，完整大字典用 category_attribute_values_query）。",
+        description="紧凑模式下每个必填/变体/小字典属性最多内联返回的 options 预览条数（默认 6；0 表示仅返回字段元数据；可选大字典自动省略内联 options 并保留 has_more_values=true，完整枚举用 category_attribute_values_query 按关键词查询）。",
     )
 
 

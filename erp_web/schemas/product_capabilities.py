@@ -235,6 +235,8 @@ class DraftAttributesReadResult(BaseModel):
     targets: list[DraftAttributeTarget]
     skus: list[DraftAttributeSku] = Field(default_factory=list)
     sku_count: int = Field(description="本次读取范围内的 SKU 总数，不受分页影响；提供 sku_ids 时为该指定范围数量，否则为全部已选启用 SKU 数量。")
+    missing_stock_sku_count: int = Field(default=0, ge=0, description="本次读取范围内未填有效可售库存的 SKU 数量（不受 scope 或分页影响）。")
+    missing_package_sku_count: int = Field(default=0, ge=0, description="本次读取范围内缺少包装长/宽/高/重量任一正数项的 SKU 数量（不受 scope 或分页影响）。")
     next_offset: int | None = Field(default=None, description="在同一 sku_ids 范围内继续分页的位置；null 表示已读完。")
 
 

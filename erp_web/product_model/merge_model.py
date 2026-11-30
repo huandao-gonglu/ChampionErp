@@ -601,9 +601,18 @@ def _merge_source(product: dict[str, Any]) -> dict[str, Any]:
     return source
 
 
-def _draft_sources(product: dict[str, Any], platform: str) -> dict[str, Any]:
+def _draft_sources(
+    product: dict[str, Any],
+    platform: str,
+    *,
+    copy_inputs: bool = True,
+) -> dict[str, Any]:
     drafts = product.get("drafts") if isinstance(product.get("drafts"), dict) else {}
-    current = deepcopy(drafts.get(platform)) if isinstance(drafts.get(platform), dict) else default_draft(platform)
+    existing_draft = drafts.get(platform)
+    if isinstance(existing_draft, dict):
+        current = deepcopy(existing_draft) if copy_inputs else existing_draft
+    else:
+        current = default_draft(platform)
     overrides = product.get("listing_overrides") if isinstance(product.get("listing_overrides"), dict) else {}
     copy_results = product.get("copy_results") if isinstance(product.get("copy_results"), dict) else {}
     copy = copy_results.get(platform) if isinstance(copy_results.get(platform), dict) else {}
@@ -611,13 +620,22 @@ def _draft_sources(product: dict[str, Any], platform: str) -> dict[str, Any]:
     for field in ["title", "description", "search_terms", "language"]:
         value = copy.get(field) if copy.get(field) not in (None, "") else override.get(field)
         if value not in (None, ""):
-            current[field] = deepcopy(value)
+            current[field] = deepcopy(value) if copy_inputs else value
     return current
 
 
-def _apply_source_mappings_to_draft(product: dict[str, Any], platform: str, current: dict[str, Any]) -> dict[str, Any]:
+def _apply_source_mappings_to_draft(
+    product: dict[str, Any],
+    platform: str,
+    current: dict[str, Any],
+    *,
+    copy_inputs: bool = True,
+) -> dict[str, Any]:
     source = product.get("source") if isinstance(product.get("source"), dict) else {}
-    current = deepcopy(current if isinstance(current, dict) else default_draft(platform))
+    if isinstance(current, dict):
+        current = deepcopy(current) if copy_inputs else current
+    else:
+        current = default_draft(platform)
     site_config = marketplace_site(
         platform,
         str(
@@ -635,15 +653,29 @@ def _apply_source_mappings_to_draft(product: dict[str, Any], platform: str, curr
         current["language"] = str(current.get("language") or product.get("marketplace_terms", {}).get(platform, {}).get("language") or site_config["language"]).strip()
         current["country"] = str(current.get("country") or site_config["label"]).strip()
 
-    current = clean_draft_facts(current)
+    current = clean_draft_facts(current, copy_input=False)
     # 平台属性只属于当前平台草稿。来源站属性保留在 source.attributes，
     # 不得因为草稿为空而复制进 Mercado/Ozon/Yandex 的发布字段。
-    current["attributes"] = deepcopy(current.get("attributes") or {})
+    attrs = current.get("attributes")
+    current["attributes"] = (
+        deepcopy(attrs) if copy_inputs else attrs
+    ) if isinstance(attrs, dict) else {}
     return current
 
 
-def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, Any]:
-    current = _apply_source_mappings_to_draft(product, platform, _draft_sources(product, platform))
+def _merge_platform_draft(
+    product: dict[str, Any],
+    platform: str,
+    *,
+    copy_inputs: bool = True,
+) -> dict[str, Any]:
+    # _draft_sources 返回的 current 已保证所有权独立，后续映射与 SKU 规范化无需重复整棵深拷贝。
+    current = _apply_source_mappings_to_draft(
+        product,
+        platform,
+        _draft_sources(product, platform, copy_inputs=copy_inputs),
+        copy_inputs=False,
+    )
     platform_values = []
     for item in normalize_list(
         current.get("platforms")
@@ -707,7 +739,7 @@ def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, A
         if isinstance(current.get("validationErrors"), list)
         else []
     )
-    current["attributes"] = deepcopy(current.get("attributes") or {})
+    current["attributes"] = current.get("attributes") if isinstance(current.get("attributes"), dict) else {}
     pricing = (
         _invalidate_legacy_pricing_targets(
             _canonical_pricing_mapping(current.get("pricing"))
@@ -716,7 +748,7 @@ def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, A
         else {}
     )
     merged_pricing = default_pricing(platform)
-    merged_pricing.update({key: deepcopy(value) for key, value in pricing.items() if key in merged_pricing and value not in (None, "")})
+    merged_pricing.update({key: value for key, value in pricing.items() if key in merged_pricing and value not in (None, "")})
     merged_pricing["platform"] = platform
     current["pricing"] = merged_pricing
     current["allow_gtin_exemption"] = bool(
@@ -724,7 +756,7 @@ def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, A
         or current.get("allowGtinExemption")
         or current.get("gtin_exempt")
     )
-    current["sale_terms"] = deepcopy(
+    current["sale_terms"] = (
         current.get("sale_terms")
         if isinstance(current.get("sale_terms"), list)
         else current.get("saleTerms")
@@ -733,8 +765,8 @@ def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, A
         if isinstance(current.get("warranty"), list)
         else []
     )
-    current["guarantee_period"] = deepcopy(current.get("guarantee_period", {}))
-    current["shipping"] = deepcopy(
+    current["guarantee_period"] = current.get("guarantee_period") if isinstance(current.get("guarantee_period"), dict) else {}
+    current["shipping"] = (
         current.get("shipping")
         if isinstance(current.get("shipping"), dict)
         else {}
@@ -784,7 +816,7 @@ def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, A
         ("last_precheck_target", "lastPrecheckTarget"),
         ("last_publish_task", "lastPublishTask"),
     ):
-        current[field] = deepcopy(
+        current[field] = (
             current.get(field)
             if isinstance(current.get(field), dict)
             else current.get(alias)
@@ -822,7 +854,12 @@ def _merge_platform_draft(product: dict[str, Any], platform: str) -> dict[str, A
             or current.get(alias)
             or ""
         ).strip()
-    current["sku_items"] = normalize_draft_skus(current.get("sku_items"), product.get("sku_items", []), current["draft_id"])
+    current["sku_items"] = normalize_draft_skus(
+        current.get("sku_items"),
+        product.get("sku_items", []),
+        current["draft_id"],
+        copy_inputs=False,
+    )
     grouping = current.get("grouping") if isinstance(current.get("grouping"), dict) else {}
     mode = str(grouping.get("mode") or "combined")
     if mode not in {"combined", "separate"}:
@@ -835,6 +872,8 @@ def normalize_platform_draft(
     draft: dict[str, Any] | None,
     platform: str,
     product_context: dict[str, Any] | None = None,
+    *,
+    copy_inputs: bool = True,
 ) -> dict[str, Any]:
     """Canonicalize a standalone draft at every persistence boundary.
 
@@ -844,24 +883,18 @@ def normalize_platform_draft(
     platform_key = str(platform or "").strip().lower()
     if platform_key not in PLATFORMS:
         raise ValueError(f"不支持的平台：{platform_key or '<empty>'}")
-    product = deepcopy(
-        product_context
-        if isinstance(product_context, dict)
-        else {}
-    )
-    drafts = (
-        deepcopy(product.get("drafts"))
-        if isinstance(product.get("drafts"), dict)
-        else {}
-    )
-    drafts[platform_key] = deepcopy(
-        draft
-        if isinstance(draft, dict)
-        else {}
-    )
+    if copy_inputs:
+        product = deepcopy(product_context) if isinstance(product_context, dict) else {}
+        drafts = product.get("drafts") if isinstance(product.get("drafts"), dict) else {}
+        drafts[platform_key] = deepcopy(draft) if isinstance(draft, dict) else {}
+    else:
+        product = dict(product_context) if isinstance(product_context, dict) else {}
+        raw_drafts = product.get("drafts")
+        drafts = dict(raw_drafts) if isinstance(raw_drafts, dict) else {}
+        drafts[platform_key] = draft if isinstance(draft, dict) else {}
     product["drafts"] = drafts
     migrate_sku_image_addresses(product)
-    return _merge_platform_draft(product, platform_key)
+    return _merge_platform_draft(product, platform_key, copy_inputs=False)
 
 
 def _merge_collect_diagnostics(existing: dict[str, Any] | None, incoming: dict[str, Any] | None) -> dict[str, Any]:

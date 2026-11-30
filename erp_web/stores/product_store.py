@@ -616,6 +616,7 @@ class ProductStore:
 
     def mutation_scope(self, arguments):
         keys = set()
+        draft_ids: list[str] = []
 
         def collect(value):
             if not isinstance(value, dict):
@@ -628,20 +629,23 @@ class ProductStore:
                 ids = value.get(field, [])
                 ids = ids if isinstance(ids, (list, tuple)) else [ids]
                 for draft_id in ids:
-                    if not draft_id:
-                        continue
-                    draft = self._db.load_draft_model(str(draft_id))
-                    product_id = draft.get("product_id")
-                    keys.add(
-                        "product:" + str(product_id)
-                        if product_id
-                        else "draft:" + str(draft_id)
-                    )
+                    if draft_id:
+                        draft_ids.append(str(draft_id))
             for nested in value.values():
                 if isinstance(nested, dict):
                     collect(nested)
 
         collect(arguments)
+        if draft_ids:
+            product_ids_by_draft = self._db.draft_product_ids(draft_ids)
+            for draft_id in draft_ids:
+                cleaned = draft_id.strip()
+                product_id = product_ids_by_draft.get(cleaned) or product_ids_by_draft.get(draft_id)
+                keys.add(
+                    "product:" + str(product_id)
+                    if product_id
+                    else "draft:" + draft_id
+                )
         return product_resource_locks(self._db.db_path, keys)
 
     def draft_record(self, draft_id: str) -> dict[str, Any]:
@@ -1006,25 +1010,37 @@ class ProductStore:
             if isinstance(item, dict):
                 yield self._enrich_draft_row(item, forbidden_map=forbidden_map)
 
-    def delete_products_from_index(self, product_ids: list[Any]) -> dict[str, Any]:
+    def delete_products_from_index(
+        self,
+        product_ids: list[Any],
+        *,
+        include_indexes: bool = True,
+    ) -> dict[str, Any]:
         ids = _normalize_delete_ids(
             product_ids if isinstance(product_ids, list) else [product_ids]
         )
         if not ids:
-            return {
+            result: dict[str, Any] = {
                 "ok": False,
                 "error": "请先选择要删除的商品。",
                 "deleted": 0,
                 "deletedIds": [],
-                "productsIndex": self.load_products_index(),
             }
+            if include_indexes:
+                result["productsIndex"] = self.load_products_index()
+            return result
 
+        outcomes = self._db.remove_products_from_library(ids)
         deleted_ids: list[str] = []
         detached_ids: list[str] = []
         preserved_draft_count = 0
         missing_ids: list[str] = []
         for product_id in ids:
-            outcome = self._db.remove_product_from_library(product_id)
+            outcome = outcomes.get(product_id) or {
+                "removed": False,
+                "mode": "missing",
+                "draft_count": 0,
+            }
             if outcome["removed"]:
                 deleted_ids.append(product_id)
                 if outcome["mode"] == "detached":
@@ -1033,32 +1049,41 @@ class ProductStore:
             else:
                 missing_ids.append(product_id)
 
-        products_index = self.load_products_index()
-        product = self.load_product()
         message = (
             f"已从采集箱移除 {len(deleted_ids)} 个商品（已安全保留 {len(detached_ids)} 个商品关联的 {preserved_draft_count} 份草稿及商品主档）。"
             if detached_ids
             else f"已删除 {len(deleted_ids)} 个商品。"
         )
 
-        return {
+        payload: dict[str, Any] = {
             "ok": True,
             "deleted": len(deleted_ids),
             "deletedIds": deleted_ids,
             "detachedIds": detached_ids,
             "preservedDraftCount": preserved_draft_count,
             "missingIds": missing_ids,
-            "productsIndex": products_index,
-            "product": product,
-            "imagePool": current_image_pool(product),
             "message": message,
         }
+        if include_indexes:
+            products_index = self.load_products_index()
+            product = self.load_product()
+            payload.update(
+                productsIndex=products_index,
+                product=product,
+                imagePool=current_image_pool(product),
+            )
+        return payload
 
     @product_mutation("draft")
-    def delete_draft_from_index(self, draft_id: Any) -> dict[str, Any]:
+    def delete_draft_from_index(
+        self,
+        draft_id: Any,
+        *,
+        include_indexes: bool = True,
+    ) -> dict[str, Any]:
         normalized_ids = _normalize_delete_ids(draft_id)
         if not normalized_ids:
-            return {
+            empty_result: dict[str, Any] = {
                 "ok": False,
                 "error": "请先选择要删除的草稿。",
                 "deleted": 0,
@@ -1066,33 +1091,25 @@ class ProductStore:
                 "deletedDraftIds": [],
                 "deletedIds": [],
                 "missingIds": [],
-                "draftsIndex": self.load_drafts_index(scope="all"),
             }
+            if include_indexes:
+                empty_result["draftsIndex"] = self.load_draft_list_rows(scope="all")
+            return empty_result
 
         publish_states = self._db.draft_publish_states(normalized_ids)
-        deleted_ids: list[str] = []
-        missing_ids: list[str] = []
         blocked_ids: list[str] = []
-        affected_product_ids: list[str] = []
+        deletable_ids: list[str] = []
         for normalized_id in normalized_ids:
             if publish_states.get(normalized_id) == "publishing":
                 blocked_ids.append(normalized_id)
-                continue
-            draft = self._db.load_draft_model(normalized_id)
-            product_id = str(draft.get("product_id") or "")
-            deleted = self._db.delete_draft_model(normalized_id)
-            if deleted:
-                deleted_ids.append(normalized_id)
-                if product_id and product_id not in affected_product_ids:
-                    affected_product_ids.append(product_id)
             else:
-                missing_ids.append(normalized_id)
+                deletable_ids.append(normalized_id)
 
-        product = (
-            self.load_product_from_index(affected_product_ids[0], "")
-            if len(affected_product_ids) == 1
-            else self.load_product()
-        )
+        batch_outcome = self._db.delete_draft_models(deletable_ids)
+        deleted_ids = batch_outcome["deleted_ids"]
+        missing_ids = batch_outcome["missing_ids"]
+        affected_product_ids = batch_outcome["affected_product_ids"]
+
         deleted_count = len(deleted_ids)
         if deleted_count and blocked_ids:
             message = f"已删除 {deleted_count} 个草稿；已跳过 {len(blocked_ids)} 个发布中的草稿（请等待任务完成后再删除）。"
@@ -1105,7 +1122,7 @@ class ProductStore:
         else:
             message = "草稿不存在或已被删除。"
 
-        return {
+        payload: dict[str, Any] = {
             "ok": deleted_count > 0,
             "deleted": deleted_count,
             "deletedDraftId": deleted_ids[0] if deleted_count == 1 else "",
@@ -1114,13 +1131,22 @@ class ProductStore:
             "missingIds": missing_ids,
             "blockedIds": blocked_ids,
             "affectedProductIds": affected_product_ids,
-            "product": product,
-            "productsIndex": self.load_products_index(),
-            "draftsIndex": self.load_drafts_index(scope="all"),
-            "imagePool": current_image_pool(product),
             "message": message,
             "error": "" if deleted_count else message,
         }
+        if include_indexes:
+            product = (
+                self.load_product_from_index(affected_product_ids[0], "")
+                if len(affected_product_ids) == 1
+                else self.load_product()
+            )
+            payload.update(
+                product=product,
+                productsIndex=self.load_products_index(),
+                draftsIndex=self.load_draft_list_rows(scope="all"),
+                imagePool=current_image_pool(product),
+            )
+        return payload
 
     def find_indexed_product(
         self, product_id: str = "", file_path: str = ""
@@ -1242,7 +1268,7 @@ class ProductStore:
         result.update(
             productContext=self.draft_product_context(product),
             productsIndex=self.load_products_index(),
-            draftsIndex=self.load_drafts_index(scope="all"),
+            draftsIndex=self.load_draft_list_rows(scope="all"),
         )
         return result
 
@@ -1404,7 +1430,7 @@ class ProductStore:
                 "draft": draft,
                 "productContext": self.draft_product_context(product),
                 "productsIndex": self.load_products_index(),
-                "draftsIndex": self.load_drafts_index(scope="all"),
+                "draftsIndex": self.load_draft_list_rows(scope="all"),
                 "message": "草稿已复制。",
             },
             None,
@@ -2115,7 +2141,7 @@ class ProductStore:
                 "draft": draft,
                 "productContext": self.draft_product_context(product),
                 "productsIndex": self.load_products_index(),
-                "draftsIndex": self.load_drafts_index(scope="all"),
+                "draftsIndex": self.load_draft_list_rows(scope="all"),
                 "message": "草稿发布状态已保存。",
             },
             None,
@@ -2174,7 +2200,7 @@ class ProductStore:
                 "draft": draft,
                 "productContext": self.draft_product_context(product),
                 "productsIndex": self.load_products_index(),
-                "draftsIndex": self.load_drafts_index(scope="all"),
+                "draftsIndex": self.load_draft_list_rows(scope="all"),
                 "message": "草稿图片已更新。",
             },
             None,

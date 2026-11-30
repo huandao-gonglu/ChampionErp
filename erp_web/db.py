@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from erp_web.stores.product_description_migration import migrate_draft_description, migrate_product_description
 from erp_web.product_model.sku_model import retain_sku_publications, sku_fingerprint
@@ -665,7 +665,7 @@ def _load_current_draft_json(value: Any) -> dict[str, Any]:
         raise RuntimeError("platform_drafts.draft_json 不是有效的当前 JSON") from exc
     if not isinstance(draft, dict):
         raise RuntimeError("platform_drafts.draft_json 必须是 JSON object")
-    return migrate_draft_description(draft)
+    return migrate_draft_description(draft, copy_input=False)
 
 
 def _validate_product_write_shape(product: dict[str, Any]) -> None:
@@ -1237,6 +1237,7 @@ class ErpDatabase:
             draft,
             str(row["platform"]),
             {"product_id": row["product_id"]},
+            copy_inputs=False,
         )
 
     def load_draft_model(self, draft_id: str) -> dict[str, Any]:
@@ -1267,35 +1268,139 @@ class ErpDatabase:
             product["current_draft_platform"] = platform
         return product
 
+    def draft_product_ids(self, draft_ids: Iterable[str]) -> dict[str, str]:
+        """批量查询草稿对应的 product_id，避免为获取归属而读取完整 draft_json。"""
+        pairs: list[tuple[str, str]] = []
+        slugs: list[str] = []
+        seen_slugs: set[str] = set()
+        for raw_id in draft_ids:
+            cleaned = str(raw_id or "").strip()
+            if not cleaned:
+                continue
+            slug_id = _slug(cleaned)
+            pairs.append((cleaned, slug_id))
+            if slug_id not in seen_slugs:
+                seen_slugs.add(slug_id)
+                slugs.append(slug_id)
+        if not slugs:
+            return {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT draft_id, product_id
+                FROM platform_drafts
+                WHERE draft_id IN (SELECT value FROM json_each(?))
+                """,
+                (json_dumps(slugs),),
+            ).fetchall()
+        by_slug = {
+            str(row["draft_id"] or ""): str(row["product_id"] or "")
+            for row in rows
+        }
+        result: dict[str, str] = {}
+        for cleaned, slug_id in pairs:
+            product_id = by_slug.get(slug_id)
+            if product_id:
+                result[cleaned] = product_id
+                result[slug_id] = product_id
+        return result
+
+    def delete_draft_models(self, draft_ids: Iterable[str]) -> dict[str, list[str]]:
+        """在单个写事务内批量删除草稿，并清理已移出采集箱且无草稿/任务的孤儿商品。"""
+        ordered_pairs: list[tuple[str, str]] = []
+        slugs: list[str] = []
+        seen_slugs: set[str] = set()
+        for raw_id in draft_ids:
+            cleaned = str(raw_id or "").strip()
+            if not cleaned:
+                continue
+            slug_id = _slug(cleaned)
+            if slug_id in seen_slugs:
+                continue
+            seen_slugs.add(slug_id)
+            ordered_pairs.append((cleaned, slug_id))
+            slugs.append(slug_id)
+        if not ordered_pairs:
+            return {
+                "deleted_ids": [],
+                "missing_ids": [],
+                "affected_product_ids": [],
+            }
+        with self._write_lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                rows = conn.execute(
+                    """
+                    SELECT draft_id, product_id
+                    FROM platform_drafts
+                    WHERE draft_id IN (SELECT value FROM json_each(?))
+                    """,
+                    (json_dumps(slugs),),
+                ).fetchall()
+                existing_by_slug = {
+                    str(row["draft_id"] or ""): str(row["product_id"] or "")
+                    for row in rows
+                }
+                deleted_ids: list[str] = []
+                deleted_slugs: list[str] = []
+                missing_ids: list[str] = []
+                affected_product_ids: list[str] = []
+                seen_products: set[str] = set()
+                for cleaned, slug_id in ordered_pairs:
+                    if slug_id in existing_by_slug:
+                        deleted_ids.append(cleaned)
+                        deleted_slugs.append(slug_id)
+                        product_id = existing_by_slug[slug_id]
+                        if product_id and product_id not in seen_products:
+                            seen_products.add(product_id)
+                            affected_product_ids.append(product_id)
+                    else:
+                        missing_ids.append(cleaned)
+                if deleted_slugs:
+                    conn.execute(
+                        """
+                        DELETE FROM platform_drafts
+                        WHERE draft_id IN (SELECT value FROM json_each(?))
+                        """,
+                        (json_dumps(deleted_slugs),),
+                    )
+                if affected_product_ids:
+                    orphan_rows = conn.execute(
+                        """
+                        SELECT p.product_id
+                        FROM products p
+                        WHERE p.product_id IN (SELECT value FROM json_each(?))
+                          AND json_type(p.product_json, '$.in_library') = 'false'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM platform_drafts d WHERE d.product_id = p.product_id
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM publish_jobs j WHERE j.product_id = p.product_id
+                          )
+                        """,
+                        (json_dumps(affected_product_ids),),
+                    ).fetchall()
+                    orphan_ids = [str(row["product_id"] or "") for row in orphan_rows if row["product_id"]]
+                    if orphan_ids:
+                        conn.execute(
+                            """
+                            DELETE FROM products
+                            WHERE product_id IN (SELECT value FROM json_each(?))
+                            """,
+                            (json_dumps(orphan_ids),),
+                        )
+                conn.commit()
+        return {
+            "deleted_ids": deleted_ids,
+            "missing_ids": missing_ids,
+            "affected_product_ids": affected_product_ids,
+        }
+
     def delete_draft_model(self, draft_id: str) -> bool:
         draft_id = str(draft_id or "").strip()
         if not draft_id:
             return False
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            draft_id = _slug(draft_id)
-            row = conn.execute(
-                "SELECT product_id FROM platform_drafts WHERE draft_id = ?", (draft_id,)
-            ).fetchone()
-            cursor = conn.execute(
-                "DELETE FROM platform_drafts WHERE draft_id = ?", (draft_id,)
-            )
-            if cursor.rowcount > 0 and row:
-                product_id = str(row["product_id"] or "")
-                product_row = conn.execute(
-                    "SELECT product_json FROM products WHERE product_id = ?", (product_id,)
-                ).fetchone()
-                if product_row and json_loads(product_row["product_json"], {}).get("in_library") is False:
-                    remaining_drafts = conn.execute(
-                        "SELECT COUNT(*) FROM platform_drafts WHERE product_id = ?", (product_id,)
-                    ).fetchone()[0]
-                    remaining_jobs = conn.execute(
-                        "SELECT COUNT(*) FROM publish_jobs WHERE product_id = ?", (product_id,)
-                    ).fetchone()[0]
-                    if remaining_drafts == 0 and remaining_jobs == 0:
-                        conn.execute("DELETE FROM products WHERE product_id = ?", (product_id,))
-            conn.commit()
-            return cursor.rowcount > 0
+        return bool(self.delete_draft_models([draft_id])["deleted_ids"])
 
     def update_sku_publication(
         self, draft_id: str, sku_id: str, target_key: str, publication: dict[str, Any], *, expected: dict | None = None
@@ -1366,11 +1471,11 @@ class ErpDatabase:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             product_row = conn.execute(
-                "SELECT product_json FROM products WHERE product_id = ?",
+                "SELECT json_extract(product_json, '$.sku_items') AS sku_items_json FROM products WHERE product_id = ?",
                 (product_id,),
             ).fetchone()
             product_sku_items = (
-                _list(_dict(json_loads(product_row["product_json"], {})).get("sku_items"))
+                _list(json_loads(product_row["sku_items_json"], []))
                 if product_row
                 else []
             )
@@ -1379,48 +1484,63 @@ class ErpDatabase:
                 platform,
                 {"product_id": product_id, "sku_items": product_sku_items},
             )
-            # 跨平台默认共用同一 master_sku；同平台若已有其他草稿或历史发布记录占用该编码则自动避让，防止同店撞 SKU。
-            other_rows = conn.execute(
-                "SELECT draft_json FROM platform_drafts WHERE product_id = ? AND platform = ? AND draft_id != ?",
-                (product_id, platform, draft_id),
-            ).fetchall()
-            taken_skus = {
-                str(item.get("sku") or "").strip()
-                for row in other_rows
-                for item in _list(_load_current_draft_json(row["draft_json"]).get("sku_items"))
-                if isinstance(item, dict) and str(item.get("sku") or "").strip()
-            }
-            history_job_rows = conn.execute(
-                "SELECT draft_id, payload_json FROM publish_jobs WHERE product_id = ?",
-                (product_id,),
-            ).fetchall()
-            for jrow in history_job_rows:
-                payload = json_loads(jrow["payload_json"], {})
-                if not isinstance(payload, dict):
-                    continue
-                plat_state = _dict(_dict(payload.get("platforms")).get(platform))
-                if not plat_state:
-                    continue
-                job_draft_id = str(plat_state.get("draft_id") or jrow["draft_id"] or "").strip()
-                if job_draft_id == draft_id:
-                    continue
-                plat_status = str(plat_state.get("status") or "").strip().lower()
-                if plat_status not in _PUBLISH_SUCCESS_STATUSES and plat_status != "partial":
-                    continue
-                result_obj = _dict(plat_state.get("result"))
-                for sku_row in _list(result_obj.get("sku_results")):
-                    if not isinstance(sku_row, dict):
+            # 跨平台默认共用同一 master_sku；仅对未显式指定 SKU 编码的条目检查同平台占用并自动避让。
+            needs_sku_dedup = any(
+                isinstance(item, dict)
+                and not explicit_skus.get(str(item.get("sku_id") or "").strip())
+                for item in _list(draft.get("sku_items"))
+            )
+            taken_skus: set[str] = set()
+            if needs_sku_dedup:
+                other_sku_rows = conn.execute(
+                    """
+                    SELECT json_extract(s.value, '$.sku') AS sku
+                    FROM platform_drafts d,
+                         json_each(
+                             CASE WHEN json_type(d.draft_json, '$.sku_items') = 'array'
+                                  THEN d.draft_json -> '$.sku_items' ELSE json('[]') END
+                         ) s
+                    WHERE d.product_id = ? AND d.platform = ? AND d.draft_id != ?
+                      AND s.type = 'object'
+                    """,
+                    (product_id, platform, draft_id),
+                ).fetchall()
+                taken_skus = {
+                    str(row["sku"] or "").strip()
+                    for row in other_sku_rows
+                    if str(row["sku"] or "").strip()
+                }
+                history_job_rows = conn.execute(
+                    "SELECT draft_id, payload_json FROM publish_jobs WHERE product_id = ?",
+                    (product_id,),
+                ).fetchall()
+                for jrow in history_job_rows:
+                    payload = json_loads(jrow["payload_json"], {})
+                    if not isinstance(payload, dict):
                         continue
-                    for field in ("sku", "offer_id"):
-                        code = str(sku_row.get(field) or "").strip()
-                        if code:
-                            taken_skus.add(code)
-                job_draft_obj = _dict(_dict(_dict(payload.get("product")).get("drafts")).get(platform))
-                for sku_row in _list(job_draft_obj.get("sku_items")):
-                    if isinstance(sku_row, dict):
-                        code = str(sku_row.get("sku") or "").strip()
-                        if code:
-                            taken_skus.add(code)
+                    plat_state = _dict(_dict(payload.get("platforms")).get(platform))
+                    if not plat_state:
+                        continue
+                    job_draft_id = str(plat_state.get("draft_id") or jrow["draft_id"] or "").strip()
+                    if job_draft_id == draft_id:
+                        continue
+                    plat_status = str(plat_state.get("status") or "").strip().lower()
+                    if plat_status not in _PUBLISH_SUCCESS_STATUSES and plat_status != "partial":
+                        continue
+                    result_obj = _dict(plat_state.get("result"))
+                    for sku_row in _list(result_obj.get("sku_results")):
+                        if not isinstance(sku_row, dict):
+                            continue
+                        for field in ("sku", "offer_id"):
+                            code = str(sku_row.get(field) or "").strip()
+                            if code:
+                                taken_skus.add(code)
+                    job_draft_obj = _dict(_dict(_dict(payload.get("product")).get("drafts")).get(platform))
+                    for sku_row in _list(job_draft_obj.get("sku_items")):
+                        if isinstance(sku_row, dict):
+                            code = str(sku_row.get("sku") or "").strip()
+                            if code:
+                                taken_skus.add(code)
             if taken_skus:
                 for item in _list(draft.get("sku_items")):
                     if not isinstance(item, dict):
@@ -2176,42 +2296,99 @@ class ErpDatabase:
             conn.commit()
             return cursor.rowcount > 0
 
+    def remove_products_from_library(self, product_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """在单个写事务内批量移出采集箱商品：无关联草稿物理删除，有关联草稿仅置 in_library=false。"""
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in product_ids:
+            cleaned = str(raw_id or "").strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                ordered_ids.append(cleaned)
+        if not ordered_ids:
+            return {}
+        outcomes: dict[str, dict[str, Any]] = {}
+        with self._write_lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                product_rows = conn.execute(
+                    """
+                    SELECT product_id, json_type(product_json, '$.in_library') AS in_library_type
+                    FROM products
+                    WHERE product_id IN (SELECT value FROM json_each(?))
+                    """,
+                    (json_dumps(ordered_ids),),
+                ).fetchall()
+                existing = {
+                    str(row["product_id"] or ""): str(row["in_library_type"] or "")
+                    for row in product_rows
+                }
+                active_ids: list[str] = []
+                for product_id in ordered_ids:
+                    if product_id not in existing:
+                        outcomes[product_id] = {"removed": False, "mode": "missing", "draft_count": 0}
+                    elif existing[product_id] == "false":
+                        outcomes[product_id] = {"removed": False, "mode": "already_removed", "draft_count": 0}
+                    else:
+                        active_ids.append(product_id)
+                if active_ids:
+                    count_rows = conn.execute(
+                        """
+                        SELECT product_id, COUNT(*) AS draft_count
+                        FROM platform_drafts
+                        WHERE product_id IN (SELECT value FROM json_each(?))
+                        GROUP BY product_id
+                        """,
+                        (json_dumps(active_ids),),
+                    ).fetchall()
+                    draft_counts = {
+                        str(row["product_id"] or ""): int(row["draft_count"] or 0)
+                        for row in count_rows
+                    }
+                    to_delete: list[str] = []
+                    to_detach: list[str] = []
+                    for product_id in active_ids:
+                        count = draft_counts.get(product_id, 0)
+                        if count > 0:
+                            to_detach.append(product_id)
+                            outcomes[product_id] = {"removed": True, "mode": "detached", "draft_count": count}
+                        else:
+                            to_delete.append(product_id)
+                            outcomes[product_id] = {"removed": True, "mode": "deleted", "draft_count": 0}
+                    if to_detach:
+                        now = utc_now()
+                        conn.execute(
+                            """
+                            UPDATE products
+                            SET product_json = CASE
+                                    WHEN json_valid(product_json) AND json_type(product_json) = 'object'
+                                    THEN json_set(product_json, '$.in_library', json('false'))
+                                    ELSE json_object('in_library', json('false'))
+                                END,
+                                updated_at = ?
+                            WHERE product_id IN (SELECT value FROM json_each(?))
+                            """,
+                            (now, json_dumps(to_detach)),
+                        )
+                    if to_delete:
+                        conn.execute(
+                            """
+                            DELETE FROM products
+                            WHERE product_id IN (SELECT value FROM json_each(?))
+                            """,
+                            (json_dumps(to_delete),),
+                        )
+                conn.commit()
+        return outcomes
+
     def remove_product_from_library(self, product_id: str) -> dict[str, Any]:
         """从采集箱移除商品：无关联草稿时物理删除，有关联草稿时仅移出采集箱以保护草稿与素材。"""
         product_id = str(product_id or "").strip()
         if not product_id:
             return {"removed": False, "mode": "missing", "draft_count": 0}
-        with self._write_lock:
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    "SELECT product_json FROM products WHERE product_id = ?", (product_id,)
-                ).fetchone()
-                if not row:
-                    conn.commit()
-                    return {"removed": False, "mode": "missing", "draft_count": 0}
-                payload = json_loads(row["product_json"], {})
-                if isinstance(payload, dict) and payload.get("in_library") is False:
-                    conn.commit()
-                    return {"removed": False, "mode": "already_removed", "draft_count": 0}
-                draft_count = int(
-                    conn.execute(
-                        "SELECT COUNT(*) FROM platform_drafts WHERE product_id = ?", (product_id,)
-                    ).fetchone()[0]
-                    or 0
-                )
-                if draft_count > 0:
-                    updated = dict(payload) if isinstance(payload, dict) else {}
-                    updated["in_library"] = False
-                    conn.execute(
-                        "UPDATE products SET product_json = ?, updated_at = ? WHERE product_id = ?",
-                        (json_dumps(updated), utc_now(), product_id),
-                    )
-                    conn.commit()
-                    return {"removed": True, "mode": "detached", "draft_count": draft_count}
-                conn.execute("DELETE FROM products WHERE product_id = ?", (product_id,))
-                conn.commit()
-                return {"removed": True, "mode": "deleted", "draft_count": 0}
+        return self.remove_products_from_library([product_id]).get(
+            product_id, {"removed": False, "mode": "missing", "draft_count": 0}
+        )
 
     # -- store_auth ----------------------------------------------------------
 

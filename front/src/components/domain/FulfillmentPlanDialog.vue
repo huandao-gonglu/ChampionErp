@@ -97,7 +97,7 @@ onBeforeUnmount(() => { disposed = true })
   </WorkspaceDialog>
 </template>
 <style scoped>
-.handover-card { padding: 14px; border: 1px solid var(--order-border); border-radius: 6px; background: var(--order-soft); }
+.handover-card { padding: 14px; border: 1px solid var(--order-border); border-radius: var(--radius-control); background: var(--order-soft); }
 h3 { font-weight: 600; }
 p + p, .order-row + p { margin-top: 8px; }
 .address { white-space: pre-wrap; overflow-wrap: anywhere; }

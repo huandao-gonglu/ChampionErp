@@ -179,11 +179,12 @@ const nestedReceiptErrorMessage = computed(() => {
   }
   return messages.slice(0, 2).join('；')
 })
-const toolError = computed(() => (
-  scriptDiagnostic.value
+const toolError = computed(() => {
+  if (status.value === 'script_error') return ''
+  return scriptDiagnostic.value
     ? (businessResult.value?.error?.message || (status.value === 'failed' ? nestedReceiptErrorMessage.value : '') || '')
     : (tool.value.errorText || businessResult.value?.error?.message || '')
-))
+})
 
 const toolStatusClass = computed(() => {
   switch (status.value) {
@@ -299,7 +300,11 @@ const textPartText = computed(() => ((props.part as unknown as { text?: string }
 const reasoningStreaming = computed(() => (
   (props.part as unknown as { state?: string }).state === 'streaming'
 ))
-const textSegments = computed(() => splitAssistantText(textPartText.value, reasoningStreaming.value))
+const textSegments = computed(() => splitAssistantText(
+  textPartText.value,
+  reasoningStreaming.value,
+  { treatUnclosedAsThinking: props.variant === 'process' },
+))
 
 const attentionMessages: Record<string, string> = {
   unknown: '尚未收到明确结果，请核对实际状态。',

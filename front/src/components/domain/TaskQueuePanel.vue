@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { PhX } from '@phosphor-icons/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import { checkTask, fetchTask, fetchTasks, retryPublishTask } from '@/api/taskQueue'
 import { onlineAction, type OnlineJob } from '@/api/onlineProducts'
 import type { BackendQueueTask, BackendTaskQueueDetail } from '@/types/workflow.generated'
@@ -238,22 +239,53 @@ const statusLabels: Record<string, string> = {
       <label class="text-xs text-accent-500">开始日期<input v-model="filters.since" type="date" class="input mt-1" /></label>
       <label class="text-xs text-accent-500">结束日期<input v-model="filters.until" type="date" class="input mt-1" /></label>
     </div>
-    <div class="min-w-0 overflow-auto rounded-lg border border-accent-200 dark:border-dark-700">
-      <table class="w-full min-w-[760px] text-left text-sm">
-        <thead class="bg-accent-50 text-accent-500 dark:bg-dark-900"><tr><th class="p-3">任务 / 商品</th><th class="p-3">业务来源</th><th class="p-3">平台</th><th class="p-3">状态</th><th class="p-3">创建时间</th></tr></thead>
-        <tbody class="divide-y divide-accent-100 dark:divide-dark-800">
-          <tr v-for="task in tasks" :key="task.id" :class="task.id === selectedId ? 'bg-accent-50 dark:bg-dark-800' : ''">
-            <td class="p-3"><button class="text-left font-medium hover:underline" :disabled="checking" @click="select(task)">{{ task.title }}</button><p class="mt-1 font-mono text-xs text-accent-500">{{ task.job_id }}</p><p class="mt-1 text-xs">{{ operationLabels[task.operation] }}</p></td>
-            <td class="p-3">{{ sourceLabels[task.source === 'publish' ? 'publish' : 'online'] }}<p class="mt-1 text-xs text-accent-500">{{ task.origin === 'ai' ? 'AI' : sourceLabels[task.origin === 'page' ? 'page' : 'unknown'] }}</p></td>
-            <td class="p-3">{{ task.platform }}</td>
-            <td class="p-3"><span :class="badge(task.status)">{{ statusLabel(task.status) }}</span></td>
-            <td class="p-3 text-xs">{{ formatTime(task.created_at) }}</td>
-          </tr>
-          <tr v-if="!tasks.length"><td colspan="5" class="p-10 text-center text-accent-500">暂无匹配的任务</td></tr>
-        </tbody>
-      </table>
-      <div class="flex items-center justify-between border-t border-accent-200 p-3 text-sm dark:border-dark-700"><span>{{ `共 ${total} 条` }}</span><div class="flex items-center gap-3"><button class="btn btn-outline" :disabled="page <= 1 || loading" @click="page--; load()">上一页</button><span>{{ page }}</span><button class="btn btn-outline" :disabled="page * 30 >= total || loading" @click="page++; load()">下一页</button></div></div>
-    </div>
+    <WorkspaceTable
+      :fixed="false"
+      min-width="760px"
+      :loading="loading"
+      :empty="!tasks.length"
+      :empty-colspan="6"
+      empty-text="暂无匹配的任务"
+    >
+      <template #head>
+        <tr>
+          <th>任务 / 商品</th>
+          <th class="w-[120px]">业务来源</th>
+          <th class="w-[112px]">平台</th>
+          <th class="w-[120px]">状态</th>
+          <th class="w-[152px]">创建时间</th>
+          <th class="w-[84px] text-right">操作</th>
+        </tr>
+      </template>
+
+      <tr v-for="task in tasks" :key="task.id" :data-active="task.id === selectedId || undefined">
+        <td class="min-w-0">
+          <button class="block max-w-full truncate text-left font-semibold text-accent-950 hover:text-primary-700 hover:underline dark:text-white dark:hover:text-primary-300" :disabled="checking" @click="select(task)">{{ task.title }}</button>
+          <p class="mt-0.5 truncate font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ task.job_id }} · {{ operationLabels[task.operation] }}</p>
+        </td>
+        <td>
+          <span class="font-medium text-accent-800 dark:text-accent-100">{{ sourceLabels[task.source === 'publish' ? 'publish' : 'online'] }}</span>
+          <p class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">{{ task.origin === 'ai' ? 'AI' : sourceLabels[task.origin === 'page' ? 'page' : 'unknown'] }}</p>
+        </td>
+        <td class="text-accent-700 dark:text-accent-200">{{ task.platform }}</td>
+        <td><span :class="badge(task.status)">{{ statusLabel(task.status) }}</span></td>
+        <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">{{ formatTime(task.created_at) }}</td>
+        <td class="text-right">
+          <div class="ws-table-actions">
+            <button type="button" class="ws-row-btn ws-row-btn--primary" :disabled="checking" @click="select(task)">详情</button>
+          </div>
+        </td>
+      </tr>
+
+      <template #footer>
+        <span class="tabular-nums">{{ `共 ${total} 条` }}</span>
+        <div class="flex items-center gap-1.5">
+          <button type="button" class="ws-row-btn" :disabled="page <= 1 || loading" @click="page--; load()">上一页</button>
+          <span class="px-1.5 tabular-nums">{{ page }}</span>
+          <button type="button" class="ws-row-btn" :disabled="page * 30 >= total || loading" @click="page++; load()">下一页</button>
+        </div>
+      </template>
+    </WorkspaceTable>
     <WorkspaceDialog v-if="selectedId" :open="true" title="任务详情" variant="drawer" width="640px" :modal="false" :close-disabled="checking" @close="closeDetail">
       <template #header="{ titleId }">
         <div class="min-w-0 flex-1">

@@ -20,15 +20,15 @@ watch(() => props.src, () => { failed.value = false })
 
 <style scoped>
 .order-thumbnail {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   flex: 0 0 auto;
   overflow: hidden;
   border: 1px solid var(--order-border);
-  border-radius: 6px;
+  border-radius: var(--radius-input);
   background: var(--order-soft);
 }
-.order-thumbnail.large { width: 72px; height: 72px; }
+.order-thumbnail.large { width: 72px; height: 72px; border-radius: var(--radius-control); }
 img { width: 100%; height: 100%; object-fit: contain; background: white; }
 .order-thumbnail-empty {
   display: flex;

@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from uuid import uuid4
@@ -29,7 +31,20 @@ from erp_web.stores.ai_chat_turn_claim_store import AiChatTurnAlreadyAcceptedErr
 _REQUESTS = TypeAdapter(DeferredToolRequests)
 _RESULTS = TypeAdapter(DeferredToolResults)
 _USAGE = TypeAdapter(RunUsage)
+_FACT_ID_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{3,}")
 _logger = logging.getLogger(__name__)
+
+
+def _page_context_draft_ids(page_context: Any) -> list[str]:
+    if not isinstance(page_context, dict):
+        return []
+    draft_id = str(page_context.get("draft_id") or "").strip()
+    if draft_id:
+        return [draft_id]
+    selected = page_context.get("selected_draft_ids")
+    if isinstance(selected, list):
+        return [str(item).strip() for item in selected if str(item or "").strip()]
+    return []
 
 
 class UserInputNotPending(ValueError):
@@ -261,13 +276,21 @@ class AgentCallStore:
         tenant_id: str,
     ) -> None:
         """身份领取与原生输入同事务落盘，不留下只有领取记录的孤立回合。"""
-        encoded = ModelMessagesTypeAdapter.dump_json(list(messages))
         draft_ids = draft_ids or self.selected_drafts(conversation_id)
         try:
             with self.db._connect() as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
+                inbox_messages = list(messages)
                 if answer_to is not None:
-                    self._answer_question(conn, conversation_id, answer_to, message_id, messages)
+                    question_text = self._answer_question(conn, conversation_id, answer_to, message_id, inbox_messages)
+                    if inbox_messages:
+                        answer_meta = {
+                            **(inbox_messages[-1].metadata or {}),
+                            "answer_to": answer_to,
+                            **({"answer_to_question": question_text} if question_text else {}),
+                        }
+                        inbox_messages[-1] = dataclasses.replace(inbox_messages[-1], metadata=answer_meta)
+                encoded = ModelMessagesTypeAdapter.dump_json(inbox_messages)
                 conn.execute(
                     """INSERT INTO ai_chat_turn_claims
                     (claim_id,conversation_id,client_message_id,profile_id,actor_id,tenant_id,status,claimed_at)
@@ -365,7 +388,7 @@ class AgentCallStore:
             )
 
     @staticmethod
-    def _answer_question(conn, conversation_id, call_id, message_id, messages):
+    def _answer_question(conn, conversation_id, call_id, message_id, messages) -> str:
         from erp_web.services.chat_images import prompt_summary
 
         row = conn.execute(
@@ -374,14 +397,19 @@ class AgentCallStore:
         if row:
             requests = _REQUESTS.validate_json(row[0])
             results = _RESULTS.validate_json(row[1])
-            if call_id not in results.calls and any(
-                call.tool_call_id == call_id and call.tool_name == "request_user_input" for call in requests.calls
-            ):
+            matched = next(
+                (call for call in requests.calls if call.tool_call_id == call_id and call.tool_name == "request_user_input"),
+                None,
+            )
+            if call_id not in results.calls and matched is not None:
                 # 将真实答复与原问题配对，多项倒序回答时模型仍能区分。
                 results.calls[call_id] = {"user_message_id": message_id, "answer": prompt_summary(messages)}
                 conn.execute("UPDATE ai_deferred_requests SET results_json=? WHERE conversation_id=?",
                              (_RESULTS.dump_json(results), conversation_id))
-                return
+                args = matched.args_as_dict()
+                return "\n".join(
+                    part for part in (str(args.get("title") or "").strip(), str(args.get("question") or "").strip()) if part
+                )
         raise UserInputNotPending("这项提问已处理或已失效，请查看当前待办。")
 
     def cancel_pending_work(self, conversation_id: str, *, preserve_queue: bool = False) -> None:
@@ -545,16 +573,39 @@ class AgentCallStore:
 
         with self.db._connect() as conn:
             rows = conn.execute(
-                "SELECT message_id,messages_json,target_draft_ids FROM ai_chat_inbox WHERE conversation_id=? AND status NOT IN ('removed','queued','routing','parallel','replacement') ORDER BY sequence DESC LIMIT 50",
+                "SELECT message_id,messages_json,target_draft_ids,status FROM ai_chat_inbox WHERE conversation_id=? AND status NOT IN ('removed','queued','routing','parallel','replacement') ORDER BY sequence DESC LIMIT 50",
                 (conversation_id,),
-            )
-            # 每次只解码一条输入；返回给工具的事实不携带图片字节。
-            facts = [
-                {"message_id": row["message_id"], "draft_ids": json.loads(row["target_draft_ids"]),
-                 "text": prompt_summary(ModelMessagesTypeAdapter.validate_json(row["messages_json"]))[:4000]}
-                for row in rows
-            ]
-        return list(reversed(facts))
+            ).fetchall()
+        # 按时间顺序还原实体范围：普通消息携带的 page_context 草稿及回答 request_user_input 卡片时
+        # 继承当前活动页面草稿范围（不改写显式授权 selected_drafts），避免用户点击卡片选项后被来源校验误拒。
+        active_page_drafts: list[str] = []
+        prior_user_tokens: set[str] = set()
+        facts: list[dict[str, Any]] = []
+        for row in reversed(rows):
+            decoded = ModelMessagesTypeAdapter.validate_json(row["messages_json"])
+            meta = (decoded[-1].metadata or {}) if decoded else {}
+            text = prompt_summary(decoded)[:4000]
+            explicit = list(json.loads(row["target_draft_ids"]))
+            page_drafts = _page_context_draft_ids(meta.get("page_context"))
+            is_answer = bool(meta.get("answer_to")) or row["status"] == "answer"
+            if not is_answer:
+                active_page_drafts = list(page_drafts)
+                draft_ids = list(dict.fromkeys([*explicit, *page_drafts]))
+            else:
+                inherited = page_drafts or active_page_drafts
+                question_text = str(meta.get("answer_to_question") or "")
+                # 仅接受前序真实用户消息中也出现过的草稿标识，防止模型在提问文案中注入未授权草稿。
+                question_mentioned = [
+                    tok for tok in _FACT_ID_TOKEN_RE.findall(question_text) if tok in prior_user_tokens
+                ]
+                draft_ids = list(dict.fromkeys([*explicit, *inherited, *question_mentioned]))
+            prior_user_tokens.update(_FACT_ID_TOKEN_RE.findall(text))
+            facts.append({
+                "message_id": row["message_id"],
+                "draft_ids": draft_ids,
+                "text": text,
+            })
+        return facts
 
     def selected_drafts(self, conversation_id: str) -> tuple[str, ...]:
         with self.db._connect() as conn:

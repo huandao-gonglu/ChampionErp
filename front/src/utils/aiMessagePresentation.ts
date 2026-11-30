@@ -1,6 +1,7 @@
 import type { UIMessage } from 'ai'
 import type { AiTurnTiming, AiUiPart, BusinessWriteReceipt, CodeProgressSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { describeAiTool, describeRunCodeAction } from './aiToolLabels'
+import { splitAssistantText } from './aiThinkingPresentation'
 
 export interface MessageGroup {
   id: string
@@ -233,13 +234,20 @@ export function nestedWriteReceiptsForCall(
   return writeReceipts.filter(receipt => receipt.tool_call_id.startsWith(prefix))
 }
 
-function isRunCodeRuntimeDiagnosticError(part: AiUiPart): boolean {
+function isRecoverableIntermediateRunCodeFailure(part: AiUiPart): boolean {
   if (aiToolName(part) !== 'run_code') return false
+  if (fatalModelErrorInfo(part) || desktopImageAction(part)) return false
   const tool = part as ToolPartView
-  if (tool.state !== 'output-error') return false
   const output = record(tool.output)
-  if (outputHasUnknownOutcome(output) || output.ok === false || output.status === 'failed') return false
-  return /^Runtime error:\r?\n/.test(tool.errorText || '')
+  if (outputHasUnknownOutcome(output)) return false
+  if (tool.state === 'output-error') {
+    if (output.ok === false || output.status === 'failed') return false
+    return /^(?:Runtime error:\r?\n|The code crashed the sandbox worker)/.test(tool.errorText || '')
+  }
+  if (tool.state === 'output-available') {
+    return output.ok === false || output.status === 'failed'
+  }
+  return false
 }
 
 /** 未返回的历史调用不等于审批，也不能因为传输已结束就当作成功。 */
@@ -334,23 +342,30 @@ export function presentAssistantParts(
       entry.statusOverride = 'unknown'
       return
     }
-    // 中途 run_code 运行时异常（非未知副作用）且后续步骤已继续执行/完成时，归为内部重试调整，避免完成态残留误导性红框。
+    // 中途 run_code 运行时异常或返回的非致命失败回执（如打印变量 r1 / 校验打回后自行修正，且无未知副作用），
+    // 在后续步骤已继续执行/完成时归为内部重试调整，避免完成态残留误导性红框。
     if (
       baseStatuses[index] === 'failed'
-      && isRunCodeRuntimeDiagnosticError(entry.part)
+      && isRecoverableIntermediateRunCodeFailure(entry.part)
       && index < lastProgressedToolIndex
     ) {
       entry.statusOverride = 'script_error'
     }
   })
+  const hasVisibleOrFoldableText = (part: AiUiPart, treatUnclosedAsThinking: boolean) => {
+    if (part.type !== 'text') return true
+    if (!part.text.trim()) return false
+    const streaming = (part as { state?: string }).state === 'streaming'
+    return splitAssistantText(part.text, streaming, { treatUnclosedAsThinking }).length > 0
+  }
+  let lastTool = -1
+  entries.forEach((entry, index) => { if (isAiToolPart(entry.part)) lastTool = index })
   const timeline = [
-    ...entries.filter(({ part }) => part.type !== 'text' || part.text.trim()),
+    ...entries.filter(({ part }, index) => hasVisibleOrFoldableText(part, index < lastTool)),
     ...receiptActions,
     ...fatalReceiptAlerts,
   ]
   // 不按文本内容猜测“最终答案”，也不丢弃中途问题、附件或来源。
-  let lastTool = -1
-  entries.forEach((entry, index) => { if (isAiToolPart(entry.part)) lastTool = index })
   const process: DisplayPart[] = []
   const attention: DisplayPart[] = []
   const response: DisplayPart[] = []
@@ -363,7 +378,7 @@ export function presentAssistantParts(
       else process.push(entry)
       if (['preparing', 'waiting', 'running', 'approval'].includes(status)) hasActiveTool = true
     } else if (part.type === 'text') {
-      if (!part.text.trim()) continue
+      if (!hasVisibleOrFoldableText(part, index < lastTool)) continue
       if (index < lastTool) process.push(entry)
       else response.push(entry)
     } else if (part.type === 'file' || part.type === 'source-url' || part.type === 'source-document') {

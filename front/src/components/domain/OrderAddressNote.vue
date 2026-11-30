@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .address-note-control { display: inline-flex; }
 .address-note-overlay { position: fixed; inset: 0; z-index: 60; outline: none; }
-.address-note-bubble { position: fixed; box-sizing: border-box; padding: 10px; border: 1px solid var(--order-border); border-radius: 10px; background: var(--order-surface); box-shadow: 0 8px 28px rgb(0 0 0 / 22%); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.address-note-bubble { position: fixed; box-sizing: border-box; padding: 10px; border: 1px solid var(--order-border); border-radius: var(--radius-dialog); background: var(--order-surface); box-shadow: 0 8px 28px rgb(0 0 0 / 22%); max-height: calc(100dvh - 32px); overflow-y: auto; }
 textarea { display: block; box-sizing: border-box; width: 100%; height: min(220px, calc(100dvh - 80px)); resize: none; border: none; padding: 4px; background: transparent; color: var(--order-text); font: inherit; font-size: 13px; line-height: 1.65; outline: none; }
 p { margin-top: 6px; font-size: 12px; }
 </style>

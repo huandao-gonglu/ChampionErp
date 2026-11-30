@@ -130,7 +130,7 @@ h3 { font-size: 16px; font-weight: 600; }
 .compact .order-link { padding: 6px 0; }
 .compact .handover-facts { grid-template-columns: 1fr; }
 .order-handover:not(.compact) > details > summary { display: none; }
-.handover-shipment { margin-top: 12px; padding: 16px; border: 1px solid var(--order-border); border-radius: 8px; background: var(--order-soft); font-size: 12px; }
+.handover-shipment { margin-top: 12px; padding: 16px; border: 1px solid var(--order-border); border-radius: var(--radius-card); background: var(--order-soft); font-size: 12px; }
 strong { overflow-wrap: anywhere; }
 .handover-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
 .handover-address { grid-column: 1 / -1; }

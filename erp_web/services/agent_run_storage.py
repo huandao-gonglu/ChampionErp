@@ -28,6 +28,7 @@ def _inbox_input(row):
     for message in messages:
         metadata = dict(message.metadata or {})
         origin = metadata.pop("desktop_connection", "")
+        metadata.pop("answer_to_question", None)
         message.metadata = metadata
     return messages, origin
 

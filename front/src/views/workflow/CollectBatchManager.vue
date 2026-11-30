@@ -19,6 +19,7 @@ import {
 } from '@phosphor-icons/vue'
 import { collectBatchStatusLabels } from '@/utils/collectQueue'
 import { formatDateTime } from '@/utils/format'
+import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import type { CollectionLink, LinkMode } from '@/api/workflow/collectionLinks'
 import type { CollectBatchStatus } from '@/types/workflow'
 
@@ -77,21 +78,20 @@ function clearFilters() {
   status.value = ''
   modeFilter.value = ''
 }
-function statusCountTone(key: CollectBatchStatus, count: number) {
-  if (!count) return 'tab-badge--zero'
-  if (key === 'failed') return 'tab-badge--danger'
-  if (key === 'waiting_verification' || key === 'unconfirmed') return 'tab-badge--warning'
-  if (key === 'running') return 'tab-badge--info'
-  if (key === 'success') return 'tab-badge--success'
-  return ''
+function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' | 'info' | undefined {
+  if (key === 'success') return 'success'
+  if (key === 'failed') return 'danger'
+  if (key === 'waiting_verification' || key === 'unconfirmed') return 'warning'
+  if (key === 'running') return 'info'
+  return undefined
 }
 </script>
 
 <template>
   <section class="min-w-0">
-    <!-- 紧凑单层筛选与搜索栏（搜索框为组件内首个 input） -->
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-accent-200/80 pb-2 dark:border-dark-700">
-      <nav class="flex min-w-0 items-center gap-0.5 overflow-x-auto text-sm" aria-label="按状态筛选">
+    <!-- 紧凑单层筛选与搜索栏（与草稿箱保持同一标签栏与控件规范，搜索框为组件内首个 input） -->
+    <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-accent-200/80 pb-2.5 dark:border-dark-700">
+      <nav class="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label="按状态筛选">
         <button type="button" class="filter-tab" :aria-pressed="status === ''" @click="status = ''">
           全部 <span class="tab-badge tabular-nums">{{ matchCount }}</span>
         </button>
@@ -103,7 +103,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
           :aria-pressed="status === key"
           @click="status = key"
         >
-          {{ label }} <span class="tab-badge tabular-nums" :class="statusCountTone(key, counts[key] || 0)">{{ counts[key] || 0 }}</span>
+          {{ label }} <span class="tab-badge tabular-nums">{{ counts[key] || 0 }}</span>
         </button>
       </nav>
 
@@ -115,7 +115,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
             type="search"
             aria-label="搜索 URL 或商品名称"
             placeholder="搜索 URL 或商品名称"
-            class="input h-8 !rounded-xl !py-0 !pl-8 !pr-7 text-xs"
+            class="input h-8 !py-0 !pl-8 !pr-7 text-xs"
           />
           <button
             v-if="search"
@@ -130,7 +130,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
         <select
           v-model="modeFilter"
           aria-label="按采集方式筛选"
-          class="input h-8 !w-auto !rounded-xl !py-0 !pl-2.5 !pr-7 text-xs"
+          class="input h-8 !w-auto !py-0 !pl-2.5 !pr-7 text-xs"
         >
           <option value="">全部方式</option>
           <option value="browser">浏览器</option>
@@ -142,7 +142,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
     <!-- 勾选批量操作栏（统一仅作用于当前筛选中的勾选项） -->
     <div
       v-if="checkedIds.size"
-      class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/70 px-3 py-1.5 text-xs dark:border-primary-500/25 dark:bg-primary-500/10"
+      class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200/80 bg-primary-50/70 px-3 py-2 text-xs dark:border-primary-500/25 dark:bg-primary-500/10"
     >
       <div class="flex items-center gap-2 font-medium text-primary-900 dark:text-primary-200">
         <PhCheckCircle :size="15" weight="fill" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
@@ -155,7 +155,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
         <button
           v-if="checkedPendingRows.length"
           type="button"
-          class="selection-btn selection-btn--primary tabular-nums"
+          class="ws-row-btn ws-row-btn--primary tabular-nums"
           :disabled="busy"
           @click="emit('runBatch', checkedPendingRows)"
         >
@@ -164,7 +164,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
         <button
           v-if="checkedFailedRows.length"
           type="button"
-          class="selection-btn tabular-nums"
+          class="ws-row-btn tabular-nums"
           :disabled="busy"
           @click="emit('runBatch', checkedFailedRows)"
         >
@@ -172,7 +172,7 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
         </button>
         <button
           type="button"
-          class="selection-btn"
+          class="ws-row-btn"
           :disabled="busy || !checkedEditableCount"
           @click="emit('changeModeChecked')"
         >
@@ -180,293 +180,228 @@ function statusCountTone(key: CollectBatchStatus, count: number) {
         </button>
         <button
           type="button"
-          class="selection-btn selection-btn--danger"
+          class="ws-row-btn ws-row-btn--danger"
           :disabled="busy || !checkedEditableCount"
           @click="emit('removeChecked')"
         >
           <PhTrash :size="13" aria-hidden="true" />批量移除
         </button>
-        <button type="button" class="row-action px-1" @click="emit('clearChecks')">清空勾选</button>
+        <button type="button" class="ws-row-btn" @click="emit('clearChecks')">清空勾选</button>
       </div>
     </div>
 
-    <!-- 链接列表表格（优化 1280-1440px 固定列宽，把空间留给商品 / URL） -->
-    <div class="mt-2.5 overflow-x-auto rounded-xl border border-accent-200/90 bg-white dark:border-dark-700 dark:bg-dark-900/30">
-      <table class="w-full min-w-[27rem] table-fixed text-left text-sm sm:min-w-[31rem]">
-        <caption class="sr-only">采集链接和状态</caption>
-        <thead class="bg-accent-50/90 text-xs font-semibold text-accent-600 dark:bg-dark-900/80 dark:text-accent-300">
-          <tr>
-            <th scope="col" class="w-9 py-2.5 text-center">
-              <input
-                type="checkbox"
-                class="link-check"
-                aria-label="全选当前筛选结果"
-                :checked="allChecked"
-                :indeterminate="checkedCount > 0 && !allChecked"
-                :disabled="!rows.length"
-                @change="emit('checkAll', ($event.target as HTMLInputElement).checked)"
+    <!-- 链接列表表格（与草稿箱保持一致的紧凑密度、12px 排版、单行时间与统一行内按钮） -->
+    <WorkspaceTable
+      class="mt-3"
+      caption="采集链接和状态"
+      min-width="660px"
+      :empty="!rows.length"
+    >
+      <template #colgroup>
+        <col class="w-10" />
+        <col />
+        <col class="hidden w-[84px] sm:table-column" />
+        <col class="w-[116px]" />
+        <col class="w-[148px]" />
+        <col class="w-[96px]" />
+      </template>
+      <template #head>
+        <tr>
+          <th scope="col">
+            <input
+              type="checkbox"
+              class="size-4 cursor-pointer rounded border-accent-300 align-middle text-primary-600 accent-primary-600"
+              aria-label="全选当前筛选结果"
+              :checked="allChecked"
+              :indeterminate="checkedCount > 0 && !allChecked"
+              :disabled="!rows.length"
+              @change="emit('checkAll', ($event.target as HTMLInputElement).checked)"
+            />
+          </th>
+          <th scope="col" :aria-sort="sort">
+            <button
+              type="button"
+              class="-ml-1 inline-flex max-w-full items-center gap-1 rounded-md px-1 py-0 text-left font-medium transition hover:bg-accent-200/60 hover:text-accent-950 dark:hover:bg-white/10 dark:hover:text-white"
+              aria-label="按商品名称或 URL 排序"
+              @click="cycleSort"
+            >
+              <span class="truncate">商品 / URL</span>
+              <component
+                :is="sort === 'ascending' ? PhSortAscending : sort === 'descending' ? PhSortDescending : PhArrowsDownUp"
+                :size="13"
+                class="shrink-0"
+                :class="sort !== 'none' ? 'text-primary-600 dark:text-primary-400' : 'opacity-50'"
+                aria-hidden="true"
               />
-            </th>
-            <th scope="col" class="px-2 py-2.5" :aria-sort="sort">
-              <button
-                type="button"
-                class="inline-flex max-w-full items-center gap-1 rounded-md px-1 py-0.5 text-left transition hover:bg-accent-200/60 hover:text-accent-950 dark:hover:bg-white/10 dark:hover:text-white"
-                aria-label="按商品名称或 URL 排序"
-                @click="cycleSort"
-              >
-                <span class="truncate">商品 / URL</span>
-                <component
-                  :is="sort === 'ascending' ? PhSortAscending : sort === 'descending' ? PhSortDescending : PhArrowsDownUp"
-                  :size="13"
-                  class="shrink-0"
-                  :class="sort !== 'none' ? 'text-primary-600 dark:text-primary-400' : 'opacity-50'"
-                  aria-hidden="true"
-                />
-              </button>
-            </th>
-            <th scope="col" class="hidden w-[70px] py-2.5 sm:table-cell">方式</th>
-            <th scope="col" class="w-[96px] py-2.5">状态</th>
-            <th scope="col" class="w-[132px] py-2.5 pr-1.5">
-              <button
-                type="button"
-                class="inline-flex max-w-full items-center gap-1 rounded-md px-1 py-0.5 text-left transition hover:bg-accent-200/60 hover:text-accent-950 dark:hover:bg-white/10 dark:hover:text-white"
-                :aria-label="timeSort === 'newest' ? '按添加时间排序（当前最新在前）' : '按添加时间排序（当前最早在前）'"
-                :title="timeSort === 'newest' ? '当前最新在前，点击切为最早在前' : '当前最早在前，点击切为最新在前'"
-                @click="toggleTimeSort"
-              >
-                <span>添加时间</span>
-                <component
-                  :is="sort === 'none' ? (timeSort === 'newest' ? PhSortDescending : PhSortAscending) : PhArrowsDownUp"
-                  :size="13"
-                  class="shrink-0"
-                  :class="sort === 'none' ? 'text-primary-600 dark:text-primary-400' : 'opacity-45'"
-                  aria-hidden="true"
-                />
-              </button>
-            </th>
-            <th scope="col" class="w-[72px] py-2.5 pr-2 text-right">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="row in rows"
-            :key="row.id"
-            class="group cursor-pointer transition-colors hover:bg-accent-50/80 dark:hover:bg-white/[0.04]"
-            :class="{ 'selected-row': selectedId === row.id }"
-            @click="emit('select', row.id)"
+            </button>
+          </th>
+          <th scope="col" class="hidden sm:table-cell">方式</th>
+          <th scope="col">状态</th>
+          <th scope="col">
+            <button
+              type="button"
+              class="-ml-1 inline-flex max-w-full items-center gap-1 rounded-md px-1 py-0 text-left font-medium transition hover:bg-accent-200/60 hover:text-accent-950 dark:hover:bg-white/10 dark:hover:text-white"
+              :aria-label="timeSort === 'newest' ? '按添加时间排序（当前最新在前）' : '按添加时间排序（当前最早在前）'"
+              :title="timeSort === 'newest' ? '当前最新在前，点击切为最早在前' : '当前最早在前，点击切为最新在前'"
+              @click="toggleTimeSort"
+            >
+              <span>添加时间</span>
+              <component
+                :is="sort === 'none' ? (timeSort === 'newest' ? PhSortDescending : PhSortAscending) : PhArrowsDownUp"
+                :size="13"
+                class="shrink-0"
+                :class="sort === 'none' ? 'text-primary-600 dark:text-primary-400' : 'opacity-45'"
+                aria-hidden="true"
+              />
+            </button>
+          </th>
+          <th scope="col" class="text-right">操作</th>
+        </tr>
+      </template>
+
+      <tr
+        v-for="row in rows"
+        :key="row.id"
+        class="group"
+        data-clickable="true"
+        :data-active="selectedId === row.id || undefined"
+        :data-selected="checkedIds.has(row.id) || undefined"
+        @click="emit('select', row.id)"
+      >
+        <td>
+          <input
+            type="checkbox"
+            class="size-4 cursor-pointer rounded border-accent-300 align-middle text-primary-600 accent-primary-600"
+            :aria-label="`选择 ${row.title || row.url}`"
+            :checked="checkedIds.has(row.id)"
+            @click.stop
+            @change="emit('check', row.id, ($event.target as HTMLInputElement).checked)"
+          />
+        </td>
+        <td class="min-w-0">
+          <button
+            type="button"
+            class="block w-full text-left focus:outline-none"
+            data-collect-row
+            :aria-pressed="selectedId === row.id"
+            @click.stop="emit('select', row.id)"
           >
-            <td class="py-2.5 text-center">
-              <input
-                type="checkbox"
-                class="link-check"
-                :aria-label="`选择 ${row.title || row.url}`"
-                :checked="checkedIds.has(row.id)"
-                @click.stop
-                @change="emit('check', row.id, ($event.target as HTMLInputElement).checked)"
-              />
-            </td>
-            <td class="px-2 py-2.5">
-              <button
-                type="button"
-                class="block w-full text-left focus:outline-none"
-                data-collect-row
-                :aria-pressed="selectedId === row.id"
-                @click.stop="emit('select', row.id)"
-              >
-                <strong class="block truncate text-[13px] font-semibold text-accent-900 transition-colors group-hover:text-primary-800 dark:text-accent-50 dark:group-hover:text-primary-200">
-                  {{ row.title || hostname(row.url) }}
-                </strong>
-                <span class="mt-0.5 block truncate text-[11px] text-accent-500 dark:text-accent-400" :title="row.url">{{ row.url }}</span>
-                <span
-                  v-if="row.error && (row.status === 'failed' || row.status === 'unconfirmed')"
-                  class="mt-0.5 block truncate text-[11px] font-medium text-rose-600 dark:text-rose-400"
-                  :title="row.error"
-                >
-                  {{ row.error }}
-                </span>
-              </button>
-            </td>
-            <td class="hidden py-2.5 sm:table-cell">
-              <span class="mode-chip" :data-mode="row.mode">
-                <PhLightning v-if="row.mode === 'api'" :size="11" aria-hidden="true" />
-                <PhBrowsers v-else :size="11" aria-hidden="true" />
-                {{ row.mode === 'api' ? 'API' : '浏览器' }}
-              </span>
-            </td>
-            <td class="py-2.5">
-              <span class="link-status" :data-status="row.status">
-                <span class="status-dot" aria-hidden="true" />
-                {{ collectBatchStatusLabels[row.status] }}
-              </span>
-            </td>
-            <td class="py-2.5 pr-1.5 text-[11px] leading-tight tabular-nums text-accent-500 dark:text-accent-400">
-              <time v-if="row.createdAt" :datetime="row.createdAt">{{ formatDateTime(row.createdAt) }}</time>
-              <span v-else>-</span>
-            </td>
-            <td class="py-2.5 pr-2 text-right">
-              <button
-                v-if="row.status === 'success' && row.productId"
-                type="button"
-                class="row-action-pill row-action-pill--success"
-                :disabled="busy"
-                @click.stop="emit('openProduct', row.productId)"
-              >
-                查看商品
-              </button>
-              <button
-                v-else-if="row.status !== 'running'"
-                type="button"
-                class="row-action-pill"
-                :class="row.status === 'failed' ? 'row-action-pill--danger' : ''"
-                :disabled="busy"
-                @click.stop="emit('run', row)"
-              >
-                {{ row.status === 'pending' ? '采集' : row.status === 'waiting_verification' ? '继续' : '重试' }}
-              </button>
-              <span v-else class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400">
-                <PhSpinnerGap :size="12" class="animate-spin" aria-hidden="true" />进行中
-              </span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+            <strong class="block truncate text-xs font-semibold text-accent-950 transition-colors group-hover:text-primary-700 dark:text-white dark:group-hover:text-primary-300">
+              {{ row.title || hostname(row.url) }}
+            </strong>
+            <span class="mt-0.5 block truncate font-mono text-[11px] text-accent-500 dark:text-accent-400" :title="row.url">{{ row.url }}</span>
+            <span
+              v-if="row.error && (row.status === 'failed' || row.status === 'unconfirmed')"
+              class="mt-0.5 block truncate text-[11px] font-medium text-rose-600 dark:text-rose-400"
+              :title="row.error"
+            >
+              {{ row.error }}
+            </span>
+          </button>
+        </td>
+        <td class="hidden whitespace-nowrap sm:table-cell">
+          <span
+            class="inline-flex items-center gap-1 whitespace-nowrap rounded-sm px-1.5 py-0.5 text-[11px] font-medium"
+            :class="row.mode === 'api'
+              ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+              : 'bg-accent-100 text-accent-700 dark:bg-dark-700 dark:text-accent-200'"
+          >
+            <PhLightning v-if="row.mode === 'api'" :size="11" aria-hidden="true" />
+            <PhBrowsers v-else :size="11" aria-hidden="true" />
+            {{ row.mode === 'api' ? 'API' : '浏览器' }}
+          </span>
+        </td>
+        <td class="whitespace-nowrap">
+          <span class="status-badge !text-[11px]" :data-tone="statusTone(row.status)">
+            <span
+              class="status-dot"
+              :class="{ 'animate-pulse': row.status === 'running' || row.status === 'waiting_verification' }"
+              aria-hidden="true"
+            />
+            {{ collectBatchStatusLabels[row.status] }}
+          </span>
+        </td>
+        <td class="whitespace-nowrap tabular-nums text-accent-600 dark:text-accent-300">
+          <time v-if="row.createdAt" :datetime="row.createdAt">{{ formatDateTime(row.createdAt) }}</time>
+          <span v-else>-</span>
+        </td>
+        <td class="whitespace-nowrap text-right">
+          <div class="ws-table-actions">
+            <button
+              v-if="row.status === 'success' && row.productId"
+              type="button"
+              class="ws-row-btn ws-row-btn--primary"
+              :disabled="busy"
+              @click.stop="emit('openProduct', row.productId)"
+            >
+              查看商品
+            </button>
+            <button
+              v-else-if="row.status !== 'running'"
+              type="button"
+              class="ws-row-btn"
+              :class="row.status === 'failed' ? 'ws-row-btn--danger' : 'ws-row-btn--primary'"
+              :disabled="busy"
+              @click.stop="emit('run', row)"
+            >
+              {{ row.status === 'pending' ? '采集' : row.status === 'waiting_verification' ? '继续' : '重试' }}
+            </button>
+            <span v-else class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+              <PhSpinnerGap :size="12" class="animate-spin" aria-hidden="true" />进行中
+            </span>
+          </div>
+        </td>
+      </tr>
 
       <!-- 空状态 -->
-      <div v-if="!rows.length" class="flex flex-col items-center justify-center gap-2.5 px-6 py-12 text-center">
-        <div class="grid size-11 place-items-center rounded-2xl bg-accent-100 text-accent-400 dark:bg-dark-800 dark:text-accent-400">
-          <PhSpinnerGap v-if="!ready" :size="22" class="animate-spin text-primary-500" aria-hidden="true" />
-          <PhListBullets v-else :size="22" aria-hidden="true" />
+      <template #empty>
+        <div class="flex flex-col items-center justify-center gap-2.5 px-6 py-12 text-center">
+          <div class="grid size-11 place-items-center rounded-lg bg-accent-100 text-accent-400 dark:bg-dark-800 dark:text-accent-400">
+            <PhSpinnerGap v-if="!ready" :size="22" class="animate-spin text-primary-500" aria-hidden="true" />
+            <PhListBullets v-else :size="22" aria-hidden="true" />
+          </div>
+          <p class="text-sm font-semibold text-accent-800 dark:text-accent-100">
+            {{ !ready ? '正在读取采集列表' : total ? '没有匹配的链接' : '还没有采集链接' }}
+          </p>
+          <p v-if="ready" class="max-w-xs text-xs leading-relaxed text-accent-500 dark:text-accent-400">
+            {{ total ? '尝试更换搜索关键词、采集方式或状态标签。' : '在上方粘贴商品链接或 1688 分享文案即可加入队列，粘贴多条时会自动展开批量输入框。' }}
+          </p>
+          <div v-if="ready" class="mt-1">
+            <button
+              v-if="total && hasActiveFilters"
+              type="button"
+              class="btn btn-outline btn-sm"
+              @click="clearFilters"
+            >
+              清空筛选条件
+            </button>
+            <button
+              v-else-if="!total"
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="busy"
+              @click="emit('requestAdd')"
+            >
+              <PhPlus :size="14" weight="bold" aria-hidden="true" />添加第一条链接
+            </button>
+          </div>
         </div>
-        <p class="text-sm font-semibold text-accent-800 dark:text-accent-100">
-          {{ !ready ? '正在读取采集列表' : total ? '没有匹配的链接' : '还没有采集链接' }}
-        </p>
-        <p v-if="ready" class="max-w-xs text-xs leading-relaxed text-accent-500 dark:text-accent-400">
-          {{ total ? '尝试更换搜索关键词、采集方式或状态标签。' : '在上方粘贴商品链接或 1688 分享文案即可加入队列，粘贴多条时会自动展开批量输入框。' }}
-        </p>
-        <div v-if="ready" class="mt-1">
-          <button
-            v-if="total && hasActiveFilters"
-            type="button"
-            class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1.5 text-xs"
-            @click="clearFilters"
-          >
-            清空筛选条件
-          </button>
-          <button
-            v-else-if="!total"
-            type="button"
-            class="btn btn-primary !min-h-8 !rounded-xl !px-3.5 !py-1.5 text-xs"
-            :disabled="busy"
-            @click="emit('requestAdd')"
-          >
-            <PhPlus :size="14" weight="bold" aria-hidden="true" />添加第一条链接
-          </button>
-        </div>
-      </div>
-    </div>
+      </template>
+    </WorkspaceTable>
   </section>
 </template>
 
 <style scoped>
 .filter-tab {
-  @apply inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white;
+  @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white;
 }
 .filter-tab[aria-pressed='true'] {
   @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
 }
 .tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-full bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
+  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
 }
 .filter-tab[aria-pressed='true'] .tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;
-}
-.tab-badge--zero {
-  @apply bg-transparent px-0.5 font-normal text-accent-400 dark:bg-transparent dark:text-accent-500;
-}
-.tab-badge--danger {
-  @apply bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300;
-}
-.tab-badge--warning {
-  @apply bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300;
-}
-.tab-badge--info {
-  @apply bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300;
-}
-.tab-badge--success {
-  @apply bg-primary-100/80 text-primary-800 dark:bg-primary-500/15 dark:text-primary-300;
-}
-tbody td {
-  @apply border-t border-accent-200/80 dark:border-dark-700/80;
-}
-.selected-row,
-.selected-row:hover {
-  @apply bg-primary-50/90 dark:bg-primary-500/10;
-}
-.selected-row > td:first-child {
-  @apply shadow-[inset_3px_0_0_rgb(var(--color-primary-500))];
-}
-.row-action {
-  @apply whitespace-nowrap text-xs font-semibold text-primary-700 hover:underline disabled:opacity-50 dark:text-primary-300;
-}
-.row-action-pill {
-  @apply inline-flex items-center justify-center whitespace-nowrap rounded-lg border border-accent-200 bg-white px-2 py-1 text-xs font-semibold text-primary-700 transition hover:border-primary-300 hover:bg-primary-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-800 dark:text-primary-300 dark:hover:border-primary-500/40 dark:hover:bg-primary-500/15;
-}
-.row-action-pill--success {
-  @apply border-primary-200/90 bg-primary-50/70 text-primary-800 hover:bg-primary-100 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200 dark:hover:bg-primary-500/25;
-}
-.row-action-pill--danger {
-  @apply border-rose-200 text-rose-700 hover:border-rose-300 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/15;
-}
-.selection-btn {
-  @apply inline-flex items-center gap-1 rounded-lg border border-accent-200 bg-white px-2.5 py-1 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 disabled:opacity-50 dark:border-dark-600 dark:bg-dark-800 dark:text-accent-200 dark:hover:bg-dark-700;
-}
-.selection-btn--primary {
-  @apply border-primary-600 bg-primary-600 text-white hover:bg-primary-700 dark:border-primary-500 dark:bg-primary-500 dark:text-primary-950 dark:hover:bg-primary-400;
-}
-.selection-btn--danger {
-  @apply border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/15;
-}
-.link-check {
-  @apply size-4 cursor-pointer align-middle accent-primary-600;
-}
-.mode-chip {
-  @apply inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-accent-100/90 px-1.5 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700/80 dark:text-accent-200;
-}
-.mode-chip[data-mode='api'] {
-  @apply bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/25;
-}
-.link-status {
-  @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200;
-}
-.status-dot {
-  @apply size-1.5 shrink-0 rounded-full bg-accent-400;
-}
-.link-status[data-status='success'] {
-  @apply bg-primary-100/90 text-primary-800 dark:bg-primary-500/15 dark:text-primary-300;
-}
-.link-status[data-status='success'] .status-dot {
-  @apply bg-primary-500;
-}
-.link-status[data-status='failed'] {
-  @apply bg-rose-100/90 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300;
-}
-.link-status[data-status='failed'] .status-dot {
-  @apply bg-rose-500;
-}
-.link-status[data-status='running'] {
-  @apply bg-blue-100/90 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300;
-}
-.link-status[data-status='running'] .status-dot {
-  @apply animate-pulse bg-blue-500;
-}
-.link-status[data-status='waiting_verification'],
-.link-status[data-status='unconfirmed'] {
-  @apply bg-amber-100/90 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300;
-}
-.link-status[data-status='waiting_verification'] .status-dot {
-  @apply animate-pulse bg-amber-500;
-}
-.link-status[data-status='unconfirmed'] .status-dot {
-  @apply bg-amber-500;
 }
 </style>

@@ -88,7 +88,7 @@ defineExpose({ refresh: query })
 .purchase-product > a { flex-shrink: 0; }
 .query-result, .query-error { margin-top: 8px; }
 .query-error { color: var(--color-danger, #dc2626); overflow-wrap: anywhere; }
-.parcel { margin-top: 10px; padding: 10px; border: 1px solid var(--order-border); border-radius: 6px; overflow-wrap: anywhere; }
+.parcel { margin-top: 10px; padding: 10px; border: 1px solid var(--order-border); border-radius: var(--radius-control); overflow-wrap: anywhere; }
 .tracking-number { user-select: all; }
 summary { cursor: pointer; margin-top: 8px; }
 ol { max-height: 260px; overflow: auto; margin-top: 8px; padding-left: 18px; }

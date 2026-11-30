@@ -280,3 +280,31 @@ def test_onebound_shop_page_rejects_malformed_pagination(monkeypatch, payload):
     monkeypatch.setattr(transport, 'managed_urlopen', lambda *a, **k: response(payload))
     with pytest.raises(transport.OneBoundApiError, match='授权店铺分页'):
         transport._onebound_shop_page(CONFIG, nick='', page=1)
+
+
+@pytest.mark.parametrize('payload,expected', [
+    ({'success': False, 'errorCode': '500_014', 'errorMessage': '该商品库存不足 buyer-token'}, '1688 订单预览失败：500_014 该商品库存不足 ***'),
+    ({'errCode': 'ORDER_MIN_QTY', 'errMsg': '不满足商家混批条件'}, '1688 订单预览失败：ORDER_MIN_QTY 不满足商家混批条件'),
+    ({'success': False, 'message': '商家不支持配送至该地区'}, '1688 订单预览失败：商家不支持配送至该地区'),
+])
+def test_onebound_preview_surfaces_sanitized_business_error(monkeypatch, payload, expected):
+    monkeypatch.setattr(transport, 'managed_urlopen', lambda *a, **k: response({'response': payload}))
+    with pytest.raises(AlibabaApiError) as error:
+        alibaba_provider(CONFIG).preview_order({}, [])
+    assert not isinstance(error.value, AlibabaApiRejected)
+    assert str(error.value) == expected
+    assert 'buyer-token' not in str(error.value)
+
+
+def test_onebound_create_unknown_business_error_stays_non_rejected_and_masks_secret(monkeypatch):
+    monkeypatch.setattr(transport, 'managed_urlopen', lambda *a, **k: response({
+        'response': {'success': False, 'errorCode': 'ORDER_CHECK_FAIL', 'errorMessage': '下单校验未通过 vendor-secret'},
+    }))
+    with pytest.raises(AlibabaApiError) as error:
+        alibaba_provider(DIRECTORY_CONFIG).create_order(
+            {'fullName': '收货人'}, [{'offer_id': '123', 'spec_id': 's1', 'quantity': 1}],
+            flow='general', channel='alipay', external_id='record-1',
+        )
+    assert not isinstance(error.value, AlibabaApiRejected)
+    assert str(error.value) == '1688 订单创建失败：ORDER_CHECK_FAIL 下单校验未通过 ***'
+    assert 'vendor-secret' not in str(error.value)

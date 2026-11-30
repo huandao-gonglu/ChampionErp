@@ -6,6 +6,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
+import re
 from typing import Annotated, Any
 
 from erp_web.context import get_context
@@ -17,7 +18,10 @@ from erp_web.services.forbidden_category_service import forbidden_category_issue
 from erp_web.schemas.ai_tools import AiToolExecutionError
 from erp_web.schemas.category_search_language import category_search_language
 from erp_web.schemas.ai_trace import AiExecutionContext
-from erp_web.schemas.category import CategoryCandidateLedger
+from erp_web.schemas.category import (
+    CategoryCandidateLedger,
+    category_attribute_write_format,
+)
 from erp_web.schemas.category_query_capabilities import (
     CategoryAttributeValuesQueryRequest,
     CategoryAttributeValuesQueryResult,
@@ -88,6 +92,7 @@ _COMPACT_OMITTED_ATTR_KEYS = frozenset({
     "description",
     "description_zh",
     "default_unit_id",
+    "dictionary_id",
     "skip_value_localization",
     "category_dependent",
     "managed_by",
@@ -193,9 +198,30 @@ def _matches_attribute_scope(requested_scope: str, write_scope: str) -> bool:
     return write_scope == requested_scope
 
 
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+_CYRILLIC_FIRST_PLATFORMS = frozenset({"yandex", "ozon"})
+
+
+def _option_display_text(item: Any) -> str:
+    if isinstance(item, dict):
+        return _text(item.get("value") or item.get("name"))
+    return _text(item)
+
+
+def _order_options_for_platform(options: list[Any], platform: str) -> list[Any]:
+    if platform not in _CYRILLIC_FIRST_PLATFORMS or len(options) <= 1:
+        return options
+    # Yandex/Ozon 字典常按字母序排在英文项前面（如 beige/black/blue）；将含西里尔字母的俄语候选前置，避免模型照抄英文颜色或词条。
+    return sorted(
+        options,
+        key=lambda item: 0 if _CYRILLIC_RE.search(_option_display_text(item)) else 1,
+    )
+
+
 def _project_attribute_definition(
     definition: dict[str, Any],
     *,
+    platform: str = "",
     write_scope: str,
     compact: bool,
     max_options: int | None = None,
@@ -206,6 +232,12 @@ def _project_attribute_definition(
         for key, value in definition.items()
         if key not in omitted and value is not None and value != "" and value != [] and (not compact or value is not False)
     }
+    write_format = category_attribute_write_format(definition)
+    if not compact or write_format != "string":
+        projected["write_format"] = write_format
+    if compact and "format_hint" in projected and not projected.get("text_format"):
+        # 紧凑视图已由 write_format + unit_options 精简表达写入结构，仅对特殊文本格式保留长 format_hint。
+        projected.pop("format_hint", None)
     if compact and "unit_options" in projected and isinstance(projected["unit_options"], list):
         names = [
             _text(item.get("name") if isinstance(item, dict) else item)
@@ -216,21 +248,38 @@ def _project_attribute_definition(
             projected["unit_options"] = names
         else:
             projected.pop("unit_options", None)
-    if compact and "options" in projected and isinstance(projected["options"], list):
-        if max_options == 0:
-            projected.pop("options", None)
-        else:
-            sliced = projected["options"][:max_options] if max_options is not None else projected["options"]
-            compact_opts = [
-                {k: v for k, v in item.items() if v is not None and v != ""}
-                if isinstance(item, dict)
-                else item
-                for item in sliced
-            ]
-            if compact_opts:
-                projected["options"] = compact_opts
-            else:
+    if "options" in projected and isinstance(projected["options"], list):
+        ordered_options = _order_options_for_platform(projected["options"], platform)
+        if compact:
+            is_optional_non_variant = (
+                not definition.get("required")
+                and _text(definition.get("variation_role")) != "variant"
+            )
+            is_optional_large_dict = is_optional_non_variant and (
+                bool(definition.get("has_more_values"))
+                or (max_options is not None and len(ordered_options) > max_options)
+            )
+            if max_options == 0 or is_optional_large_dict:
                 projected.pop("options", None)
+                if is_optional_large_dict:
+                    projected["has_more_values"] = True
+            else:
+                truncated = max_options is not None and len(ordered_options) > max_options
+                sliced = ordered_options[:max_options] if max_options is not None else ordered_options
+                compact_opts = [
+                    {k: v for k, v in item.items() if v is not None and v != ""}
+                    if isinstance(item, dict)
+                    else item
+                    for item in sliced
+                ]
+                if compact_opts:
+                    projected["options"] = compact_opts
+                else:
+                    projected.pop("options", None)
+                if truncated:
+                    projected["has_more_values"] = True
+        else:
+            projected["options"] = ordered_options
     projected["write_scope"] = write_scope
     return projected
 
@@ -278,6 +327,7 @@ def category_attributes_query(
             continue
         attributes.append(_project_attribute_definition(
             definition,
+            platform=platform,
             write_scope=write_scope,
             compact=request.compact,
         ))
@@ -297,7 +347,7 @@ def category_attributes_query(
 
 @ai_tool(
     name=CATEGORY_ATTRIBUTES_QUERY_BATCH_TOOL,
-    description="批量查询多个类目的属性定义（最多 30 个类目，自动去重保序并翻完所有分页）。默认 scope=writable 且 compact=true，一次返回全部可写公共与 SKU 变体属性（含 write_scope、variation_role、format_hint、单位及有界 options 预览），免去在脚本中逐类目分页或反复切片打印；大字典（has_more_values=true）继续用 category_attribute_values_query 按关键词查询。",
+    description="批量查询多个类目的属性定义（最多 30 个类目，自动去重保序并翻完所有分页）。默认 scope=writable 且 compact=true，一次返回全部可写公共与 SKU 变体属性（含 write_scope、variation_role、非字符串字段的 write_format（省略时默认 string）、单位及有界 options 预览，俄语站点优先展示西里尔候选；可选大字典自动省略内联 options 并标 has_more_values=true），免去在脚本中逐类目分页或反复切片打印；大字典继续用 category_attribute_values_query 按关键词查询。",
     permission="category.read",
     side_effect="none",
     recovery_policy="retry_safe",
@@ -345,6 +395,7 @@ def category_attributes_query_batch(
                         continue
                     attributes.append(_project_attribute_definition(
                         definition,
+                        platform=platform,
                         write_scope=write_scope,
                         compact=request.compact,
                         max_options=request.max_options_per_attribute if request.compact else None,

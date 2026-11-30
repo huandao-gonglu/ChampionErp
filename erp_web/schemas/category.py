@@ -326,7 +326,10 @@ def normalize_category_attribute_number_unit_value(
     return {"value": value_text, "unit": unit_text}
 
 
-def _has_joined_collection_options(definition: dict[str, Any], value: Any) -> bool:
+def category_attribute_has_joined_collection_options(
+    definition: dict[str, Any],
+    value: Any,
+) -> bool:
     """拒绝把多个已知选项拼成单个自定义值；保留平台本身包含分号的选项。"""
     if not definition.get("is_collection"):
         return False
@@ -334,6 +337,9 @@ def _has_joined_collection_options(definition: dict[str, Any], value: Any) -> bo
     options = {str(option).strip().casefold() for option in definition.get("options", [])}
     parts = [part.strip() for part in re.split(r"[;；,，]", text)]
     return text not in options and len(parts) > 1 and all(part in options for part in parts)
+
+
+_has_joined_collection_options = category_attribute_has_joined_collection_options
 
 
 def category_attribute_text_format(definition: dict[str, Any]) -> str:
@@ -346,6 +352,41 @@ def category_attribute_text_format_hint(definition: dict[str, Any]) -> str:
     if category_attribute_text_format(definition) == "name_value_lines":
         return "每行填写“属性名:属性值”，使用英文冒号，多项换行；仅填写当前商品适用的事实，不重复已有专用属性，不填写整组 SKU 的概括描述。"
     return ""
+
+
+def category_attribute_write_format(definition: dict[str, Any]) -> str:
+    """面向 AI 与报错诊断的自描述写入格式契约（简洁无歧义）。"""
+
+    if category_attribute_text_format(definition) == "name_value_lines":
+        return 'string (每行 "属性名:属性值")'
+    value_mode = category_attribute_value_mode(definition)
+    uses_unit = category_attribute_uses_unit(definition)
+    is_collection = bool(definition.get("is_collection"))
+    unit_options = [
+        unit_name
+        for item in (definition.get("unit_options") or [])
+        if (unit_name := _category_attribute_unit_name(item))
+    ]
+    default_unit = str(
+        definition.get("default_unit") or definition.get("unit") or ""
+    ).strip()
+    sample_unit = default_unit or (unit_options[0] if unit_options else "单位")
+    if value_mode == "strict_enum":
+        if uses_unit:
+            return (
+                '{"values": [{"dictionary_value_id": "...", "value": "..."}], '
+                f'"unit": "{sample_unit}"}}'
+            )
+        return '{"values": [{"dictionary_value_id": "...", "value": "..."}]}'
+    if is_collection:
+        if uses_unit:
+            return f'{{"values": [{{"value": "..."}}], "unit": "{sample_unit}"}}'
+        return 'string | {"values": [{"value": "..."}]}'
+    if uses_unit:
+        if category_attribute_uses_numeric_unit(definition):
+            return f'{{"value": "数值", "unit": "{sample_unit}"}}'
+        return f'{{"value": "值", "unit": "{sample_unit}"}}'
+    return "string"
 
 
 def category_attribute_format_hint(definition: dict[str, Any]) -> str:
@@ -805,12 +846,14 @@ __all__ = [
     "category_attribute_text_format",
     "category_attribute_text_format_error",
     "category_attribute_format_hint",
+    "category_attribute_has_joined_collection_options",
     "category_attribute_text_format_hint",
     "category_attribute_unit_is_valid",
     "category_attribute_uses_numeric_unit",
     "category_attribute_uses_unit",
     "category_attribute_value_is_valid",
     "category_attribute_value_mode",
+    "category_attribute_write_format",
     "CategoryAttributeValueMode",
     "CategoryCandidate",
     "CategoryCandidateLedger",

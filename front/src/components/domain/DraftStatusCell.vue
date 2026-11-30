@@ -50,9 +50,7 @@ const fallbackBadgeClass = computed(() => {
 function toneBadgeClass(tone: DraftProgressTone): string {
   if (tone === 'danger') return 'badge-danger'
   if (tone === 'success') return 'badge-success'
-  if (tone === 'warning') {
-    return 'inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-200 dark:ring-amber-500/30'
-  }
+  if (tone === 'warning') return 'badge-warning'
   if (tone === 'info') return 'badge-info'
   return 'badge-muted'
 }

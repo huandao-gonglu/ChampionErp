@@ -273,11 +273,20 @@ def normalize_onebound_response(api, value):
     """万邦实测将官方 result 展开；按接口恢复业务层共用的官方形状。"""
     if isinstance(value, dict):
         error = value.get('error')
-        if error or value.get('errorCode') or value.get('error_code'):
+        if error or value.get('errorCode') or value.get('error_code') or value.get('errCode'):
             code = error.get('code') if isinstance(error, dict) else ''
-            message = error.get('message') if isinstance(error, dict) else ''
-            return {'success': False, 'errorCode': code or value.get('errorCode') or value.get('error_code') or 'ONEBOUND_BUSINESS_ERROR',
-                    'errorMessage': message or value.get('errorMessage') or value.get('error_message')}
+            message = (
+                error.get('message')
+                if isinstance(error, dict)
+                else error
+                if isinstance(error, str)
+                else ''
+            )
+            return {
+                'success': False,
+                'errorCode': code or value.get('errorCode') or value.get('error_code') or value.get('errCode') or 'ONEBOUND_BUSINESS_ERROR',
+                'errorMessage': message or value.get('errorMessage') or value.get('error_message') or value.get('errMsg') or value.get('errorMsg') or value.get('message') or '',
+            }
         value = {k: v for k, v in value.items() if k != 'error'}
         if 'success' in value:
             if api == 'alibaba.trade.pay.protocolPay.preparePay' and 'paySuccess' in value and 'result' not in value:

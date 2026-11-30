@@ -452,7 +452,7 @@ function runRow(row: CollectionLink) {
             </button>
             <button
               type="button"
-              class="btn btn-outline collection-action border-primary-300/90 text-primary-700 hover:bg-primary-50 dark:border-primary-500/40 dark:text-primary-300 dark:hover:bg-primary-500/10"
+              class="btn btn-outline collection-action"
               :disabled="busy || !store.ready"
               @click="show('add')"
             >
@@ -479,10 +479,10 @@ function runRow(row: CollectionLink) {
       <!-- 紧凑快速粘贴与默认方式工具栏 -->
       <div
         v-show="!replacingList"
-        class="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-accent-200/80 bg-accent-50/70 px-4 py-2.5 dark:border-dark-700 dark:bg-dark-900/50"
+        class="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-accent-200/80 bg-accent-50 px-5 py-2.5 dark:border-dark-700 dark:bg-dark-950/70"
       >
         <div
-          class="inline-flex shrink-0 items-center rounded-xl border border-accent-200/90 bg-accent-100/90 p-0.5 dark:border-dark-700 dark:bg-dark-950/70"
+          class="inline-flex shrink-0 items-center rounded-lg border border-accent-200/90 bg-accent-100/90 p-0.5 dark:border-dark-700 dark:bg-dark-900"
           role="group"
           aria-label="新链接默认采集方式"
           title="仅决定新加入链接的默认方式；批量修改已有链接请勾选后点击「改方式」"
@@ -507,14 +507,14 @@ function runRow(row: CollectionLink) {
 
         <div class="flex min-w-[240px] max-w-2xl flex-1 items-center gap-2" role="group" aria-label="快速添加链接">
           <div class="relative min-w-0 flex-1">
-            <PhLink :size="15" aria-hidden="true" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-accent-400" />
+            <PhLink :size="15" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
             <input
               v-model="quickUrl"
               type="text"
               :disabled="busy || !store.ready"
               aria-label="快速粘贴商品链接或 1688 分享文案"
               placeholder="粘贴商品链接或 1688 分享文案回车加入（粘贴多条自动展开批量框）…"
-              class="input h-8 !rounded-xl !py-0 !pl-8 !pr-7 text-xs shadow-sm sm:text-sm"
+              class="input h-8 !py-0 !pl-8 !pr-7 text-xs"
               @paste="handleQuickPaste"
               @keydown.enter.prevent="quickAdd"
             />
@@ -522,7 +522,7 @@ function runRow(row: CollectionLink) {
               v-if="quickUrl"
               type="button"
               aria-label="清空快速输入"
-              class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200"
               @click="quickUrl = ''"
             >
               <PhX :size="12" aria-hidden="true" />
@@ -530,7 +530,7 @@ function runRow(row: CollectionLink) {
           </div>
           <button
             type="button"
-            class="btn btn-outline !min-h-8 shrink-0 !rounded-xl !px-3 !py-1 text-xs"
+            class="btn btn-outline !min-h-8 shrink-0 !px-3 !py-1 text-xs"
             :disabled="busy || !store.ready || !quickUrl.trim()"
             @click="quickAdd"
           >
@@ -543,7 +543,7 @@ function runRow(row: CollectionLink) {
         <span
           v-if="oneboundQuota?.active_provider === 'onebound' && oneboundQuota.buyer"
           data-testid="collect-onebound-quota"
-          class="inline-flex shrink-0 items-center rounded-lg border px-2 py-1 text-xs font-medium tabular-nums"
+          class="inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-medium tabular-nums"
           :class="oneboundQuota.buyer.balance <= 0
             ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
             : 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300'"
@@ -564,11 +564,11 @@ function runRow(row: CollectionLink) {
       </div>
 
       <!-- 状态与反馈提示条（不与 footer 重复） -->
-      <div v-if="activeError || store.waitingId || store.running || notice" class="shrink-0 space-y-2 px-4 pt-2.5">
+      <div v-if="activeError || store.waitingId || store.running || notice" class="shrink-0 space-y-2 px-5 pt-3">
         <div
           v-if="activeError"
           role="alert"
-          class="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm text-rose-800 [overflow-wrap:anywhere] dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+          class="flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm text-rose-800 [overflow-wrap:anywhere] dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
         >
           <div class="flex min-w-0 items-start gap-2">
             <PhWarningCircle :size="17" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
@@ -582,7 +582,7 @@ function runRow(row: CollectionLink) {
         <div
           v-if="store.waitingId"
           role="status"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
         >
           <div class="flex min-w-0 items-center gap-2.5">
             <PhShieldWarning :size="17" weight="fill" class="shrink-0 animate-pulse text-amber-600 dark:text-amber-400" aria-hidden="true" />
@@ -590,7 +590,7 @@ function runRow(row: CollectionLink) {
           </div>
           <button
             type="button"
-            class="rounded-lg border border-amber-300 bg-white/80 px-2.5 py-1 text-xs font-semibold text-amber-900 transition hover:bg-white dark:border-amber-500/40 dark:bg-dark-900/60 dark:text-amber-200 dark:hover:bg-dark-800"
+            class="ws-row-btn"
             @click="store.cancelWait"
           >
             取消等待
@@ -600,7 +600,7 @@ function runRow(row: CollectionLink) {
         <div
           v-else-if="store.running"
           role="status"
-          class="space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/90 px-3.5 py-2 text-xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200"
+          class="space-y-1.5 rounded-lg border border-blue-200 bg-blue-50/90 px-3.5 py-2 text-xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-2">
@@ -613,7 +613,7 @@ function runRow(row: CollectionLink) {
             </div>
             <button
               type="button"
-              class="shrink-0 rounded-lg border border-blue-300 bg-white/80 px-2.5 py-0.5 text-xs font-semibold text-blue-800 transition hover:bg-white disabled:opacity-60 dark:border-blue-500/40 dark:bg-dark-900/60 dark:text-blue-200 dark:hover:bg-dark-800"
+              class="ws-row-btn"
               :disabled="store.stopRequested"
               @click="store.stopRun"
             >
@@ -631,7 +631,7 @@ function runRow(row: CollectionLink) {
         <div
           v-if="notice && !activeError"
           role="status"
-          class="flex items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/80 px-3.5 py-1.5 text-xs font-medium text-primary-800 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
+          class="flex items-center justify-between gap-2 rounded-lg border border-primary-200/80 bg-primary-50/80 px-3.5 py-1.5 text-xs font-medium text-primary-800 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
         >
           <div class="flex min-w-0 items-center gap-2">
             <PhCheckCircle :size="15" weight="fill" class="shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
@@ -686,7 +686,7 @@ function runRow(row: CollectionLink) {
       </div>
 
       <!-- 精简底部同步栏 + 清理已完成入口 -->
-      <footer class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-accent-200/80 bg-accent-50/60 px-4 py-2 text-xs text-accent-600 dark:border-dark-700 dark:bg-dark-900/40 dark:text-accent-300">
+      <footer class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-accent-200/80 bg-accent-50 px-5 py-2 text-xs text-accent-600 dark:border-dark-700 dark:bg-dark-950/70 dark:text-accent-300">
         <div class="flex items-center gap-2">
           <span
             class="size-2 shrink-0 rounded-full"
@@ -759,7 +759,7 @@ function runRow(row: CollectionLink) {
                 {{ dialog === 'add' ? '商品链接或 1688 分享文案' : '商品 URL' }}
               </label>
               <div v-if="dialog === 'add' && urlInput.trim()" class="flex items-center gap-2 text-xs">
-                <span class="rounded-full bg-primary-50 px-2 py-0.5 font-medium text-primary-700 tabular-nums dark:bg-primary-500/15 dark:text-primary-300">
+                <span class="rounded-sm bg-primary-50 px-2 py-0.5 font-medium text-primary-700 tabular-nums dark:bg-primary-500/15 dark:text-primary-300">
                   {{ inputLineCount }} 行
                 </span>
                 <button type="button" class="text-accent-500 hover:text-accent-800 dark:text-accent-400 dark:hover:text-accent-100" @click="urlInput = ''">
@@ -786,7 +786,7 @@ function runRow(row: CollectionLink) {
                 <option value="api">1688 API 采集</option>
               </select>
             </label>
-            <div class="flex items-start gap-2 rounded-xl border border-accent-200/80 bg-accent-50/80 p-3 text-xs leading-relaxed text-accent-600 dark:border-dark-700 dark:bg-dark-800/60 dark:text-accent-300">
+            <div class="flex items-start gap-2 rounded-lg border border-accent-200/80 bg-accent-50/80 p-3 text-xs leading-relaxed text-accent-600 dark:border-dark-700 dark:bg-dark-800/60 dark:text-accent-300">
               <PhInfo :size="15" class="mt-0.5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
               <span v-if="mode === 'browser'">
                 浏览器采集由桌面端打开商品页读取完整信息，支持 1688 及通用站点，遇到登录或人机验证时可在窗口内完成。
@@ -803,7 +803,7 @@ function runRow(row: CollectionLink) {
         </template>
 
         <div v-else-if="dialog === 'modeBatch'" class="space-y-4 text-sm">
-          <div class="flex items-start gap-2.5 rounded-xl border border-primary-200/80 bg-primary-50/70 p-3 text-primary-900 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200">
+          <div class="flex items-start gap-2.5 rounded-lg border border-primary-200/80 bg-primary-50/70 p-3 text-primary-900 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200">
             <PhSlidersHorizontal :size="17" class="mt-0.5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
             <p>将当前筛选中已勾选的 <strong>{{ batchTargets.length }}</strong> 条非运行链接切换为指定采集方式。修改方式后这些链接会重置为「未开始」。</p>
           </div>
@@ -817,22 +817,22 @@ function runRow(row: CollectionLink) {
         </div>
 
         <div v-else-if="dialog === 'remove'" class="space-y-3 text-sm">
-          <div class="flex items-start gap-3 rounded-xl border border-rose-200/80 bg-rose-50/70 p-3.5 text-rose-900 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
+          <div class="flex items-start gap-3 rounded-lg border border-rose-200/80 bg-rose-50/70 p-3.5 text-rose-900 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
             <PhTrash :size="18" class="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
             <p>移除链接及其采集日志？已入库的商品会保留在采集箱中。</p>
           </div>
-          <div class="rounded-xl border border-accent-200 bg-accent-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
+          <div class="rounded-lg border border-accent-200 bg-accent-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
             <p v-if="original?.title" class="font-semibold text-accent-900 dark:text-white">{{ original.title }}</p>
             <p class="mt-1 break-all font-mono text-xs text-accent-500 dark:text-accent-400">{{ original?.url }}</p>
           </div>
         </div>
 
         <div v-else-if="dialog === 'removeBatch'" class="space-y-3 text-sm">
-          <div class="flex items-start gap-3 rounded-xl border border-rose-200/80 bg-rose-50/70 p-3.5 text-rose-900 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
+          <div class="flex items-start gap-3 rounded-lg border border-rose-200/80 bg-rose-50/70 p-3.5 text-rose-900 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-200">
             <PhTrash :size="18" class="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
             <p>确认移除当前筛选下{{ batchActionLabel || '已勾选的' }} <strong>{{ batchTargets.length }}</strong> 条链接及其采集日志？已入库的商品会保留在采集箱中。</p>
           </div>
-          <ul class="max-h-44 space-y-1.5 overflow-y-auto rounded-xl border border-accent-200 bg-accent-50/70 p-3 text-xs dark:border-dark-700 dark:bg-dark-800/60">
+          <ul class="max-h-44 space-y-1.5 overflow-y-auto rounded-lg border border-accent-200 bg-accent-50/70 p-3 text-xs dark:border-dark-700 dark:bg-dark-800/60">
             <li v-for="item in batchTargets.slice(0, 8)" :key="item.id" class="truncate text-accent-700 dark:text-accent-200">
               {{ item.title || item.url }}
             </li>
@@ -859,7 +859,7 @@ function runRow(row: CollectionLink) {
   @apply z-10 min-h-10 shrink-0 items-center bg-accent-100 dark:bg-dark-900;
 }
 .collection-card {
-  @apply flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-accent-200/90 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-800/70;
+  @apply flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-accent-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-900/80;
 }
 .collection-panes {
   display: grid;
@@ -873,25 +873,22 @@ function runRow(row: CollectionLink) {
 }
 .collection-pane {
   scrollbar-gutter: stable;
-  @apply min-h-0 min-w-0 overflow-auto px-4 py-3;
+  @apply min-h-0 min-w-0 overflow-auto px-5 py-4;
 }
 .collection-panes--split .collection-pane--detail {
-  @apply border-l border-accent-200/80 bg-accent-50/40 dark:border-dark-700 dark:bg-dark-900/40;
+  @apply border-l border-accent-200/80 bg-accent-50/40 dark:border-dark-700 dark:bg-dark-950/50;
 }
 .collection-action {
-  @apply min-h-9 rounded-xl px-3 py-1.5;
-}
-.collection-action.btn-primary {
-  @apply bg-primary-700 bg-none shadow-none hover:bg-primary-800 dark:bg-primary-500 dark:text-primary-950 dark:hover:bg-primary-400;
+  @apply min-h-9 px-3 py-1.5;
 }
 .mode-segment {
-  @apply inline-flex min-h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-accent-600 transition hover:text-accent-900 dark:text-accent-300 dark:hover:text-white;
+  @apply inline-flex min-h-7 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-accent-600 transition hover:text-accent-900 dark:text-accent-300 dark:hover:text-white;
 }
 .mode-segment[aria-pressed='true'] {
   @apply bg-white font-semibold text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300;
 }
 .collection-tool {
-  @apply inline-flex min-h-8 items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-accent-600 transition hover:bg-accent-200/60 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/10 dark:hover:text-white;
+  @apply inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-accent-600 transition hover:bg-accent-200/60 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/10 dark:hover:text-white;
 }
 @media (height < 560px) {
   .collection-panes { grid-template-rows: auto; }

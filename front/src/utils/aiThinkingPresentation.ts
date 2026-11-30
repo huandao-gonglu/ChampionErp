@@ -8,7 +8,16 @@ const HIDDEN_OPEN_TAGS = ['<think>', '<thinking>', '<analysis>', '<summary>', '<
 const OPEN_TAG_RE = /^<(think|thinking|analysis|summary)>/i
 const TOOL_MARKUP_RE = /^<run_code>\s*<code>|^<[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke)\b|<\/[｜|]{1,2}DSML[｜|]{1,2}\s*(?:function_calls|calls|invoke|parameter)\s*>|^<final>\s*<parameter\b|^<parameter\s+name=["'][^"']+["']\s*>|<\/parameter>\s*<\/result>/i
 
-export function splitAssistantText(text: string, streaming = false): AssistantTextSegment[] {
+export interface SplitAssistantTextOptions {
+  /** 中间工具调用步骤中的未闭合思考标签（无后续正文）直接按思考块折叠，不提示“未分开回复”。 */
+  treatUnclosedAsThinking?: boolean
+}
+
+export function splitAssistantText(
+  text: string,
+  streaming = false,
+  options: SplitAssistantTextOptions = {},
+): AssistantTextSegment[] {
   const segments: AssistantTextSegment[] = []
   let rest = text
   while (rest) {
@@ -29,7 +38,10 @@ export function splitAssistantText(text: string, streaming = false): AssistantTe
     const openMatch = OPEN_TAG_RE.exec(prefix)
     if (!openMatch) {
       const toolMarkup = TOOL_MARKUP_RE.test(prefix)
-      segments.push({ kind: toolMarkup ? 'tool-markup' : 'text', text: rest })
+      if (prefix) {
+        const segmentText = rest === text ? rest : prefix
+        segments.push({ kind: toolMarkup ? 'tool-markup' : 'text', text: segmentText })
+      }
       break
     }
     const tag = openMatch[1].toLowerCase()
@@ -37,11 +49,19 @@ export function splitAssistantText(text: string, streaming = false): AssistantTe
     const afterOpen = prefix.slice(openMatch[0].length)
     const closeMatch = closeRe.exec(afterOpen)
     if (!closeMatch) {
+      if (options.treatUnclosedAsThinking) {
+        const thinkingText = afterOpen.trim()
+        if (thinkingText) segments.push({ kind: 'thinking', text: thinkingText })
+        break
+      }
       // 没有可靠分界时保留整段，包括可能混在里面的答复；不猜测语言或标题。
       segments.push({ kind: 'unseparated', text: rest })
       break
     }
-    segments.push({ kind: 'thinking', text: afterOpen.slice(0, closeMatch.index) })
+    const thinkingText = afterOpen.slice(0, closeMatch.index)
+    if (thinkingText.trim()) {
+      segments.push({ kind: 'thinking', text: thinkingText })
+    }
     rest = afterOpen.slice(closeMatch.index + closeMatch[0].length)
   }
   return segments

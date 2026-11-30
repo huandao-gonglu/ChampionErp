@@ -44,6 +44,8 @@ class ProductDraftWriteStore(Protocol):
     def delete_products_from_index(
         self,
         product_ids: list[Any],
+        *,
+        include_indexes: bool = True,
     ) -> dict[str, Any]: ...
 
     def load_product_from_index(
@@ -66,7 +68,12 @@ class ProductDraftWriteStore(Protocol):
         draft_payload: dict[str, Any],
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
-    def delete_draft_from_index(self, draft_id: Any) -> dict[str, Any]: ...
+    def delete_draft_from_index(
+        self,
+        draft_id: Any,
+        *,
+        include_indexes: bool = True,
+    ) -> dict[str, Any]: ...
 
     def duplicate_draft_from_index(
         self, draft_id: str,
@@ -520,7 +527,10 @@ def product_delete(
         capability_version="1",
         stale_code="PRODUCT_DELETE_APPROVAL_STALE",
     )
-    result = scope.products.delete_products_from_index(list(request.product_ids))
+    result = scope.products.delete_products_from_index(
+        list(request.product_ids),
+        include_indexes=False,
+    )
     if not isinstance(result, dict) or not result.get("ok"):
         raise BusinessCapabilityError(
             "PRODUCT_DELETE_FAILED",
@@ -636,7 +646,10 @@ def draft_delete(
         capability_version="1",
         stale_code="DRAFT_DELETE_APPROVAL_STALE",
     )
-    result = scope.products.delete_draft_from_index(list(request.draft_ids))
+    result = scope.products.delete_draft_from_index(
+        list(request.draft_ids),
+        include_indexes=False,
+    )
     if not isinstance(result, dict) or not result.get("ok"):
         raise BusinessCapabilityError(
             "DRAFT_DELETE_FAILED",

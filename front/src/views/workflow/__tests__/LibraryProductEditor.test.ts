@@ -35,7 +35,7 @@ async function setup(tab: 'library' | 'drafts' = 'library') {
     attachTo: document.body,
     global: {
       plugins: [pinia, router],
-      stubs: { LibraryPanel: false, DraftWorkspacePanel: false },
+      stubs: { LibraryPanel: false, DraftWorkspacePanel: false, WorkspaceTable: false },
     },
   })
   await flushPromises()

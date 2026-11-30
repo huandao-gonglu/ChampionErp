@@ -55,4 +55,16 @@ describe('思考文本的展示投影', () => {
     expect(visibleAssistantText('<final>\n<param', true)).toBe('')
     expect(visibleAssistantText('<final>普通说明文本')).toBe('<final>普通说明文本')
   })
+
+  it('中间过程步骤中未闭合思考标签直接折叠为思考块，空白思考标签不渲染空折叠项', () => {
+    expect(
+      splitAssistantText('<think>\n18 份草稿属性已完成，准备生成文案。', false, { treatUnclosedAsThinking: true }),
+    ).toEqual([
+      { kind: 'thinking', text: '18 份草稿属性已完成，准备生成文案。' },
+    ])
+    expect(splitAssistantText('<think>\n \n</think>\n\n已完成 18 份草稿准备。')).toEqual([
+      { kind: 'text', text: '已完成 18 份草稿准备。' },
+    ])
+    expect(splitAssistantText('<think>\n \n</think>')).toEqual([])
+  })
 })

@@ -147,10 +147,17 @@ def new_draft_sku_rows(product_skus: list[dict[str, Any]]) -> list[dict[str, Any
     return [{"sku_id": row["id"], "selected": True} for row in product_skus if row.get("active") is not False]
 
 
-def normalize_draft_skus(value: Any, product_skus: Any, draft_id: str) -> list[dict[str, Any]]:
+def normalize_draft_skus(
+    value: Any,
+    product_skus: Any,
+    draft_id: str,
+    *,
+    copy_inputs: bool = True,
+) -> list[dict[str, Any]]:
     facts = {text(row.get("id")): row for row in product_skus if isinstance(row, dict)} if isinstance(product_skus, list) else {}
     result = []
     seen = set()
+    copy_fn = deepcopy if copy_inputs else (lambda item: item)
     for raw in value if isinstance(value, list) else []:
         sku_id = text(raw.get("sku_id"))
         if not sku_id or sku_id in seen:
@@ -164,13 +171,13 @@ def normalize_draft_skus(value: Any, product_skus: Any, draft_id: str) -> list[d
             "sku_id": sku_id, "selected": raw.get("selected") is True,
             "sku": text(raw.get("sku")) or default_sku,
             "stock": text(raw.get("stock")) or text(fact.get("supplier_stock")),
-            "overrides": {key: deepcopy(value) for key, value in record(raw.get("overrides")).items() if key == "image_asset_id"},
-            "attributes_by_target": deepcopy(record(raw.get("attributes_by_target"))),
-            "source_option_translations": deepcopy(record(raw.get("source_option_translations"))),
-            "custom_attributes_by_target": deepcopy(record(raw.get("custom_attributes_by_target"))),
-            "pricing": deepcopy(record(raw.get("pricing"))),
-            "pricing_overrides": deepcopy(record(raw.get("pricing_overrides"))),
-            "publications": deepcopy(record(raw.get("publications"))),
+            "overrides": {key: copy_fn(item_val) for key, item_val in record(raw.get("overrides")).items() if key == "image_asset_id"},
+            "attributes_by_target": copy_fn(record(raw.get("attributes_by_target"))),
+            "source_option_translations": copy_fn(record(raw.get("source_option_translations"))),
+            "custom_attributes_by_target": copy_fn(record(raw.get("custom_attributes_by_target"))),
+            "pricing": copy_fn(record(raw.get("pricing"))),
+            "pricing_overrides": copy_fn(record(raw.get("pricing_overrides"))),
+            "publications": copy_fn(record(raw.get("publications"))),
         })
     return result
 

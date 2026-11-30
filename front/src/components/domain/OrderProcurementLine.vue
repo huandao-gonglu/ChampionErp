@@ -352,7 +352,7 @@ defineExpose({ showSource: () => { expanded.value = true } })
 .sku-actions { display: flex; justify-content: flex-end; align-items: center; gap: 0; }
 .sku-actions > .order-link { padding: 2px 0; display: flex; align-items: center; gap: 4px; }
 .sku-more summary { padding: 2px 6px; }
-.order-line-source { padding: 16px; margin: 0 0 12px; border: 1px solid var(--order-border); border-radius: 6px; background: var(--order-soft); }
+.order-line-source { padding: 16px; margin: 0 0 12px; border: 1px solid var(--order-border); border-radius: var(--radius-control); background: var(--order-soft); }
 h5 { font-weight: 600; }
 .order-source-facts { display: grid; gap: 8px; margin: 12px 0; }
 .order-source-facts > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 8px; }

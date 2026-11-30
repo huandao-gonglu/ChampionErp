@@ -14,8 +14,8 @@ def _identity(value: Any) -> str:
         return str(value)
 
 
-def clean_draft_facts(draft: dict) -> dict:
-    result = deepcopy(draft)
+def clean_draft_facts(draft: dict, *, copy_input: bool = True) -> dict:
+    result = deepcopy(draft) if copy_input else draft
     for field in ("brand", "model", "upc", "package_dimensions", "cost", "cost_cny", "battery", "liquid", "materials", "package_includes", "supplier_stock", "options"):
         result.pop(field, None)
     common = (result.get("pricing") or {}).get("common") or {}

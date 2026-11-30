@@ -169,7 +169,7 @@ h2 {
 .order-tabs button {
   padding: 10px 20px;
   white-space: nowrap;
-  border-radius: 6px 6px 0 0;
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
   border-bottom: 2px solid transparent;
   background: var(--order-surface);
 }
@@ -194,7 +194,7 @@ h2 {
   z-index: 10;
   width: 184px;
   border: 1px solid var(--order-border);
-  border-radius: 7px;
+  border-radius: var(--radius-panel);
   padding: 6px;
   background: var(--order-surface);
   box-shadow: 0 6px 20px #0001;

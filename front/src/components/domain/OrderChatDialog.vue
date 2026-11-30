@@ -87,8 +87,8 @@ async function send() {
 </template>
 
 <style scoped>
-.chat-history { height: clamp(280px, 45dvh, 420px); overflow-y: auto; border: 1px solid var(--order-border); border-radius: 8px; }
+.chat-history { height: clamp(280px, 45dvh, 420px); overflow-y: auto; border: 1px solid var(--order-border); border-radius: var(--radius-card); }
 .chat-input { height: 96px; min-height: 96px; max-height: 144px; resize: vertical; overflow-y: auto; }
-.chat-message { max-width: 92%; padding: 12px; border-radius: 8px; background: var(--order-soft); overflow-wrap: anywhere; font-size: 14px; }
+.chat-message { max-width: 92%; padding: 12px; border-radius: var(--radius-card); background: var(--order-soft); overflow-wrap: anywhere; font-size: 14px; }
 .chat-own { margin-left: auto; border: 1px solid var(--order-border); }
 </style>

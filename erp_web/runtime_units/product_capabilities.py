@@ -18,7 +18,12 @@ from erp_web.runtime_units.draft_publish_context import (
     draft_publish_targets,
     merge_target_listing_into_draft,
 )
-from erp_web.product_model.sku_model import editable_selected_skus, effective_sku
+from erp_web.product_model.sku_model import (
+    PACKAGE_FIELDS,
+    editable_selected_skus,
+    effective_sku,
+    positive_measurement,
+)
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.category import category_attribute_value_is_valid
 from erp_web.runtime_units.category_attribute_updates import validate_attribute_updates
@@ -712,6 +717,15 @@ def _read_draft_attributes(
         if not requested_ids <= selected_ids:
             raise BusinessCapabilityError("SKU_OUTSIDE_DRAFT", "指定 SKU 不全部属于当前草稿的已选启用范围，请核对读取范围。")
         selected = [(source, row) for source, row in selected if row["sku_id"] in requested_ids]
+    missing_stock_sku_count = 0
+    missing_package_sku_count = 0
+    for source, row in selected:
+        if not _text(row.get("stock")).isdigit():
+            missing_stock_sku_count += 1
+        fact = effective_sku(source, row)
+        pkg = fact.get("package_dimensions") if isinstance(fact.get("package_dimensions"), dict) else {}
+        if any(positive_measurement(pkg.get(field)) is None for field in PACKAGE_FIELDS):
+            missing_package_sku_count += 1
     items = []
     if request.scope == "sku":
         key = f"{target_facts[0].platform}:{target_facts[0].site}".lower()
@@ -729,6 +743,8 @@ def _read_draft_attributes(
     return DraftAttributesReadResult(
         draft_id=request.draft_id, updated_at=_text(draft.get("updated_at")), product=_product_facts(product), targets=target_facts,
         skus=items, sku_count=len(selected),
+        missing_stock_sku_count=missing_stock_sku_count,
+        missing_package_sku_count=missing_package_sku_count,
         next_offset=end if request.scope == "sku" and end < len(selected) else None,
     )
 
@@ -749,9 +765,8 @@ def draft_attributes_read(
     name="draft_attributes_read_batch",
     description=(
         "批量并发读取多份草稿的商品主档事实（含 product_id、updated_at、weight_kg、dimensions、source_attributes）、"
-        "目标类目与已填公共属性；scope=sku 时同时返回每份草稿全部已选启用 SKU 的规格、包装、成本、库存与平台属性。"
-        "多份草稿准备属性、核对重量/包装事实或恢复后重读时优先调用本工具，一次替代多条 draft_attributes_read 与 product_read，"
-        "避免循环消耗工具额度。脚本只向模型汇总缺口与必要样本，不整份打印返回体。"
+        "目标类目、已填公共属性及全范围 missing_stock_sku_count/missing_package_sku_count；scope=sku 时额外返回每份草稿全部已选启用 SKU 事实与属性。"
+        "多草稿 scope=common 可直接顶层调用；多草稿 scope=sku 请在 run_code 内调用并保留在 REPL 变量中计算（脚本仅返回缺口与必要样本），避免顶层直调把大量 SKU 原文整份灌入对话上下文。"
     ),
     permission="product.read", side_effect="none", recovery_policy="retry_safe", version="1",
 )

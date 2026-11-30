@@ -178,4 +178,41 @@ describe('AiAssistantTurn 的正文标签展示', () => {
       wrapper.unmount()
     }
   })
+
+  it('中间工具轮未闭合 <think> 按思考过程折叠，沙箱重置后由后续步骤恢复的 run_code 不残留红框告警', async () => {
+    const wrapper = mount(AiAssistantTurn, {
+      props: {
+        parts: [
+          { type: 'text', text: '<think>\nNow build attributes for 18 drafts' },
+          {
+            type: 'tool-run_code',
+            toolCallId: 'call-crash',
+            state: 'output-error',
+            input: { code: 'x = 1' },
+            errorText: 'The code crashed the sandbox worker and the session was reset. Revise the code and try again.',
+          } as never,
+          {
+            type: 'tool-run_code',
+            toolCallId: 'call-ok',
+            state: 'output-available',
+            input: { code: 'x = 2' },
+            output: { ok: true },
+          } as never,
+          { type: 'text', text: '18 份草稿已全部完成。' },
+        ],
+      },
+    })
+    try {
+      // 沙箱重置已由后续成功步骤恢复，不应进入 attention 告警区。
+      expect(wrapper.find('[data-testid="ai-turn-attention"]').exists()).toBe(false)
+      const processDetails = wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-process"]')
+      processDetails.element.open = true
+      await processDetails.trigger('toggle')
+      expect(wrapper.find('[data-testid="ai-part-unseparated"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="ai-part-reasoning"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="ai-turn-response"]').text()).toContain('18 份草稿已全部完成。')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

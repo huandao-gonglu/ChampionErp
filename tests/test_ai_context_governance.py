@@ -210,9 +210,9 @@ def test_tiered_compaction_triggers_clear_and_summarizing_and_warns_near_limit()
     )
     req_ctx = ModelRequestContext(model=TestModel(), messages=msgs, model_settings=None, model_request_parameters=SimpleNamespace(function_tools=[], output_tools=[], builtin_tools=[]))
 
-    # 窗口故意设小到 12,000 tokens，使 40% ClearToolResults 与 60% SummarizingCompaction 均触发。
+    # 窗口故意设小到 8,000 tokens，使 65% ClearToolResults 与 78% SummarizingCompaction 均触发。
     compacted = asyncio.run(
-        apply_tiered_context_compaction(ctx, req_ctx, msgs, window_tokens=12_000)
+        apply_tiered_context_compaction(ctx, req_ctx, msgs, window_tokens=8_000)
     )
     assert len(compacted) < len(msgs)
     events = get_compaction_events("conv_tier_test")
@@ -476,7 +476,7 @@ def test_ai_agent_factory_classifies_provider_sdk_api_error_as_retryable():
 
 
 def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
-    """回归：Tier 1 清理旧回执后，下一轮即使 Provider 锚点变低也不得回弹到未压缩原文（杜绝 60K↔179K 锯齿乒乓），且 60% 以下保护活跃属性定义表。"""
+    """回归：Tier 1 清理旧回执后，下一轮即使 Provider 锚点变低也不得回弹到未压缩原文（杜绝 60K↔179K 锯齿乒乓），且 78% 以下保护活跃属性定义表。"""
     from erp_web.services.chat_reply_text import is_tool_call_text
 
     # 同步回归：<final><parameter name="code">...</parameter></result> 过程标签拦截。
@@ -485,11 +485,11 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
     assert visible_reply(leaked_final) == ""
 
     clear_compaction_events("conv_pingpong_test")
-    big_common = {"items": [{"draft_id": "d1", "blob": "A" * 24_000}]}
-    big_schema = {"items": [{"category_id": "90463", "attrs": "B" * 32_000}]}
+    big_common = {"items": [{"draft_id": "d1", "blob": "A" * 56_000}]}
+    big_schema = {"items": [{"category_id": "90463", "attrs": "B" * 56_000}]}
     msgs = [
         ModelRequest(parts=[UserPromptPart(content="处理勾选的 20 个草稿 除开图片")]),
-        # 旧的非准备大回执（可被 Tier 1 清理）
+        # 旧的非准备大回执（可被 Tier 1 清理，净回收 > 200K*6%=12K）
         ModelResponse(
             parts=[ToolCallPart(tool_name="draft_attributes_read_batch", args={"draft_ids": ["d1"], "scope": "common"}, tool_call_id="c_common")],
             model_name="deepseek-flash",
@@ -498,7 +498,7 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
         ModelRequest(
             parts=[ToolReturnPart(tool_name="draft_attributes_read_batch", content=big_common, tool_call_id="c_common")]
         ),
-        # 活跃属性阶段依赖的 category_attributes_query_batch（60% 以下必须保护）
+        # 活跃属性阶段依赖的 category_attributes_query_batch（78% 以下必须保护）
         ModelResponse(
             parts=[ToolCallPart(tool_name="category_attributes_query_batch", args={"category_ids": ["90463"]}, tool_call_id="c_schema")],
             model_name="deepseek-flash",
@@ -515,7 +515,7 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
                 ModelResponse(
                     parts=[ToolCallPart(tool_name="run_code", args={"code": f"step({i})"}, tool_call_id=f"c_run_{i}")],
                     model_name="deepseek-flash",
-                    usage=RequestUsage(input_tokens=96_000 if i == 4 else 55_000, output_tokens=200),
+                    usage=RequestUsage(input_tokens=136_000 if i == 4 else 55_000, output_tokens=200),
                 ),
                 ModelRequest(
                     parts=[ToolReturnPart(tool_name="run_code", content={"out": f"r{i}-" + ("X" * 1200)}, tool_call_id=f"c_run_{i}")]
@@ -525,7 +525,7 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
         ModelResponse(
             parts=[TextPart(content="继续属性写入")],
             model_name="deepseek-flash",
-            usage=RequestUsage(input_tokens=96_000, output_tokens=100),
+            usage=RequestUsage(input_tokens=136_000, output_tokens=100),
         ),
         ModelRequest(parts=[UserPromptPart(content="继续")]),
     ]
@@ -541,7 +541,7 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
     req_params = SimpleNamespace(function_tools=[], output_tools=[], builtin_tools=[])
     req_ctx = ModelRequestContext(model=TestModel(), messages=msgs, model_settings=None, model_request_parameters=req_params)
 
-    # 第 1 轮：水位 96K / 200K = 48%（在 40%~60% 之间），应清理 c_common 但保护活跃的 c_schema！
+    # 第 1 轮：水位 136K / 200K = 68%（在 65%~78% 之间），应清理 c_common 但保护活跃的 c_schema！
     turn1 = asyncio.run(apply_tiered_context_compaction(ctx, req_ctx, msgs, window_tokens=200_000))
     turn1_returns = {
         p.tool_call_id: p.content
@@ -551,17 +551,17 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
         if isinstance(p, ToolReturnPart)
     }
     assert isinstance(turn1_returns["c_common"], str) and "旧工具结果已省略" in turn1_returns["c_common"]
-    assert isinstance(turn1_returns["c_schema"], dict)  # 60% 以下活跃类目属性表受保护，不被误删
+    assert isinstance(turn1_returns["c_schema"], dict)  # 78% 以下活跃类目属性表受保护，不被误删
     assert "c_common" in support._cleared_tool_call_ids
 
-    # 第 2 轮（关键回归）：Provider 对压缩后的第 1 轮返回较低的 input_tokens=58,000（< 40%=80,000），
+    # 第 2 轮（关键回归）：Provider 对压缩后的第 1 轮返回较低的 input_tokens=80,000（< 65%=130,000），
     # 持久化历史依然持有未压缩的 c_common，但单调锁必须继续保持 c_common 为已清理态，绝不乒乓回弹！
     msgs_turn2 = [
         *msgs,
         ModelResponse(
             parts=[ToolCallPart(tool_name="run_code", args={"code": "step(5)"}, tool_call_id="c_run_5")],
             model_name="deepseek-flash",
-            usage=RequestUsage(input_tokens=58_000, output_tokens=150),
+            usage=RequestUsage(input_tokens=80_000, output_tokens=150),
         ),
         ModelRequest(
             parts=[ToolReturnPart(tool_name="run_code", content={"out": "ok"}, tool_call_id="c_run_5")]
@@ -579,13 +579,13 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
     assert isinstance(turn2_returns["c_common"], str) and "旧工具结果已省略" in turn2_returns["c_common"]
     assert len(get_compaction_events("conv_pingpong_test")) == 1
 
-    # 第 3 轮：当水位达到 60%（125K / 200K）时，允许 Tier 1 放开清理旧的 c_schema 并单调锁住。
+    # 第 3 轮：当水位达到 78% 以上（160K / 200K = 80%）时，允许 Tier 1 放开清理旧的 c_schema 并单调锁住。
     msgs_turn3 = [
         *msgs_turn2,
         ModelResponse(
             parts=[ToolCallPart(tool_name="run_code", args={"code": "step(6)"}, tool_call_id="c_run_6")],
             model_name="deepseek-flash",
-            usage=RequestUsage(input_tokens=125_000, output_tokens=150),
+            usage=RequestUsage(input_tokens=160_000, output_tokens=150),
         ),
         ModelRequest(
             parts=[ToolReturnPart(tool_name="run_code", content={"out": "ok"}, tool_call_id="c_run_6")]
@@ -602,3 +602,87 @@ def test_tier1_clear_tool_results_is_monotonic_and_protects_active_prep_reads():
     }
     assert isinstance(turn3_returns["c_schema"], str) and "旧工具结果已省略" in turn3_returns["c_schema"]
     assert "c_schema" in support._cleared_tool_call_ids
+
+
+def test_compaction_cache_roi_guard_skips_tiny_reclaim_on_large_window():
+    """回归：200K 大窗下若清理旧回执仅省 2K token（< 6% = 12K），宁可保留原样也绝不击穿大前缀 KV 缓存；90% 紧急水位才放宽。"""
+    clear_compaction_events("conv_roi_test")
+    small_old = {"items": [{"draft_id": "d1", "blob": "A" * 8_000}]}
+    msgs = [
+        ModelRequest(parts=[UserPromptPart(content="处理勾选草稿")]),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="draft_attributes_read_batch", args={"draft_ids": ["d1"], "scope": "common"}, tool_call_id="c_small")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=30_000, output_tokens=100),
+        ),
+        ModelRequest(
+            parts=[ToolReturnPart(tool_name="draft_attributes_read_batch", content=small_old, tool_call_id="c_small")]
+        ),
+        *[
+            msg
+            for i in range(4)
+            for msg in (
+                ModelResponse(
+                    parts=[ToolCallPart(tool_name="run_code", args={"code": f"step({i})"}, tool_call_id=f"c_r_{i}")],
+                    model_name="deepseek-flash",
+                    usage=RequestUsage(input_tokens=138_000 if i == 3 else 70_000, output_tokens=100),
+                ),
+                ModelRequest(
+                    parts=[ToolReturnPart(tool_name="run_code", content={"out": f"ok-{i}"}, tool_call_id=f"c_r_{i}")]
+                ),
+            )
+        ],
+        ModelResponse(
+            parts=[TextPart(content="继续")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=138_000, output_tokens=80),
+        ),
+        ModelRequest(parts=[UserPromptPart(content="继续")]),
+    ]
+    support = SimpleNamespace()
+    ctx = SimpleNamespace(
+        model=TestModel(),
+        deps=SimpleNamespace(
+            execution_context=SimpleNamespace(business_scope={"conversation_id": "conv_roi_test"}),
+            tool_runtime=SimpleNamespace(run_support=support),
+        ),
+    )
+    req_params = SimpleNamespace(function_tools=[], output_tools=[], builtin_tools=[])
+    req_ctx = ModelRequestContext(model=TestModel(), messages=msgs, model_settings=None, model_request_parameters=req_params)
+
+    # 常规高水位（138K / 200K = 69%）：净回收仅 ~2K < 12K，必须跳过清理以保住前缀缓存。
+    kept = asyncio.run(apply_tiered_context_compaction(ctx, req_ctx, msgs, window_tokens=200_000))
+    kept_returns = {
+        p.tool_call_id: p.content
+        for m in kept
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    }
+    assert isinstance(kept_returns["c_small"], dict)
+    assert get_compaction_events("conv_roi_test") == []
+
+    # 紧急满窗水位（184K / 200K = 92% >= 90%）：放宽回收下限至 1,500 token，允许清理并追加 90% 收尾提醒。
+    msgs_emergency = [
+        *msgs[:-2],
+        ModelResponse(
+            parts=[TextPart(content="临近满窗")],
+            model_name="deepseek-flash",
+            usage=RequestUsage(input_tokens=184_000, output_tokens=80),
+        ),
+        ModelRequest(parts=[UserPromptPart(content="继续")]),
+    ]
+    req_ctx_em = ModelRequestContext(model=TestModel(), messages=msgs_emergency, model_settings=None, model_request_parameters=req_params)
+    emergency_out = asyncio.run(apply_tiered_context_compaction(ctx, req_ctx_em, msgs_emergency, window_tokens=200_000))
+    em_returns = {
+        p.tool_call_id: p.content
+        for m in emergency_out
+        if isinstance(m, ModelRequest)
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    }
+    assert isinstance(em_returns["c_small"], str) and "旧工具结果已省略" in em_returns["c_small"]
+    assert any(
+        isinstance(p, UserPromptPart) and "90%" in str(p.content)
+        for p in emergency_out[-1].parts
+    )

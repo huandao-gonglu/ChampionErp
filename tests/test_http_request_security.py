@@ -718,3 +718,39 @@ def test_publish_bus_reconcile_post_uses_typed_contract(
         {"job_id": "job-unknown", "platform": "mercadolibre"}
     ]
     assert sent == [({"ok": True, "resolution": "applied"}, 200)]
+
+
+def test_send_json_gzip_compression_respects_accept_encoding() -> None:
+    import gzip
+    import io
+    import json
+    from erp_web.http_handler import Handler
+
+    def run_send(payload: dict[str, Any], accept_encoding: str = "") -> tuple[dict[str, str], bytes]:
+        handler = Handler.__new__(Handler)
+        handler.path = "/api/delete-draft"
+        handler.headers = {"Accept-Encoding": accept_encoding} if accept_encoding else {}
+        handler.wfile = io.BytesIO()
+        sent_headers: dict[str, str] = {}
+        handler.send_response = lambda code, message=None: None  # type: ignore[method-assign]
+        handler.send_header = lambda key, val: sent_headers.__setitem__(key, val)  # type: ignore[method-assign]
+        handler.end_headers = lambda: None  # type: ignore[method-assign]
+        handler.send_json(payload, 200)
+        return sent_headers, handler.wfile.getvalue()
+
+    large_payload = {"ok": True, "items": [{"id": f"draft-{i}", "title": "测试商品草稿" * 10} for i in range(40)]}
+    raw_size = len(json.dumps(large_payload, ensure_ascii=False).encode("utf-8"))
+
+    headers_gz, body_gz = run_send(large_payload, "gzip, deflate, br")
+    assert headers_gz.get("Content-Encoding") == "gzip"
+    assert headers_gz.get("Vary") == "Accept-Encoding"
+    assert len(body_gz) < raw_size // 2
+    assert json.loads(gzip.decompress(body_gz).decode("utf-8")) == large_payload
+
+    headers_q0, body_q0 = run_send(large_payload, "gzip;q=0, br")
+    assert "Content-Encoding" not in headers_q0
+    assert json.loads(body_q0.decode("utf-8")) == large_payload
+
+    headers_small, body_small = run_send({"ok": True}, "gzip")
+    assert "Content-Encoding" not in headers_small
+    assert json.loads(body_small.decode("utf-8")) == {"ok": True}

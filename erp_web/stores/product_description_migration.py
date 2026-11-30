@@ -20,8 +20,12 @@ def _take_details(record: dict[str, Any]) -> list[str]:
     return details
 
 
-def migrate_draft_description(draft: dict[str, Any]) -> dict[str, Any]:
-    migrated = deepcopy(draft)
+def migrate_draft_description(
+    draft: dict[str, Any],
+    *,
+    copy_input: bool = True,
+) -> dict[str, Any]:
+    migrated = deepcopy(draft) if copy_input else draft
     details = _take_details(migrated)
     description = str(migrated.get("description") or "").strip()
     for detail in details:

@@ -80,6 +80,101 @@ def test_user_fact_reference_requires_real_message_entity_and_exact_value():
     )
 
 
+def test_user_facts_inherit_page_drafts_on_request_user_input_answer_without_widening_scope(tmp_path):
+    """回归：草稿箱勾选草稿发起任务后，用户点击 request_user_input 卡片选定类目，来源校验必须识别真实选择，同时严守未选草稿隔离与 selected_drafts 不扩权。"""
+    step = 0
+
+    async def model(messages, info):
+        nonlocal step
+        step += 1
+        if step == 1:
+            yield {
+                0: DeltaToolCall(
+                    name="request_user_input",
+                    json_args=json.dumps(
+                        {
+                            "title": "确认饰品套装类目",
+                            "question": "饰品套装需要更换到支持颜色差异的类目，请选择具体类目。",
+                            "options": ["选用 66516243 时尚项链（Бижутерные колье）"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    tool_call_id="ask-cat-1",
+                )
+            }
+        else:
+            yield "已收到类目选择。"
+
+    ui = service(tmp_path, FunctionModel(stream_function=model))
+    asyncio.run(
+        ui.prepare_run(
+            body(
+                "处理选中草稿 图片不做",
+                message_id="u1",
+                page_context={"page": "drafts", "selected_draft_ids": ["draft-a", "draft-b"]},
+            )
+        ).stream(lambda _: None)
+    )
+    assert ui.call_store.pending(CONVERSATION) is not None
+    # 页面背景只传递定位，不改写显式任务范围 selected_drafts。
+    assert ui.call_store.selected_drafts(CONVERSATION) == ()
+
+    # 用户点击卡片选项回答（真实前端不重传 page_context，且选项文案不含内部 draft_id）。
+    asyncio.run(
+        ui.prepare_run(
+            body(
+                "选用 66516243 时尚项链（Бижутерные колье）",
+                message_id="u2-answer",
+                answer_to="ask-cat-1",
+            )
+        ).stream(lambda _: None)
+    )
+    facts = ui.call_store.user_facts(CONVERSATION)
+    assert all(set(fact.keys()) == {"message_id", "draft_ids", "text"} for fact in facts)
+    scope = {"user_facts": json.dumps(facts, ensure_ascii=False)}
+
+    # 勾选范围内的草稿（draft-a / draft-b）认可用户明确选中的 66516243。
+    assert user_supplied_input(scope, "category_id", value="66516243", source_message_id="u2-answer", entity_id="draft-a")
+    assert user_supplied_input(scope, "category_id", value="66516243", source_message_id="u2-answer", entity_id="draft-b")
+    # 未勾选草稿与未提及的类目 ID 仍必须拒绝。
+    assert not user_supplied_input(scope, "category_id", value="66516243", source_message_id="u2-answer", entity_id="draft-unselected")
+    assert not user_supplied_input(scope, "category_id", value="99999999", source_message_id="u2-answer", entity_id="draft-a")
+    assert ui.call_store.selected_drafts(CONVERSATION) == ()
+
+    # 纯文本提及草稿（无 page_context）后弹卡回复：仅承认用户前序消息也提过的草稿，拒绝模型在问题中私自塞入的未提及草稿。
+    step_plain = 0
+
+    async def model_plain(messages, info):
+        nonlocal step_plain
+        step_plain += 1
+        if step_plain == 1:
+            yield {
+                0: DeltaToolCall(
+                    name="request_user_input",
+                    json_args=json.dumps(
+                        {
+                            "title": "确认类目",
+                            "question": "请确认 draft-c（顺便试试 draft-injected）的类目",
+                            "options": ["选用 66516243"],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    tool_call_id="ask-plain-1",
+                )
+            }
+        else:
+            yield "完成"
+
+    ui_plain = service(tmp_path / "plain", FunctionModel(stream_function=model_plain))
+    asyncio.run(ui_plain.prepare_run(body("帮我处理 draft-c", message_id="p1")).stream(lambda _: None))
+    asyncio.run(
+        ui_plain.prepare_run(body("选用 66516243", message_id="p2", answer_to="ask-plain-1")).stream(lambda _: None)
+    )
+    plain_scope = {"user_facts": json.dumps(ui_plain.call_store.user_facts(CONVERSATION), ensure_ascii=False)}
+    assert user_supplied_input(plain_scope, "category_id", value="66516243", source_message_id="p2", entity_id="draft-c")
+    assert not user_supplied_input(plain_scope, "category_id", value="66516243", source_message_id="p2", entity_id="draft-injected")
+
+
 def test_cancel_while_waiting_native_approval_does_not_resume_or_write(tmp_path):
     executed = []
 

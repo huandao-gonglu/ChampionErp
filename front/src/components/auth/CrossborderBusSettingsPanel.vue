@@ -60,7 +60,7 @@ onMounted(load)
   </section>
 </template>
 <style scoped>
-.account-card { padding: 24px; border-radius: 8px; background: var(--order-surface); border: 1px solid var(--order-border); }
+.account-card { padding: 24px; border-radius: var(--radius-card); background: var(--order-surface); border: 1px solid var(--order-border); }
 h3 { font-size: 18px; font-weight: 600; }
 .account-card.order-form { width: 100%; }
 </style>

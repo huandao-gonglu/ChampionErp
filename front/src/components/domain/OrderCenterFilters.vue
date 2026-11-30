@@ -152,7 +152,7 @@ function reset() {
 </template>
 
 <style scoped>
-.order-center-filters { padding: 12px; margin-bottom: 12px; border-radius: 7px; background: var(--order-surface); }
+.order-center-filters { padding: 12px; margin-bottom: 12px; border-radius: var(--radius-panel); background: var(--order-surface); }
 .search-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .keyword { flex: 1 1 300px; min-width: 180px; }
 .scope-filter { display: flex; align-items: center; gap: 6px; max-width: 100%; color: var(--order-muted); font-size: 12px; }

@@ -685,13 +685,13 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
 h3 { font-size: 16px; font-weight: 600; }
 h3 .order-muted { margin-left: 10px; font-weight: 400; }
 h4 { font-weight: 600; }
-.fulfillment-notice { padding: 14px 16px; margin-bottom: 16px; border: 1px solid var(--order-border); border-radius: 6px; background: var(--order-soft); }
+.fulfillment-notice { padding: 14px 16px; margin-bottom: 16px; border: 1px solid var(--order-border); border-radius: var(--radius-control); background: var(--order-soft); }
 .fulfillment-notice p { margin-top: 6px; }
 .fulfillment-layout { display: grid; grid-template-columns: minmax(0, 1fr) 296px; gap: 16px; align-items: start; }
 .fulfillment-main { min-width: 0; }
 .parcel-selection { margin: 6px 0 10px; color: var(--order-warning); font-size: 14px; }
 .parcel-selection[data-confirmed='true'] { color: var(--order-positive); }
-.parcel-table-wrap { overflow-x: auto; border: 1px solid var(--order-border); border-radius: 6px; }
+.parcel-table-wrap { overflow-x: auto; border: 1px solid var(--order-border); border-radius: var(--radius-control); }
 .parcel-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th { background: var(--order-soft); font-weight: 500; color: var(--order-muted); text-align: left; white-space: nowrap; }
 th, td { padding: 6px 10px; border-bottom: 1px solid var(--order-border); vertical-align: middle; }
@@ -708,7 +708,7 @@ tr[data-included='false'] td { color: var(--order-muted); background: var(--orde
 .parcel-row-actions .order-link { padding: 4px 0; }
 .empty-parcels { padding: 24px 16px; color: var(--order-muted); text-align: center; }
 .fulfillment-destination, .warehouse-activity, .platform-association { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--order-border); }
-.destination-facts { display: grid; gap: 1px; margin-top: 8px; border: 1px solid var(--order-border); border-radius: 6px; overflow: hidden; }
+.destination-facts { display: grid; gap: 1px; margin-top: 8px; border: 1px solid var(--order-border); border-radius: var(--radius-control); overflow: hidden; }
 .destination-facts > div { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; padding: 4px 12px; background: var(--order-soft); font-size: 14px; }
 .destination-facts dt { color: var(--order-muted); }
 .destination-facts dd { overflow-wrap: anywhere; }

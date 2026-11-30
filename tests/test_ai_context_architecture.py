@@ -769,7 +769,14 @@ def test_internal_draft_operations_do_not_build_page_responses() -> None:
     methods = {node.name: node for node in store.body if isinstance(node, ast.FunctionDef)}
     for name in ("load_draft_content", "save_draft_content"):
         called = {node.func.attr for node in ast.walk(methods[name]) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
-        assert not called.intersection({"load_products_index", "load_drafts_index", "draft_product_context", "_draft_detail_response"})
+        assert not called.intersection({
+            "load_products_index",
+            "load_product_list_rows",
+            "load_drafts_index",
+            "load_draft_list_rows",
+            "draft_product_context",
+            "_draft_detail_response",
+        })
 
 
 def test_grouped_draft_changes_remain_a_business_capability() -> None:

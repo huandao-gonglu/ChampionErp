@@ -135,3 +135,57 @@ def test_missing_product_is_reported_with_actual_created_count(library):
     assert status == 200
     assert result["claimed_count"] == result["draft_count"] == 1
     assert result["items"][1] == {"product_id": "missing", "ok": False, "error": "商品不存在"}
+
+
+def test_claim_skips_loading_existing_drafts_and_returns_lightweight_drafts_index(library, monkeypatch):
+    from erp_web.runtime_units import collect_helpers
+
+    library.products.save_product({
+        "product_id": "product-1",
+        "source": {
+            "title": "带规格测试商品",
+            "source_url": "https://example.com/product-1",
+            "source_platform": "1688",
+        },
+        "sku_items": [
+            {"id": "sku-a", "name": "黑色", "master_sku": "MASTER-SKU-A", "active": True},
+        ],
+    })
+
+    first, status = claim_products_payload({
+        "product_ids": ["product-1"],
+        "targets": [market("ozon", "global", "ru-RU")],
+    })
+    assert status == 200 and first["draft_count"] == 1
+    first_draft_id = first["items"][0]["draft_ids"][0]
+    first_skus = {row["sku"] for row in library.db.load_draft_model(first_draft_id)["sku_items"]}
+
+    def forbid_heavy(*args, **kwargs):
+        pytest.fail("推草稿不应加载已有草稿、不应按市场组重复规范化完整商品，也不应返回含 raw 的 draftsIndex")
+
+    monkeypatch.setattr(library.db, "_load_drafts", forbid_heavy)
+    monkeypatch.setattr(library.db, "load_draft_model", forbid_heavy)
+    monkeypatch.setattr(library.products, "load_drafts_index", forbid_heavy)
+    monkeypatch.setattr(collect_helpers, "normalize_product_fields", forbid_heavy)
+
+    second, status = claim_products_payload({
+        "product_ids": ["product-1", "product-2"],
+        "targets": [
+            market("ozon", "global", "ru-RU"),
+            market("mercadolibre", "MLM", "es"),
+        ],
+    })
+    assert status == 200
+    assert second["claimed_count"] == 2
+    assert second["draft_count"] == 4
+    assert len(second["draftsIndex"]) == 5
+    for row in second["draftsIndex"]:
+        assert not {"raw", "sku_items", "pricing", "description"}.intersection(row)
+
+    monkeypatch.undo()
+    second_ozon_draft_id = next(
+        did for did in second["items"][0]["draft_ids"]
+        if library.db.load_draft_model(did)["platform"] == "ozon"
+    )
+    second_skus = {row["sku"] for row in library.db.load_draft_model(second_ozon_draft_id)["sku_items"]}
+    assert first_skus and second_skus and first_skus.isdisjoint(second_skus)

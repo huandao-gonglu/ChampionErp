@@ -64,13 +64,20 @@ function eventDotClass(status: CollectBatchStatus) {
   if (status === 'waiting_verification' || status === 'unconfirmed') return 'bg-amber-500 ring-amber-100 dark:ring-amber-500/20'
   return 'bg-accent-400 ring-accent-100 dark:ring-dark-700'
 }
+function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning' | 'info' | undefined {
+  if (status === 'success') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'waiting_verification' || status === 'unconfirmed') return 'warning'
+  if (status === 'running') return 'info'
+  return undefined
+}
 </script>
 
 <template>
   <aside class="min-w-0">
     <!-- 顶部标题与工具图标 -->
     <div class="flex items-center justify-between gap-2">
-      <h2 class="text-base font-bold text-accent-950 dark:text-white">链接详情</h2>
+      <h2 class="text-sm font-bold text-accent-950 dark:text-white">链接详情</h2>
       <div v-if="row" class="flex items-center gap-1.5">
         <button
           type="button"
@@ -106,32 +113,37 @@ function eventDotClass(status: CollectBatchStatus) {
     </div>
 
     <div v-if="!row" class="my-10 flex flex-col items-center justify-center gap-2 text-center">
-      <div class="grid size-11 place-items-center rounded-2xl bg-accent-100 text-accent-400 dark:bg-dark-800">
+      <div class="grid size-11 place-items-center rounded-lg bg-accent-100 text-accent-400 dark:bg-dark-800">
         <PhLink :size="20" aria-hidden="true" />
       </div>
       <p class="muted">选择一条链接查看采集详情。</p>
     </div>
 
     <template v-else>
-      <!-- 身份标签与状态 -->
+      <!-- 身份标签与状态（统一全局 3px 微圆角矩形状态标签） -->
       <div class="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
         <span
-          class="max-w-full rounded-md border border-primary-300/60 bg-primary-50/70 px-2 py-0.5 font-semibold text-primary-800 [overflow-wrap:anywhere] dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
+          class="max-w-full rounded-sm border border-primary-300/60 bg-primary-50/70 px-2 py-0.5 text-[11px] font-semibold text-primary-800 [overflow-wrap:anywhere] dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
         >
           {{ row.platform === 'generic' ? hostname(row.url) : row.platform }}
         </span>
-        <span class="inline-flex items-center gap-1 rounded-md bg-accent-100 px-2 py-0.5 font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
+        <span class="inline-flex items-center gap-1 rounded-sm bg-accent-100 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
           <PhLightning v-if="row.mode === 'api'" :size="12" aria-hidden="true" />
           <PhBrowsers v-else :size="12" aria-hidden="true" />
           {{ row.mode === 'api' ? 'API 采集' : '浏览器采集' }}
         </span>
-        <span class="detail-status" :data-status="row.status">
+        <span class="status-badge !text-[11px]" :data-tone="statusTone(row.status)">
+          <span
+            class="status-dot"
+            :class="{ 'animate-pulse': row.status === 'running' || row.status === 'waiting_verification' }"
+            aria-hidden="true"
+          />
           {{ collectBatchStatusLabels[row.status] }}
         </span>
       </div>
 
       <!-- URL 链接卡 + 一键复制 -->
-      <div class="mt-2.5 rounded-xl border border-accent-200/90 bg-white p-3 shadow-sm dark:border-dark-700 dark:bg-dark-800/80">
+      <div class="mt-2.5 rounded-lg border border-accent-200 bg-white p-3 dark:border-dark-700 dark:bg-dark-900/70">
         <div class="flex items-start gap-2">
           <a
             :href="row.url"
@@ -171,43 +183,43 @@ function eventDotClass(status: CollectBatchStatus) {
         <button
           v-if="row.productId"
           type="button"
-          class="btn btn-primary !min-h-9 flex-1 !rounded-xl !px-3.5 !py-1.5 text-sm"
+          class="btn btn-primary !min-h-8 flex-1 !px-3 !py-1.5 text-xs"
           :disabled="busy"
           @click="emit('openProduct', row.productId)"
         >
-          查看商品 <PhArrowRight :size="15" aria-hidden="true" />
+          查看商品 <PhArrowRight :size="14" aria-hidden="true" />
         </button>
         <button
           v-if="row.status === 'pending'"
           type="button"
-          class="btn btn-primary !min-h-9 flex-1 !rounded-xl !px-3.5 !py-1.5 text-sm"
+          class="btn btn-primary !min-h-8 flex-1 !px-3 !py-1.5 text-xs"
           :disabled="busy"
           @click="emit('run', row)"
         >
-          <PhPlay :size="14" weight="fill" aria-hidden="true" />立即采集
+          <PhPlay :size="13" weight="fill" aria-hidden="true" />立即采集
         </button>
         <button
           v-else-if="row.status === 'waiting_verification'"
           type="button"
-          class="btn btn-primary !min-h-9 flex-1 !rounded-xl !px-3.5 !py-1.5 text-sm"
+          class="btn btn-primary !min-h-8 flex-1 !px-3 !py-1.5 text-xs"
           :disabled="busy"
           @click="emit('run', row)"
         >
-          <PhPlay :size="14" weight="fill" aria-hidden="true" />继续验证采集
+          <PhPlay :size="13" weight="fill" aria-hidden="true" />继续验证采集
         </button>
         <button
           v-else-if="row.status !== 'running'"
           type="button"
-          class="btn !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm"
+          class="btn !min-h-8 !px-3 !py-1.5 text-xs"
           :class="row.productId ? 'btn-outline' : 'btn-primary flex-1'"
           :disabled="busy"
           @click="emit('run', row)"
         >
-          <PhArrowsClockwise :size="15" aria-hidden="true" />重新采集
+          <PhArrowsClockwise :size="14" aria-hidden="true" />重新采集
         </button>
         <span
           v-else
-          class="inline-flex min-h-9 flex-1 items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50/80 px-3 text-xs font-semibold text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300"
+          class="inline-flex min-h-8 flex-1 items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50/80 px-3 text-xs font-semibold text-blue-700 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-300"
         >
           <PhSpinnerGap :size="14" class="animate-spin" aria-hidden="true" />正在采集中…
         </span>
@@ -220,11 +232,11 @@ function eventDotClass(status: CollectBatchStatus) {
       </div>
 
       <!-- 采集结果 -->
-      <section v-if="tab === 'result'" class="space-y-3.5 py-3.5">
+      <section v-if="tab === 'result'" class="space-y-3 py-3">
         <!-- 商品摘要卡 -->
         <div
           v-if="row.title || row.image"
-          class="flex items-start gap-3 rounded-xl border border-accent-200/90 bg-white p-3 shadow-sm dark:border-dark-700 dark:bg-dark-800/80"
+          class="flex items-start gap-3 rounded-lg border border-accent-200 bg-white p-3 dark:border-dark-700 dark:bg-dark-900/70"
         >
           <a
             v-if="row.image"
@@ -232,15 +244,15 @@ function eventDotClass(status: CollectBatchStatus) {
             target="_blank"
             rel="noopener noreferrer"
             title="点击查看商品主图"
-            class="shrink-0 overflow-hidden rounded-xl border border-accent-200/80 transition hover:opacity-90 dark:border-dark-600"
+            class="shrink-0 overflow-hidden rounded-md border border-accent-200/80 transition hover:opacity-90 dark:border-dark-600"
           >
             <img :src="row.image" referrerpolicy="no-referrer" alt="采集商品" class="size-16 object-cover" />
           </a>
           <div class="min-w-0 flex-1">
-            <h3 class="break-words text-sm font-semibold leading-snug text-accent-950 dark:text-white">{{ row.title || hostname(row.url) }}</h3>
+            <h3 class="break-words text-xs font-semibold leading-snug text-accent-950 dark:text-white">{{ row.title || hostname(row.url) }}</h3>
             <span
               v-if="row.partial"
-              class="mt-1.5 inline-flex items-center rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+              class="mt-1.5 inline-flex items-center rounded-sm bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
             >
               已取得部分商品资料
             </span>
@@ -272,9 +284,9 @@ function eventDotClass(status: CollectBatchStatus) {
         <!-- 未采集 / 采集中 / 待验证 状态引导卡 -->
         <div
           v-else-if="row.status === 'pending'"
-          class="rounded-xl border border-dashed border-accent-300 bg-white/80 p-4 text-center dark:border-dark-600 dark:bg-dark-800/40"
+          class="rounded-lg border border-dashed border-accent-300 bg-white/80 p-4 text-center dark:border-dark-600 dark:bg-dark-900/50"
         >
-          <p class="text-sm font-semibold text-accent-800 dark:text-accent-100">尚未开始采集</p>
+          <p class="text-xs font-semibold text-accent-800 dark:text-accent-100">尚未开始采集</p>
           <p class="mt-1 text-xs leading-relaxed text-accent-500 dark:text-accent-400">
             开始采集后，这里会显示该链接的商品资料、来源价格、SKU 与图片统计。
           </p>
@@ -283,43 +295,43 @@ function eventDotClass(status: CollectBatchStatus) {
         <div
           v-else-if="row.status === 'running'"
           role="status"
-          class="flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50/80 p-3.5 text-sm text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200"
+          class="flex items-start gap-3 rounded-lg border border-blue-200 bg-blue-50/80 p-3 text-xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200"
         >
-          <PhSpinnerGap :size="18" class="mt-0.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
+          <PhSpinnerGap :size="16" class="mt-0.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400" aria-hidden="true" />
           <div>
             <p class="font-semibold">正在采集这个链接…</p>
-            <p class="mt-0.5 text-xs opacity-80">正在读取商品信息与图片素材，请稍候。</p>
+            <p class="mt-0.5 opacity-80">正在读取商品信息与图片素材，请稍候。</p>
           </div>
         </div>
 
         <div
           v-else-if="row.status === 'waiting_verification'"
-          class="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+          class="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/90 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
         >
-          <PhShieldWarning :size="18" weight="fill" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <PhShieldWarning :size="16" weight="fill" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <div>
             <p class="font-semibold">等待商品页完成验证</p>
-            <p class="mt-0.5 text-xs opacity-85">请在商品页完成登录或人机验证，或点击上方按钮继续检查。</p>
+            <p class="mt-0.5 opacity-85">请在商品页完成登录或人机验证，或点击上方按钮继续检查。</p>
           </div>
         </div>
 
         <!-- 错误与建议操作 -->
         <div
           v-if="row.error"
-          class="space-y-2 rounded-xl border border-rose-200/90 bg-rose-50/90 p-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+          class="space-y-2 rounded-lg border border-rose-200/90 bg-rose-50/90 p-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
         >
           <div class="flex items-start gap-2">
-            <PhXCircle :size="17" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
+            <PhXCircle :size="16" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
             <p class="min-w-0 break-words leading-relaxed">{{ row.error }}</p>
           </div>
-          <code v-if="row.errorCode" class="inline-block rounded-md bg-rose-100/90 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-200">
+          <code v-if="row.errorCode" class="inline-block rounded-sm bg-rose-100/90 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-200">
             {{ row.errorCode }}
           </code>
         </div>
 
         <div
           v-if="row.nextAction"
-          class="flex items-start gap-2 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+          class="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
         >
           <PhInfo :size="15" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <p class="min-w-0 break-words"><strong class="font-semibold">建议操作：</strong>{{ row.nextAction }}</p>
@@ -327,8 +339,8 @@ function eventDotClass(status: CollectBatchStatus) {
       </section>
 
       <!-- 诊断日志 -->
-      <section v-else class="space-y-3.5 py-3.5 text-sm" aria-live="polite">
-        <p v-if="historyError" role="alert" class="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+      <section v-else class="space-y-3 py-3 text-sm" aria-live="polite">
+        <p v-if="historyError" role="alert" class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
           {{ historyError }}
         </p>
         <div v-else-if="reading" class="flex items-center gap-2 py-4 text-xs text-accent-500 dark:text-accent-400">
@@ -337,14 +349,14 @@ function eventDotClass(status: CollectBatchStatus) {
         <p v-else-if="!events.length" class="muted py-4 text-center text-xs">暂无诊断日志记录。</p>
 
         <ol v-else class="relative space-y-2.5 pl-5 before:absolute before:bottom-2 before:left-[7px] before:top-2 before:w-px before:bg-accent-200 dark:before:bg-dark-700">
-          <li v-for="(event, index) in events" :key="index" class="relative rounded-xl border border-accent-200/80 bg-white p-2.5 dark:border-dark-700 dark:bg-dark-800/70">
+          <li v-for="(event, index) in events" :key="index" class="relative rounded-lg border border-accent-200 bg-white p-2.5 dark:border-dark-700 dark:bg-dark-900/70">
             <span
               class="absolute -left-[18px] top-3.5 size-2.5 rounded-full ring-4"
               :class="eventDotClass(event.status)"
               aria-hidden="true"
             />
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="detail-status !px-2 !py-0.5 !text-[11px]" :data-status="event.status">
+              <span class="status-badge !text-[11px]" :data-tone="statusTone(event.status)">
                 {{ collectBatchStatusLabels[event.status] }}
               </span>
               <time class="text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
@@ -356,7 +368,7 @@ function eventDotClass(status: CollectBatchStatus) {
             </p>
             <code
               v-if="event.code"
-              class="mt-1.5 inline-block break-all rounded bg-accent-100 px-1.5 py-0.5 text-[11px] text-accent-600 dark:bg-dark-900 dark:text-accent-300"
+              class="mt-1.5 inline-block break-all rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] text-accent-600 dark:bg-dark-950 dark:text-accent-300"
             >
               {{ event.code }}
             </code>
@@ -369,7 +381,7 @@ function eventDotClass(status: CollectBatchStatus) {
             :href="row.screenshot"
             target="_blank"
             rel="noopener"
-            class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1.5 text-xs"
+            class="btn btn-outline !min-h-8 !px-3 !py-1 text-xs"
           >
             <PhImage :size="14" aria-hidden="true" />打开截图
           </a>
@@ -378,7 +390,7 @@ function eventDotClass(status: CollectBatchStatus) {
             :href="row.snapshot"
             target="_blank"
             rel="noopener"
-            class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1.5 text-xs"
+            class="btn btn-outline !min-h-8 !px-3 !py-1 text-xs"
           >
             <PhFileHtml :size="14" aria-hidden="true" />打开 HTML 快照
           </a>
@@ -390,7 +402,7 @@ function eventDotClass(status: CollectBatchStatus) {
 
 <style scoped>
 .detail-icon {
-  @apply grid size-8 shrink-0 place-items-center rounded-xl border border-accent-200 bg-white text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 disabled:cursor-not-allowed disabled:opacity-40 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-300 dark:hover:bg-dark-700 dark:hover:text-white;
+  @apply grid size-7 shrink-0 place-items-center rounded-lg border border-accent-200 bg-white text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 disabled:cursor-not-allowed disabled:opacity-40 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-300 dark:hover:bg-dark-700 dark:hover:text-white;
 }
 .detail-tab {
   @apply border-b-2 border-transparent pb-2 text-xs font-medium text-accent-600 transition hover:text-accent-950 dark:text-accent-300 dark:hover:text-white;
@@ -399,28 +411,12 @@ function eventDotClass(status: CollectBatchStatus) {
   @apply border-primary-500 font-semibold text-primary-700 dark:text-primary-300;
 }
 .metric-card {
-  @apply rounded-xl border border-accent-200/80 bg-white px-3 py-2 dark:border-dark-700 dark:bg-dark-800/80;
+  @apply rounded-lg border border-accent-200 bg-white px-3 py-2 dark:border-dark-700 dark:bg-dark-900/70;
 }
 .metric-label {
   @apply flex items-center gap-1 text-[11px] font-medium text-accent-500 dark:text-accent-400;
 }
 .metric-value {
-  @apply mt-0.5 truncate text-sm font-bold text-accent-950 dark:text-white;
-}
-.detail-status {
-  @apply inline-flex items-center rounded-full bg-accent-100 px-2.5 py-0.5 text-xs font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200;
-}
-.detail-status[data-status='success'] {
-  @apply bg-primary-100 text-primary-800 dark:bg-primary-500/15 dark:text-primary-300;
-}
-.detail-status[data-status='failed'] {
-  @apply bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300;
-}
-.detail-status[data-status='running'] {
-  @apply bg-blue-100 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300;
-}
-.detail-status[data-status='waiting_verification'],
-.detail-status[data-status='unconfirmed'] {
-  @apply bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300;
+  @apply mt-0.5 truncate text-xs font-bold text-accent-950 dark:text-white;
 }
 </style>

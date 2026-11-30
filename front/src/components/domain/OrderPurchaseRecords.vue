@@ -195,7 +195,7 @@ h3 { font-weight: 600; font-size: 16px; }
 h3 .order-muted { margin-left: 12px; font-weight: 400; }
 h4 { font-weight: 600; }
 .purchase-heading { margin-bottom: 10px; }
-.purchase-record { border: 1px solid var(--order-border); border-radius: 6px; }
+.purchase-record { border: 1px solid var(--order-border); border-radius: var(--radius-control); }
 .purchase-record + .purchase-record { margin-top: 4px; }
 .record-summary { display: grid; grid-template-columns: 18px minmax(0, 1fr) 132px 110px 68px; gap: 12px; align-items: center; padding: 6px 12px; cursor: pointer; list-style: none; }
 .record-summary::-webkit-details-marker { display: none; }

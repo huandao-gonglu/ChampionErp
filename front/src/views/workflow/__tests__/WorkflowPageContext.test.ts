@@ -68,7 +68,7 @@ it('直接进入草稿箱时并行读取配置和列表，列表刷新期间仍�
   vi.spyOn(draftImagesApi, 'fetchDraftImageState').mockResolvedValue({ unchanged: true, batch: null })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
-  const wrapper = shallowMount(WorkflowView, { global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false } } })
+  const wrapper = shallowMount(WorkflowView, { global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false, WorkspaceTable: false } } })
   try {
     expect(settings.mock.calls).toEqual([[true]])
     expect(index).toHaveBeenCalledOnce()
@@ -121,7 +121,7 @@ it('真实工作台先传勾选范围，打开和切换编辑草稿后优先传�
   ] })
   await router.push('/?tab=drafts')
   const wrapper = shallowMount(WorkflowView, {
-    global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false } },
+    global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false, WorkspaceTable: false } },
   })
   try {
     await flushPromises()

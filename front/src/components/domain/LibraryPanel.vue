@@ -21,6 +21,7 @@ import {
 } from '@phosphor-icons/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import { formatDateTime } from '@/utils/format'
 import LibraryMarketSelector from './LibraryMarketSelector.vue'
 import type { Marketplace, MarketplaceOption, MarketplaceTargetSite, ProductIndexItem, UnknownRecord } from '@/types/workflow'
@@ -256,7 +257,7 @@ function confirmDeleteAction() {
         <div class="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
-            class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm"
+            class="btn btn-outline !min-h-9 !px-3 !py-1.5 text-sm"
             :disabled="props.loading || props.refreshing"
             @click="emit('refresh')"
           >
@@ -265,7 +266,7 @@ function confirmDeleteAction() {
           <button
             type="button"
             data-testid="library-claim-selected"
-            class="btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm tabular-nums"
+            class="btn btn-primary !min-h-9 !px-3.5 !py-1.5 text-sm tabular-nums"
             :disabled="props.loading || !selectedCount || !selectedTargets.length"
             :title="claimDisabledHint || (!selectedCount ? '请先勾选要推送的商品' : '将已勾选商品推送到所选目标市场草稿')"
             @click="requestClaim(props.selectedIds)"
@@ -276,7 +277,7 @@ function confirmDeleteAction() {
       </template>
     </PageHeader>
 
-    <div class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70">
+    <div class="rounded-2xl border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
       <div
         v-if="displayError"
         role="alert"
@@ -338,7 +339,7 @@ function confirmDeleteAction() {
               type="search"
               aria-label="搜索商品标题、ID 或来源链接"
               placeholder="搜索标题、商品 ID 或链接…"
-              class="input h-8 !rounded-xl !py-0 !pl-8 !pr-7 text-xs"
+              class="input h-8 !py-0 !pl-8 !pr-7 text-xs"
             />
             <button
               v-if="search"
@@ -354,7 +355,7 @@ function confirmDeleteAction() {
           <select
             v-model="collectFilter"
             aria-label="按采集状态筛选"
-            class="input h-8 !w-auto !rounded-xl !py-0 !pl-2.5 !pr-7 text-xs"
+            class="input h-8 !w-auto !py-0 !pl-2.5 !pr-7 text-xs"
           >
             <option value="all">全部采集态</option>
             <option value="collected">已采集</option>
@@ -365,7 +366,7 @@ function confirmDeleteAction() {
             v-if="sourcePlatforms.length > 1"
             v-model="platformFilter"
             aria-label="按来源平台筛选"
-            class="input h-8 !w-auto !rounded-xl !py-0 !pl-2.5 !pr-7 text-xs"
+            class="input h-8 !w-auto !py-0 !pl-2.5 !pr-7 text-xs"
           >
             <option value="">全部来源</option>
             <option v-for="platform in sourcePlatforms" :key="platform" :value="platform">{{ platform }}</option>
@@ -374,7 +375,7 @@ function confirmDeleteAction() {
           <select
             v-model="sortBy"
             aria-label="商品排序方式"
-            class="input h-8 !w-auto !rounded-xl !py-0 !pl-2.5 !pr-7 text-xs"
+            class="input h-8 !w-auto !py-0 !pl-2.5 !pr-7 text-xs"
           >
             <option value="updated">默认排序</option>
             <option value="title">按标题排序</option>
@@ -396,7 +397,7 @@ function confirmDeleteAction() {
               aria-haspopup="menu"
               :aria-expanded="actionMenuOpen"
               :disabled="props.loading"
-              class="inline-flex h-8 items-center gap-1.5 rounded-xl border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800 dark:hover:text-white"
+              class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800 dark:hover:text-white"
               @click="actionMenuOpen = !actionMenuOpen"
             >
               <span>操作</span>
@@ -446,17 +447,17 @@ function confirmDeleteAction() {
       <!-- 勾选批量操作栏 -->
       <div
         v-if="selectedCount"
-        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/70 px-3 py-2 text-xs dark:border-primary-500/25 dark:bg-primary-500/10"
+        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200/80 bg-primary-50/70 px-3 py-2 text-xs dark:border-primary-500/25 dark:bg-primary-500/10"
       >
         <div class="flex items-center gap-2 font-medium text-primary-900 dark:text-primary-200">
           <PhCheckCircle :size="15" weight="fill" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
           <span class="tabular-nums">已勾选 {{ selectedCount }} 个商品</span>
           <span v-if="!selectedTargets.length" class="text-amber-700 dark:text-amber-300">（请先在上方勾选目标市场即可批量推送）</span>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:opacity-45 dark:border-rose-500/30 dark:bg-dark-800 dark:text-rose-300 dark:hover:bg-rose-500/15"
+            class="ws-row-btn ws-row-btn--danger"
             :disabled="props.loading"
             @click="deleteTarget = 'batch'"
           >
@@ -464,7 +465,7 @@ function confirmDeleteAction() {
           </button>
           <button
             type="button"
-            class="text-xs font-semibold text-primary-700 hover:underline dark:text-primary-300"
+            class="ws-row-btn"
             :disabled="props.loading"
             @click="emit('selectAll', false, props.selectedIds)"
           >
@@ -474,221 +475,224 @@ function confirmDeleteAction() {
       </div>
 
       <!-- 商品表格 -->
-      <div class="mt-3 overflow-x-auto rounded-xl border border-accent-200/90 bg-white dark:border-dark-700 dark:bg-dark-900/30">
-        <table class="w-full min-w-[740px] table-fixed text-left text-xs">
-          <colgroup>
-            <col class="w-10" />
-            <col />
-            <col class="w-[184px]" />
-            <col class="w-[92px]" />
-            <col class="w-[136px]" />
-            <col class="w-[186px]" />
-          </colgroup>
-          <thead class="border-b border-accent-200/80 bg-accent-50/90 text-xs font-semibold text-accent-600 dark:border-dark-700 dark:bg-dark-900/80 dark:text-accent-300">
-            <tr class="whitespace-nowrap">
-              <th class="py-2.5 text-center">
-                <input
-                  class="size-4 cursor-pointer align-middle accent-primary-600"
-                  type="checkbox"
-                  aria-label="全选当前商品"
-                  :checked="allChecked"
-                  :indeterminate="selectedVisibleIds.length > 0 && !allChecked"
-                  :disabled="props.loading || !filteredItems.length"
-                  @change="emit('selectAll', ($event.target as HTMLInputElement).checked, filteredItems.map((item) => item.productId))"
-                />
-              </th>
-              <th class="px-2 py-2.5">商品信息</th>
-              <th class="px-2 py-2.5">来源链接</th>
-              <th class="px-2 py-2.5">采集状态</th>
-              <th class="px-2 py-2.5">更新时间</th>
-              <th class="px-3 py-2.5 text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-accent-200/70 dark:divide-dark-700/70">
-            <tr
-              v-for="item in filteredItems"
-              :key="item.productId"
-              class="group align-middle transition-colors hover:bg-accent-50/80 dark:hover:bg-white/[0.04]"
-              :class="props.selectedIds.includes(item.productId) ? 'bg-primary-50/60 dark:bg-primary-500/10' : ''"
-            >
-              <td class="py-2.5 text-center">
-                <input
-                  class="size-4 cursor-pointer align-middle accent-primary-600"
-                  type="checkbox"
-                  aria-label="勾选商品"
-                  :checked="props.selectedIds.includes(item.productId)"
+      <WorkspaceTable
+        class="mt-3"
+        min-width="740px"
+        :empty="!filteredItems.length"
+      >
+        <template #colgroup>
+          <col class="w-10" />
+          <col />
+          <col class="w-[184px]" />
+          <col class="w-[92px]" />
+          <col class="w-[136px]" />
+          <col class="w-[186px]" />
+        </template>
+        <template #head>
+          <tr>
+            <th class="text-center">
+              <input
+                class="size-4 cursor-pointer align-middle accent-primary-600"
+                type="checkbox"
+                aria-label="全选当前商品"
+                :checked="allChecked"
+                :indeterminate="selectedVisibleIds.length > 0 && !allChecked"
+                :disabled="props.loading || !filteredItems.length"
+                @change="emit('selectAll', ($event.target as HTMLInputElement).checked, filteredItems.map((item) => item.productId))"
+              />
+            </th>
+            <th>商品信息</th>
+            <th>来源链接</th>
+            <th>采集状态</th>
+            <th>更新时间</th>
+            <th class="text-right">操作</th>
+          </tr>
+        </template>
+
+        <tr
+          v-for="item in filteredItems"
+          :key="item.productId"
+          class="group"
+          :data-selected="props.selectedIds.includes(item.productId) || undefined"
+        >
+          <td class="text-center">
+            <input
+              class="size-4 cursor-pointer align-middle accent-primary-600"
+              type="checkbox"
+              aria-label="勾选商品"
+              :checked="props.selectedIds.includes(item.productId)"
+              :disabled="props.loading"
+              @change="emit('toggle', item.productId, ($event.target as HTMLInputElement).checked)"
+            />
+          </td>
+
+          <!-- 商品信息：统一 36px 主图 + 可点击标题 + ID 复制 + 已建草稿平台 -->
+          <td class="min-w-0">
+            <div class="flex items-center gap-2.5">
+              <a
+                v-if="item.mainImage"
+                :href="item.mainImage"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="点击查看商品主图"
+                class="ws-table-thumb transition hover:opacity-90"
+              >
+                <img :src="item.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="item.title || '商品主图'" class="size-full object-cover" />
+              </a>
+              <div v-else class="ws-table-thumb--empty">
+                <PhImage :size="15" aria-hidden="true" />
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <button
+                  type="button"
+                  class="block max-w-full truncate text-left text-xs font-semibold text-accent-950 transition hover:text-primary-700 dark:text-white dark:hover:text-primary-300"
+                  :title="item.title || item.productId"
                   :disabled="props.loading"
-                  @change="emit('toggle', item.productId, ($event.target as HTMLInputElement).checked)"
-                />
-              </td>
-
-              <!-- 商品信息：48px 主图 + 可点击标题 + ID 复制 + 已建草稿平台 -->
-              <td class="min-w-0 px-2 py-2.5">
-                <div class="flex items-center gap-3">
-                  <a
-                    v-if="item.mainImage"
-                    :href="item.mainImage"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="点击查看商品主图"
-                    class="shrink-0 overflow-hidden rounded-xl border border-accent-200/80 bg-accent-50 transition hover:opacity-90 dark:border-dark-600 dark:bg-dark-800"
-                  >
-                    <img :src="item.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="item.title || '商品主图'" class="size-12 object-cover" />
-                  </a>
-                  <div v-else class="grid size-12 shrink-0 place-items-center rounded-xl border border-accent-200/80 bg-accent-100/70 text-accent-400 dark:border-dark-700 dark:bg-dark-800">
-                    <PhImage :size="18" aria-hidden="true" />
-                  </div>
-
-                  <div class="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      class="block max-w-full truncate text-left text-[13px] font-semibold text-accent-950 transition hover:text-primary-700 dark:text-white dark:hover:text-primary-300"
-                      :title="item.title || item.productId"
-                      :disabled="props.loading"
-                      @click="emit('edit', item)"
-                    >
-                      {{ item.title || '未命名商品' }}
-                    </button>
-                    <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-accent-500 dark:text-accent-400">
-                      <span class="truncate font-mono">{{ item.productId }}</span>
-                      <button
-                        v-if="item.productId"
-                        type="button"
-                        class="inline-flex items-center rounded p-0.5 text-accent-400 transition hover:bg-accent-200/60 hover:text-accent-800 dark:hover:bg-white/10 dark:hover:text-white"
-                        :title="copiedKey === `id:${item.productId}` ? '已复制商品 ID' : '复制商品 ID'"
-                        :aria-label="`复制商品 ID ${item.productId}`"
-                        @click="copyText(`id:${item.productId}`, item.productId)"
-                      >
-                        <PhCheck v-if="copiedKey === `id:${item.productId}`" :size="11" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
-                        <PhCopy v-else :size="11" aria-hidden="true" />
-                      </button>
-                      <span
-                        v-for="platform in itemDisplayPlatforms(item)"
-                        :key="platform"
-                        class="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                        :class="isPlatformPublished(item, platform)
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
-                          : 'bg-accent-100 text-accent-600 dark:bg-dark-700 dark:text-accent-200'"
-                        :title="isPlatformPublished(item, platform) ? `${platformNames[platform] || platform} 已发布` : `${platformNames[platform] || platform} 已建草稿`"
-                      >
-                        {{ platformNames[platform] || platform }}<template v-if="isPlatformPublished(item, platform)"> · 已发布</template>
-                      </span>
-                      <span
-                        v-if="itemLibraryStage(item) === 'unclaimed'"
-                        class="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                      >
-                        未推草稿
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </td>
-
-              <!-- 来源链接：平台标签 + 可点击短链 + 一键复制 -->
-              <td class="min-w-0 px-2 py-2.5">
-                <div class="flex items-center gap-1.5">
-                  <span class="inline-flex max-w-full truncate rounded-md bg-accent-100 px-1.5 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
-                    {{ item.sourcePlatform || (item.sourceUrl ? safeHost(item.sourceUrl) : '手工创建') }}
-                  </span>
-                </div>
-                <div v-if="item.sourceUrl" class="mt-1 flex items-center gap-1">
-                  <a
-                    :href="item.sourceUrl"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="inline-flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[11px] text-accent-500 transition hover:text-primary-700 hover:underline dark:text-accent-400 dark:hover:text-primary-300"
-                    :title="item.sourceUrl"
-                  >
-                    <span class="truncate">{{ item.sourceUrl.replace(/^https?:\/\//i, '') }}</span>
-                    <PhArrowSquareOut :size="11" class="shrink-0 opacity-70" aria-hidden="true" />
-                  </a>
+                  @click="emit('edit', item)"
+                >
+                  {{ item.title || '未命名商品' }}
+                </button>
+                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-accent-500 dark:text-accent-400">
+                  <span class="truncate font-mono">{{ item.productId }}</span>
                   <button
+                    v-if="item.productId"
                     type="button"
-                    class="shrink-0 rounded p-0.5 text-accent-400 transition hover:bg-accent-200/60 hover:text-accent-800 dark:hover:bg-white/10 dark:hover:text-white"
-                    :title="copiedKey === `url:${item.productId}` ? '已复制链接' : '复制来源链接'"
-                    :aria-label="`复制来源链接 ${item.title || item.productId}`"
-                    @click="copyText(`url:${item.productId}`, item.sourceUrl)"
+                    class="inline-flex items-center rounded p-0.5 text-accent-400 transition hover:bg-accent-200/60 hover:text-accent-800 dark:hover:bg-white/10 dark:hover:text-white"
+                    :title="copiedKey === `id:${item.productId}` ? '已复制商品 ID' : '复制商品 ID'"
+                    :aria-label="`复制商品 ID ${item.productId}`"
+                    @click="copyText(`id:${item.productId}`, item.productId)"
                   >
-                    <PhCheck v-if="copiedKey === `url:${item.productId}`" :size="11" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
+                    <PhCheck v-if="copiedKey === `id:${item.productId}`" :size="11" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
                     <PhCopy v-else :size="11" aria-hidden="true" />
                   </button>
+                  <span
+                    v-for="platform in itemDisplayPlatforms(item)"
+                    :key="platform"
+                    class="rounded-sm px-1.5 py-0.5 text-[10px] font-medium"
+                    :class="isPlatformPublished(item, platform)
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      : 'bg-accent-100 text-accent-600 dark:bg-dark-700 dark:text-accent-200'"
+                    :title="isPlatformPublished(item, platform) ? `${platformNames[platform] || platform} 已发布` : `${platformNames[platform] || platform} 已建草稿`"
+                  >
+                    {{ platformNames[platform] || platform }}<template v-if="isPlatformPublished(item, platform)"> · 已发布</template>
+                  </span>
+                  <span
+                    v-if="itemLibraryStage(item) === 'unclaimed'"
+                    class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                  >
+                    未推草稿
+                  </span>
                 </div>
-                <span v-else class="mt-1 block text-[11px] text-accent-400 dark:text-accent-500">暂无来源链接</span>
-              </td>
+              </div>
+            </div>
+          </td>
 
-              <!-- 采集状态（中文化胶囊 + 彩色圆点） -->
-              <td class="px-2 py-2.5">
-                <span class="library-status" :data-tone="statusMeta(item.collectStatus).tone" :title="item.collectStatus || '待补全'">
-                  <span class="status-dot" aria-hidden="true" />
-                  {{ statusMeta(item.collectStatus).label }}
-                </span>
-              </td>
+          <!-- 来源链接：平台标签 + 可点击短链 + 一键复制 -->
+          <td class="min-w-0">
+            <div class="flex items-center gap-1.5">
+              <span class="inline-flex max-w-full truncate rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
+                {{ item.sourcePlatform || (item.sourceUrl ? safeHost(item.sourceUrl) : '手工创建') }}
+              </span>
+            </div>
+            <div v-if="item.sourceUrl" class="mt-1 flex items-center gap-1">
+              <a
+                :href="item.sourceUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[11px] text-accent-500 transition hover:text-primary-700 hover:underline dark:text-accent-400 dark:hover:text-primary-300"
+                :title="item.sourceUrl"
+              >
+                <span class="truncate">{{ item.sourceUrl.replace(/^https?:\/\//i, '') }}</span>
+                <PhArrowSquareOut :size="11" class="shrink-0 opacity-70" aria-hidden="true" />
+              </a>
+              <button
+                type="button"
+                class="shrink-0 rounded p-0.5 text-accent-400 transition hover:bg-accent-200/60 hover:text-accent-800 dark:hover:bg-white/10 dark:hover:text-white"
+                :title="copiedKey === `url:${item.productId}` ? '已复制链接' : '复制来源链接'"
+                :aria-label="`复制来源链接 ${item.title || item.productId}`"
+                @click="copyText(`url:${item.productId}`, item.sourceUrl)"
+              >
+                <PhCheck v-if="copiedKey === `url:${item.productId}`" :size="11" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
+                <PhCopy v-else :size="11" aria-hidden="true" />
+              </button>
+            </div>
+            <span v-else class="mt-1 block text-[11px] text-accent-400 dark:text-accent-500">暂无来源链接</span>
+          </td>
 
-              <!-- 更新时间 -->
-              <td class="px-2 py-2.5 text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
-                {{ formatDateTime(item.updatedAt || item.createdAt) }}
-              </td>
+          <!-- 采集状态（中文化标签 + 彩色圆点） -->
+          <td>
+            <span class="library-status" :data-tone="statusMeta(item.collectStatus).tone" :title="item.collectStatus || '待补全'">
+              <span class="status-dot" aria-hidden="true" />
+              {{ statusMeta(item.collectStatus).label }}
+            </span>
+          </td>
 
-              <!-- 行操作 -->
-              <td class="px-3 py-2.5 text-right">
-                <div class="inline-flex flex-nowrap items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    class="row-btn"
-                    :disabled="props.loading"
-                    title="编辑商品"
-                    @click="emit('edit', item)"
-                  >
-                    <PhPencilSimple :size="13" aria-hidden="true" />编辑
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="library-claim-row"
-                    class="row-btn row-btn--primary"
-                    :disabled="props.loading || !selectedTargets.length"
-                    :title="claimDisabledHint || '推送该商品到已选目标市场草稿'"
-                    @click="requestClaim([item.productId])"
-                  >
-                    推到草稿
-                  </button>
-                  <button
-                    type="button"
-                    class="row-btn-icon"
-                    :disabled="props.loading"
-                    title="删除商品"
-                    :aria-label="`删除 ${item.title || item.productId}`"
-                    @click="deleteTarget = item"
-                  >
-                    <PhTrash :size="13" aria-hidden="true" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+          <!-- 更新时间 -->
+          <td class="text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+            {{ formatDateTime(item.updatedAt || item.createdAt) }}
+          </td>
+
+          <!-- 行操作 -->
+          <td class="text-right">
+            <div class="ws-table-actions">
+              <button
+                type="button"
+                class="ws-row-btn"
+                :disabled="props.loading"
+                title="编辑商品"
+                @click="emit('edit', item)"
+              >
+                <PhPencilSimple :size="12" aria-hidden="true" />编辑
+              </button>
+              <button
+                type="button"
+                data-testid="library-claim-row"
+                class="ws-row-btn ws-row-btn--primary"
+                :disabled="props.loading || !selectedTargets.length"
+                :title="claimDisabledHint || '推送该商品到已选目标市场草稿'"
+                @click="requestClaim([item.productId])"
+              >
+                推到草稿
+              </button>
+              <button
+                type="button"
+                class="ws-row-btn ws-row-btn--icon"
+                :disabled="props.loading"
+                title="删除商品"
+                :aria-label="`删除 ${item.title || item.productId}`"
+                @click="deleteTarget = item"
+              >
+                <PhTrash :size="13" aria-hidden="true" />
+              </button>
+            </div>
+          </td>
+        </tr>
 
         <!-- 空状态 -->
-        <div v-if="!filteredItems.length" class="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
-          <div class="grid size-11 place-items-center rounded-2xl bg-accent-100 text-accent-400 dark:bg-dark-800">
-            <PhSpinnerGap v-if="props.refreshing && !props.items.length" :size="22" class="animate-spin text-primary-500" aria-hidden="true" />
-            <PhPackage v-else :size="22" aria-hidden="true" />
+        <template #empty>
+          <div class="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+            <div class="grid size-11 place-items-center rounded-2xl bg-accent-100 text-accent-400 dark:bg-dark-800">
+              <PhSpinnerGap v-if="props.refreshing && !props.items.length" :size="22" class="animate-spin text-primary-500" aria-hidden="true" />
+              <PhPackage v-else :size="22" aria-hidden="true" />
+            </div>
+            <p class="text-sm font-semibold text-accent-800 dark:text-accent-100">
+              {{ props.refreshing && !props.items.length ? '正在读取采集箱…' : props.items.length ? '没有匹配的商品' : '采集箱暂无商品' }}
+            </p>
+            <p v-if="!props.refreshing || props.items.length" class="max-w-xs text-xs leading-relaxed text-accent-500 dark:text-accent-400">
+              {{ props.items.length ? '尝试更换搜索关键词、来源平台或状态标签。' : '在「采集」页采集商品或通过右上「操作 → 导入」导入 ZIP 压缩包后，商品会自动保存到这里。' }}
+            </p>
+            <button
+              v-if="props.items.length && hasActiveFilters"
+              type="button"
+              class="btn btn-outline btn-sm mt-1"
+              @click="clearFilters"
+            >
+              清空筛选条件
+            </button>
           </div>
-          <p class="text-sm font-semibold text-accent-800 dark:text-accent-100">
-            {{ props.refreshing && !props.items.length ? '正在读取采集箱…' : props.items.length ? '没有匹配的商品' : '采集箱暂无商品' }}
-          </p>
-          <p v-if="!props.refreshing || props.items.length" class="max-w-xs text-xs leading-relaxed text-accent-500 dark:text-accent-400">
-            {{ props.items.length ? '尝试更换搜索关键词、来源平台或状态标签。' : '在「采集」页采集商品或通过右上「操作 → 导入」导入 ZIP 压缩包后，商品会自动保存到这里。' }}
-          </p>
-          <button
-            v-if="props.items.length && hasActiveFilters"
-            type="button"
-            class="btn btn-outline mt-1 !min-h-8 !rounded-xl !px-3 !py-1.5 text-xs"
-            @click="clearFilters"
-          >
-            清空筛选条件
-          </button>
-        </div>
-      </div>
+        </template>
+      </WorkspaceTable>
 
       <!-- 底部统计摘要 -->
       <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-accent-500 tabular-nums dark:text-accent-400">
@@ -712,7 +716,7 @@ function confirmDeleteAction() {
       <template #header-actions>
         <button
           type="button"
-          class="btn !min-h-9 !rounded-xl bg-rose-600 !px-3.5 !py-1.5 text-sm text-white hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
+          class="btn !min-h-9 bg-rose-600 !px-3.5 !py-1.5 text-sm text-white hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
           :disabled="props.loading"
           @click="confirmDeleteAction"
         >
@@ -742,48 +746,33 @@ function confirmDeleteAction() {
   @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
 }
 .tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-full bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
+  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
 }
 .filter-tab[aria-pressed='true'] .tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;
 }
 .library-status {
-  @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200;
+  @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-0.5 text-[11px] font-medium;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
 }
 .status-dot {
-  @apply size-1.5 shrink-0 rounded-full bg-accent-400;
+  @apply size-1.5 shrink-0 rounded-full bg-current;
 }
 .library-status[data-tone='success'] {
-  @apply bg-primary-100/90 text-primary-800 dark:bg-primary-500/15 dark:text-primary-300;
-}
-.library-status[data-tone='success'] .status-dot {
-  @apply bg-primary-500;
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
 }
 .library-status[data-tone='danger'] {
-  @apply bg-rose-100/90 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300;
-}
-.library-status[data-tone='danger'] .status-dot {
-  @apply bg-rose-500;
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-text);
 }
 .library-status[data-tone='warning'] {
-  @apply bg-amber-100/90 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300;
-}
-.library-status[data-tone='warning'] .status-dot {
-  @apply bg-amber-500;
+  background: var(--tone-warning-bg);
+  color: var(--tone-warning-text);
 }
 .library-status[data-tone='info'] {
-  @apply bg-blue-100/90 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300;
-}
-.library-status[data-tone='info'] .status-dot {
-  @apply bg-blue-500;
-}
-.row-btn {
-  @apply inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-accent-200 bg-white px-2.5 py-1 text-xs font-semibold text-accent-700 transition hover:border-accent-300 hover:bg-accent-50 hover:text-accent-950 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-800 dark:text-accent-200 dark:hover:bg-dark-700;
-}
-.row-btn--primary {
-  @apply border-primary-300/90 bg-primary-50/70 text-primary-800 hover:border-primary-400 hover:bg-primary-100 dark:border-primary-500/35 dark:bg-primary-500/15 dark:text-primary-200 dark:hover:bg-primary-500/25;
-}
-.row-btn-icon {
-  @apply grid size-7 shrink-0 place-items-center rounded-lg border border-accent-200 bg-white text-accent-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-800 dark:text-accent-400 dark:hover:border-rose-500/30 dark:hover:bg-rose-500/10 dark:hover:text-rose-300;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
 }
 </style>

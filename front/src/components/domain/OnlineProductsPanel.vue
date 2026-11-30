@@ -23,6 +23,7 @@ import OnlineBuyerLinks from './OnlineBuyerLinks.vue'
 import OnlineProductDetails from './OnlineProductDetails.vue'
 import SkuSourceManagerDialog from './SkuSourceManagerDialog.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import OnlinePlatformFeedback from './OnlinePlatformFeedback.vue'
 import { onlineAttributeName } from './onlineAttributeDisplay'
@@ -723,28 +724,28 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
           <div class="flex flex-wrap items-center gap-2">
             <div class="relative min-w-[220px] flex-1 sm:max-w-sm">
               <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
-              <input v-model="query" class="input h-8 !rounded-xl !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索标题、卖家 SKU 或平台商品 ID" aria-label="搜索商品" />
+              <input v-model="query" class="input h-8 !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索标题、卖家 SKU 或平台商品 ID" aria-label="搜索商品" />
               <button v-if="query" type="button" aria-label="清空搜索" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200" @click="query=''; filter()">
                 <PhX :size="12" aria-hidden="true" />
               </button>
             </div>
 
-            <button class="inline-flex h-8 items-center rounded-xl border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" type="submit">搜索</button>
+            <button class="inline-flex h-8 items-center rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" type="submit">搜索</button>
 
             <button
               v-if="activeFilterCount > 0"
               type="button"
               data-testid="reset-filters"
-              class="inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white"
+              class="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white"
               @click="resetFilters"
             >清空筛选（{{ activeFilterCount }}）</button>
 
             <div v-if="platform==='yandex'" ref="actionMenu" class="relative ml-auto flex items-center gap-2" @keydown.esc.stop="actionMenuOpen=false">
-              <span v-if="checkedListings.size" class="inline-flex items-center gap-1.5 rounded-lg bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800 tabular-nums dark:bg-primary-500/15 dark:text-primary-200">
+              <span v-if="checkedListings.size" class="inline-flex items-center gap-1.5 rounded-sm bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800 tabular-nums dark:bg-primary-500/15 dark:text-primary-200">
                 已选 {{ checkedListings.size }} 个 SKU
                 <button type="button" class="text-[11px] underline opacity-80 hover:opacity-100" @click="clearSelection">清空</button>
               </span>
-              <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-xl border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
+              <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
                 <span>操作</span>
                 <PhCaretDown :size="12" class="transition-transform" :class="actionMenuOpen ? 'rotate-180' : ''" aria-hidden="true" />
               </button>
@@ -832,138 +833,146 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
           </div>
         </form>
 
-        <div class="overflow-x-auto" :aria-busy="loading">
-          <table class="w-full min-w-[900px] text-left text-xs">
-          <thead class="border-b border-accent-200/80 bg-accent-50/90 text-xs font-semibold text-accent-600 dark:border-dark-700 dark:bg-dark-900/80 dark:text-accent-300">
-            <tr class="whitespace-nowrap">
-              <th v-if="platform==='yandex'" class="w-10 py-2.5 text-center" aria-label="选择 SKU" />
-              <th class="px-3 py-2.5">商品</th>
-              <th class="w-[136px] px-3 py-2.5">价格</th>
-              <th class="w-[132px] px-3 py-2.5">库存</th>
-              <th class="w-[210px] px-3 py-2.5">销售状态</th>
-              <th class="w-[156px] px-3 py-2.5">最近同步</th>
-              <th class="w-[148px] px-3 py-2.5 text-right">操作</th>
+        <WorkspaceTable
+          :bordered="false"
+          :fixed="false"
+          min-width="900px"
+          :loading="loading"
+          :empty="!page?.items.length"
+        >
+          <template #head>
+            <tr>
+              <th v-if="platform==='yandex'" class="w-10 text-center" aria-label="选择 SKU" />
+              <th>商品</th>
+              <th class="w-[136px]">价格</th>
+              <th class="w-[132px]">库存</th>
+              <th class="w-[210px]">销售状态</th>
+              <th class="w-[156px]">最近同步</th>
+              <th class="w-[164px] text-right">操作</th>
             </tr>
-          </thead>
-          <tbody v-for="group in listingGroups" :key="group.id" class="border-t border-accent-200/70 first:border-t-0 dark:border-dark-700/70">
-            <tr v-if="group.kind === 'group'" class="online-group transition-colors hover:bg-primary-50/80 dark:hover:bg-primary-500/10" data-testid="online-group" @click="focusedProduct={group_id:group.id}" @focusin="focusedProduct={group_id:group.id}">
-              <td v-if="platform==='yandex'" class="py-2.5 text-center">
-                <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked, group.id)" />
-              </td>
-              <td class="px-3 py-2.5">
-                <button type="button" class="group flex max-w-md items-center gap-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}组合商品：${group.title}`" @click="toggleGroup(group.id)">
-                  <span aria-hidden="true" class="flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary-200 bg-white text-primary-700 transition-colors group-hover:border-primary-400 group-hover:bg-primary-50 dark:border-primary-500/35 dark:bg-dark-800 dark:text-primary-300 dark:group-hover:bg-primary-500/20">
-                    <PhCaretRight :size="14" weight="bold" class="transition-transform motion-reduce:transition-none" :class="{'rotate-90': expandedGroups.has(group.id)}" />
-                  </span>
-                  <img v-if="thumbnailSrc(group.rows[0]?.thumbnail)" :src="thumbnailSrc(group.rows[0]?.thumbnail)" referrerpolicy="no-referrer" alt="" class="size-10 shrink-0 rounded-lg border border-accent-200/70 object-cover dark:border-dark-600" @error="markThumbnailBroken(group.rows[0]?.thumbnail)" />
-                  <span v-else class="flex size-10 shrink-0 items-center justify-center rounded-lg border border-accent-200/70 bg-accent-100/80 text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400" aria-hidden="true"><PhImage :size="18" /></span>
-                  <span class="min-w-0">
-                    <span class="line-clamp-2 text-[13px] font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
-                    <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">组合商品 · {{ group.total_count }} 个 SKU</span>
-                  </span>
-                </button>
-              </td>
-              <template v-if="group.sales">
-                <td class="px-3 py-2.5 tabular-nums text-accent-900 dark:text-accent-100">
-                  <p v-for="groupPrice in group.sales.prices" :key="groupPrice" class="whitespace-nowrap font-medium">{{ groupPrice }}</p>
-                  <span v-if="!group.sales.prices.length" class="text-accent-400">—</span>
-                  <p v-else-if="group.sales.missingPrice" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分 SKU 价格未知</p>
+          </template>
+          <template #bodies>
+            <tbody v-for="group in listingGroups" :key="group.id" class="ws-table__body">
+              <tr v-if="group.kind === 'group'" data-group="true" data-testid="online-group" @click="focusedProduct={group_id:group.id}" @focusin="focusedProduct={group_id:group.id}">
+                <td v-if="platform==='yandex'" class="text-center">
+                  <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked, group.id)" />
                 </td>
-                <td class="px-3 py-2.5 tabular-nums text-accent-900 dark:text-accent-100">
-                  <p class="font-medium">{{ group.sales.quantity ?? '未知' }}</p>
-                  <p v-if="group.sales.partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">仅合计已知库存</p>
+                <td>
+                  <button type="button" class="group flex max-w-md items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}组合商品：${group.title}`" @click="toggleGroup(group.id)">
+                    <span aria-hidden="true" class="flex size-6 shrink-0 items-center justify-center rounded-md border border-primary-200 bg-white text-primary-700 transition-colors group-hover:border-primary-400 group-hover:bg-primary-50 dark:border-primary-500/35 dark:bg-dark-800 dark:text-primary-300 dark:group-hover:bg-primary-500/20">
+                      <PhCaretRight :size="13" weight="bold" class="transition-transform motion-reduce:transition-none" :class="{'rotate-90': expandedGroups.has(group.id)}" />
+                    </span>
+                    <img v-if="thumbnailSrc(group.rows[0]?.thumbnail)" :src="thumbnailSrc(group.rows[0]?.thumbnail)" referrerpolicy="no-referrer" alt="" class="ws-table-thumb" @error="markThumbnailBroken(group.rows[0]?.thumbnail)" />
+                    <span v-else class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
+                    <span class="min-w-0">
+                      <span class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
+                      <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">组合商品 · {{ group.total_count }} 个 SKU</span>
+                    </span>
+                  </button>
                 </td>
-              </template>
-              <td :colspan="group.sales ? 3 : 5" class="px-3 py-2.5">
-                <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <span v-if="group.rows.length < group.total_count" class="font-medium text-accent-800 dark:text-accent-200">当前筛选匹配 {{ group.rows.length }} / {{ group.total_count }} 个 SKU</span>
-                  <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
-                  <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-[11px] text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
-                  <div v-if="group.feedback_summary?.affected_sku_count" class="flex flex-wrap items-center gap-1.5 text-xs" data-testid="group-feedback">
-                    <span class="text-accent-600 dark:text-accent-300">整个组合：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
-                    <span v-if="group.feedback_summary.error_count" class="rounded-md bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
-                    <span v-if="group.feedback_summary.warning_count" class="rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
-                  </div>
-                </div>
-              </td>
-            </tr>
-            <template v-if="group.kind === 'single' || expandedGroups.has(group.id)">
-              <tr v-for="row in group.rows" :key="row.id" data-testid="online-listing" class="border-t border-accent-200/60 transition-colors hover:bg-accent-50/70 dark:border-dark-700/60 dark:hover:bg-white/[0.03]" :class="{'online-child': group.kind === 'group'}" @click="focusedProduct={group_id:group.id,listing_id:row.id}" @focusin="focusedProduct={group_id:group.id,listing_id:row.id}">
-                <td v-if="platform==='yandex'" class="py-2.5 text-center">
-                  <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="checkedListings.has(row.id)" :disabled="loading" :aria-label="`选择 SKU：${row.seller_sku || row.remote_id}`" data-testid="select-online-listing" @click.stop @change="toggleListings([row.id], ($event.target as HTMLInputElement).checked)" />
-                </td>
-                <td class="px-3 py-2.5">
-                  <div class="flex max-w-md items-center gap-2.5" :class="{'ml-5 border-l-2 border-primary-200 pl-3 dark:border-primary-500/30': group.kind === 'group'}">
-                    <img v-if="thumbnailSrc(row.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(row.thumbnail)" alt="" class="size-10 shrink-0 rounded-lg border border-accent-200/70 object-cover dark:border-dark-600" @error="markThumbnailBroken(row.thumbnail)" />
-                    <span v-else data-testid="thumbnail-placeholder" class="flex size-10 shrink-0 items-center justify-center rounded-lg border border-accent-200/70 bg-accent-100/80 text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400" aria-hidden="true"><PhImage :size="18" /></span>
-                    <div class="min-w-0">
-                      <p class="line-clamp-2 text-[13px] font-medium text-accent-950 dark:text-white">{{ row.title || row.remote_id }}</p>
-                      <p class="mt-0.5 break-all font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ row.seller_sku || row.remote_id }}</p>
+                <template v-if="group.sales">
+                  <td class="tabular-nums text-accent-900 dark:text-accent-100">
+                    <p v-for="groupPrice in group.sales.prices" :key="groupPrice" class="whitespace-nowrap font-medium">{{ groupPrice }}</p>
+                    <span v-if="!group.sales.prices.length" class="text-accent-400">—</span>
+                    <p v-else-if="group.sales.missingPrice" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分 SKU 价格未知</p>
+                  </td>
+                  <td class="tabular-nums text-accent-900 dark:text-accent-100">
+                    <p class="font-medium">{{ group.sales.quantity ?? '未知' }}</p>
+                    <p v-if="group.sales.partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">仅合计已知库存</p>
+                  </td>
+                </template>
+                <td :colspan="group.sales ? 3 : 5">
+                  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                    <span v-if="group.rows.length < group.total_count" class="font-medium text-accent-800 dark:text-accent-200">当前筛选匹配 {{ group.rows.length }} / {{ group.total_count }} 个 SKU</span>
+                    <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
+                    <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-[11px] text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
+                    <div v-if="group.feedback_summary?.affected_sku_count" class="flex flex-wrap items-center gap-1.5 text-xs" data-testid="group-feedback">
+                      <span class="text-accent-600 dark:text-accent-300">整个组合：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
+                      <span v-if="group.feedback_summary.error_count" class="rounded-sm bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
+                      <span v-if="group.feedback_summary.warning_count" class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
                     </div>
-                  </div>
-                </td>
-                <td class="px-3 py-2.5 tabular-nums">
-                  <OnlinePriceCell :row="row" :shop-names="shopNames" :store-name="page?.store_name" />
-                  <p v-if="salesSummaryNote(row.prices, 'price')" data-testid="price-sales-note" :title="salesNotes(row.prices).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.prices, 'price') }}</p>
-                </td>
-                <td v-if="row.platform==='yandex'" data-testid="stock-summary" class="px-3 py-2.5 tabular-nums">
-                  <p class="font-medium text-accent-900 dark:text-accent-100">{{ stockSummary(row).quantity ?? '未知' }}</p>
-                  <p v-if="stockSummary(row).partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分仓库库存未知</p>
-                  <p v-if="salesSummaryNote(row.stocks, 'stock')" data-testid="stock-sales-note" :title="salesNotes(row.stocks).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.stocks, 'stock') }}</p>
-                </td>
-                <td v-else class="px-3 py-2.5 tabular-nums">
-                  <div v-for="inventory in row.stocks" :key="inventory.id" class="leading-snug">
-                    <span class="font-medium text-accent-900 dark:text-accent-100">{{ inventory.quantity ?? '未知' }}</span>
-                    <span class="ml-1.5 text-[11px] text-accent-500 dark:text-accent-400">{{ inventory.label }}</span>
-                  </div>
-                  <p v-if="!row.stocks.length" class="text-[11px] text-accent-400">尚未取得库存范围</p>
-                </td>
-                <td class="px-3 py-2.5">
-                  <span :class="badge(listingStatus(row))">{{ label(listingStatus(row)) }}</span>
-                  <p v-if="detailState(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ detailState(row) }}</p>
-                  <p v-else-if="row.errors.length" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">读取不完整</p>
-                  <p v-if="issueSummary(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
-                </td>
-                <td class="whitespace-nowrap px-3 py-2.5 text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
-                  <p>{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
-                  <p v-if="row.sales_checked_at && row.sales_checked_at !== row.basic_synced_at" class="mt-0.5">价格与库存查询：{{ time(row.sales_checked_at) }}</p>
-                  <p v-if="cachedDetails(row)" class="mt-0.5 text-amber-700 dark:text-amber-300">价格与库存为缓存 · {{ time(row.synced_at) }}</p>
-                  <p v-if="row.status_checked_at" class="mt-0.5">状态查询：{{ time(row.status_checked_at) }}</p>
-                </td>
-                <td class="px-3 py-2.5 text-right">
-                  <div class="flex flex-col items-end gap-1.5">
-                    <div class="flex flex-wrap items-center justify-end gap-2">
-                      <button type="button" class="whitespace-nowrap font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="detail(row)">管理 →</button>
-                      <button type="button" data-testid="refresh-status" class="whitespace-nowrap text-accent-600 hover:text-primary-700 disabled:opacity-50 dark:text-accent-300 dark:hover:text-primary-300" :disabled="statusRefreshBlocked(row)" @click="refreshStatus(row)">{{ checkingStatus.has(row.id) ? '查询中…' : '刷新状态' }}</button>
-                    </div>
-                    <button v-if="row.seller_sku" type="button" data-testid="online-manage-sku-source" class="whitespace-nowrap text-[11px] text-accent-500 hover:text-primary-700 dark:text-accent-400 dark:hover:text-primary-300" @click.stop="skuSourceTarget = row">{{ listingSkuBindings(row) ? (listingSkuBindings(row)!.length ? `1688 货源（${listingSkuBindings(row)!.length}）` : '未绑 1688 货源') : '1688 货源' }}</button>
-                    <p v-if="statusErrors[row.id]" role="alert" class="max-w-52 text-left text-[11px] text-rose-700 dark:text-rose-300">{{ statusErrors[row.id] }}</p>
-                    <OnlineBuyerLinks :links="row.buyer_links" />
                   </div>
                 </td>
               </tr>
-            </template>
-          </tbody>
-          </table>
-        </div>
+              <template v-if="group.kind === 'single' || expandedGroups.has(group.id)">
+                <tr v-for="row in group.rows" :key="row.id" data-testid="online-listing" :data-child="group.kind === 'group' || undefined" :data-selected="checkedListings.has(row.id) || undefined" @click="focusedProduct={group_id:group.id,listing_id:row.id}" @focusin="focusedProduct={group_id:group.id,listing_id:row.id}">
+                  <td v-if="platform==='yandex'" class="text-center">
+                    <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="checkedListings.has(row.id)" :disabled="loading" :aria-label="`选择 SKU：${row.seller_sku || row.remote_id}`" data-testid="select-online-listing" @click.stop @change="toggleListings([row.id], ($event.target as HTMLInputElement).checked)" />
+                  </td>
+                  <td>
+                    <div class="flex max-w-md items-center gap-2" :class="{'ml-5 border-l-2 border-primary-200 pl-3 dark:border-primary-500/30': group.kind === 'group'}">
+                      <img v-if="thumbnailSrc(row.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(row.thumbnail)" alt="" class="ws-table-thumb" @error="markThumbnailBroken(row.thumbnail)" />
+                      <span v-else data-testid="thumbnail-placeholder" class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
+                      <div class="min-w-0">
+                        <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ row.title || row.remote_id }}</p>
+                        <p class="mt-0.5 break-all font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ row.seller_sku || row.remote_id }}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="tabular-nums">
+                    <OnlinePriceCell :row="row" :shop-names="shopNames" :store-name="page?.store_name" />
+                    <p v-if="salesSummaryNote(row.prices, 'price')" data-testid="price-sales-note" :title="salesNotes(row.prices).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.prices, 'price') }}</p>
+                  </td>
+                  <td v-if="row.platform==='yandex'" data-testid="stock-summary" class="tabular-nums">
+                    <p class="font-medium text-accent-900 dark:text-accent-100">{{ stockSummary(row).quantity ?? '未知' }}</p>
+                    <p v-if="stockSummary(row).partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分仓库库存未知</p>
+                    <p v-if="salesSummaryNote(row.stocks, 'stock')" data-testid="stock-sales-note" :title="salesNotes(row.stocks).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.stocks, 'stock') }}</p>
+                  </td>
+                  <td v-else class="tabular-nums">
+                    <div v-for="inventory in row.stocks" :key="inventory.id" class="leading-snug">
+                      <span class="font-medium text-accent-900 dark:text-accent-100">{{ inventory.quantity ?? '未知' }}</span>
+                      <span class="ml-1.5 text-[11px] text-accent-500 dark:text-accent-400">{{ inventory.label }}</span>
+                    </div>
+                    <p v-if="!row.stocks.length" class="text-[11px] text-accent-400">尚未取得库存范围</p>
+                  </td>
+                  <td>
+                    <span :class="badge(listingStatus(row))">{{ label(listingStatus(row)) }}</span>
+                    <p v-if="detailState(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ detailState(row) }}</p>
+                    <p v-else-if="row.errors.length" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">读取不完整</p>
+                    <p v-if="issueSummary(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
+                  </td>
+                  <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+                    <p>{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
+                    <p v-if="row.sales_checked_at && row.sales_checked_at !== row.basic_synced_at" class="mt-0.5">价格与库存查询：{{ time(row.sales_checked_at) }}</p>
+                    <p v-if="cachedDetails(row)" class="mt-0.5 text-amber-700 dark:text-amber-300">价格与库存为缓存 · {{ time(row.synced_at) }}</p>
+                    <p v-if="row.status_checked_at" class="mt-0.5">状态查询：{{ time(row.status_checked_at) }}</p>
+                  </td>
+                  <td class="text-right">
+                    <div class="flex flex-col items-end gap-1">
+                      <div class="ws-table-actions">
+                        <button type="button" class="ws-row-btn ws-row-btn--primary" @click="detail(row)">管理 →</button>
+                        <button type="button" data-testid="refresh-status" class="ws-row-btn" :disabled="statusRefreshBlocked(row)" @click="refreshStatus(row)">{{ checkingStatus.has(row.id) ? '查询中…' : '刷新状态' }}</button>
+                      </div>
+                      <button v-if="row.seller_sku" type="button" data-testid="online-manage-sku-source" class="whitespace-nowrap text-[11px] text-accent-500 hover:text-primary-700 dark:text-accent-400 dark:hover:text-primary-300" @click.stop="skuSourceTarget = row">{{ listingSkuBindings(row) ? (listingSkuBindings(row)!.length ? `1688 货源（${listingSkuBindings(row)!.length}）` : '未绑 1688 货源') : '1688 货源' }}</button>
+                      <p v-if="statusErrors[row.id]" role="alert" class="max-w-52 text-left text-[11px] text-rose-700 dark:text-rose-300">{{ statusErrors[row.id] }}</p>
+                      <OnlineBuyerLinks :links="row.buyer_links" />
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </template>
 
-        <div v-if="!page?.items.length" class="p-12 text-center">
-          <p class="text-base font-semibold text-accent-900 dark:text-white">{{ loading?'正在读取在线商品…':page?.state==='authorization_required'?'请先连接并验证店铺':page?.state==='never_synced'?'还没有同步店铺商品':hasDimensionFilters?'当前筛选无结果':catalog==='archived'?'暂无符合条件的归档商品':page?.latest_sync?.status==='confirmed' && page.summary.total===0?'店铺同步完成，暂无普通商品':'暂未取得商品，请查看同步结果' }}</p>
-          <p class="mt-2 text-xs text-accent-500 dark:text-accent-400">同步会读取店铺已有刊登，包括未通过本 ERP 发布的商品。</p>
-          <button v-if="hasDimensionFilters" type="button" class="mt-3 text-xs font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="resetFilters">清空筛选条件</button>
-        </div>
+          <template #empty>
+            <div class="p-12 text-center">
+              <p class="text-base font-semibold text-accent-900 dark:text-white">{{ loading?'正在读取在线商品…':page?.state==='authorization_required'?'请先连接并验证店铺':page?.state==='never_synced'?'还没有同步店铺商品':hasDimensionFilters?'当前筛选无结果':catalog==='archived'?'暂无符合条件的归档商品':page?.latest_sync?.status==='confirmed' && page.summary.total===0?'店铺同步完成，暂无普通商品':'暂未取得商品，请查看同步结果' }}</p>
+              <p class="mt-2 text-xs text-accent-500 dark:text-accent-400">同步会读取店铺已有刊登，包括未通过本 ERP 发布的商品。</p>
+              <button v-if="hasDimensionFilters" type="button" class="mt-3 text-xs font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="resetFilters">清空筛选条件</button>
+            </div>
+          </template>
 
-        <footer class="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-accent-200/80 px-3 py-2.5 text-xs dark:border-dark-700">
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-accent-500 dark:text-accent-400">
-            <span class="tabular-nums">共 {{ page?.total || 0 }} 个商品节点 · {{ page?.listing_total || 0 }} 条刊登 / SKU，第 {{ currentPage }} 页</span>
-            <span class="hidden text-accent-300 dark:text-dark-600 sm:inline">|</span>
-            <span>数据来自最近一次平台同步；修改提交后，以平台回读结果确认生效。</span>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" class="inline-flex h-8 items-center rounded-xl border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" :disabled="currentPage<=1 || loading" @click="currentPage--; refresh()">上一页</button>
-            <button type="button" class="inline-flex h-8 items-center rounded-xl border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" :disabled="currentPage*(page?.per_page || 25) >= (page?.total || 0) || loading" @click="currentPage++; refresh()">下一页</button>
-          </div>
-        </footer>
+          <template #footer>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-accent-500 dark:text-accent-400">
+              <span class="tabular-nums">共 {{ page?.total || 0 }} 个商品节点 · {{ page?.listing_total || 0 }} 条刊登 / SKU，第 {{ currentPage }} 页</span>
+              <span class="hidden text-accent-300 dark:text-dark-600 sm:inline">|</span>
+              <span>数据来自最近一次平台同步；修改提交后，以平台回读结果确认生效。</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" class="ws-row-btn" :disabled="currentPage<=1 || loading" @click="currentPage--; refresh()">上一页</button>
+              <button type="button" class="ws-row-btn" :disabled="currentPage*(page?.per_page || 25) >= (page?.total || 0) || loading" @click="currentPage++; refresh()">下一页</button>
+            </div>
+          </template>
+        </WorkspaceTable>
       </div>
     </div>
     <Teleport to="body">
@@ -1174,42 +1183,34 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
   @apply h-full cursor-pointer border-0 bg-transparent py-0 pl-0.5 pr-1 text-xs font-medium text-accent-900 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-100;
 }
 .sync-pill {
-  @apply inline-flex items-center gap-1.5 rounded-full bg-accent-100 px-2.5 py-0.5 text-[11px] font-semibold text-accent-700 dark:bg-dark-700 dark:text-accent-200;
+  @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-0.5 text-[11px] font-semibold;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
 }
 .sync-dot {
-  @apply size-1.5 shrink-0 rounded-full bg-accent-400;
+  @apply size-1.5 shrink-0 rounded-full bg-current;
 }
 .sync-pill[data-tone='success'] {
-  @apply bg-primary-100/90 text-primary-800 dark:bg-primary-500/15 dark:text-primary-300;
-}
-.sync-pill[data-tone='success'] .sync-dot {
-  @apply bg-primary-500;
+  background: var(--tone-success-bg);
+  color: var(--tone-success-text);
 }
 .sync-pill[data-tone='danger'] {
-  @apply bg-rose-100/90 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300;
-}
-.sync-pill[data-tone='danger'] .sync-dot {
-  @apply bg-rose-500;
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-text);
 }
 .sync-pill[data-tone='warning'] {
-  @apply bg-amber-100/90 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300;
-}
-.sync-pill[data-tone='warning'] .sync-dot {
-  @apply bg-amber-500;
+  background: var(--tone-warning-bg);
+  color: var(--tone-warning-text);
 }
 .sync-pill[data-tone='info'] {
-  @apply bg-blue-100/90 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300;
-}
-.sync-pill[data-tone='info'] .sync-dot {
-  @apply bg-blue-500;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-text);
 }
 .online-action { @apply w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-accent-800 transition hover:bg-accent-100/80 disabled:cursor-not-allowed disabled:opacity-45 dark:text-accent-100 dark:hover:bg-white/5; }
-.online-card { @apply rounded-xl border border-accent-200 bg-white dark:border-dark-700 dark:bg-dark-900; }
-.online-group { @apply bg-primary-50/45 dark:bg-primary-500/[0.06]; }
-.online-child { @apply bg-accent-50/35 dark:bg-dark-950/35; }
+.online-card { @apply overflow-hidden rounded-2xl border border-accent-200 bg-white dark:border-dark-700 dark:bg-dark-900; }
 .online-overlay { @apply fixed inset-0 z-50 flex justify-end bg-black/35; }
 .online-drawer { @apply h-full w-full max-w-[760px] overflow-y-auto bg-white p-5 shadow-xl dark:bg-dark-900 sm:p-6; }
 .online-modal-layer { @apply z-[60] items-center justify-center p-4; }
-.online-modal { @apply max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl dark:bg-dark-900; }
+.online-modal { @apply max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-3xl bg-white p-6 shadow-xl dark:bg-dark-900; }
 .online-content-form { @apply max-w-[1000px]; }
 </style>

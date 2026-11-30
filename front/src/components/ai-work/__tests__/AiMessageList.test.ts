@@ -316,6 +316,99 @@ describe('AI 对话按轮次展示', () => {
     expect(attention.text()).toContain('外语平台不能直接写入中文')
   })
 
+  it('中途 run_code 返回非致命校验失败对象（如打印变量 r1）并在后续步骤修正完成后收进过程，不外显操作失败', async () => {
+    const inspectErr: AiUiPart = {
+      type: 'tool-run_code',
+      toolCallId: 'rc-inspect-r1',
+      state: 'output-available',
+      input: { code: 'r1' },
+      output: {
+        call_id: 'call_048e90832ad84ad18ef19074__1',
+        tool_name: 'draft_changes_apply',
+        ok: false,
+        output: null,
+        error: {
+          code: 'ATTRIBUTE_VALUE_INVALID',
+          message: '属性 17352891 不符合平台值类型、数量或单位要求，请查询定义后修正。',
+          retryable: false,
+        },
+      },
+    }
+    const fixedSave: AiUiPart = {
+      type: 'tool-run_code',
+      toolCallId: 'rc-fixed',
+      state: 'output-available',
+      input: { code: 'await draft_changes_apply(draft_id="d1")' },
+      output: { ok: true },
+    }
+    const wrapper = mount(AiMessageList, {
+      props: {
+        messages: [
+          user('u1', '处理草稿属性'),
+          reply('a1', [inspectErr, fixedSave, text('属性已修正并保存完成。')]),
+        ],
+      },
+    })
+    expect(wrapper.find('[data-testid="ai-turn-attention"]').exists()).toBe(false)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('操作失败')
+    expect(wrapper.text()).not.toContain('17352891')
+    expect(wrapper.get('[data-testid="ai-turn-response"]').text()).toBe('属性已修正并保存完成。')
+
+    const process = wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-process"]')
+    expect(process.get('summary').text()).toContain('已处理 1 步')
+    await expand(process)
+    const rows = process.findAll('[data-testid="ai-part-tool"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].attributes('data-tool-status')).toBe('script_error')
+    expect(rows[0].text()).toContain('重新调整')
+    expect(rows[0].find('[role="alert"]').exists()).toBe(false)
+    await expand(rows[0].get<HTMLDetailsElement>('[data-testid="ai-tool-details"]'))
+    expect(rows[0].text()).toContain('ATTRIBUTE_VALUE_INVALID')
+  })
+
+  it('run_code 直接返回 402 致命模型故障或为最后未恢复失败时仍留在关注区外显', () => {
+    const fatalOutput: AiUiPart = {
+      type: 'tool-run_code',
+      toolCallId: 'rc-402',
+      state: 'output-available',
+      input: { code: 'r1' },
+      output: {
+        ok: false,
+        error: {
+          code: 'AI_PROVIDER_PAYMENT_REQUIRED',
+          message: '余额不足（HTTP 402）',
+          details: { status_code: 402, use_case_id: 'copy.generate', use_case_label: '商品 AI 文案', model_name: 'm1' },
+        },
+      },
+    }
+    const laterOk: AiUiPart = {
+      type: 'tool-run_code',
+      toolCallId: 'rc-ok',
+      state: 'output-available',
+      input: { code: 'await draft_read(draft_id="d1")' },
+      output: { ok: true },
+    }
+    const withFatal = mount(AiMessageList, {
+      props: { messages: [user('u1', '生成文案'), reply('a1', [fatalOutput, laterOk, text('已停止。')])] },
+    })
+    expect(withFatal.get('[data-testid="ai-turn-attention"] [data-testid="ai-model-infra-alert"]').text()).toContain('余额不足')
+
+    const unrecovered: AiUiPart = {
+      type: 'tool-run_code',
+      toolCallId: 'rc-last-fail',
+      state: 'output-available',
+      input: { code: 'await draft_changes_apply(draft_id="d1")' },
+      output: { ok: false, error: { code: 'ATTRIBUTE_VALUE_INVALID', message: '属性 17352891 校验失败' } },
+    }
+    const withUnrecovered = mount(AiMessageList, {
+      props: { messages: [user('u1', '保存属性'), reply('a1', [laterOk, unrecovered, text('保存未通过。')])] },
+    })
+    const attention = withUnrecovered.get('[data-testid="ai-turn-attention"]')
+    expect(attention.text()).toContain('操作失败')
+    expect(attention.text()).toContain('属性 17352891 校验失败')
+  })
+
   it('执行中的文字和并行工具按顺序原地更新，旁白降权且完成后自动收起为语义摘要', async () => {
     const wrapper = mount(AiMessageList, { props: { active: true, messages: [user(), reply('a', [text('先查询')])] } })
     const timeline = () => wrapper.get('[data-testid="ai-turn-timeline"]')

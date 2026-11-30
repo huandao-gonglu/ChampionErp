@@ -206,7 +206,7 @@ describe('紧凑订单列表', () => {
     store.offset = 9
     const { wrapper, router } = await render()
     expect(wrapper.findAll('tbody tr')).toHaveLength(9)
-    expect(wrapper.findAll('tbody a.order-link')).toHaveLength(9)
+    expect(wrapper.findAll('tbody a.ws-row-btn[aria-label^="查看订单 "]')).toHaveLength(9)
     expect(wrapper.find('a[aria-label*="跨境履约"]').exists()).toBe(false)
     expect(wrapper.get('thead').text()).toContain('ERP 处理进度')
     expect(wrapper.get('thead').text()).not.toContain('采购进度')

@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { PhCheckCircle, PhDownloadSimple, PhMagnifyingGlass, PhUploadSimple, PhX } from '@phosphor-icons/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import { useAiChatStore } from '@/stores/aiChat'
 import { useAiPageContext } from '@/composables/useAiPageContext'
 import DraftLanguageSelect from '@/components/domain/DraftLanguageSelect.vue'
@@ -287,7 +288,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
               type="search"
               aria-label="搜索草稿标题、ID 或来源链接"
               placeholder="搜索标题、草稿/商品 ID…"
-              class="input h-9 !rounded-xl !py-0 !pl-8 !pr-7 text-xs"
+              class="input h-9 !py-0 !pl-8 !pr-7 text-xs"
             />
             <button
               v-if="search"
@@ -299,16 +300,16 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
               <PhX :size="12" aria-hidden="true" />
             </button>
           </div>
-          <select v-model="platformFilter" aria-label="按平台筛选草稿" class="input h-9 !w-auto !rounded-xl !py-0 !pl-3 !pr-8 text-xs">
+          <select v-model="platformFilter" aria-label="按平台筛选草稿" class="input h-9 !w-auto !py-0 !pl-3 !pr-8 text-xs">
             <option value="all">全部平台</option>
             <option v-for="platform in props.platformOptions" :key="platform.key" :value="platform.key">{{ platform.label }}</option>
           </select>
-          <button class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm" :disabled="props.loading || props.refreshing" @click="emit('refresh')">{{ props.refreshing ? '刷新中…' : '刷新' }}</button>
+          <button class="btn btn-outline !min-h-9 !px-3 !py-1.5 text-sm" :disabled="props.loading || props.refreshing" @click="emit('refresh')">{{ props.refreshing ? '刷新中…' : '刷新' }}</button>
         </div>
       </template>
     </PageHeader>
 
-    <div class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
+    <div class="rounded-2xl border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-accent-200/80 pb-2.5 dark:border-dark-700">
         <nav class="flex items-center gap-1 overflow-x-auto" aria-label="按发布状态筛选草稿">
           <button type="button" data-testid="draft-tab-unpublished" class="draft-filter-tab" :aria-pressed="draftScope === 'unpublished'" @click="draftScope = 'unpublished'">
@@ -444,96 +445,100 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
         </button>
       </div>
 
-      <div class="mt-5 overflow-visible rounded-lg border border-accent-200 dark:border-dark-700">
-        <table class="w-full table-fixed text-left text-xs">
-          <colgroup>
-            <col class="w-10" />
-            <col />
-            <col class="w-[144px]" />
-            <col class="w-[84px]" />
-            <col class="w-[144px]" />
-            <col class="w-[196px]" />
-            <col class="w-[12%]" />
-            <col class="w-[176px]" />
-          </colgroup>
-          <thead class="border-b border-accent-200 bg-accent-50 text-xs text-accent-500 dark:border-dark-700 dark:bg-dark-950/70 dark:text-accent-400">
-            <tr class="whitespace-nowrap">
-              <th class="p-2"><input class="size-4 rounded border-accent-300 text-primary-600" type="checkbox" aria-label="全选当前草稿" :checked="allChecked" :disabled="props.loading || !visibleDraftIds.length" @change="selectVisibleDrafts(($event.target as HTMLInputElement).checked)" /></th>
-              <th class="p-2">商品</th>
-              <th class="p-2">创建时间</th>
-              <th class="p-2">语言</th>
-              <th class="p-2">市场</th>
-              <th class="p-2">状态与进度</th>
-              <th class="p-2">来源</th>
-              <th class="p-2">操作</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-accent-100 dark:divide-dark-800">
-            <tr v-for="row in draftRows" :key="draftRowKey(row)" class="whitespace-nowrap align-middle transition hover:bg-accent-50/70 dark:hover:bg-dark-800/60">
-              <td class="p-2"><input class="size-4 rounded border-accent-300 text-primary-600" type="checkbox" aria-label="勾选草稿" :checked="selectedDraftIds.includes(draftIdOf(row))" :disabled="props.loading || !draftIdOf(row)" @change="toggleDraftSelection(row, ($event.target as HTMLInputElement).checked)" /></td>
-              <td class="min-w-0 p-2">
-                <div class="flex items-center gap-2">
-                  <img v-if="row.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="row.mainImage" class="size-8 shrink-0 rounded-md object-cover" />
-                  <div v-else class="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-100 text-[9px] font-bold text-accent-500 dark:bg-dark-800 dark:text-accent-300">无图</div>
-                  <div class="min-w-0">
-                    <div class="truncate font-semibold text-accent-950 dark:text-white">{{ draftListTitle(row) || '-' }}</div>
-                  </div>
-                </div>
-              </td>
-              <td data-testid="draft-created-at" class="p-2 text-accent-600 dark:text-accent-300" :title="row.createdAt || '-'">{{ formatDateTime(row.createdAt) }}</td>
-              <td class="p-2">
-                <DraftLanguageSelect
-                  compact
-                  :language="row.language"
-                  :platform-options="props.platformOptions"
-                  :loading="props.loading || !props.platformOptions.length"
-                  @update-language="emit('updateLanguage', row, $event)"
-                />
-              </td>
-              <td class="p-2">
-                <DraftMarketSelect
-                  compact
-                  :language="row.language"
-                  :target-sites="row.targetSites"
-                  :platform-options="props.platformOptions"
-                  :store-config="props.storeConfig"
-                  :loading="props.loading || !props.platformOptions.length"
-                  @update-targets="emit('updateTargets', row, $event)"
-                />
-              </td>
-              <td class="min-w-0 p-2">
-                <DraftStatusCell
-                  :item="row"
-                  :publish-state="draftPublishStateOf(row)"
-                  :disabled="props.loading || !draftIdOf(row)"
-                  @open-step="emit('edit', row, $event)"
-                />
-              </td>
-              <td class="min-w-0 p-2">
-                <div class="truncate font-mono text-xs text-accent-600 dark:text-accent-300" :title="`${row.sourceProductId || row.productId || '-'} · ${row.sourcePlatform || '-'} · ${row.sourceUrl || '-'}`">{{ row.sourceProductId || row.productId || '-' }} · {{ row.sourcePlatform || '-' }} · {{ row.sourceUrl || '-' }}</div>
-              </td>
-              <td class="p-2">
-                <div class="flex flex-nowrap gap-1">
-                  <button class="btn btn-primary shrink-0 whitespace-nowrap px-1.5 py-1 text-xs" :disabled="props.loading || !draftIdOf(row)" @click="emit('edit', row)">{{ props.openingDraftId === row.draftId ? '打开中…' : '编辑' }}</button>
-                  <button data-testid="duplicate-draft-button" class="btn btn-outline shrink-0 whitespace-nowrap px-1.5 py-1 text-xs" :disabled="props.loading || !draftIdOf(row)" title="创建一份独立草稿副本" @click="emit('duplicateDraft', row)">复制草稿</button>
-                  <button
-                    class="btn btn-outline shrink-0 whitespace-nowrap px-1.5 py-1 text-xs text-rose-600 hover:border-rose-300 hover:bg-rose-50 dark:text-rose-200 dark:hover:border-rose-500/50 dark:hover:bg-rose-500/10"
-                    data-testid="delete-draft-button"
-                    :disabled="props.loading || isPublishingDraft(row)"
-                    :title="isPublishingDraft(row) ? '发布中的草稿暂不支持删除' : '删除草稿'"
-                    @click="requestDeleteDraft(row)"
-                  >
-                    删除
-                  </button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!draftRows.length">
-              <td class="p-6 text-center text-accent-500 dark:text-accent-300" colspan="8">{{ props.refreshing ? '正在读取草稿列表…' : '暂无草稿。可先从采集箱勾选商品并推到草稿箱。' }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <WorkspaceTable
+        class="mt-5"
+        overflow="visible"
+        :empty="!draftRows.length"
+        :empty-colspan="8"
+        :empty-text="props.refreshing ? '正在读取草稿列表…' : '暂无草稿。可先从采集箱勾选商品并推到草稿箱。'"
+      >
+        <template #colgroup>
+          <col class="w-10" />
+          <col />
+          <col class="w-[144px]" />
+          <col class="w-[84px]" />
+          <col class="w-[144px]" />
+          <col class="w-[196px]" />
+          <col class="w-[12%]" />
+          <col class="w-[176px]" />
+        </template>
+        <template #head>
+          <tr>
+            <th><input class="size-4 rounded border-accent-300 text-primary-600" type="checkbox" aria-label="全选当前草稿" :checked="allChecked" :disabled="props.loading || !visibleDraftIds.length" @change="selectVisibleDrafts(($event.target as HTMLInputElement).checked)" /></th>
+            <th>商品</th>
+            <th>创建时间</th>
+            <th>语言</th>
+            <th>市场</th>
+            <th>状态与进度</th>
+            <th>来源</th>
+            <th class="text-right">操作</th>
+          </tr>
+        </template>
+        <tr
+          v-for="row in draftRows"
+          :key="draftRowKey(row)"
+          class="whitespace-nowrap"
+          :data-selected="selectedDraftIds.includes(draftIdOf(row)) || undefined"
+        >
+          <td><input class="size-4 rounded border-accent-300 text-primary-600" type="checkbox" aria-label="勾选草稿" :checked="selectedDraftIds.includes(draftIdOf(row))" :disabled="props.loading || !draftIdOf(row)" @change="toggleDraftSelection(row, ($event.target as HTMLInputElement).checked)" /></td>
+          <td class="min-w-0">
+            <div class="flex items-center gap-2">
+              <img v-if="row.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="row.mainImage" class="ws-table-thumb" />
+              <div v-else class="ws-table-thumb--empty">无图</div>
+              <div class="min-w-0">
+                <div class="truncate font-semibold text-accent-950 dark:text-white">{{ draftListTitle(row) || '-' }}</div>
+              </div>
+            </div>
+          </td>
+          <td data-testid="draft-created-at" class="tabular-nums text-accent-600 dark:text-accent-300" :title="row.createdAt || '-'">{{ formatDateTime(row.createdAt) }}</td>
+          <td>
+            <DraftLanguageSelect
+              compact
+              :language="row.language"
+              :platform-options="props.platformOptions"
+              :loading="props.loading || !props.platformOptions.length"
+              @update-language="emit('updateLanguage', row, $event)"
+            />
+          </td>
+          <td>
+            <DraftMarketSelect
+              compact
+              :language="row.language"
+              :target-sites="row.targetSites"
+              :platform-options="props.platformOptions"
+              :store-config="props.storeConfig"
+              :loading="props.loading || !props.platformOptions.length"
+              @update-targets="emit('updateTargets', row, $event)"
+            />
+          </td>
+          <td class="min-w-0">
+            <DraftStatusCell
+              :item="row"
+              :publish-state="draftPublishStateOf(row)"
+              :disabled="props.loading || !draftIdOf(row)"
+              @open-step="emit('edit', row, $event)"
+            />
+          </td>
+          <td class="min-w-0">
+            <div class="truncate font-mono text-[11px] text-accent-600 dark:text-accent-300" :title="`${row.sourceProductId || row.productId || '-'} · ${row.sourcePlatform || '-'} · ${row.sourceUrl || '-'}`">{{ row.sourceProductId || row.productId || '-' }} · {{ row.sourcePlatform || '-' }} · {{ row.sourceUrl || '-' }}</div>
+          </td>
+          <td class="text-right">
+            <div class="ws-table-actions">
+              <button class="ws-row-btn ws-row-btn--primary" :disabled="props.loading || !draftIdOf(row)" @click="emit('edit', row)">{{ props.openingDraftId === row.draftId ? '打开中…' : '编辑' }}</button>
+              <button data-testid="duplicate-draft-button" class="ws-row-btn" :disabled="props.loading || !draftIdOf(row)" title="创建一份独立草稿副本" @click="emit('duplicateDraft', row)">复制草稿</button>
+              <button
+                class="ws-row-btn ws-row-btn--danger"
+                data-testid="delete-draft-button"
+                :disabled="props.loading || isPublishingDraft(row)"
+                :title="isPublishingDraft(row) ? '发布中的草稿暂不支持删除' : '删除草稿'"
+                @click="requestDeleteDraft(row)"
+              >
+                删除
+              </button>
+            </div>
+          </td>
+        </tr>
+      </WorkspaceTable>
     </div>
 
     <WorkspaceDialog
@@ -549,7 +554,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
         <button
           type="button"
           data-testid="confirm-delete-published-draft"
-          class="btn !min-h-9 !rounded-xl bg-rose-600 !px-3.5 !py-1.5 text-sm text-white hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
+          class="btn !min-h-9 bg-rose-600 !px-3.5 !py-1.5 text-sm text-white hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
           :disabled="props.loading"
           @click="confirmPendingDelete"
         >
@@ -580,13 +585,13 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
   @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
 }
 .draft-tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-full bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
+  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
 }
 .draft-filter-tab[aria-pressed='true'] .draft-tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;
 }
 .draft-prep-chip {
-  @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-accent-200 bg-white px-2.5 py-1 text-xs font-medium text-accent-600 transition hover:border-accent-300 hover:text-accent-900 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-300 dark:hover:border-dark-600 dark:hover:text-white;
+  @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-accent-200 bg-white px-2.5 py-1 text-xs font-medium text-accent-600 transition hover:border-accent-300 hover:text-accent-900 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-300 dark:hover:border-dark-600 dark:hover:text-white;
 }
 .draft-prep-chip[aria-pressed='true'] {
   @apply border-primary-300 bg-primary-50 font-semibold text-primary-700 dark:border-primary-500/40 dark:bg-primary-500/15 dark:text-primary-200;
