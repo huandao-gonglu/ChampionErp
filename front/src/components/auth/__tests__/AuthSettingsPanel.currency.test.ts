@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import AuthSettingsPanel from '../AuthSettingsPanel.vue'
+import { formatDateTime } from '@/utils/format'
 import type { AuthResult } from '@/api/workflow/normalizers'
 
 function mountPanel(options: {
@@ -24,6 +25,7 @@ function mountPanel(options: {
     global: {
       stubs: {
         ProductResearchSettingsPanel: true,
+        OrderIntegrationSettings: true,
       },
     },
   })
@@ -56,7 +58,8 @@ describe('AuthSettingsPanel 发布货币区块', () => {
     expect(wrapper.get('[data-testid="store-currency-status"]').text()).toBe('已就绪')
     expect(wrapper.get('[data-testid="store-currency-value"]').text()).toBe('CNY')
     expect(wrapper.get('[data-testid="store-currency-source"]').text()).toBe('平台账户')
-    expect(text).toContain('2026-08-23T12:00:00Z')
+    expect(text).toContain(formatDateTime('2026-08-23T12:00:00Z'))
+    expect(text).not.toContain('2026-08-23T12:00:00Z')
     expect(text).toContain('发布货币由平台账户锁定，不允许修改')
     expect(wrapper.find('[data-testid="store-currency-select"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="store-currency-manual"]').exists()).toBe(false)

@@ -6,6 +6,29 @@ FRONT_DIR="$ROOT_DIR/front"
 BACKEND_PORT="${ERP_PORT:-5050}"
 FRONTEND_PORT="${VITE_DEV_PORT:-3000}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
+VITE_FORCE="${VITE_FORCE:-0}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --no-open)
+      ERP_SKIP_OPEN_BROWSER=1
+      ;;
+    --force-vite)
+      VITE_FORCE=1
+      ;;
+    -h|--help)
+      echo "Usage: ./scripts/dev.sh [--no-open] [--force-vite]"
+      echo "  --no-open     启动后不自动新建浏览器标签页（等价于 ERP_SKIP_OPEN_BROWSER=1）"
+      echo "  --force-vite  强制重建 Vite 依赖预构建缓存（等价于 VITE_FORCE=1）"
+      exit 0
+      ;;
+    *)
+      echo "[error] Unknown argument: $arg" >&2
+      echo "Usage: ./scripts/dev.sh [--no-open] [--force-vite]" >&2
+      exit 1
+      ;;
+  esac
+done
 
 cd "$ROOT_DIR"
 
@@ -146,6 +169,9 @@ cleanup() {
   if [ -n "${BACKEND_PID:-}" ]; then
     wait "$BACKEND_PID" >/dev/null 2>&1 || true
   fi
+  if [ -n "${DEV_DEBUG_TOKEN_FILE:-}" ]; then
+    rm -f "$DEV_DEBUG_TOKEN_FILE" >/dev/null 2>&1 || true
+  fi
   exit "$code"
 }
 trap cleanup EXIT
@@ -162,6 +188,14 @@ LOG_DIR="${ERP_APP_DIR:-$ROOT_DIR}/data/logs"
 mkdir -p "$LOG_DIR"
 BACKEND_LOG="$LOG_DIR/dev-backend.log"
 FRONTEND_LOG="$LOG_DIR/dev-frontend.log"
+DEV_DEBUG_TOKEN_FILE="$LOG_DIR/dev-debug.token"
+ERP_DEV_DEBUG_TOKEN="${ERP_DEV_DEBUG_TOKEN:-$("$PY" -c 'import secrets; print(secrets.token_urlsafe(32))')}"
+export ERP_DEV_DEBUG_TOKEN
+(
+  umask 077
+  printf '%s\n' "$ERP_DEV_DEBUG_TOKEN" >"$DEV_DEBUG_TOKEN_FILE"
+  chmod 600 "$DEV_DEBUG_TOKEN_FILE"
+)
 
 kill_port_owner "Backend" "$BACKEND_PORT"
 kill_port_owner "Frontend" "$FRONTEND_PORT"
@@ -178,7 +212,11 @@ BACKEND_PID=$!
 wait_for_url "backend" "http://127.0.0.1:${BACKEND_PORT}/" "$BACKEND_PID" "$BACKEND_LOG"
 
 echo "[start] Launching Vue dev server..."
-(cd "$FRONT_DIR" && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort --force) >"$FRONTEND_LOG" 2>&1 &
+VITE_ARGS=(--host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort)
+if [ "$VITE_FORCE" = "1" ]; then
+  VITE_ARGS+=(--force)
+fi
+(cd "$FRONT_DIR" && exec node node_modules/vite/bin/vite.js "${VITE_ARGS[@]}") >"$FRONTEND_LOG" 2>&1 &
 FRONTEND_PID=$!
 
 URL="http://127.0.0.1:${FRONTEND_PORT}/"
@@ -195,7 +233,7 @@ if [ "${ERP_SKIP_OPEN_BROWSER:-0}" != "1" ]; then
 fi
 
 echo "[ready] 网页和开发桌面已就绪，修改 Vue 页面后两端自动更新。"
-echo "[hint] 按 Ctrl+C 停止桌面、前端和后端。"
+echo "[hint] 按 Ctrl+C 停止桌面、前端和后端；若浏览器已有页面，可用 ./scripts/dev.sh --no-open 避免重复开新标签页。"
 while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
   sleep 1
 done

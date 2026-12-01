@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { searchProductResearchKeywords } from '@/api/workflow/research'
+import { formatDateTime } from '@/utils/format'
 import type { BackendProductResearchKeywordResponse } from '@/types/workflow'
 
 const props = defineProps<{ keyword: string; marketId: string; disabled: boolean }>()
@@ -37,7 +38,7 @@ function change(value: number | null) {
   return value == null ? '暂无' : value > 0 ? `上升 ${metric(value)}` : value < 0 ? `下降 ${metric(-value)}` : '持平'
 }
 function date(value: string) {
-  return new Date(value).toLocaleString('zh-CN', { hour12: false })
+  return formatDateTime(value)
 }
 async function search(refresh = false) {
   if (disabled.value) return
@@ -100,7 +101,7 @@ async function search(refresh = false) {
                 <span v-if="item.chinese_name" class="muted block text-xs">{{ item.chinese_name }}</span>
                 <span class="muted mt-1 block text-xs">30 天搜索量 {{ metric(item.search_volume) }}</span>
                 <span class="muted block text-xs">周排名 {{ metric(item.rank) }} · {{ change(item.rank_change) }}</span>
-                <span v-if="item.data_updated_at" class="muted block text-xs">数据更新 {{ item.data_updated_at }}</span>
+                <span v-if="item.data_updated_at" class="muted block text-xs">数据更新 {{ formatDateTime(item.data_updated_at) }}</span>
               </button>
             </li>
           </ul>

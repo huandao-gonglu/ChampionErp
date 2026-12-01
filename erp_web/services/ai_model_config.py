@@ -9,8 +9,11 @@ from typing import Any
 from erp_shared.desktop import LOCAL_MODEL_FIELDS, local_configuration_fingerprint
 from erp_shared.browser_ai import (
     DEFAULT_GEMINI_CANVAS_URL,
+    GEMINI_CANVAS_IMAGE_MODELS,
+    GEMINI_CANVAS_THINKING_LEVELS,
     canvas_connection_defaults,
     is_canvas_model,
+    normalize_canvas_thinking_level,
     normalize_canvas_url,
 )
 from . import ai_generation_settings, ai_provider_catalog
@@ -118,11 +121,6 @@ AI_USE_CASES: dict[str, dict[str, Any]] = {
         "desktop_capability": CAP_IMAGE_EDIT,
         "label": "图片翻译/重绘",
         "required_capabilities": [CAP_IMAGE_EDIT],
-    },
-    "image.plan": {
-        "id": "image.plan",
-        "label": "套图规划（需支持识图）",
-        "required_capabilities": [CAP_CHAT, CAP_JSON, CAP_IMAGE_UNDERSTANDING],
     },
     "category.product_match": {
         "id": "category.product_match",
@@ -366,6 +364,9 @@ def fixed_canvas_model(
         "canvas_managed": True,
         "canvas_url": effective_canvas_url,
     }
+    thinking_level = normalize_canvas_thinking_level(existing.get("thinking_level"))
+    if thinking_level:
+        row["thinking_level"] = thinking_level
     for local_field in ("browser_mode", "browser_profile", "browser_port", "browser_url", "browser_proxy"):
         if local_field in existing:
             row[local_field] = existing[local_field]
@@ -510,6 +511,10 @@ def normalize_ai_model(value: Any, index: int = 0) -> dict[str, Any]:
         browser_proxy = normalize_browser_proxy(raw.get("browser_proxy"))
         if browser_proxy:
             normalized["browser_proxy"] = browser_proxy
+        if is_canvas_model(normalized):
+            thinking_level = normalize_canvas_thinking_level(raw.get("thinking_level"))
+            if thinking_level:
+                normalized["thinking_level"] = thinking_level
     if connection_type == CONNECTION_TYPE_BROWSER and raw.get("canvas_managed") is True:
         normalized["canvas_managed"] = True
         normalized["capabilities"] = [CAP_IMAGE_EDIT]
@@ -772,7 +777,6 @@ GENERAL_MODEL_INHERITING_USE_CASES = frozenset(
         "copy.generate",
         "copy.preview",
         "text.translate",
-        "image.plan",
     }
 )
 
@@ -971,6 +975,8 @@ def public_ai_config(app_config: dict[str, Any] | None) -> dict[str, Any]:
         "providers": ai_provider_catalog.public_provider_catalog(),
         "cli_tools": local_cli_tool_status(),
         "image_quality_options": list(AI_IMAGE_QUALITY_OPTIONS),
+        "canvas_image_models": [dict(item) for item in GEMINI_CANVAS_IMAGE_MODELS],
+        "canvas_thinking_levels": [dict(item) for item in GEMINI_CANVAS_THINKING_LEVELS],
     }
 
 

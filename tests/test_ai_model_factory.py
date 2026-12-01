@@ -845,14 +845,7 @@ def test_factory_passes_explicit_thinking_through_for_unlisted_future_models() -
     }
 
 
-def test_image_plan_selects_a_vision_model_and_preserves_an_explicit_binding(tmp_path):
-    text = model_config()
-    vision = model_config(id="vision", capabilities=["chat", "json", "image_understanding"])
-    config = {"ai_models": [text, vision]}
-    binding = create_pydantic_model_binding_for_use_case(tmp_path, config, "image.plan")
-    assert binding.model_id == "vision"
-    assert isinstance(binding.model, OpenAIChatModel)
-
-    config["ai_use_case_bindings"] = {"image.plan": {"model_id": text["id"]}}
-    with pytest.raises(AiModelFactoryError, match="image_understanding"):
-        create_pydantic_model_binding_for_use_case(tmp_path, config, "image.plan")
+def test_retired_image_plan_use_case_is_removed_from_registry():
+    from erp_web.services import ai_model_config
+    assert "image.plan" not in ai_model_config.AI_USE_CASES
+    assert "image.plan" not in ai_model_config.GENERAL_MODEL_INHERITING_USE_CASES

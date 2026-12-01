@@ -134,3 +134,12 @@ def test_force_login_opens_visible_window_directly_at_service_login(monkeypatch,
     assert open_params["initial_url"] == (
         "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fshare%2Fowned"
     )
+
+
+def test_close_on_exit_closes_page_instead_of_releasing_to_idle_pool(monkeypatch, bridge, tmp_path):
+    monkeypatch.setattr(session, "_auth_state", lambda _: "signed_in")
+    with session.connect_gemini_page(tmp_path, MODEL) as page:
+        page.reusable = False
+        page.close_on_exit = True
+    assert [name for name, _ in bridge] == ["open", "close"]
+    assert bridge[1][1]["page"] == "same-page"

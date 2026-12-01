@@ -12,6 +12,7 @@ import {
   productResearchMarketLabel,
   productResearchStrategyLabel,
 } from '@/utils/productResearchLabels'
+import { formatDateTime } from '@/utils/format'
 import ProductResearchSourcingPanel from './ProductResearchSourcingPanel.vue'
 import ProductResearchKeywords from './ProductResearchKeywords.vue'
 import type {
@@ -506,7 +507,7 @@ onBeforeUnmount(() => {
             </div>
 
             <a class="btn btn-outline mt-5 w-full" :href="selectedCandidate.sourceUrl" target="_blank" rel="noreferrer">查看来源</a>
-            <p class="muted mt-3">月销量为 Sorftime 的 Listing 级估算，可能包含多个变体。采集时间：{{ selectedCandidate.collectedAt }}；数据更新时间：{{ selectedCandidate.raw.data_updated_at || '未提供' }}。</p>
+            <p class="muted mt-3">月销量为 Sorftime 的 Listing 级估算，可能包含多个变体。采集时间：{{ formatDateTime(selectedCandidate.collectedAt, '未提供') }}；数据更新时间：{{ formatDateTime(selectedCandidate.raw.data_updated_at ? String(selectedCandidate.raw.data_updated_at) : '', '未提供') }}。</p>
             <p class="mt-3 break-all text-xs text-accent-500 dark:text-accent-400">{{ selectedCandidate.sourceUrl }}</p>
           </template>
 

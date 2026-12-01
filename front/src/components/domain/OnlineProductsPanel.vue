@@ -3,6 +3,7 @@ import { formatYandexWarranty } from '@/utils/yandexWarranty'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onClickOutside } from '@vueuse/core'
 import {
+  PhArrowLeft,
   PhArrowsClockwise,
   PhCaretDown,
   PhCaretRight,
@@ -28,7 +29,6 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import OnlinePlatformFeedback from './OnlinePlatformFeedback.vue'
 import { onlineAttributeName } from './onlineAttributeDisplay'
 import { useAiPageContext } from '@/composables/useAiPageContext'
-import { useBackdropDismiss } from '@/composables/useBackdropDismiss'
 import type { SalesSkuBinding } from '@/types/orders'
 import { fetchYandexShopNames, refreshOnlineSales, fetchOnlineDetail, fetchOnlineProducts, onlineAction, previewOnlineBatch, submitOnlineBatch, type OnlineBatchPreview, refreshOnlineDetail, refreshOnlineStatus, type OnlineJob, type OnlineListing, type OnlineOperation, type OnlinePage, type OnlinePlatform } from '@/api/onlineProducts'
 
@@ -165,10 +165,6 @@ let detailSequence = 0
 const modal = ref<OnlineOperation | 'sync' | ''>('')
 const skuSourceTarget = ref<OnlineListing | null>(null)
 const skuBindingsByListing = ref<Record<string, SalesSkuBinding[]>>({})
-const detailBackdrop = useBackdropDismiss(() => { if (!modal.value && !skuSourceTarget.value) selected.value = null })
-const modalBackdrop = useBackdropDismiss(() => { if (!busy.value) modal.value = '' })
-watch(selected, detailBackdrop.resetBackdropPointer)
-watch(modal, modalBackdrop.resetBackdropPointer)
 function listingSkuBindings(row: OnlineListing): SalesSkuBinding[] | undefined {
   return skuBindingsByListing.value[row.id]
 }
@@ -591,543 +587,628 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
 
 <template>
   <section class="online-products space-y-4">
-    <PageHeader title="在线商品">
-      <template #actions>
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <button type="button" class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm" @click="emit('open-task')"><PhListChecks :size="15" aria-hidden="true" />任务队列</button>
-          <button
-            v-if="canHotRefresh"
-            type="button"
-            data-testid="hot-refresh-btn"
-            class="btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm"
-            :disabled="busy || loading"
-            :title="platform === 'yandex' ? '仅刷新当前目录已有商品的价格、可售库存与销售状态（跳过目录图文，数秒完成）' : '跳过全店目录翻页，直接并发刷新本地已有商品的最新价格、库存与销售状态'"
-            @click="startHotRefresh"
-          ><PhLightning :size="15" weight="fill" aria-hidden="true" />刷新价格与库存</button>
-          <button
-            type="button"
-            :class="canHotRefresh ? 'btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm' : 'btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm'"
-            :disabled="busy || loading || !page?.account_id || otherCatalogSync"
-            :title="canHotRefresh ? (platform === 'yandex' ? '全量同步目录、图文、卡片反馈并清理已删除商品' : '全量发现店铺新增/已删除商品并同步完整信息') : ''"
-            @click="showSync"
-          ><PhArrowsClockwise v-if="activeSync" :size="15" class="animate-spin" aria-hidden="true" />{{ activeSync ? '查看同步进度' : otherCatalogSync ? '其他目录同步中' : '↻ 同步商品' }}</button>
-        </div>
-      </template>
-    </PageHeader>
-
-    <div class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70">
-      <!-- 顶栏：平台切换 + 紧凑指标概览（点击可快捷筛选） -->
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-accent-200/80 pb-3 dark:border-dark-700">
-        <div class="inline-flex items-center gap-1 rounded-xl bg-accent-100/90 p-1 dark:bg-dark-900" role="tablist" aria-label="平台">
-          <button v-for="(name,key) in platforms" :key="key" type="button" role="tab" :disabled="busy" :aria-selected="platform===key" class="seg-tab" @click="platform=key">{{ name }}</button>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="商品概览">
-          <button
-            v-for="metric in summaryItems"
-            :key="metric.key"
-            type="button"
-            :data-testid="`summary-${metric.key}`"
-            class="summary-chip"
-            :data-active="summaryActive(metric.key) || undefined"
-            :disabled="loading || (metric.key !== 'total' && metric.count === 0 && !summaryActive(metric.key))"
-            @click="applySummaryShortcut(metric.key)"
-          >
-            <span class="text-accent-500 dark:text-accent-400">{{ metric.label }}</span>
-            <span
-              class="text-sm font-bold tabular-nums"
-              :class="metric.tone === 'success' ? 'text-primary-700 dark:text-primary-400' : metric.tone === 'warning' ? 'text-amber-600 dark:text-amber-400' : metric.tone === 'muted' ? 'text-accent-500 dark:text-accent-400' : 'text-accent-950 dark:text-white'"
+    <div v-show="!showOzonExport && modal !== 'content'" class="space-y-4">
+      <PageHeader title="在线商品">
+        <template #actions>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <button type="button" class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm" @click="emit('open-task')"><PhListChecks :size="15" aria-hidden="true" />任务队列</button>
+            <button
+              v-if="canHotRefresh"
+              type="button"
+              data-testid="hot-refresh-btn"
+              class="btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm"
+              :disabled="busy || loading"
+              :title="platform === 'yandex' ? '仅刷新当前目录已有商品的价格、可售库存与销售状态（跳过目录图文，数秒完成）' : '跳过全店目录翻页，直接并发刷新本地已有商品的最新价格、库存与销售状态'"
+              @click="startHotRefresh"
             >
-              {{ metric.count }}
-            </span>
+              <PhLightning :size="15" weight="fill" aria-hidden="true" />刷新价格与库存
+            </button>
+            <button
+              type="button"
+              :class="canHotRefresh ? 'btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm' : 'btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm'"
+              :disabled="busy || loading || !page?.account_id || otherCatalogSync"
+              :title="canHotRefresh ? (platform === 'yandex' ? '全量同步目录、图文、卡片反馈并清理已删除商品' : '全量发现店铺新增/已删除商品并同步完整信息') : ''"
+              @click="showSync"
+            >
+              <PhArrowsClockwise v-if="activeSync" :size="15" class="animate-spin" aria-hidden="true" />{{ activeSync ? '查看同步进度' : otherCatalogSync ? '其他目录同步中' : '↻ 同步商品' }}
+            </button>
+          </div>
+        </template>
+      </PageHeader>
+
+      <div class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70">
+        <!-- 顶栏：平台切换 + 紧凑指标概览（点击可快捷筛选） -->
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-accent-200/80 pb-3 dark:border-dark-700">
+          <div class="inline-flex items-center gap-1 rounded-xl bg-accent-100/90 p-1 dark:bg-dark-900" role="tablist" aria-label="平台">
+            <button v-for="(name,key) in platforms" :key="key" type="button" role="tab" :disabled="busy" :aria-selected="platform===key" class="seg-tab" @click="platform=key">{{ name }}</button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="商品概览">
+            <button
+              v-for="metric in summaryItems"
+              :key="metric.key"
+              type="button"
+              :data-testid="`summary-${metric.key}`"
+              class="summary-chip"
+              :data-active="summaryActive(metric.key) || undefined"
+              :disabled="loading || (metric.key !== 'total' && metric.count === 0 && !summaryActive(metric.key))"
+              @click="applySummaryShortcut(metric.key)"
+            >
+              <span class="text-accent-500 dark:text-accent-400">{{ metric.label }}</span>
+              <span
+                class="text-sm font-bold tabular-nums"
+                :class="metric.tone === 'success' ? 'text-primary-700 dark:text-primary-400' : metric.tone === 'warning' ? 'text-amber-600 dark:text-amber-400' : metric.tone === 'muted' ? 'text-accent-500 dark:text-accent-400' : 'text-accent-950 dark:text-white'"
+              >
+                {{ metric.count }}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 通知与错误提示（紧凑单行 + 暗色适配） -->
+        <div
+          v-if="error"
+          role="alert"
+          class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+        >
+          <div class="flex min-w-0 items-center gap-2">
+            <PhWarningCircle :size="15" weight="fill" class="shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
+            <span class="min-w-0 break-words">{{ error }}</span>
+          </div>
+          <button type="button" class="shrink-0 font-semibold underline hover:opacity-80" @click="refresh()">重新读取</button>
+        </div>
+
+        <div
+          v-if="notice && !error"
+          role="status"
+          class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/80 px-3 py-2 text-xs font-medium text-primary-800 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
+        >
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <PhCheckCircle :size="15" weight="fill" class="shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
+            <span>{{ notice }}</span>
+            <button v-if="noticeTaskId" type="button" class="font-semibold underline hover:opacity-80" @click="emit('open-task', noticeTaskId)">查看任务</button>
+          </div>
+          <button type="button" aria-label="关闭通知" class="shrink-0 rounded-md p-0.5 opacity-70 hover:opacity-100" @click="notice=''; noticeTaskId=''">
+            <PhX :size="13" aria-hidden="true" />
           </button>
         </div>
-      </div>
 
-      <!-- 通知与错误提示（紧凑单行 + 暗色适配） -->
-      <div
-        v-if="error"
-        role="alert"
-        class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
-      >
-        <div class="flex min-w-0 items-center gap-2">
-          <PhWarningCircle :size="15" weight="fill" class="shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
-          <span class="min-w-0 break-words">{{ error }}</span>
+        <!-- 同步状态条（合并同步进度、计数、时间与过期提醒，消除重复卡片） -->
+        <div
+          v-if="page?.latest_sync"
+          data-testid="online-sync-bar"
+          class="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-accent-200/80 bg-accent-50/70 px-3 py-2 text-xs dark:border-dark-700 dark:bg-dark-900/60"
+        >
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span class="sync-pill" :data-tone="syncStatusTone">
+              <span class="sync-dot" :class="{ 'animate-pulse': ['queued', 'running'].includes(page.latest_sync.status) }" aria-hidden="true" />
+              最近同步 · {{ syncTarget(page.latest_sync) }} · {{ page.latest_sync.status === 'confirmed' ? '同步完成' : label(page.latest_sync.status) }}
+            </span>
+            <span v-if="showSyncProgressText(page.latest_sync)" role="status" class="font-medium text-accent-700 dark:text-accent-200">{{ syncProgress(page.latest_sync) }}</span>
+            <span class="tabular-nums text-accent-500 dark:text-accent-400">
+              成功 {{ page.latest_sync.result.completed || 0 }}
+              · 新增 {{ page.latest_sync.result.created || 0 }}
+              · 更新 {{ page.latest_sync.result.updated || 0 }}
+              <template v-if="page.latest_sync.result.removed"> · 已清理 {{ page.latest_sync.result.removed }}</template>
+              <template v-if="page.latest_sync.result.moved"> · 调整目录 {{ page.latest_sync.result.moved }}</template>
+              <template v-if="page.latest_sync.result.failed"> · <span class="font-semibold text-rose-600 dark:text-rose-400">失败 {{ page.latest_sync.result.failed }}</span></template>
+              <template v-else> · 失败 0</template>
+            </span>
+            <span v-if="page.latest_sync.result.error" class="font-medium text-rose-600 dark:text-rose-300">{{ page.latest_sync.result.error }}</span>
+          </div>
+          <div class="flex shrink-0 flex-wrap items-center gap-3">
+            <span v-if="stale" class="inline-flex items-center gap-1 rounded-md bg-amber-100/80 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300" title="价格、库存和内容快照已超过一小时，可同步更新；商品状态可单独刷新。">
+              <PhClockCountdown :size="12" aria-hidden="true" />快照已超 1 小时
+            </span>
+            <span class="tabular-nums text-[11px] text-accent-500 dark:text-accent-400">{{ time(page.latest_sync.updated_at) }}</span>
+            <button type="button" class="font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="emit('open-task', page.latest_sync.id)">查看结果 →</button>
+          </div>
         </div>
-        <button type="button" class="shrink-0 font-semibold underline hover:opacity-80" @click="refresh()">重新读取</button>
-      </div>
 
-      <div
-        v-if="notice && !error"
-        role="status"
-        class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/80 px-3 py-2 text-xs font-medium text-primary-800 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
-      >
-        <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <PhCheckCircle :size="15" weight="fill" class="shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
-          <span>{{ notice }}</span>
-          <button v-if="noticeTaskId" type="button" class="font-semibold underline hover:opacity-80" @click="emit('open-task', noticeTaskId)">查看任务</button>
+        <!-- 新发商品自动定向入库进度条 -->
+        <div
+          v-if="ingestSync"
+          data-testid="online-ingest-bar"
+          role="status"
+          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/70 px-3 py-2 text-xs text-primary-900 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
+        >
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <PhArrowsClockwise :size="14" class="shrink-0 animate-spin text-primary-600 dark:text-primary-400" aria-hidden="true" />
+            <span class="font-medium">{{ syncTarget(ingestSync) }}执行中，完成后自动出现在下方列表。</span>
+          </div>
+          <button type="button" class="shrink-0 font-semibold underline hover:opacity-80" @click="emit('open-task', ingestSync.id)">查看任务 →</button>
         </div>
-        <button type="button" aria-label="关闭通知" class="shrink-0 rounded-md p-0.5 opacity-70 hover:opacity-100" @click="notice=''; noticeTaskId=''">
-          <PhX :size="13" aria-hidden="true" />
-        </button>
-      </div>
 
-      <!-- 同步状态条（合并同步进度、计数、时间与过期提醒，消除重复卡片） -->
-      <div
-        v-if="page?.latest_sync"
-        data-testid="online-sync-bar"
-        class="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-accent-200/80 bg-accent-50/70 px-3 py-2 text-xs dark:border-dark-700 dark:bg-dark-900/60"
-      >
-        <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span class="sync-pill" :data-tone="syncStatusTone">
-            <span class="sync-dot" :class="{ 'animate-pulse': ['queued', 'running'].includes(page.latest_sync.status) }" aria-hidden="true" />
-            最近同步 · {{ syncTarget(page.latest_sync) }} · {{ page.latest_sync.status === 'confirmed' ? '同步完成' : label(page.latest_sync.status) }}
-          </span>
-          <span v-if="showSyncProgressText(page.latest_sync)" role="status" class="font-medium text-accent-700 dark:text-accent-200">{{ syncProgress(page.latest_sync) }}</span>
-          <span class="tabular-nums text-accent-500 dark:text-accent-400">
-            成功 {{ page.latest_sync.result.completed || 0 }}
-            · 新增 {{ page.latest_sync.result.created || 0 }}
-            · 更新 {{ page.latest_sync.result.updated || 0 }}
-            <template v-if="page.latest_sync.result.removed"> · 已清理 {{ page.latest_sync.result.removed }}</template>
-            <template v-if="page.latest_sync.result.moved"> · 调整目录 {{ page.latest_sync.result.moved }}</template>
-            <template v-if="page.latest_sync.result.failed"> · <span class="font-semibold text-rose-600 dark:text-rose-400">失败 {{ page.latest_sync.result.failed }}</span></template>
-            <template v-else> · 失败 0</template>
-          </span>
-          <span v-if="page.latest_sync.result.error" class="font-medium text-rose-600 dark:text-rose-300">{{ page.latest_sync.result.error }}</span>
-        </div>
-        <div class="flex shrink-0 flex-wrap items-center gap-3">
-          <span v-if="stale" class="inline-flex items-center gap-1 rounded-md bg-amber-100/80 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300" title="价格、库存和内容快照已超过一小时，可同步更新；商品状态可单独刷新。">
-            <PhClockCountdown :size="12" aria-hidden="true" />快照已超 1 小时
-          </span>
-          <span class="tabular-nums text-[11px] text-accent-500 dark:text-accent-400">{{ time(page.latest_sync.updated_at) }}</span>
-          <button type="button" class="font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="emit('open-task', page.latest_sync.id)">查看结果 →</button>
-        </div>
-      </div>
+        <!-- 商品表格（顶部集成搜索、多维筛选与批量操作） -->
+        <div class="mt-3 rounded-xl border border-accent-200/90 bg-white dark:border-dark-700 dark:bg-dark-900/30">
+          <form aria-label="商品搜索与筛选" class="space-y-2.5 rounded-t-xl border-b border-accent-200/80 bg-accent-50/55 px-3 py-2.5 dark:border-dark-700 dark:bg-dark-900/55" @submit.prevent="filter">
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="relative min-w-[220px] flex-1 sm:max-w-sm">
+                <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
+                <input v-model="query" class="input h-8 !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索标题、卖家 SKU 或平台商品 ID" aria-label="搜索商品" />
+                <button v-if="query" type="button" aria-label="清空搜索" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200" @click="query=''; filter()">
+                  <PhX :size="12" aria-hidden="true" />
+                </button>
+              </div>
 
-      <!-- 新发商品自动定向入库进度条 -->
-      <div
-        v-if="ingestSync"
-        data-testid="online-ingest-bar"
-        role="status"
-        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/70 px-3 py-2 text-xs text-primary-900 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
-      >
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <PhArrowsClockwise :size="14" class="shrink-0 animate-spin text-primary-600 dark:text-primary-400" aria-hidden="true" />
-          <span class="font-medium">{{ syncTarget(ingestSync) }}执行中，完成后自动出现在下方列表。</span>
-        </div>
-        <button type="button" class="shrink-0 font-semibold underline hover:opacity-80" @click="emit('open-task', ingestSync.id)">查看任务 →</button>
-      </div>
+              <button class="inline-flex h-8 items-center rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" type="submit">搜索</button>
 
-      <!-- 商品表格（顶部集成搜索、多维筛选与批量操作） -->
-      <div class="mt-3 rounded-xl border border-accent-200/90 bg-white dark:border-dark-700 dark:bg-dark-900/30">
-        <form aria-label="商品搜索与筛选" class="space-y-2.5 rounded-t-xl border-b border-accent-200/80 bg-accent-50/55 px-3 py-2.5 dark:border-dark-700 dark:bg-dark-900/55" @submit.prevent="filter">
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="relative min-w-[220px] flex-1 sm:max-w-sm">
-              <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
-              <input v-model="query" class="input h-8 !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索标题、卖家 SKU 或平台商品 ID" aria-label="搜索商品" />
-              <button v-if="query" type="button" aria-label="清空搜索" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200" @click="query=''; filter()">
-                <PhX :size="12" aria-hidden="true" />
+              <button
+                v-if="activeFilterCount > 0"
+                type="button"
+                data-testid="reset-filters"
+                class="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white"
+                @click="resetFilters"
+              >
+                清空筛选（{{ activeFilterCount }}）
               </button>
-            </div>
 
-            <button class="inline-flex h-8 items-center rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" type="submit">搜索</button>
-
-            <button
-              v-if="activeFilterCount > 0"
-              type="button"
-              data-testid="reset-filters"
-              class="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white"
-              @click="resetFilters"
-            >清空筛选（{{ activeFilterCount }}）</button>
-
-            <div v-if="platform==='yandex'" ref="actionMenu" class="relative ml-auto flex items-center gap-2" @keydown.esc.stop="actionMenuOpen=false">
-              <span v-if="checkedListings.size" class="inline-flex items-center gap-1.5 rounded-sm bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800 tabular-nums dark:bg-primary-500/15 dark:text-primary-200">
-                已选 {{ checkedListings.size }} 个 SKU
-                <button type="button" class="text-[11px] underline opacity-80 hover:opacity-100" @click="clearSelection">清空</button>
-              </span>
-              <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
-                <span>操作</span>
-                <PhCaretDown :size="12" class="transition-transform" :class="actionMenuOpen ? 'rotate-180' : ''" aria-hidden="true" />
-              </button>
-              <div v-if="actionMenuOpen" id="online-product-actions" class="absolute right-0 top-full z-20 mt-1.5 w-52 rounded-xl border border-accent-200 bg-white p-1.5 shadow-lg dark:border-dark-600 dark:bg-dark-900">
-                <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','paused')">停售所选商品</button>
-                <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','active')">恢复所选商品销售</button>
-                <button type="button" class="online-action" :disabled="!canArchiveSelection || loading || busy" @click="beginSelection('archive',catalog!=='archived')">{{ catalog==='archived' ? '恢复所选归档' : '归档所选商品' }}</button>
-                <button type="button" class="online-action" :disabled="!checkedListings.size || loading || busy" data-testid="online-export-ozon" @click="beginOzonExport">导出到 Ozon<span v-if="checkedListings.size" class="mt-0.5 block text-[11px] font-normal text-accent-500 dark:text-accent-400">当前筛选已选 {{ checkedListings.size }} 个 SKU</span></button>
+              <div v-if="platform==='yandex'" ref="actionMenu" class="relative ml-auto flex items-center gap-2" @keydown.esc.stop="actionMenuOpen=false">
+                <span v-if="checkedListings.size" class="inline-flex items-center gap-1.5 rounded-sm bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800 tabular-nums dark:bg-primary-500/15 dark:text-primary-200">
+                  已选 {{ checkedListings.size }} 个 SKU
+                  <button type="button" class="text-[11px] underline opacity-80 hover:opacity-100" @click="clearSelection">清空</button>
+                </span>
+                <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
+                  <span>操作</span>
+                  <PhCaretDown :size="12" class="transition-transform" :class="actionMenuOpen ? 'rotate-180' : ''" aria-hidden="true" />
+                </button>
+                <div v-if="actionMenuOpen" id="online-product-actions" class="absolute right-0 top-full z-20 mt-1.5 w-52 rounded-xl border border-accent-200 bg-white p-1.5 shadow-lg dark:border-dark-600 dark:bg-dark-900">
+                  <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','paused')">停售所选商品</button>
+                  <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','active')">恢复所选商品销售</button>
+                  <button type="button" class="online-action" :disabled="!canArchiveSelection || loading || busy" @click="beginSelection('archive',catalog!=='archived')">{{ catalog==='archived' ? '恢复所选归档' : '归档所选商品' }}</button>
+                  <button type="button" class="online-action" :disabled="!checkedListings.size || loading || busy" data-testid="online-export-ozon" @click="beginOzonExport">导出到 Ozon<span v-if="checkedListings.size" class="mt-0.5 block text-[11px] font-normal text-accent-500 dark:text-accent-400">当前筛选已选 {{ checkedListings.size }} 个 SKU</span></button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="flex flex-wrap items-center gap-2" data-testid="online-filter-row">
-            <label v-if="platform==='yandex'" class="filter-chip" :data-active="catalog==='archived' || undefined">
-              <span class="filter-label">目录</span>
-              <select :value="catalog" class="filter-select" aria-label="商品目录" data-testid="filter-catalog" :disabled="busy" @change="switchCatalog(($event.target as HTMLSelectElement).value as 'current' | 'archived')">
-                <option value="current">普通商品</option>
-                <option value="archived">归档商品</option>
-              </select>
-            </label>
+            <div class="flex flex-wrap items-center gap-2" data-testid="online-filter-row">
+              <label v-if="platform==='yandex'" class="filter-chip" :data-active="catalog==='archived' || undefined">
+                <span class="filter-label">目录</span>
+                <select :value="catalog" class="filter-select" aria-label="商品目录" data-testid="filter-catalog" :disabled="busy" @change="switchCatalog(($event.target as HTMLSelectElement).value as 'current' | 'archived')">
+                  <option value="current">普通商品</option>
+                  <option value="archived">归档商品</option>
+                </select>
+              </label>
 
-            <label v-if="platform==='yandex'" class="filter-chip" :data-active="!!warehouse || undefined">
-              <span class="filter-label">仓库</span>
-              <select v-model="warehouse" class="filter-select" aria-label="仓库" @change="clearSelection(); filter()">
-                <option value="">全部仓库</option>
-                <option v-for="item in page?.warehouses" :key="item.id" :value="item.id">{{ item.name }}</option>
-              </select>
-            </label>
+              <label v-if="platform==='yandex'" class="filter-chip" :data-active="!!warehouse || undefined">
+                <span class="filter-label">仓库</span>
+                <select v-model="warehouse" class="filter-select" aria-label="仓库" @change="clearSelection(); filter()">
+                  <option value="">全部仓库</option>
+                  <option v-for="item in page?.warehouses" :key="item.id" :value="item.id">{{ item.name }}</option>
+                </select>
+              </label>
 
-            <label v-if="platform!=='yandex'" class="filter-chip" :data-active="!!market || undefined">
-              <span class="filter-label">市场</span>
-              <select v-model="market" class="filter-select" aria-label="销售市场" @change="filter">
-                <option value="">全部市场</option>
-                <option v-for="s in page?.markets" :key="s">{{ s }}</option>
-              </select>
-            </label>
+              <label v-if="platform!=='yandex'" class="filter-chip" :data-active="!!market || undefined">
+                <span class="filter-label">市场</span>
+                <select v-model="market" class="filter-select" aria-label="销售市场" @change="filter">
+                  <option value="">全部市场</option>
+                  <option v-for="s in page?.markets" :key="s">{{ s }}</option>
+                </select>
+              </label>
 
-            <label class="filter-chip" :data-active="!!status || undefined">
-              <span class="filter-label">状态</span>
-              <select v-model="status" class="filter-select" aria-label="销售状态" @change="filter">
-                <option value="">全部状态</option>
-                <option v-for="s in page?.statuses" :key="s" :value="s">{{ label(s) }}</option>
-              </select>
-            </label>
+              <label class="filter-chip" :data-active="!!status || undefined">
+                <span class="filter-label">状态</span>
+                <select v-model="status" class="filter-select" aria-label="销售状态" @change="filter">
+                  <option value="">全部状态</option>
+                  <option v-for="s in page?.statuses" :key="s" :value="s">{{ label(s) }}</option>
+                </select>
+              </label>
 
-            <label class="filter-chip" :data-active="!!stockState || undefined">
-              <span class="filter-label">库存</span>
-              <select v-model="stockState" class="filter-select" aria-label="库存状态" data-testid="filter-stock" @change="filter">
-                <option value="">全部库存</option>
-                <option value="in_stock">有库存</option>
-                <option value="out_of_stock">零库存</option>
-                <option value="unknown">库存未知</option>
-              </select>
-            </label>
+              <label class="filter-chip" :data-active="!!stockState || undefined">
+                <span class="filter-label">库存</span>
+                <select v-model="stockState" class="filter-select" aria-label="库存状态" data-testid="filter-stock" @change="filter">
+                  <option value="">全部库存</option>
+                  <option value="in_stock">有库存</option>
+                  <option value="out_of_stock">零库存</option>
+                  <option value="unknown">库存未知</option>
+                </select>
+              </label>
 
-            <label class="filter-chip" :data-active="!!issueState || undefined">
-              <span class="filter-label">反馈</span>
-              <select v-model="issueState" class="filter-select" aria-label="平台反馈" data-testid="filter-issue" @change="filter">
-                <option value="">全部反馈</option>
-                <option value="attention">需关注</option>
-                <option value="error">有平台错误</option>
-                <option value="warning">有平台警告</option>
-                <option value="clean">无异常反馈</option>
-              </select>
-            </label>
+              <label class="filter-chip" :data-active="!!issueState || undefined">
+                <span class="filter-label">反馈</span>
+                <select v-model="issueState" class="filter-select" aria-label="平台反馈" data-testid="filter-issue" @change="filter">
+                  <option value="">全部反馈</option>
+                  <option value="attention">需关注</option>
+                  <option value="error">有平台错误</option>
+                  <option value="warning">有平台警告</option>
+                  <option value="clean">无异常反馈</option>
+                </select>
+              </label>
 
-            <label class="filter-chip" :data-active="!!priceState || undefined">
-              <span class="filter-label">价格</span>
-              <select v-model="priceState" class="filter-select" aria-label="价格状态" data-testid="filter-price" @change="filter">
-                <option value="">全部价格</option>
-                <option value="priced">已有报价</option>
-                <option value="missing">暂无报价</option>
-                <option value="read_error">报价读取异常</option>
-              </select>
-            </label>
+              <label class="filter-chip" :data-active="!!priceState || undefined">
+                <span class="filter-label">价格</span>
+                <select v-model="priceState" class="filter-select" aria-label="价格状态" data-testid="filter-price" @change="filter">
+                  <option value="">全部价格</option>
+                  <option value="priced">已有报价</option>
+                  <option value="missing">暂无报价</option>
+                  <option value="read_error">报价读取异常</option>
+                </select>
+              </label>
 
-            <label class="filter-chip" :data-active="!!groupKind || undefined">
-              <span class="filter-label">形态</span>
-              <select v-model="groupKind" class="filter-select" aria-label="商品形态" data-testid="filter-kind" @change="filter">
-                <option value="">全部形态</option>
-                <option value="group">组合商品</option>
-                <option value="single">单品</option>
-              </select>
-            </label>
-          </div>
-        </form>
+              <label class="filter-chip" :data-active="!!groupKind || undefined">
+                <span class="filter-label">形态</span>
+                <select v-model="groupKind" class="filter-select" aria-label="商品形态" data-testid="filter-kind" @change="filter">
+                  <option value="">全部形态</option>
+                  <option value="group">组合商品</option>
+                  <option value="single">单品</option>
+                </select>
+              </label>
+            </div>
+          </form>
 
-        <WorkspaceTable
-          :bordered="false"
-          :fixed="false"
-          min-width="900px"
-          :loading="loading"
-          :empty="!page?.items.length"
-        >
-          <template #head>
-            <tr>
-              <th v-if="platform==='yandex'" class="w-10 text-center" aria-label="选择 SKU" />
-              <th>商品</th>
-              <th class="w-[136px]">价格</th>
-              <th class="w-[132px]">库存</th>
-              <th class="w-[210px]">销售状态</th>
-              <th class="w-[156px]">最近同步</th>
-              <th class="w-[164px] text-right">操作</th>
-            </tr>
-          </template>
-          <template #bodies>
-            <tbody v-for="group in listingGroups" :key="group.id" class="ws-table__body">
-              <tr v-if="group.kind === 'group'" data-group="true" data-testid="online-group" @click="focusedProduct={group_id:group.id}" @focusin="focusedProduct={group_id:group.id}">
-                <td v-if="platform==='yandex'" class="text-center">
-                  <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked, group.id)" />
-                </td>
-                <td>
-                  <button type="button" class="group flex max-w-md items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}组合商品：${group.title}`" @click="toggleGroup(group.id)">
-                    <span aria-hidden="true" class="flex size-6 shrink-0 items-center justify-center rounded-md border border-primary-200 bg-white text-primary-700 transition-colors group-hover:border-primary-400 group-hover:bg-primary-50 dark:border-primary-500/35 dark:bg-dark-800 dark:text-primary-300 dark:group-hover:bg-primary-500/20">
-                      <PhCaretRight :size="13" weight="bold" class="transition-transform motion-reduce:transition-none" :class="{'rotate-90': expandedGroups.has(group.id)}" />
-                    </span>
-                    <img v-if="thumbnailSrc(group.rows[0]?.thumbnail)" :src="thumbnailSrc(group.rows[0]?.thumbnail)" referrerpolicy="no-referrer" alt="" class="ws-table-thumb" @error="markThumbnailBroken(group.rows[0]?.thumbnail)" />
-                    <span v-else class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
-                    <span class="min-w-0">
-                      <span class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
-                      <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">组合商品 · {{ group.total_count }} 个 SKU</span>
-                    </span>
-                  </button>
-                </td>
-                <template v-if="group.sales">
-                  <td class="tabular-nums text-accent-900 dark:text-accent-100">
-                    <p v-for="groupPrice in group.sales.prices" :key="groupPrice" class="whitespace-nowrap font-medium">{{ groupPrice }}</p>
-                    <span v-if="!group.sales.prices.length" class="text-accent-400">—</span>
-                    <p v-else-if="group.sales.missingPrice" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分 SKU 价格未知</p>
-                  </td>
-                  <td class="tabular-nums text-accent-900 dark:text-accent-100">
-                    <p class="font-medium">{{ group.sales.quantity ?? '未知' }}</p>
-                    <p v-if="group.sales.partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">仅合计已知库存</p>
-                  </td>
-                </template>
-                <td :colspan="group.sales ? 3 : 5">
-                  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                    <span v-if="group.rows.length < group.total_count" class="font-medium text-accent-800 dark:text-accent-200">当前筛选匹配 {{ group.rows.length }} / {{ group.total_count }} 个 SKU</span>
-                    <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
-                    <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-[11px] text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
-                    <div v-if="group.feedback_summary?.affected_sku_count" class="flex flex-wrap items-center gap-1.5 text-xs" data-testid="group-feedback">
-                      <span class="text-accent-600 dark:text-accent-300">整个组合：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
-                      <span v-if="group.feedback_summary.error_count" class="rounded-sm bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
-                      <span v-if="group.feedback_summary.warning_count" class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
-                    </div>
-                  </div>
-                </td>
+          <WorkspaceTable
+            :bordered="false"
+            :fixed="false"
+            min-width="900px"
+            :loading="loading"
+            :empty="!page?.items.length"
+          >
+            <template #head>
+              <tr>
+                <th v-if="platform==='yandex'" class="w-10 text-center" aria-label="选择 SKU" />
+                <th>商品</th>
+                <th class="w-[136px]">价格</th>
+                <th class="w-[132px]">库存</th>
+                <th class="w-[210px]">销售状态</th>
+                <th class="w-[156px]">最近同步</th>
+                <th class="w-[164px] text-right">操作</th>
               </tr>
-              <template v-if="group.kind === 'single' || expandedGroups.has(group.id)">
-                <tr v-for="row in group.rows" :key="row.id" data-testid="online-listing" :data-child="group.kind === 'group' || undefined" :data-selected="checkedListings.has(row.id) || undefined" @click="focusedProduct={group_id:group.id,listing_id:row.id}" @focusin="focusedProduct={group_id:group.id,listing_id:row.id}">
+            </template>
+            <template #bodies>
+              <tbody v-for="group in listingGroups" :key="group.id" class="ws-table__body">
+                <tr v-if="group.kind === 'group'" data-group="true" data-testid="online-group" @click="focusedProduct={group_id:group.id}" @focusin="focusedProduct={group_id:group.id}">
                   <td v-if="platform==='yandex'" class="text-center">
-                    <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="checkedListings.has(row.id)" :disabled="loading" :aria-label="`选择 SKU：${row.seller_sku || row.remote_id}`" data-testid="select-online-listing" @click.stop @change="toggleListings([row.id], ($event.target as HTMLInputElement).checked)" />
+                    <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked, group.id)" />
                   </td>
                   <td>
-                    <div class="flex max-w-md items-center gap-2" :class="{'ml-5 border-l-2 border-primary-200 pl-3 dark:border-primary-500/30': group.kind === 'group'}">
-                      <img v-if="thumbnailSrc(row.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(row.thumbnail)" alt="" class="ws-table-thumb" @error="markThumbnailBroken(row.thumbnail)" />
-                      <span v-else data-testid="thumbnail-placeholder" class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
-                      <div class="min-w-0">
-                        <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ row.title || row.remote_id }}</p>
-                        <p class="mt-0.5 break-all font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ row.seller_sku || row.remote_id }}</p>
+                    <button type="button" class="group flex max-w-md items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}组合商品：${group.title}`" @click="toggleGroup(group.id)">
+                      <span aria-hidden="true" class="flex size-6 shrink-0 items-center justify-center rounded-md border border-primary-200 bg-white text-primary-700 transition-colors group-hover:border-primary-400 group-hover:bg-primary-50 dark:border-primary-500/35 dark:bg-dark-800 dark:text-primary-300 dark:group-hover:bg-primary-500/20">
+                        <PhCaretRight :size="13" weight="bold" class="transition-transform motion-reduce:transition-none" :class="{'rotate-90': expandedGroups.has(group.id)}" />
+                      </span>
+                      <img v-if="thumbnailSrc(group.rows[0]?.thumbnail)" :src="thumbnailSrc(group.rows[0]?.thumbnail)" referrerpolicy="no-referrer" alt="" class="ws-table-thumb" @error="markThumbnailBroken(group.rows[0]?.thumbnail)" />
+                      <span v-else class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
+                      <span class="min-w-0">
+                        <span class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
+                        <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">组合商品 · {{ group.total_count }} 个 SKU</span>
+                      </span>
+                    </button>
+                  </td>
+                  <template v-if="group.sales">
+                    <td class="tabular-nums text-accent-900 dark:text-accent-100">
+                      <p v-for="groupPrice in group.sales.prices" :key="groupPrice" class="whitespace-nowrap font-medium">{{ groupPrice }}</p>
+                      <span v-if="!group.sales.prices.length" class="text-accent-400">—</span>
+                      <p v-else-if="group.sales.missingPrice" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分 SKU 价格未知</p>
+                    </td>
+                    <td class="tabular-nums text-accent-900 dark:text-accent-100">
+                      <p class="font-medium">{{ group.sales.quantity ?? '未知' }}</p>
+                      <p v-if="group.sales.partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">仅合计已知库存</p>
+                    </td>
+                  </template>
+                  <td :colspan="group.sales ? 3 : 5">
+                    <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span v-if="group.rows.length < group.total_count" class="font-medium text-accent-800 dark:text-accent-200">当前筛选匹配 {{ group.rows.length }} / {{ group.total_count }} 个 SKU</span>
+                      <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
+                      <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-[11px] text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
+                      <div v-if="group.feedback_summary?.affected_sku_count" class="flex flex-wrap items-center gap-1.5 text-xs" data-testid="group-feedback">
+                        <span class="text-accent-600 dark:text-accent-300">整个组合：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
+                        <span v-if="group.feedback_summary.error_count" class="rounded-sm bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
+                        <span v-if="group.feedback_summary.warning_count" class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
                       </div>
-                    </div>
-                  </td>
-                  <td class="tabular-nums">
-                    <OnlinePriceCell :row="row" :shop-names="shopNames" :store-name="page?.store_name" />
-                    <p v-if="salesSummaryNote(row.prices, 'price')" data-testid="price-sales-note" :title="salesNotes(row.prices).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.prices, 'price') }}</p>
-                  </td>
-                  <td v-if="row.platform==='yandex'" data-testid="stock-summary" class="tabular-nums">
-                    <p class="font-medium text-accent-900 dark:text-accent-100">{{ stockSummary(row).quantity ?? '未知' }}</p>
-                    <p v-if="stockSummary(row).partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分仓库库存未知</p>
-                    <p v-if="salesSummaryNote(row.stocks, 'stock')" data-testid="stock-sales-note" :title="salesNotes(row.stocks).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.stocks, 'stock') }}</p>
-                  </td>
-                  <td v-else class="tabular-nums">
-                    <div v-for="inventory in row.stocks" :key="inventory.id" class="leading-snug">
-                      <span class="font-medium text-accent-900 dark:text-accent-100">{{ inventory.quantity ?? '未知' }}</span>
-                      <span class="ml-1.5 text-[11px] text-accent-500 dark:text-accent-400">{{ inventory.label }}</span>
-                    </div>
-                    <p v-if="!row.stocks.length" class="text-[11px] text-accent-400">尚未取得库存范围</p>
-                  </td>
-                  <td>
-                    <span :class="badge(listingStatus(row))">{{ label(listingStatus(row)) }}</span>
-                    <p v-if="detailState(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ detailState(row) }}</p>
-                    <p v-else-if="row.errors.length" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">读取不完整</p>
-                    <p v-if="issueSummary(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
-                  </td>
-                  <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
-                    <p>{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
-                    <p v-if="row.sales_checked_at && row.sales_checked_at !== row.basic_synced_at" class="mt-0.5">价格与库存查询：{{ time(row.sales_checked_at) }}</p>
-                    <p v-if="cachedDetails(row)" class="mt-0.5 text-amber-700 dark:text-amber-300">价格与库存为缓存 · {{ time(row.synced_at) }}</p>
-                    <p v-if="row.status_checked_at" class="mt-0.5">状态查询：{{ time(row.status_checked_at) }}</p>
-                  </td>
-                  <td class="text-right">
-                    <div class="flex flex-col items-end gap-1">
-                      <div class="ws-table-actions">
-                        <button type="button" class="ws-row-btn ws-row-btn--primary" @click="detail(row)">管理 →</button>
-                        <button type="button" data-testid="refresh-status" class="ws-row-btn" :disabled="statusRefreshBlocked(row)" @click="refreshStatus(row)">{{ checkingStatus.has(row.id) ? '查询中…' : '刷新状态' }}</button>
-                      </div>
-                      <button v-if="row.seller_sku" type="button" data-testid="online-manage-sku-source" class="whitespace-nowrap text-[11px] text-accent-500 hover:text-primary-700 dark:text-accent-400 dark:hover:text-primary-300" @click.stop="skuSourceTarget = row">{{ listingSkuBindings(row) ? (listingSkuBindings(row)!.length ? `1688 货源（${listingSkuBindings(row)!.length}）` : '未绑 1688 货源') : '1688 货源' }}</button>
-                      <p v-if="statusErrors[row.id]" role="alert" class="max-w-52 text-left text-[11px] text-rose-700 dark:text-rose-300">{{ statusErrors[row.id] }}</p>
-                      <OnlineBuyerLinks :links="row.buyer_links" />
                     </div>
                   </td>
                 </tr>
-              </template>
-            </tbody>
-          </template>
+                <template v-if="group.kind === 'single' || expandedGroups.has(group.id)">
+                  <tr v-for="row in group.rows" :key="row.id" data-testid="online-listing" :data-child="group.kind === 'group' || undefined" :data-selected="checkedListings.has(row.id) || undefined" @click="focusedProduct={group_id:group.id,listing_id:row.id}" @focusin="focusedProduct={group_id:group.id,listing_id:row.id}">
+                    <td v-if="platform==='yandex'" class="text-center">
+                      <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="checkedListings.has(row.id)" :disabled="loading" :aria-label="`选择 SKU：${row.seller_sku || row.remote_id}`" data-testid="select-online-listing" @click.stop @change="toggleListings([row.id], ($event.target as HTMLInputElement).checked)" />
+                    </td>
+                    <td>
+                      <div class="flex max-w-md items-center gap-2" :class="{'ml-5 border-l-2 border-primary-200 pl-3 dark:border-primary-500/30': group.kind === 'group'}">
+                        <img v-if="thumbnailSrc(row.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(row.thumbnail)" alt="" class="ws-table-thumb" @error="markThumbnailBroken(row.thumbnail)" />
+                        <span v-else data-testid="thumbnail-placeholder" class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
+                        <div class="min-w-0">
+                          <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ row.title || row.remote_id }}</p>
+                          <p class="mt-0.5 break-all font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ row.seller_sku || row.remote_id }}</p>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="tabular-nums">
+                      <OnlinePriceCell :row="row" :shop-names="shopNames" :store-name="page?.store_name" />
+                      <p v-if="salesSummaryNote(row.prices, 'price')" data-testid="price-sales-note" :title="salesNotes(row.prices).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.prices, 'price') }}</p>
+                    </td>
+                    <td v-if="row.platform==='yandex'" data-testid="stock-summary" class="tabular-nums">
+                      <p class="font-medium text-accent-900 dark:text-accent-100">{{ stockSummary(row).quantity ?? '未知' }}</p>
+                      <p v-if="stockSummary(row).partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分仓库库存未知</p>
+                      <p v-if="salesSummaryNote(row.stocks, 'stock')" data-testid="stock-sales-note" :title="salesNotes(row.stocks).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.stocks, 'stock') }}</p>
+                    </td>
+                    <td v-else class="tabular-nums">
+                      <div v-for="inventory in row.stocks" :key="inventory.id" class="leading-snug">
+                        <span class="font-medium text-accent-900 dark:text-accent-100">{{ inventory.quantity ?? '未知' }}</span>
+                        <span class="ml-1.5 text-[11px] text-accent-500 dark:text-accent-400">{{ inventory.label }}</span>
+                      </div>
+                      <p v-if="!row.stocks.length" class="text-[11px] text-accent-400">尚未取得库存范围</p>
+                    </td>
+                    <td>
+                      <span :class="badge(listingStatus(row))">{{ label(listingStatus(row)) }}</span>
+                      <p v-if="detailState(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ detailState(row) }}</p>
+                      <p v-else-if="row.errors.length" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">读取不完整</p>
+                      <p v-if="issueSummary(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
+                    </td>
+                    <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+                      <p>{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
+                      <p v-if="row.sales_checked_at && row.sales_checked_at !== row.basic_synced_at" class="mt-0.5">价格与库存查询：{{ time(row.sales_checked_at) }}</p>
+                      <p v-if="cachedDetails(row)" class="mt-0.5 text-amber-700 dark:text-amber-300">价格与库存为缓存 · {{ time(row.synced_at) }}</p>
+                      <p v-if="row.status_checked_at" class="mt-0.5">状态查询：{{ time(row.status_checked_at) }}</p>
+                    </td>
+                    <td class="text-right">
+                      <div class="flex flex-col items-end gap-1">
+                        <div class="ws-table-actions">
+                          <button type="button" class="ws-row-btn ws-row-btn--primary" @click="detail(row)">管理 →</button>
+                          <button type="button" data-testid="refresh-status" class="ws-row-btn" :disabled="statusRefreshBlocked(row)" @click="refreshStatus(row)">{{ checkingStatus.has(row.id) ? '查询中…' : '刷新状态' }}</button>
+                        </div>
+                        <button v-if="row.seller_sku" type="button" data-testid="online-manage-sku-source" class="whitespace-nowrap text-[11px] text-accent-500 hover:text-accent-900 hover:underline dark:text-accent-400 dark:hover:text-white" @click.stop="skuSourceTarget = row">{{ listingSkuBindings(row) ? (listingSkuBindings(row)!.length ? `1688 货源（${listingSkuBindings(row)!.length}）` : '未绑 1688 货源') : '1688 货源' }}</button>
+                        <p v-if="statusErrors[row.id]" role="alert" class="max-w-52 text-left text-[11px] text-rose-700 dark:text-rose-300">{{ statusErrors[row.id] }}</p>
+                        <OnlineBuyerLinks :links="row.buyer_links" />
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </template>
 
-          <template #empty>
-            <div class="p-12 text-center">
-              <p class="text-base font-semibold text-accent-900 dark:text-white">{{ loading?'正在读取在线商品…':page?.state==='authorization_required'?'请先连接并验证店铺':page?.state==='never_synced'?'还没有同步店铺商品':hasDimensionFilters?'当前筛选无结果':catalog==='archived'?'暂无符合条件的归档商品':page?.latest_sync?.status==='confirmed' && page.summary.total===0?'店铺同步完成，暂无普通商品':'暂未取得商品，请查看同步结果' }}</p>
-              <p class="mt-2 text-xs text-accent-500 dark:text-accent-400">同步会读取店铺已有刊登，包括未通过本 ERP 发布的商品。</p>
-              <button v-if="hasDimensionFilters" type="button" class="mt-3 text-xs font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="resetFilters">清空筛选条件</button>
-            </div>
-          </template>
+            <template #empty>
+              <div class="p-12 text-center">
+                <p class="text-base font-semibold text-accent-900 dark:text-white">{{ loading?'正在读取在线商品…':page?.state==='authorization_required'?'请先连接并验证店铺':page?.state==='never_synced'?'还没有同步店铺商品':hasDimensionFilters?'当前筛选无结果':catalog==='archived'?'暂无符合条件的归档商品':page?.latest_sync?.status==='confirmed' && page.summary.total===0?'店铺同步完成，暂无普通商品':'暂未取得商品，请查看同步结果' }}</p>
+                <p class="mt-2 text-xs text-accent-500 dark:text-accent-400">同步会读取店铺已有刊登，包括未通过本 ERP 发布的商品。</p>
+                <button v-if="hasDimensionFilters" type="button" class="mt-3 text-xs font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="resetFilters">清空筛选条件</button>
+              </div>
+            </template>
 
-          <template #footer>
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-accent-500 dark:text-accent-400">
-              <span class="tabular-nums">共 {{ page?.total || 0 }} 个商品节点 · {{ page?.listing_total || 0 }} 条刊登 / SKU，第 {{ currentPage }} 页</span>
-              <span class="hidden text-accent-300 dark:text-dark-600 sm:inline">|</span>
-              <span>数据来自最近一次平台同步；修改提交后，以平台回读结果确认生效。</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button type="button" class="ws-row-btn" :disabled="currentPage<=1 || loading" @click="currentPage--; refresh()">上一页</button>
-              <button type="button" class="ws-row-btn" :disabled="currentPage*(page?.per_page || 25) >= (page?.total || 0) || loading" @click="currentPage++; refresh()">下一页</button>
-            </div>
-          </template>
-        </WorkspaceTable>
+            <template #footer>
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-accent-500 dark:text-accent-400">
+                <span class="tabular-nums">共 {{ page?.total || 0 }} 个商品节点 · {{ page?.listing_total || 0 }} 条刊登 / SKU，第 {{ currentPage }} 页</span>
+                <span class="hidden text-accent-300 dark:text-dark-600 sm:inline">|</span>
+                <span>数据来自最近一次平台同步；修改提交后，以平台回读结果确认生效。</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" class="ws-row-btn" :disabled="currentPage<=1 || loading" @click="currentPage--; refresh()">上一页</button>
+                <button type="button" class="ws-row-btn" :disabled="currentPage*(page?.per_page || 25) >= (page?.total || 0) || loading" @click="currentPage++; refresh()">下一页</button>
+              </div>
+            </template>
+          </WorkspaceTable>
+        </div>
       </div>
     </div>
-    <Teleport to="body">
-      <div v-if="selected" class="online-overlay" @pointerdown="detailBackdrop.recordBackdropPointer" @pointerup="detailBackdrop.dismissFromBackdrop" @pointercancel="detailBackdrop.resetBackdropPointer">
-        <aside :key="selected.id" role="dialog" aria-modal="true" aria-label="商品详情" class="online-drawer">
-          <header class="flex items-center justify-between gap-4">
-            <h2 class="text-xl font-bold">商品详情</h2>
-            <button class="text-primary-700 dark:text-primary-300" @click="selected=null">关闭 ×</button>
-          </header>
-          <div class="my-6 flex items-start gap-4">
-            <img v-if="thumbnailSrc(selected.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(selected.thumbnail)" alt="" class="size-20 shrink-0 rounded-lg border border-accent-200/70 object-cover dark:border-dark-600" @error="markThumbnailBroken(selected.thumbnail)" />
-            <span v-else class="flex size-20 shrink-0 items-center justify-center rounded-xl border border-accent-200/70 bg-accent-100/80 text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400" aria-hidden="true"><PhImage :size="26" /></span>
-            <div class="min-w-0">
-              <h3 class="break-words text-lg font-semibold">{{ selected.title || selected.remote_id }}</h3>
-              <p class="muted mt-2 break-all">SKU {{ selected.seller_sku || '未提供' }} · {{ platforms[selected.platform] }}</p>
-              <p v-if="selected.platform!=='yandex'" class="muted mt-1">{{ page?.store_name }}</p>
+
+    <!-- 原地二级页面：编辑在线商品内容（替代原 1000px 自定义大弹窗） -->
+    <section
+      v-if="modal === 'content' && selected"
+      aria-label="编辑内容"
+      data-testid="online-content-workspace"
+      class="space-y-4"
+    >
+      <header class="page-header-sticky flex flex-wrap items-center justify-between gap-3 border-b border-accent-200/90 !pb-3 dark:border-dark-700">
+        <div class="flex min-w-0 flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="online-content-back"
+            class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+            :disabled="busy"
+            @click="modal = ''"
+          >
+            <PhArrowLeft :size="15" aria-hidden="true" />返回在线商品
+          </button>
+          <span class="h-5 w-px shrink-0 bg-accent-200 dark:bg-dark-700" aria-hidden="true" />
+          <div class="min-w-0">
+            <h2 class="text-base font-bold text-accent-950 dark:text-white">{{ preview ? '确认本次变更' : label('content') }}</h2>
+            <p class="muted truncate text-xs">{{ selected.title }} · {{ selected.capabilities.content?.scope }}</p>
+          </div>
+        </div>
+      </header>
+      <div class="space-y-5 rounded-2xl border border-accent-200/90 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800/70">
+        <div v-if="error" role="alert" class="space-y-2 text-rose-700 dark:text-rose-300">
+          <p>{{ error }}</p>
+          <button v-if="conflictJobId" type="button" class="btn btn-outline" :disabled="busy" data-testid="online-conflict-operation" @click="emit('open-task', conflictJobId)">查看对应任务</button>
+        </div>
+        <p v-if="selected.capabilities.content?.reason" class="muted text-sm">{{ selected.capabilities.content?.reason }}</p>
+        <div v-show="!preview" key="content-editor">
+          <OnlineContentEditor :key="selected.id" :listing="selected" @change="contentChanges=$event" @picture-previews="contentPicturePreviews=$event" @validity="contentValid=$event" @attribute-names="contentAttributeNames=$event" />
+        </div>
+        <template v-if="!preview">
+          <div class="flex justify-end gap-3 border-t border-accent-200 pt-4 pr-20 dark:border-dark-700">
+            <button type="button" class="btn btn-outline" :disabled="busy" @click="modal=''">取消</button>
+            <button type="button" class="btn btn-primary" @click="makePreview">预览变更</button>
+          </div>
+        </template>
+        <template v-else>
+          <div v-for="(next,field) in changes" :key="field" class="rounded-lg border border-accent-200 p-4 dark:border-dark-700">
+            <b>{{ fieldNames[field] || field }}</b>
+            <p class="muted mt-2 break-all">原：{{ displayValue(field, beforeValue(field)) }}</p>
+            <p class="mt-2 break-all text-primary-700 dark:text-primary-300">新：{{ displayValue(field, next) }}</p>
+            <div v-if="field==='pictures'" class="mt-3 flex flex-wrap gap-2">
+              <OnlinePicturePreview v-for="(url,index) in contentPicturePreviews" :key="index" :src="url" :alt="`目标图片 ${index+1}`" class="size-16" />
             </div>
           </div>
-          <div class="flex flex-wrap items-center gap-3">
-            <span :class="badge(listingStatus(selected))">{{ label(listingStatus(selected)) }}</span>
-            <OnlineBuyerLinks :links="selected.buyer_links" />
-            <button type="button" data-testid="detail-refresh-status" class="ml-auto text-sm text-primary-700 disabled:opacity-50 dark:text-primary-300" :disabled="statusRefreshBlocked(selected)" title="只刷新销售状态和平台反馈" @click="refreshStatus(selected)">{{ checkingStatus.has(selected.id) ? '查询中…' : '刷新状态' }}</button>
+          <p class="muted text-sm">提交前将重新读取平台字段；发生并发变化时会停止修改。</p>
+          <div class="flex gap-3 border-t border-accent-200 pt-4 pr-20 dark:border-dark-700">
+            <button type="button" class="btn btn-outline" :disabled="busy" @click="preview=false">返回编辑</button>
+            <button type="button" class="btn btn-primary flex-1" :disabled="busy" @click="submit">{{ busy?'正在提交…':'确认提交' }}</button>
           </div>
-          <p class="muted mt-2 text-xs">{{ selected.status_checked_at ? `状态查询：${time(selected.status_checked_at)}` : `最近同步：${time(selected.synced_at)}` }}</p>
-          <p v-if="statusErrors[selected.id]" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ statusErrors[selected.id] }}</p>
-          <p v-if="detailLoading" role="status" data-testid="detail-loading" class="mt-3 text-sm text-accent-500">正在读取当前商品详情…</p>
-          <div v-if="detailError" role="alert" data-testid="detail-error" class="mt-3 space-y-2 text-sm text-rose-700 dark:text-rose-300">
-            <p>{{ detailError }}；已有资料已保留。</p>
-            <button type="button" class="font-medium text-primary-700 hover:underline dark:text-primary-400" @click="detail(selected)">重新读取详情</button>
-          </div>
-          <p v-if="detailState(selected)" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ detailState(selected) }}，完成后可修改。</p>
-          <p v-for="e in selected.errors" :key="e" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ e }}</p>
-
-          <section class="online-card my-5 grid grid-cols-1 divide-y divide-accent-200 dark:divide-dark-700 sm:grid-cols-2 sm:divide-x sm:divide-y-0" aria-label="价格与库存" data-testid="detail-sales-summary">
-            <div class="min-w-0 space-y-2 p-3">
-              <h3 class="muted text-xs">价格</h3>
-              <div v-for="p in selected.prices" :key="p.id">
-                <p class="truncate text-sm font-medium" :title="`${p.currency} ${p.amount ?? '未知'}`">{{ p.currency }} {{ p.amount ?? '未知' }}</p>
-                <p class="muted mt-0.5 truncate text-xs" :title="`${p.label} · ${priceKind(p.kind)}`">{{ p.label }} · {{ priceKind(p.kind) }}</p>
-              </div>
-              <p v-if="!selected.prices.length" class="muted truncate text-xs">尚未取得价格</p>
-            </div>
-            <div class="min-w-0 space-y-2 p-3">
-              <h3 class="muted text-xs">库存</h3>
-              <div v-for="s in selected.stocks" :key="s.id">
-                <p class="truncate text-sm font-medium" :title="s.quantity === null ? '未知' : `${s.quantity} 件`">{{ s.quantity ?? '未知' }}<span v-if="s.quantity !== null" class="ml-1 text-xs font-normal">件</span></p>
-                <p class="muted mt-0.5 truncate text-xs" :title="s.label">{{ s.label }}</p>
-              </div>
-              <p v-if="!selected.stocks.length" class="muted truncate text-xs">尚未取得库存</p>
-            </div>
-          </section>
-          <p class="muted text-xs">{{ (selected.sales_checked_at || selected.synced_at) ? `价格与库存查询于 ${time(selected.sales_checked_at || selected.synced_at)}` : '价格与库存尚未读取' }}</p>
-          <p v-for="note in salesNotes([...selected.prices, ...selected.stocks])" :key="note" class="muted text-xs">{{ note }}</p>
-          <p v-if="cardNotice" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ cardNotice }}</p>
-          <OnlinePlatformFeedback :listing="selected" />
-
-          <section v-if="selected.seller_sku" class="online-card my-4 space-y-2 p-3.5" data-testid="online-sku-source" aria-label="1688 采购货源">
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="text-xs font-semibold text-accent-700 dark:text-accent-200">1688 采购货源</h3>
-              <button type="button" data-testid="online-detail-manage-source" class="text-xs font-medium text-primary-700 hover:underline dark:text-primary-300" @click="skuSourceTarget = selected">
-                {{ listingSkuBindings(selected)?.length ? '更换 / 管理货源' : '查看 / 绑定 1688 规格' }}
-              </button>
-            </div>
-            <template v-if="listingDefaultSource(selected)">
-              <p class="break-words text-sm font-medium text-accent-950 dark:text-white">{{ listingDefaultSource(selected)!.source.specification }}</p>
-              <p class="muted text-xs">
-                <span v-if="listingDefaultSource(selected)!.source.supplier">{{ listingDefaultSource(selected)!.source.supplier }} · </span>
-                Offer {{ listingDefaultSource(selected)!.source.source_offer_id || '—' }} · SKU {{ listingDefaultSource(selected)!.source.source_sku_id || '—' }}
-                <span v-if="(listingSkuBindings(selected)?.length || 0) > 1"> · 另含 {{ listingSkuBindings(selected)!.length - 1 }} 个备选</span>
-              </p>
-            </template>
-            <p v-else-if="listingSkuBindings(selected)" class="muted text-xs">尚未绑定 1688 采购源；提前绑定后，该 SKU 出单即可直接自动采购。</p>
-            <p v-else class="muted text-xs">可提前查看、绑定或更换该在售 SKU 的 1688 默认及备选采购货源，出单时直接匹配自动采购。</p>
-          </section>
-
-          <div class="my-5 flex flex-wrap items-start gap-3" data-testid="detail-actions">
-            <button v-for="op in ['price','stock','content'] as const" :key="op" class="btn btn-outline" :disabled="checkingStatus.has(selected.id) || detailLoading || !!detailError || selected.details_state!=='ready' || !!selected.errors.length || !selected.capabilities[op]?.enabled" :title="selected.capabilities[op]?.reason" @click="begin(op)">{{ label(op) }}</button>
-            <button class="btn ml-auto text-accent-500 dark:text-accent-300" :disabled="selected.archived || checkingStatus.has(selected.id) || detailLoading || !!detailError || selected.details_state!=='ready' || !!selected.errors.length || !selected.capabilities.sale_state?.enabled" :title="selected.archived ? '请先恢复归档，再调整销售状态' : selected.capabilities.sale_state?.reason" @click="begin('sale_state')">{{ saleState==='active'?'恢复销售':'停售商品' }}</button>
-            <button v-if="selected.platform==='yandex'" class="btn btn-outline" :disabled="detailLoading || !!detailError || checkingStatus.has(selected.id) || !selected.capabilities.archive?.enabled" @click="begin('archive')">{{ selected.archived ? '恢复归档' : '归档商品' }}</button>
-          </div>
-          <template v-for="(cap,op) in selected.capabilities" :key="op">
-            <p v-if="cap && !cap.enabled && cap.reason" class="muted mb-2 text-xs">{{ label(op) }}：{{ cap.reason }}</p>
-          </template>
-
-          <details v-if="selected.markets.length" class="my-6 border-t border-accent-200 pt-4 dark:border-dark-700">
-            <summary class="cursor-pointer text-sm font-semibold">销售市场 · {{ selected.markets.length }} 个</summary>
-            <div class="online-card mt-3 overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead><tr><th>销售市场</th><th>价格 / 币种</th><th>销售状态</th></tr></thead>
-                <tbody><tr v-for="m in selected.markets" :key="m.id"><td>{{ m.name || m.site_id }}<span v-if="m.logistic_type"> · {{ m.logistic_type }}</span></td><td>{{ m.currency }} {{ m.price ?? '未知' }}</td><td>{{ label(m.raw_status) }}</td></tr></tbody>
-              </table>
-            </div>
-          </details>
-          <OnlineProductDetails :listing="selected" />
-          <details class="mt-6 border-t border-accent-200 pt-4 dark:border-dark-700" data-testid="platform-details">
-            <summary class="cursor-pointer text-sm text-accent-500 dark:text-accent-300">平台与同步详情</summary>
-            <div class="muted mt-4 space-y-3 break-words">
-              <p v-if="selected.basic_synced_at">基础同步：{{ time(selected.basic_synced_at) }}</p><p>详情读取：{{ time(selected.synced_at) }}</p>
-              <p>状态查询：{{ selected.status_checked_at ? time(selected.status_checked_at) : '尚未查询' }}</p>
-              <p>刷新状态只更新销售状态及平台反馈；重新打开详情会读取当前商品的详细数据。</p>
-              <p>卡片状态：{{ selected.raw_sub_status.map(label).join('、') || '平台未提供' }}</p>
-              <p class="break-all">{{ selected.platform==='yandex' ? '仓库状态汇总' : '平台原始状态' }}：{{ selected.raw_status }} {{ selected.raw_sub_status.join('、') }}</p>
-              <p class="break-all">平台商品 ID：{{ selected.remote_id }}</p>
-              <p class="break-all">商品模型：{{ selected.model }}</p>
-              <p class="break-all">店铺账号：{{ selected.account_id }}</p>
-              <p v-for="m in selected.markets" :key="m.id" class="break-all">{{ m.name || m.site_id }} · 市场 ID：{{ m.id }} · {{ m.raw_status }}</p>
-              <template v-for="(issue,index) in selected.platform_issues" :key="index">
-                <p v-if="issue.code">平台代码：{{ issue.code }} · {{ issue.message }}</p>
-              </template>
-              <dl v-if="selected.content.attributes?.length" class="space-y-2">
-                <div v-for="attribute in selected.content.attributes" :key="String(attribute.id)">
-                  <dt>{{ onlineAttributeName(attribute) }}</dt>
-                  <dd class="text-xs">属性编号：{{ attribute.id }}</dd>
-                </div>
-              </dl>
-            </div>
-          </details>
-        </aside>
+        </template>
       </div>
-      <div v-if="modal" class="online-overlay online-modal-layer" @pointerdown="modalBackdrop.recordBackdropPointer" @pointerup="modalBackdrop.dismissFromBackdrop" @pointercancel="modalBackdrop.resetBackdropPointer">
-        <section role="dialog" aria-modal="true" :aria-label="modal==='sync'?'同步商品':label(modal)" class="online-modal space-y-5" :class="modal==='content' && !preview ? 'online-content-form' : ''">
-          <header class="flex justify-between"><h2 class="text-xl font-bold">{{ modal==='sync'?'同步商品':preview?'确认本次变更':label(modal) }}</h2><button :disabled="busy" @click="modal=''">关闭 ×</button></header>
-          <div v-if="error" role="alert" class="space-y-2 text-rose-700 dark:text-rose-300">
-            <p>{{ error }}</p>
-            <button v-if="conflictJobId" type="button" class="btn btn-outline" :disabled="busy" data-testid="online-conflict-operation" @click="emit('open-task', conflictJobId)">查看对应任务</button>
-          </div>
-          <template v-if="modal==='sync'">
-            <p class="break-words">同步 {{ platforms[platform] }} {{ platform==='yandex' ? '账号商品（包含全部仓库对应店铺）' : `店铺：${page?.store_name}` }}</p>
-            <div class="rounded-lg border border-accent-200 bg-accent-50 p-5 text-accent-800 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-100">
-              <b>同步范围</b>
-              <p class="mt-3 leading-relaxed">{{ platform === 'yandex' ? (syncCatalog === 'archived' ? '仅同步当前账号的归档商品。' : '仅同步当前账号的普通商品，包括在售、停售、缺货及审核中的商品。') : '当前账号全部可读取商品及所有关联市场。' }}</p>
-            </div>
-            <p class="muted">{{ platform==='yandex' ? '全量同步会读取目录图文、卡片反馈并清理平台已删除商品；日常仅更新价格、库存与销售状态可直接使用顶部「刷新价格与库存」。' : '全量同步会扫描店铺全部商品以发现新增或已删除项；日常刷新已有商品可直接使用顶部「刷新价格与库存」。' }}</p>
-            <p class="muted">此操作只读取平台商品。部分失败会保留已有快照；离开页面后后台继续同步。</p>
-            <button class="btn btn-primary w-full" :disabled="busy" @click="submit">{{ busy ? '正在提交…' : '开始同步' }}</button>
-          </template>
-          <template v-else-if="selected">
-            <p class="font-medium">{{ selected.title }}</p><p class="muted">作用范围：{{ modal==='price' ? price?.label : modal==='stock' ? stock?.label : modal==='sale_state' && saleMarket ? saleMarket.name || saleMarket.site_id : selected.capabilities[modal]?.scope }}</p>
-            <p v-if="selected.capabilities[modal]?.reason" class="muted">{{ selected.capabilities[modal]?.reason }}</p>
-            <p v-if="modal==='archive'" class="rounded-lg bg-amber-50 p-5 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ archiveTarget ? '归档后移入归档列表，并停止在此商家账号的所有店铺展示。原库存与停售设置保留，可以恢复归档。' : '恢复后移回普通商品列表，原停售设置与库存保留；满足平台库存、价格及审核条件后才可销售。' }}</p>
-            <p v-if="modal==='stock' && stock?.reason" class="muted">{{ stock.reason }}</p>
-            <p v-if="modal==='price' && price?.reason" class="muted">{{ price.reason }}</p>
-            <div v-if="modal==='content'" v-show="!preview" key="content-editor"><OnlineContentEditor :key="selected.id" :listing="selected" @change="contentChanges=$event" @picture-previews="contentPicturePreviews=$event" @validity="contentValid=$event" @attribute-names="contentAttributeNames=$event" /></div>
-            <template v-if="!preview">
-              <template v-if="modal==='price'"><label class="block">价格范围<select v-model="scope" class="input mt-2" @change="resetValue"><option v-for="p in selected.prices" :key="p.id" :value="p.id" :disabled="!p.writable">{{ p.label }} · {{ priceKind(p.kind) }} · {{ p.currency }}</option></select></label><p class="muted">当前：{{ price?.currency }} {{ price?.amount }} · {{ priceKind(price?.kind || '') }}</p><label class="block">新价格（{{ price?.currency }}）<input v-model="value" class="input mt-2" inputmode="decimal" /></label></template>
-              <template v-if="modal==='stock'"><label class="block">库存范围<select v-model="scope" class="input mt-2" @change="resetValue"><option v-for="s in selected.stocks" :key="s.id" :value="s.id" :disabled="!s.writable">{{ s.label }}</option></select></label><p class="muted">当前库存：{{ stock?.quantity }}。设置绝对数量，不是增减量。</p><label class="block">目标可售数量<input v-model="value" type="number" min="0" step="1" class="input mt-2" /></label></template>
-              <template v-if="modal==='sale_state'"><label v-if="selected.platform==='yandex' && page?.warehouses?.length" class="mb-4 block">仓库店铺<select v-model="scope" class="input mt-2" @change="saleTarget=saleState"><option disabled value="">请选择仓库店铺</option><option v-for="saleOption in selected.markets" :key="saleOption.id" :value="`campaign:${saleOption.id}`">{{ saleOption.name || saleOption.site_id }}</option></select></label><label class="block">目标销售状态<select v-model="saleTarget" class="input mt-2"><option value="paused">停售（已暂停时可重新确认主动停售）</option><option value="active">恢复销售</option></select></label><p class="rounded-xl bg-amber-50 p-4 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{{ saleTarget==='paused'?'主动停售会影响上述范围内的销售市场，库存同步不会取消停售意图。':'恢复请求仍须满足平台库存、审核及账号限制；提交成功不代表已经恢复在售。' }}</p><p>{{ (saleMarket ? [saleMarket] : selected.markets).map(m=>m.name || `${m.site_id} ${m.logistic_type}`).join('、') }}</p></template>
-              <button class="btn btn-primary w-full" @click="makePreview">预览变更</button>
-            </template>
-            <template v-else><div v-for="(next,field) in changes" :key="field" class="rounded-lg border p-4"><b>{{ fieldNames[field] || field }}</b><p class="muted mt-2 break-all">原：{{ displayValue(field, beforeValue(field)) }}</p><p class="mt-2 break-all text-primary-700">新：{{ displayValue(field, next) }}</p><div v-if="field==='pictures'" class="mt-3 flex flex-wrap gap-2"><OnlinePicturePreview v-for="(url,index) in contentPicturePreviews" :key="index" :src="url" :alt="`目标图片 ${index+1}`" class="size-16" /></div></div><p class="muted">提交前将重新读取平台字段；发生并发变化时会停止修改。</p><div class="flex gap-3"><button class="btn btn-outline" :disabled="busy" @click="preview=false">返回编辑</button><button class="btn btn-primary flex-1" :disabled="busy" @click="submit">{{ busy?'正在提交…':'确认提交' }}</button></div></template>
-          </template>
-        </section>
-      </div>
-    </Teleport>
+    </section>
+
+    <!-- 原地二级页面：Ozon 模板导出向导（替代原 1088px 大弹窗） -->
     <OzonExportDialog v-if="showOzonExport" :open="showOzonExport" :listing-ids="exportListingIds" :account-id="page?.account_id || ''" @close="showOzonExport=false" />
+
+    <!-- 右侧抽屉：在线商品详情（统一复用 WorkspaceDialog :modal="false"） -->
+    <WorkspaceDialog
+      :open="Boolean(selected) && modal !== 'content' && !showOzonExport"
+      title="商品详情"
+      variant="drawer"
+      width="680px"
+      :modal="false"
+      :close-disabled="Boolean((modal && modal !== 'content') || skuSourceTarget)"
+      aria-label="商品详情"
+      data-testid="online-detail-drawer"
+      @close="selected = null"
+    >
+      <div v-if="selected" :key="selected.id">
+        <div class="mb-6 flex items-start gap-4">
+          <img v-if="thumbnailSrc(selected.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(selected.thumbnail)" alt="" class="size-20 shrink-0 rounded-lg border border-accent-200/70 object-cover dark:border-dark-600" @error="markThumbnailBroken(selected.thumbnail)" />
+          <span v-else class="flex size-20 shrink-0 items-center justify-center rounded-xl border border-accent-200/70 bg-accent-100/80 text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400" aria-hidden="true"><PhImage :size="26" /></span>
+          <div class="min-w-0">
+            <h3 class="break-words text-lg font-semibold">{{ selected.title || selected.remote_id }}</h3>
+            <p class="muted mt-2 break-all">SKU {{ selected.seller_sku || '未提供' }} · {{ platforms[selected.platform] }}</p>
+            <p v-if="selected.platform!=='yandex'" class="muted mt-1">{{ page?.store_name }}</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <span :class="badge(listingStatus(selected))">{{ label(listingStatus(selected)) }}</span>
+          <OnlineBuyerLinks :links="selected.buyer_links" />
+          <button type="button" data-testid="detail-refresh-status" class="ml-auto text-sm text-primary-700 disabled:opacity-50 dark:text-primary-300" :disabled="statusRefreshBlocked(selected)" title="只刷新销售状态和平台反馈" @click="refreshStatus(selected)">{{ checkingStatus.has(selected.id) ? '查询中…' : '刷新状态' }}</button>
+        </div>
+        <p class="muted mt-2 text-xs">{{ selected.status_checked_at ? `状态查询：${time(selected.status_checked_at)}` : `最近同步：${time(selected.synced_at)}` }}</p>
+        <p v-if="statusErrors[selected.id]" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ statusErrors[selected.id] }}</p>
+        <p v-if="detailLoading" role="status" data-testid="detail-loading" class="mt-3 text-sm text-accent-500">正在读取当前商品详情…</p>
+        <div v-if="detailError" role="alert" data-testid="detail-error" class="mt-3 space-y-2 text-sm text-rose-700 dark:text-rose-300">
+          <p>{{ detailError }}；已有资料已保留。</p>
+          <button type="button" class="font-medium text-primary-700 hover:underline dark:text-primary-400" @click="detail(selected)">重新读取详情</button>
+        </div>
+        <p v-if="detailState(selected)" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ detailState(selected) }}，完成后可修改。</p>
+        <p v-for="e in selected.errors" :key="e" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ e }}</p>
+
+        <section class="online-card my-5 grid grid-cols-1 divide-y divide-accent-200 dark:divide-dark-700 sm:grid-cols-2 sm:divide-x sm:divide-y-0" aria-label="价格与库存" data-testid="detail-sales-summary">
+          <div class="min-w-0 space-y-2 p-3">
+            <h3 class="muted text-xs">价格</h3>
+            <div v-for="p in selected.prices" :key="p.id">
+              <p class="truncate text-sm font-medium" :title="`${p.currency} ${p.amount ?? '未知'}`">{{ p.currency }} {{ p.amount ?? '未知' }}</p>
+              <p class="muted mt-0.5 truncate text-xs" :title="`${p.label} · ${priceKind(p.kind)}`">{{ p.label }} · {{ priceKind(p.kind) }}</p>
+            </div>
+            <p v-if="!selected.prices.length" class="muted truncate text-xs">尚未取得价格</p>
+          </div>
+          <div class="min-w-0 space-y-2 p-3">
+            <h3 class="muted text-xs">库存</h3>
+            <div v-for="s in selected.stocks" :key="s.id">
+              <p class="truncate text-sm font-medium" :title="s.quantity === null ? '未知' : `${s.quantity} 件`">{{ s.quantity ?? '未知' }}<span v-if="s.quantity !== null" class="ml-1 text-xs font-normal">件</span></p>
+              <p class="muted mt-0.5 truncate text-xs" :title="s.label">{{ s.label }}</p>
+            </div>
+            <p v-if="!selected.stocks.length" class="muted truncate text-xs">尚未取得库存</p>
+          </div>
+        </section>
+        <p class="muted text-xs">{{ (selected.sales_checked_at || selected.synced_at) ? `价格与库存查询于 ${time(selected.sales_checked_at || selected.synced_at)}` : '价格与库存尚未读取' }}</p>
+        <p v-for="note in salesNotes([...selected.prices, ...selected.stocks])" :key="note" class="muted text-xs">{{ note }}</p>
+        <p v-if="cardNotice" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ cardNotice }}</p>
+        <OnlinePlatformFeedback :listing="selected" />
+
+        <section v-if="selected.seller_sku" class="online-card my-4 space-y-2 p-3.5" data-testid="online-sku-source" aria-label="1688 采购货源">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-xs font-semibold text-accent-700 dark:text-accent-200">1688 采购货源</h3>
+            <button type="button" data-testid="online-detail-manage-source" class="text-xs font-medium text-primary-700 hover:underline dark:text-primary-300" @click="skuSourceTarget = selected">
+              {{ listingSkuBindings(selected)?.length ? '更换 / 管理货源' : '查看 / 绑定 1688 规格' }}
+            </button>
+          </div>
+          <template v-if="listingDefaultSource(selected)">
+            <p class="break-words text-sm font-medium text-accent-950 dark:text-white">{{ listingDefaultSource(selected)!.source.specification }}</p>
+            <p class="muted text-xs">
+              <span v-if="listingDefaultSource(selected)!.source.supplier">{{ listingDefaultSource(selected)!.source.supplier }} · </span>
+              Offer {{ listingDefaultSource(selected)!.source.source_offer_id || '—' }} · SKU {{ listingDefaultSource(selected)!.source.source_sku_id || '—' }}
+              <span v-if="(listingSkuBindings(selected)?.length || 0) > 1"> · 另含 {{ listingSkuBindings(selected)!.length - 1 }} 个备选</span>
+            </p>
+          </template>
+          <p v-else-if="listingSkuBindings(selected)" class="muted text-xs">尚未绑定 1688 采购源；提前绑定后，该 SKU 出单即可直接自动采购。</p>
+          <p v-else class="muted text-xs">可提前查看、绑定或更换该在售 SKU 的 1688 默认及备选采购货源，出单时直接匹配自动采购。</p>
+        </section>
+
+        <div class="my-5 flex flex-wrap items-start gap-3" data-testid="detail-actions">
+          <button v-for="op in ['price','stock','content'] as const" :key="op" class="btn btn-outline" :disabled="checkingStatus.has(selected.id) || detailLoading || !!detailError || selected.details_state!=='ready' || !!selected.errors.length || !selected.capabilities[op]?.enabled" :title="selected.capabilities[op]?.reason" @click="begin(op)">{{ label(op) }}</button>
+          <button class="btn ml-auto text-accent-500 dark:text-accent-300" :disabled="selected.archived || checkingStatus.has(selected.id) || detailLoading || !!detailError || selected.details_state!=='ready' || !!selected.errors.length || !selected.capabilities.sale_state?.enabled" :title="selected.archived ? '请先恢复归档，再调整销售状态' : selected.capabilities.sale_state?.reason" @click="begin('sale_state')">{{ saleState==='active'?'恢复销售':'停售商品' }}</button>
+          <button v-if="selected.platform==='yandex'" class="btn btn-outline" :disabled="detailLoading || !!detailError || checkingStatus.has(selected.id) || !selected.capabilities.archive?.enabled" @click="begin('archive')">{{ selected.archived ? '恢复归档' : '归档商品' }}</button>
+        </div>
+        <template v-for="(cap,op) in selected.capabilities" :key="op">
+          <p v-if="cap && !cap.enabled && cap.reason" class="muted mb-2 text-xs">{{ label(op) }}：{{ cap.reason }}</p>
+        </template>
+
+        <details v-if="selected.markets.length" class="my-6 border-t border-accent-200 pt-4 dark:border-dark-700">
+          <summary class="cursor-pointer text-sm font-semibold">销售市场 · {{ selected.markets.length }} 个</summary>
+          <div class="online-card mt-3 overflow-x-auto">
+            <table class="w-full text-left text-sm">
+              <thead><tr><th>销售市场</th><th>价格 / 币种</th><th>销售状态</th></tr></thead>
+              <tbody><tr v-for="m in selected.markets" :key="m.id"><td>{{ m.name || m.site_id }}<span v-if="m.logistic_type"> · {{ m.logistic_type }}</span></td><td>{{ m.currency }} {{ m.price ?? '未知' }}</td><td>{{ label(m.raw_status) }}</td></tr></tbody>
+            </table>
+          </div>
+        </details>
+        <OnlineProductDetails :listing="selected" />
+        <details class="mt-6 border-t border-accent-200 pt-4 dark:border-dark-700" data-testid="platform-details">
+          <summary class="cursor-pointer text-sm text-accent-500 dark:text-accent-300">平台与同步详情</summary>
+          <div class="muted mt-4 space-y-3 break-words">
+            <p v-if="selected.basic_synced_at">基础同步：{{ time(selected.basic_synced_at) }}</p><p>详情读取：{{ time(selected.synced_at) }}</p>
+            <p>状态查询：{{ selected.status_checked_at ? time(selected.status_checked_at) : '尚未查询' }}</p>
+            <p>刷新状态只更新销售状态及平台反馈；重新打开详情会读取当前商品的详细数据。</p>
+            <p>卡片状态：{{ selected.raw_sub_status.map(label).join('、') || '平台未提供' }}</p>
+            <p class="break-all">{{ selected.platform==='yandex' ? '仓库状态汇总' : '平台原始状态' }}：{{ selected.raw_status }} {{ selected.raw_sub_status.join('、') }}</p>
+            <p class="break-all">平台商品 ID：{{ selected.remote_id }}</p>
+            <p class="break-all">商品模型：{{ selected.model }}</p>
+            <p class="break-all">店铺账号：{{ selected.account_id }}</p>
+            <p v-for="m in selected.markets" :key="m.id" class="break-all">{{ m.name || m.site_id }} · 市场 ID：{{ m.id }} · {{ m.raw_status }}</p>
+            <template v-for="(issue,index) in selected.platform_issues" :key="index">
+              <p v-if="issue.code">平台代码：{{ issue.code }} · {{ issue.message }}</p>
+            </template>
+            <dl v-if="selected.content.attributes?.length" class="space-y-2">
+              <div v-for="attribute in selected.content.attributes" :key="String(attribute.id)">
+                <dt>{{ onlineAttributeName(attribute) }}</dt>
+                <dd class="text-xs">属性编号：{{ attribute.id }}</dd>
+              </div>
+            </dl>
+          </div>
+        </details>
+      </div>
+    </WorkspaceDialog>
+
+    <!-- 短表单操作弹窗：同步 / 调价 / 库存 / 停售 / 归档（统一复用 WorkspaceDialog） -->
+    <WorkspaceDialog
+      :open="Boolean(modal) && modal !== 'content'"
+      :title="modal==='sync'?'同步商品':preview?'确认本次变更':label(modal)"
+      width="560px"
+      :modal="false"
+      :z-index="60"
+      :close-disabled="busy"
+      :aria-label="modal==='sync'?'同步商品':label(modal)"
+      data-testid="online-action-dialog"
+      @close="modal=''"
+    >
+      <div v-if="modal && modal !== 'content'" class="space-y-5">
+        <div v-if="error" role="alert" class="space-y-2 text-rose-700 dark:text-rose-300">
+          <p>{{ error }}</p>
+          <button v-if="conflictJobId" type="button" class="btn btn-outline" :disabled="busy" data-testid="online-conflict-operation" @click="emit('open-task', conflictJobId)">查看对应任务</button>
+        </div>
+        <template v-if="modal==='sync'">
+          <p class="break-words">同步 {{ platforms[platform] }} {{ platform==='yandex' ? '账号商品（包含全部仓库对应店铺）' : `店铺：${page?.store_name}` }}</p>
+          <div class="rounded-lg border border-accent-200 bg-accent-50 p-5 text-accent-800 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-100">
+            <b>同步范围</b>
+            <p class="mt-3 leading-relaxed">{{ platform === 'yandex' ? (syncCatalog === 'archived' ? '仅同步当前账号的归档商品。' : '仅同步当前账号的普通商品，包括在售、停售、缺货及审核中的商品。') : '当前账号全部可读取商品及所有关联市场。' }}</p>
+          </div>
+          <p class="muted">{{ platform==='yandex' ? '全量同步会读取目录图文、卡片反馈并清理平台已删除商品；日常仅更新价格、库存与销售状态可直接使用顶部「刷新价格与库存」。' : '全量同步会扫描店铺全部商品以发现新增或已删除项；日常刷新已有商品可直接使用顶部「刷新价格与库存」。' }}</p>
+          <p class="muted">此操作只读取平台商品。部分失败会保留已有快照；离开页面后后台继续同步。</p>
+          <button class="btn btn-primary w-full" :disabled="busy" @click="submit">{{ busy ? '正在提交…' : '开始同步' }}</button>
+        </template>
+        <template v-else-if="selected">
+          <p class="font-medium">{{ selected.title }}</p><p class="muted">作用范围：{{ modal==='price' ? price?.label : modal==='stock' ? stock?.label : modal==='sale_state' && saleMarket ? saleMarket.name || saleMarket.site_id : selected.capabilities[modal]?.scope }}</p>
+          <p v-if="selected.capabilities[modal]?.reason" class="muted">{{ selected.capabilities[modal]?.reason }}</p>
+          <p v-if="modal==='archive'" class="rounded-lg bg-amber-50 p-5 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ archiveTarget ? '归档后移入归档列表，并停止在此商家账号的所有店铺展示。原库存与停售设置保留，可以恢复归档。' : '恢复后移回普通商品列表，原停售设置与库存保留；满足平台库存、价格及审核条件后才可销售。' }}</p>
+          <p v-if="modal==='stock' && stock?.reason" class="muted">{{ stock.reason }}</p>
+          <p v-if="modal==='price' && price?.reason" class="muted">{{ price.reason }}</p>
+          <template v-if="!preview">
+            <template v-if="modal==='price'"><label class="block">价格范围<select v-model="scope" class="input mt-2" @change="resetValue"><option v-for="p in selected.prices" :key="p.id" :value="p.id" :disabled="!p.writable">{{ p.label }} · {{ priceKind(p.kind) }} · {{ p.currency }}</option></select></label><p class="muted">当前：{{ price?.currency }} {{ price?.amount }} · {{ priceKind(price?.kind || '') }}</p><label class="block">新价格（{{ price?.currency }}）<input v-model="value" class="input mt-2" inputmode="decimal" /></label></template>
+            <template v-if="modal==='stock'"><label class="block">库存范围<select v-model="scope" class="input mt-2" @change="resetValue"><option v-for="s in selected.stocks" :key="s.id" :value="s.id" :disabled="!s.writable">{{ s.label }}</option></select></label><p class="muted">当前库存：{{ stock?.quantity }}。设置绝对数量，不是增减量。</p><label class="block">目标可售数量<input v-model="value" type="number" min="0" step="1" class="input mt-2" /></label></template>
+            <template v-if="modal==='sale_state'"><label v-if="selected.platform==='yandex' && page?.warehouses?.length" class="mb-4 block">仓库店铺<select v-model="scope" class="input mt-2" @change="saleTarget=saleState"><option disabled value="">请选择仓库店铺</option><option v-for="saleOption in selected.markets" :key="saleOption.id" :value="`campaign:${saleOption.id}`">{{ saleOption.name || saleOption.site_id }}</option></select></label><label class="block">目标销售状态<select v-model="saleTarget" class="input mt-2"><option value="paused">停售（已暂停时可重新确认主动停售）</option><option value="active">恢复销售</option></select></label><p class="rounded-xl bg-amber-50 p-4 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{{ saleTarget==='paused'?'主动停售会影响上述范围内的销售市场，库存同步不会取消停售意图。':'恢复请求仍须满足平台库存、审核及账号限制；提交成功不代表已经恢复在售。' }}</p><p>{{ (saleMarket ? [saleMarket] : selected.markets).map(m=>m.name || `${m.site_id} ${m.logistic_type}`).join('、') }}</p></template>
+            <button class="btn btn-primary w-full" @click="makePreview">预览变更</button>
+          </template>
+          <template v-else><div v-for="(next,field) in changes" :key="field" class="rounded-lg border p-4"><b>{{ fieldNames[field] || field }}</b><p class="muted mt-2 break-all">原：{{ displayValue(field, beforeValue(field)) }}</p><p class="mt-2 break-all text-primary-700">新：{{ displayValue(field, next) }}</p><div v-if="field==='pictures'" class="mt-3 flex flex-wrap gap-2"><OnlinePicturePreview v-for="(url,index) in contentPicturePreviews" :key="index" :src="url" :alt="`目标图片 ${index+1}`" class="size-16" /></div></div><p class="muted">提交前将重新读取平台字段；发生并发变化时会停止修改。</p><div class="flex gap-3"><button class="btn btn-outline" :disabled="busy" @click="preview=false">返回编辑</button><button class="btn btn-primary flex-1" :disabled="busy" @click="submit">{{ busy?'正在提交…':'确认提交' }}</button></div></template>
+        </template>
+      </div>
+    </WorkspaceDialog>
+
     <SkuSourceManagerDialog
       v-if="skuSourceTarget && skuSourceTarget.seller_sku"
       :platform="skuSourceTarget.platform"
@@ -1139,7 +1220,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
       @close="skuSourceTarget = null"
       @updated="handleOnlineSkuSourcesUpdated(skuSourceTarget!, $event)"
     />
-    <WorkspaceDialog :open="!!batchSelection" :title="batchSelection?.title || '批量操作'" :close-disabled="busy" width="640px" data-testid="online-batch-dialog" @close="batchSelection=null">
+    <WorkspaceDialog :open="!!batchSelection" :title="batchSelection?.title || '批量操作'" :modal="false" :close-disabled="busy" width="640px" data-testid="online-batch-dialog" @close="batchSelection=null">
       <template v-if="batchSelection">
         <p class="mb-3">共 {{ batchSelection.preview.product_count }} 个商品、{{ batchSelection.preview.items.length }} 个 SKU，作用范围：{{ batchSelection.preview.scope }}。</p>
         <p class="muted mb-4">勾选商品父行包含该目录下的全部规格，不受搜索和销售状态筛选影响；单独勾选 SKU 仅处理该规格。</p>
@@ -1208,9 +1289,4 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
 }
 .online-action { @apply w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-accent-800 transition hover:bg-accent-100/80 disabled:cursor-not-allowed disabled:opacity-45 dark:text-accent-100 dark:hover:bg-white/5; }
 .online-card { @apply overflow-hidden rounded-2xl border border-accent-200 bg-white dark:border-dark-700 dark:bg-dark-900; }
-.online-overlay { @apply fixed inset-0 z-50 flex justify-end bg-black/35; }
-.online-drawer { @apply h-full w-full max-w-[760px] overflow-y-auto bg-white p-5 shadow-xl dark:bg-dark-900 sm:p-6; }
-.online-modal-layer { @apply z-[60] items-center justify-center p-4; }
-.online-modal { @apply max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-3xl bg-white p-6 shadow-xl dark:bg-dark-900; }
-.online-content-form { @apply max-w-[1000px]; }
 </style>

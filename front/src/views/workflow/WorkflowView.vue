@@ -33,7 +33,6 @@ import DraftWorkspacePanel, { type DraftWorkspaceTab } from '@/components/domain
 import LibraryPanel from '@/components/domain/LibraryPanel.vue'
 import SystemSettingsPanel from '@/components/domain/SystemSettingsPanel.vue'
 import OrderCenterPanel from '@/components/domain/OrderCenterPanel.vue'
-import OrderIntegrationSettings from '@/components/domain/OrderIntegrationSettings.vue'
 import OnlineProductsPanel from '@/components/domain/OnlineProductsPanel.vue'
 import AlibabaDirectPurchaseView from '@/views/workflow/AlibabaDirectPurchaseView.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
@@ -242,6 +241,11 @@ const editorMode = computed<'text' | 'images'>({
   set: (value) => { productEditorTab.value = value === 'images' ? 'images' : 'basic' },
 })
 const productEditorDirty = computed(() => Boolean(editorOpen.value && productEditorSnapshot.value && JSON.stringify(product.value) !== productEditorSnapshot.value))
+watch(product, value => {
+  if (editorOpen.value) productEditorSnapshot.value = JSON.stringify(value)
+}, { flush: 'sync' })
+const draftContentDirty = computed(() => draftSync.draftDirty.value || imageSaveState.dirty.value)
+const showDraftSaveButton = computed(() => ['text', 'category', 'skus'].includes(draftWorkspaceTab.value) || draftContentDirty.value)
 const productEditorMainImage = computed(() => {
   const pool = imagePool.value
   const main = pool.find((img) => img.isMain) || pool[0]
@@ -350,15 +354,6 @@ async function saveProductFacts() {
   if (draftWorkspaceOpen.value) {
     pricingInput.value = input
     if (saved) await draftSync.refresh()
-  }
-}
-
-async function saveProductImages() {
-  productEditorNotice.value = ''
-  await store.saveCurrentImagePool()
-  if (!error.value) {
-    productEditorSnapshot.value = JSON.stringify(product.value)
-    productEditorNotice.value = '商品素材已保存。'
   }
 }
 
@@ -694,7 +689,6 @@ watch(
                 @exchange-ml-code="store.exchangeMlCode"
                 @clear-auth="store.clearPlatformAuth"
               />
-              <OrderIntegrationSettings />
             </div>
           </div>
 
@@ -757,26 +751,15 @@ watch(
                   </div>
                 </div>
 
-                <div class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+                <div v-if="productEditorTab !== 'images' || productEditorDirty" class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
                   <button
-                    v-if="productEditorTab !== 'images'"
                     type="button"
                     data-testid="page-save-button"
                     class="btn btn-primary page-save-btn"
-                    :disabled="loading || !productAttributesValid"
+                    :disabled="loading || !productAttributesValid || !productEditorDirty"
                     @click="saveProductFacts"
                   >
                     <PhFloppyDisk :size="15" aria-hidden="true" />保存商品
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    data-testid="page-save-button"
-                    class="btn btn-primary page-save-btn"
-                    :disabled="loading || !imagePool.length"
-                    @click="saveProductImages"
-                  >
-                    <PhFloppyDisk :size="15" aria-hidden="true" />保存商品素材
                   </button>
                 </div>
               </div>
@@ -868,7 +851,6 @@ watch(
                 v-else
                 ref="productImageEditor"
                 embedded
-                hide-save-action
                 :title="imageEditorTitle"
                 :product="product"
                 :images="imagePool"
@@ -877,7 +859,6 @@ watch(
                 @translate="translateEditorImages"
                 @image-edit="editEditorImages"
                 @upload="store.uploadReferenceImages"
-                @save="saveProductImages"
                 @save-sku-images="store.saveCurrentProduct"
                 @set-main="store.setMainImage"
                 @delete="store.deleteImages"
@@ -909,14 +890,15 @@ watch(
               </template>
               <template #actions>
                 <button
+                  v-if="showDraftSaveButton"
                   type="button"
                   data-testid="page-save-button"
                   class="btn btn-primary page-save-btn"
-                  :disabled="loading || imageWorkbenchBusy || !currentDraft.draftId"
+                  :disabled="loading || imageWorkbenchBusy || !currentDraft.draftId || !draftContentDirty"
                   :title="draftSaveBlockedReason"
                   @click="imageSaveState.save"
                 >
-                  <PhFloppyDisk :size="15" aria-hidden="true" />{{ draftWorkspaceTab === 'images' ? '保存图片设置' : '保存草稿' }}
+                  <PhFloppyDisk :size="15" aria-hidden="true" />保存草稿
                 </button>
               </template>
 

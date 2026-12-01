@@ -59,14 +59,33 @@ describe('workflow settings API', () => {
   })
 })
 
-it('桌面先保存本机连接，业务请求只发送引用和指纹', async () => {
-  const configureModels = vi.fn().mockResolvedValue({ fingerprints: { canvas: 'actual-config' }, models: {} })
+it('桌面先保存本机连接，业务请求只发送引用和指纹，且按连接类型隔离字段', async () => {
+  const configureModels = vi.fn().mockResolvedValue({ fingerprints: { canvas: 'actual-config', codex: 'cli-config' }, models: {} })
   vi.stubGlobal('championDesktop', { localOperations: true, configureModels })
   vi.mocked(apiClient.post).mockResolvedValue({ data: { ok: true }, status: 200 })
-  await testAiModel({ id: 'canvas', connection_type: 'browser', browser_profile: 'personal', browser_proxy: 'http://127.0.0.1:7890' })
+  await testAiModel({
+    id: 'canvas',
+    connection_type: 'browser',
+    browser_profile: 'personal',
+    browser_proxy: 'http://127.0.0.1:7890',
+    command: '',
+    profile: '',
+    sandbox: 'read-only',
+  })
+  // browser 模型绝不将 CLI 表单默认字段（command/profile/sandbox）写入 desktop-connections.json。
   expect(configureModels).toHaveBeenCalledWith({ canvas: { browser_profile: 'personal', browser_proxy: 'http://127.0.0.1:7890' } })
   expect(apiClient.post).toHaveBeenLastCalledWith('/api/test-ai-model', {
     model: { id: 'canvas', connection_type: 'browser', local_connection_id: 'canvas', local_config_fingerprint: 'actual-config' },
   }, { aiConversationId: undefined, timeout: 600_000 })
+
+  await testAiModel({
+    id: 'codex',
+    connection_type: 'cli',
+    command: 'codex',
+    sandbox: 'read-only',
+    browser_profile: 'canvas',
+    browser_url: 'https://gemini.google.com/share/a3adc37e7008',
+  })
+  expect(configureModels).toHaveBeenLastCalledWith({ codex: { command: 'codex', sandbox: 'read-only' } })
   vi.unstubAllGlobals()
 })

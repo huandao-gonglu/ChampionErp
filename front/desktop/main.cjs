@@ -135,9 +135,11 @@ async function initializeDesktop() {
       fs.appendFileSync(browserLogPath, `${new Date().toISOString()} [embedded-browser] ${message}\n`, { mode: 0o600 })
     } catch {}
   }
+  // 开发版默认与正式版一致静默运行内置浏览器，仅在登录/验证或显式开启 CHAMPION_ERP_SHOW_BROWSER=1 时显示。
+  const showBrowserInDev = !app.isPackaged && /^(1|true|yes)$/i.test(String(process.env.CHAMPION_ERP_SHOW_BROWSER || '').trim())
   embeddedBrowser = createEmbeddedBrowser({ BaseWindow, WebContentsView, session: electronSession,
     parent: () => mainWindow, account: browserOwner, layoutVerificationWindow: mountLayout,
-    development: !app.isPackaged, accountsFile: path.join(dataDir, 'config', 'canvas-accounts.json'),
+    development: showBrowserInDev, accountsFile: path.join(dataDir, 'config', 'canvas-accounts.json'),
     log: browserLog })
   const options = { browser: embeddedBrowser, browserOwner, onUnexpectedExit: (error) => {
     void desktopConnection?.stop()

@@ -86,14 +86,20 @@ def sku_image_asset(product: dict[str, Any], fact: dict[str, Any]) -> dict[str, 
 
 
 def replace_draft_sku_images(product: dict[str, Any], draft: dict[str, Any], created: list[dict[str, Any]]) -> None:
-    """显式替换所选原图时，只把当前草稿引用换成处理后的图片。"""
+    """显式替换所选原图时，只把当前草稿已选启用 SKU 的引用换成处理后的图片。"""
     replacements = {
         text_or_empty(item.get("source_asset_id") or item.get("derived_from_id")): text_or_empty(item.get("id"))
         for item in created
         if item.get("id") and (item.get("source_asset_id") or item.get("derived_from_id"))
     }
-    defaults = {sku["id"]: sku.get("image_asset_id", "") for sku in product.get("sku_items", [])}
+    defaults = {
+        sku["id"]: sku.get("image_asset_id", "")
+        for sku in product.get("sku_items", [])
+        if sku.get("active", True)
+    }
     for row in draft.get("sku_items", []):
+        if not row.get("selected") or row.get("sku_id") not in defaults:
+            continue
         overrides = row.setdefault("overrides", {})
         current = overrides.get("image_asset_id", defaults.get(row["sku_id"], ""))
         if current in replacements:

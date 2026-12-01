@@ -1,12 +1,16 @@
-"""三路并发图片领域任务；每张调用既有 Pydantic Direct 入口。"""
+"""多路并发图片领域任务；每张调用既有 Pydantic Direct 入口。"""
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import copy_context
-from threading import BoundedSemaphore, Event
+from dataclasses import dataclass
+from itertools import count
+from threading import BoundedSemaphore, Condition, Event
 from uuid import uuid4
 
 
+from erp_shared.image_trace import normalize_image_trace
 from erp_web.release_guard import release_guard
 from erp_web.schemas.image_batches import ImageBatch, ImageBatchItem
 from erp_web.schemas.image_sets import ImageSetPlan
@@ -17,8 +21,77 @@ from .capability_errors import BusinessCapabilityError
 from . import image_service
 
 
-# 进程内所有图片批次共享上限，不能因同时提交多个批次而放大并发。
-image_request_slots = BoundedSemaphore(3)
+# 进程内所有图片批次共享安全护栏，既支持多账号横向扩容（单账号 2 并发，最高 8 路），又防止多批次叠加打爆本机/代理资源。
+MAX_IMAGE_REQUEST_SLOTS = 8
+image_request_slots = BoundedSemaphore(MAX_IMAGE_REQUEST_SLOTS)
+
+
+@dataclass
+class _BatchPriorityState:
+    batch_seq: int
+    remaining: int
+
+
+class _ImageSlotScheduler:
+    """短批次优先的全局槽位调度器，防止超大草稿长期占满 3 路并发饿死小草稿。"""
+
+    def __init__(self) -> None:
+        self._cond = Condition()
+        self._batch_seq = count(1)
+        self._waiter_seq = count(1)
+        # waiter_id -> (state, item_index)
+        self._waiters: dict[int, tuple[_BatchPriorityState, int]] = {}
+
+    def register_batch(self, queued_count: int) -> _BatchPriorityState:
+        return _BatchPriorityState(batch_seq=next(self._batch_seq), remaining=max(1, int(queued_count)))
+
+    def notify(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    def _is_top_priority(self, waiter_id: int) -> bool:
+        me = self._waiters.get(waiter_id)
+        if me is None:
+            return False
+        my_key = (me[0].remaining, me[0].batch_seq, me[1], waiter_id)
+        for other_id, (state, idx) in self._waiters.items():
+            if other_id == waiter_id:
+                continue
+            if (state.remaining, state.batch_seq, idx, other_id) < my_key:
+                return False
+        return True
+
+    @contextmanager
+    def acquire(self, state: _BatchPriorityState, item_index: int, stopped: Event):
+        waiter_id = next(self._waiter_seq)
+        acquired = False
+        with self._cond:
+            self._waiters[waiter_id] = (state, item_index)
+            self._cond.notify_all()
+        try:
+            while True:
+                if stopped.is_set():
+                    yield False
+                    return
+                check_cancellation()
+                with self._cond:
+                    if self._is_top_priority(waiter_id) and image_request_slots.acquire(blocking=False):
+                        self._waiters.pop(waiter_id, None)
+                        state.remaining = max(1, state.remaining - 1)
+                        acquired = True
+                        self._cond.notify_all()
+                        break
+                    self._cond.wait(timeout=0.05)
+            yield True
+        finally:
+            if acquired:
+                image_request_slots.release()
+            with self._cond:
+                self._waiters.pop(waiter_id, None)
+                self._cond.notify_all()
+
+
+_slot_scheduler = _ImageSlotScheduler()
 
 
 def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
@@ -61,39 +134,51 @@ def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
         store.create(batch)
 
     stopped = Event()
+    queued_initial = sum(1 for item in batch.items if item.status == "queued")
+    priority_state = _slot_scheduler.register_batch(queued_initial)
 
     def stop_queued(reason):
         stopped.set()
         store.fail_queued(conversation_id, f"此图片尚未发送。{reason}")
+        _slot_scheduler.notify()
 
     def work(index, source):
-        with image_request_slots:
-            if stopped.is_set():
-                return []
-            try:
-                check_cancellation()
-                store.update_item(conversation_id, index, status="running", started_at=utc_now())
-                result = process(source)
-                if not result.get("ok") or not result.get("imagePoolItems"):
-                    raise BusinessCapabilityError(result.get("error_code") or "IMAGE_GENERATE_FAILED",
-                        result.get("error") or result.get("message") or "图片服务没有返回结果。")
-                urls = [str(item.get("preview_url") or "") for item in result["imagePoolItems"]]
-                store.update_item(conversation_id, index, result_urls=urls)
-                # persist 必须完成真实商品写入后返回；失败不能标记为成功。
-                check_cancellation()
-                persist(result)
-                store.update_item(conversation_id, index, status="success", finished_at=utc_now(),
-                                  result_urls=urls, result_asset_ids=[str(item["id"]) for item in result["imagePoolItems"] if item.get("id")])
-                return result["imagePoolItems"]
-            except Exception as exc:
-                status = getattr(exc, "status_code", None)
-                error = f"图片服务返回 HTTP {status}。" if status else safe_model_error_text(exc)
-                store.update_item(conversation_id, index, status="failed", finished_at=utc_now(), error=error or "图片处理失败。",
-                                  error_code=str(getattr(exc, "code", "") or ""),
-                                  outcome_unknown=bool(getattr(exc, "outcome_unknown", False)))
-                if getattr(exc, "code", "") in {"CANVAS_REQUEST_NOT_SENT", "DESKTOP_UNAVAILABLE"}:
-                    stop_queued(error)
-                return []
+        try:
+            with _slot_scheduler.acquire(priority_state, index, stopped) as got_slot:
+                if not got_slot or stopped.is_set():
+                    return []
+                try:
+                    check_cancellation()
+                    store.update_item(conversation_id, index, status="running", started_at=utc_now())
+                    result = process(source)
+                    if not result.get("ok") or not result.get("imagePoolItems"):
+                        raise BusinessCapabilityError(result.get("error_code") or "IMAGE_GENERATE_FAILED",
+                            result.get("error") or result.get("message") or "图片服务没有返回结果。")
+                    urls = [str(item.get("preview_url") or "") for item in result["imagePoolItems"]]
+                    store.update_item(conversation_id, index, result_urls=urls)
+                    # persist 必须完成真实商品写入后返回；失败不能标记为成功。
+                    check_cancellation()
+                    persist(result)
+                    store.update_item(conversation_id, index, status="success", finished_at=utc_now(),
+                                      result_urls=urls, result_asset_ids=[str(item["id"]) for item in result["imagePoolItems"] if item.get("id")])
+                    return result["imagePoolItems"]
+                except Exception as exc:
+                    status = getattr(exc, "status_code", None)
+                    error = f"图片服务返回 HTTP {status}。" if status else safe_model_error_text(exc)
+                    err_trace = normalize_image_trace(getattr(exc, "trace", None))
+                    store.update_item(conversation_id, index, status="failed", finished_at=utc_now(), error=error or "图片处理失败。",
+                                      error_code=str(getattr(exc, "code", "") or ""),
+                                      outcome_unknown=bool(getattr(exc, "outcome_unknown", False)),
+                                      trace=err_trace or None)
+                    if getattr(exc, "code", "") in {"CANVAS_REQUEST_NOT_SENT", "DESKTOP_UNAVAILABLE"}:
+                        stop_queued(error)
+                    return []
+        except Exception as exc:
+            error = safe_model_error_text(exc) or "图片处理已取消。"
+            store.update_item(conversation_id, index, status="failed", finished_at=utc_now(), error=error,
+                              error_code=str(getattr(exc, "code", "") or ""),
+                              outcome_unknown=False)
+            return []
 
     def execute():
         workers = max_workers
@@ -105,6 +190,8 @@ def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
             except Exception as exc:
                 # 预检只读取连接状态，即使回执丢失也可以确定图片未发送。
                 stop_queued(safe_model_error_text(exc))
+            finally:
+                _slot_scheduler.notify()
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="image-batch") as pool:
             futures = [pool.submit(copy_context().run, work, index, source) for index, source in enumerate(sources)
                        if not stopped.is_set() and batch.items[index].status == "queued"]

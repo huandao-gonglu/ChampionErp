@@ -143,7 +143,10 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
 
   function isProfileBusy(owner, profile) {
     const key = partitionKey(owner, 'gemini', profile)
-    return [...pages.values()].some(page => page.owner === owner && page.kind === 'gemini' && page.key === key && Boolean(page.callId) && !page.idleTimer)
+    return [...pages.values()].some(page =>
+      page.owner === owner && page.kind === 'gemini' && page.key === key &&
+      page.callIds && page.callIds.size > 0 && !page.idleTimer
+    )
   }
 
   async function clearProfilePartition(owner, profile) {
@@ -249,7 +252,9 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
   }
   function close(page) {
     if (!pages.delete(page.id)) return
+    page.closing = true
     clearTimeout(page.idleTimer)
+    detachDebugger(page)
     for (const popup of page.popups) if (!popup.isDestroyed()) popup.destroy()
     if (page.window && !page.window.isDestroyed()) page.window.destroy()
     if (!page.contents.isDestroyed()) page.contents.close()
@@ -337,13 +342,27 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       if (previous.inspecting && previous.key === key) close(previous)
     }
     if (kind === 'gemini') {
-      const ready = [...pages.values()].find(page => page.idleTimer && page.key === key)
-      if (ready && (showImmediately || ready.url !== url || ready.proxy !== proxy)) close(ready)
-      if (ready && pages.has(ready.id) && call.active() && account() === owner) {
-        clearTimeout(ready.idleTimer)
-        ready.idleTimer = null
-        ready.callId = call.id
-        return ready.id
+      const allowShared = data.share !== false && !showImmediately
+      const matching = [...pages.values()].filter(
+        page => page.kind === 'gemini' && !page.inspecting && !page.retiring && page.key === key
+      )
+      const reusable = matching.find(page =>
+        !showImmediately && page.url === url && page.proxy === proxy &&
+        (Boolean(page.idleTimer) || (allowShared && page.callIds && page.callIds.size > 0))
+      )
+      if (reusable && pages.has(reusable.id) && call.active() && account() === owner) {
+        if (reusable.idleTimer) {
+          clearTimeout(reusable.idleTimer)
+          reusable.idleTimer = null
+        }
+        reusable.callIds.add(call.id)
+        return reusable.id
+      }
+      for (const existing of matching) {
+        if (showImmediately || existing.url !== url || existing.proxy !== proxy) {
+          if (existing.idleTimer) close(existing)
+          else existing.retiring = true
+        }
       }
     }
     const store = session.fromPartition('persist:erp-browser-' + key)
@@ -381,7 +400,13 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     const contents = view.webContents
     const loginCookieBaseline = kind === 'gemini' ? await googleAuthCookieSignature(store) : null
     const page = {
-      owner, kind, key, proxy, url, callId: call.id, id: randomUUID(), contents, store, view,
+      owner, kind, key, proxy, url,
+      callId: kind === 'gemini' ? null : call.id,
+      callIds: kind === 'gemini' ? new Set([call.id]) : null,
+      retiring: false,
+      closing: false,
+      windowReason: '',
+      id: randomUUID(), contents, store, view,
       events: [], popups: new Set(), loginCookieBaseline, lastRecoverProbeAt: 0,
     }
     pages.set(page.id, page)
@@ -430,6 +455,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
 
   function show(page, reason) {
     const labels = { BROWSING: page.kind === 'gemini' ? 'Gemini' : '1688', CANVAS_PREVIEW: '请打开 Canvas 应用预览', CANVAS_CONNECTION: '正在等待 Canvas 翻译连接' }
+    page.windowReason = reason || 'LOGIN'
     page.windowLabel = labels[reason] || '登录与验证'
     if (!page.window) {
       const win = new BaseWindow({ parent: parent(), width: 1100, height: 800, show: false,
@@ -445,6 +471,17 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         resize()
         win.on('resize', resize)
       }
+      win.on('close', event => {
+        if (page.closing) return
+        const currentParsed = safeUrl(page.contents.getURL() || '')
+        const onGoogleAuth = Boolean(currentParsed && isGoogleAuthHost(currentParsed.hostname))
+        const interactiveLogin = page.windowReason === 'LOGIN' || onGoogleAuth
+        // 后台 Canvas 窗口手动点关闭时改为安全隐藏，不中断在飞生图或销毁热页面；登录态窗口仍正常关闭。
+        if (page.kind === 'gemini' && !interactiveLogin && !page.inspecting) {
+          event.preventDefault()
+          win.hide()
+        }
+      })
       win.on('closed', () => { page.window = null; close(page) })
       page.contents.on('did-navigate', (_event, url) => {
         const parsed = safeUrl(url)
@@ -453,7 +490,14 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     }
     const currentParsed = safeUrl(page.contents.getURL() || page.url)
     if (currentParsed) page.window.setTitle(page.windowLabel + ' · ' + currentParsed.origin)
-    if (!page.window.isVisible()) { page.window.show(); page.view.webContents.focus() }
+    if (!page.window.isVisible()) {
+      if (page.kind === 'gemini' && reason === 'BROWSING' && typeof page.window.showInactive === 'function') {
+        page.window.showInactive()
+      } else {
+        page.window.show()
+        page.view.webContents.focus()
+      }
+    }
   }
 
   async function evaluateProbeSignedIn(probe, expression, deadline) {
@@ -548,19 +592,29 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         login_popup_closed: !!p.loginPopupClosed, visited_login: !!p.visitedLogin && !p.returnedFromHome }))
     const page = pages.get(data.page)
     if (!page || page.inspecting || page.owner !== owner || page.contents.isDestroyed()) throw new Error('原验证页面已关闭，请重新开始。')
-    if (page.kind === 'gemini' && page.callId !== call.id) throw new Error('此 Canvas 页面属于其他操作。')
+    if (page.kind === 'gemini' && (!page.callIds || !page.callIds.has(call.id))) throw new Error('此 Canvas 页面属于其他操作。')
     if (action === 'release_canvas' && page.kind === 'gemini') {
-      // 保留已打开的预览，让预检与后续图片共用它。空闲、切换账号或退出时释放。
+      // 保留已打开的预览，让预检与后续/并发图片共用；仍有在飞租约时保持运行，全部释放后再进入空闲计时。
+      page.callIds.delete(call.id)
+      if (page.callIds.size > 0) return
+      if (page.retiring) {
+        close(page)
+        return
+      }
       if (!development) {
         page.window?.hide()
         for (const popup of page.popups) if (!popup.isDestroyed()) popup.destroy()
       }
-      detachDebugger(page)
       page.events.length = 0
-      page.callId = null
       page.idleTimer = setTimeout(() => close(page), canvasIdleMs)
       page.idleTimer.unref()
       return
+    }
+    if (action === 'detach_debugger' && page.kind === 'gemini') {
+      if (page.callIds.size > 1) return false
+      detachDebugger(page)
+      page.events.length = 0
+      return true
     }
     if (action === 'recover_login' && page.kind === 'gemini') return recoverLogin(page, data.expression, call)
     if (action === 'resume' && page.kind === '1688') {
@@ -602,7 +656,16 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       return true
     }
     if (action === 'asset' && page.kind === '1688') return readAsset(page, data)
-    if (action === 'close') { close(page); return }
+    if (action === 'close') {
+      if (page.kind === 'gemini') {
+        page.callIds.delete(call.id)
+        page.retiring = true
+        if (page.callIds.size === 0) close(page)
+        return
+      }
+      close(page)
+      return
+    }
     if (action === 'navigate' && allowedNavigation(page.kind, data.url)) return navigate(page, data.url)
     if (action !== 'command' || !commands.has(data.method)) throw new Error('不支持的内置网页操作。')
     if (page.kind === 'gemini' && data.method === 'Runtime.evaluate' && !data.session_id && !data.collect_events) {
@@ -651,7 +714,22 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     await Promise.all([...stores].map(persist))
   }
   function finish(callId, keepId, failed = false) {
-    for (const page of pages.values()) {
+    for (const page of [...pages.values()]) {
+      if (page.kind === 'gemini') {
+        if (!page.callIds || !page.callIds.has(callId)) continue
+        page.callIds.delete(callId)
+        if (page.callIds.size > 0) {
+          // 仍有同页并发请求在飞，只标记退场不强杀页面，避免误伤其他图片。
+          if (failed) page.retiring = true
+          continue
+        }
+        if (development && failed && page.window && !page.window.isDestroyed()) {
+          page.inspecting = true
+        } else {
+          close(page)
+        }
+        continue
+      }
       if (page.callId !== callId) continue
       if (page.id === keepId && page.kind === '1688' && page.window && !page.window.isDestroyed()) page.callId = null
       else if (development && failed && page.window && !page.window.isDestroyed()) {

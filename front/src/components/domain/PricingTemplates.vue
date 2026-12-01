@@ -155,7 +155,7 @@ onMounted(load)
     <p v-if="error && !managerOpen && !saveOpen" class="pricing-field-error mt-2" role="alert">{{ error }} <button v-if="!templatesLoaded" type="button" class="underline" @click="load">重试</button></p>
   </div>
 
-  <WorkspaceDialog :open="managerOpen" title="核价模板" variant="drawer" width="544px" :close-disabled="busy" @close="managerOpen = false">
+  <WorkspaceDialog :open="managerOpen" title="核价模板" variant="drawer" width="544px" :modal="false" :close-disabled="busy" @close="managerOpen = false">
     <div class="my-5 flex gap-3"><input v-model="search" aria-label="搜索模板" class="pricing-input min-w-0 flex-1" type="search" placeholder="搜索模板" /><button type="button" class="pricing-button" :disabled="busy || disabled" @click="openSave()">新建模板</button></div>
     <p v-if="error && !saveOpen" role="alert" class="pricing-inline-warning mb-4">{{ error }}</p>
     <article v-for="template in filtered" :key="template.id" class="pricing-template-card" :class="{ selected: currentId === template.id }">
@@ -170,10 +170,10 @@ onMounted(load)
       </div>
     </article>
     <div v-if="!filtered.length" class="py-14 text-center"><PhStack :size="36" class="mx-auto text-accent-300" /><p class="mt-4 font-semibold">{{ search ? '没有找到匹配模板' : '还没有核价模板' }}</p></div>
-    <template #footer><button type="button" class="pricing-button w-full" :disabled="busy" @click="managerOpen = false">完成</button></template>
+    <template #footer><div class="pr-20"><button type="button" class="pricing-button w-full" :disabled="busy" @click="managerOpen = false">完成</button></div></template>
   </WorkspaceDialog>
 
-  <WorkspaceDialog :open="saveOpen" :title="editing ? '编辑核价模板' : '保存核价模板'" width="560px" :close-disabled="busy" @close="saveOpen = false">
+  <WorkspaceDialog :open="saveOpen" :title="editing ? '编辑核价模板' : '保存核价模板'" width="560px" :modal="false" :z-index="60" :close-disabled="busy" @close="saveOpen = false">
     <label class="my-5 block"><span class="field-label">模板名称</span><input v-model="name" class="pricing-input mt-2 w-full" aria-label="模板名称" maxlength="80" placeholder="例如：日常直发" /></label>
     <details v-if="editInput" :open="!!editing" class="pricing-template-parameters"><summary class="cursor-pointer text-sm font-semibold">{{ editing ? '修改费用与定价规则' : '查看保存的费用与定价规则' }}<WorkspaceHint label="模板保存范围说明" content="仅保存手动费用与定价规则，不含官方佣金、自动运费、商品资料和单个 SKU 覆盖值。" /></summary><PricingFeesEditor :input="editInput" :disabled="busy" /></details>
     <label class="mt-5 flex items-start gap-3 text-sm"><input v-model="includeRates" type="checkbox" class="mt-1" :disabled="busy" /><span class="inline-flex items-center gap-1">同时保存本次手动汇率<WorkspaceHint label="同时保存本次手动汇率说明" content="未勾选时，下次使用 API 实时汇率。" /></span></label>

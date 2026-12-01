@@ -355,3 +355,176 @@ def test_draft_progress_tracks_all_six_steps_and_keeps_precheck_not_ready_in_unp
     assert ready_row["progress"]["prep_stage"] == "ready_to_publish"
     assert ready_row["progress"]["completed_steps"] == 6
     assert all(step["state"] == "done" for step in ready_row["progress"]["steps"])
+
+
+def test_draft_image_progress_turns_green_on_ui_adopted_processed_images_and_confirm_keep() -> None:
+    from erp_web.facades import image_facade, product_facade
+    from erp_web.product_model.draft_progress import compute_draft_progress
+
+    app = get_context()
+    # 1. 页面采用 AI 生成图（即使写入了 images_manually_modified_at 且无 image_preparation），图步直接变绿
+    _seed_product_and_draft("prod-ui-gen", "draft-ui-gen", platform="ozon", site="global")
+    prod = app.products.load_product_from_index("prod-ui-gen", "")
+    prod["source"]["image_pool"] = [
+        {"id": "raw-1", "url": "https://img.test/raw-1.jpg", "origin": "1688"},
+        {"id": "raw-2", "url": "https://img.test/raw-2.jpg", "origin": "1688"},
+        {"id": "gen-1", "url": "https://img.test/gen-1.jpg", "origin": "ai_generated"},
+    ]
+    app.products.save_product(prod)
+
+    draft = app.products.draft_record("draft-ui-gen")
+    assert draft is not None
+    saved, status = product_facade.save_draft_payload(
+        {"draft": {**draft, "images": [{"asset_id": "gen-1", "role": "main", "order": 0}]}}
+    )
+    assert status == 200 and saved["draft"]["images_manually_modified_at"]
+    gen_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-ui-gen")
+    gen_steps = {s["key"]: s for s in gen_row["progress"]["steps"]}
+    assert gen_steps["images"]["state"] == "done"
+    assert "加工/上传图" in gen_steps["images"]["summary"]
+
+    # 2. 仅有原图时为 partial；手工确认保留原图后立即变绿（mode='kept'）
+    _seed_product_and_draft(
+        "prod-raw-keep",
+        "draft-raw-keep",
+        platform="ozon",
+        site="global",
+        draft_extra={"images": [{"asset_id": "raw-1", "role": "main", "order": 0}]},
+    )
+    raw_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-raw-keep")
+    assert {s["key"]: s["state"] for s in raw_row["progress"]["steps"]}["images"] == "partial"
+
+    keep_draft = app.products.draft_record("draft-raw-keep")
+    assert keep_draft is not None
+    kept_res, keep_status = image_facade.confirm_keep_draft_images_payload(
+        {"draft_id": "draft-raw-keep", "updated_at": keep_draft["updated_at"]}
+    )
+    assert keep_status == 200
+    assert kept_res["draft"]["image_preparation"]["mode"] == "kept"
+    kept_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-raw-keep")
+    assert {s["key"]: s["state"] for s in kept_row["progress"]["steps"]}["images"] == "done"
+
+    # 3. 确认保留后，如再次手工换成另一张未加工原图，旧 kept 状态被清空并回到 attention，不误报绿色
+    latest_keep = app.products.draft_record("draft-raw-keep")
+    assert latest_keep is not None
+    swapped, swap_status = product_facade.save_draft_payload(
+        {"draft": {**latest_keep, "images": [{"asset_id": "raw-2", "role": "main", "order": 0}]}}
+    )
+    assert swap_status == 200 and swapped["draft"]["image_preparation"] == {}
+    swapped_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-raw-keep")
+    assert {s["key"]: s["state"] for s in swapped_row["progress"]["steps"]}["images"] == "attention"
+
+    # 4. 清空全部图片时始终为 pending，即使历史残留 image_preparation 也不误报绿色
+    assert compute_draft_progress(
+        {
+            "title": "T",
+            "has_description": True,
+            "image_count": 0,
+            "processed_image_count": 0,
+            "image_preparation_mode": "generated",
+            "images_manually_modified_at": "",
+            "selected_sku_pricing": [],
+            "targets": [{"platform": "ozon", "site": "global"}],
+        }
+    )["steps"][2]["state"] == "pending"
+
+
+def test_reset_draft_images_restores_original_images_clears_state_and_dismisses_batches() -> None:
+    import pytest
+    from erp_web.facades import image_facade, product_facade
+    from erp_web.product_model.image_preparation import image_preparation_status
+    from erp_web.schemas.image_batches import ImageBatch, ImageBatchItem
+    from erp_web.schemas.requests import RequestValidationError
+
+    app = get_context()
+    _seed_product_and_draft("prod-reset-img", "draft-reset-img", platform="ozon", site="global")
+    prod = app.products.load_product_from_index("prod-reset-img", "")
+    prod["source"]["image_pool"] = [
+        {"id": "raw-1", "url": "https://img.test/raw-1.jpg", "origin": "1688", "is_main": True, "order": 0},
+        {"id": "raw-2", "url": "https://img.test/raw-2.jpg", "origin": "1688", "order": 1},
+        {"id": "sku-raw-1", "url": "https://img.test/sku-raw-1.jpg", "origin": "1688", "is_sku": True, "order": 2},
+        {"id": "gen-1", "url": "https://img.test/gen-1.jpg", "origin": "ai_generated", "derived_from_id": "raw-1", "order": 3},
+        {"id": "gen-sku-1", "url": "https://img.test/gen-sku-1.jpg", "origin": "ai_generated", "derived_from_id": "sku-raw-1", "order": 4},
+        {"id": "upload-1", "url": "https://img.test/upload-1.jpg", "origin": "local_upload", "order": 5},
+    ]
+    prod["sku_items"] = [
+        {"id": "sku-1", "name": "红色", "image_asset_id": "sku-raw-1", "active": True},
+    ]
+    app.products.save_product(prod)
+
+    draft = app.products.draft_record("draft-reset-img")
+    assert draft is not None
+    saved, status = product_facade.save_draft_payload(
+        {
+            "draft": {
+                **draft,
+                "images": [
+                    {"asset_id": "gen-1", "role": "main", "order": 0},
+                    {"asset_id": "upload-1", "role": "detail", "order": 1},
+                ],
+                "sku_items": [
+                    {
+                        "sku_id": "sku-1",
+                        "selected": True,
+                        "overrides": {"image_asset_id": "gen-sku-1"},
+                    }
+                ],
+            }
+        }
+    )
+    assert status == 200
+    assert saved["draft"]["images_manually_modified_at"]
+
+    # 版本冲突拒绝重置
+    conflict_res, conflict_status = image_facade.reset_draft_images_payload(
+        {"draft_id": "draft-reset-img", "updated_at": "stale-version"}
+    )
+    assert conflict_status == 409
+    assert conflict_res["error_code"] == "VERSION_CONFLICT"
+
+    # 有进行中图片批次时拒绝重置
+    running_batch = ImageBatch(
+        conversation_id="batch-reset-running",
+        product_id="prod-reset-img",
+        draft_id="draft-reset-img",
+        prompt="生成套图",
+        items=[ImageBatchItem(index=0, source_id="raw-1", status="running")],
+        created_at="2026-12-01T00:00:00+00:00",
+        updated_at="2026-12-01T00:00:00+00:00",
+    )
+    app.image_batches.create(running_batch)
+    with pytest.raises(RequestValidationError) as exc_info:
+        image_facade.reset_draft_images_payload(
+            {"draft_id": "draft-reset-img", "updated_at": saved["draft"]["updated_at"]}
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.error_code == "DRAFT_IMAGES_BUSY"
+
+    # 批次结束后执行恢复原图
+    app.image_batches.update_item("batch-reset-running", 0, status="success", result_asset_ids=["gen-1"])
+    reset_res, reset_status = image_facade.reset_draft_images_payload(
+        {"draft_id": "draft-reset-img", "updated_at": saved["draft"]["updated_at"]}
+    )
+    assert reset_status == 200
+    assert reset_res["image_batch"] is None
+    reset_draft = reset_res["draft"]
+    assert [ref["asset_id"] for ref in reset_draft["images"]] == ["raw-1", "raw-2"]
+    assert "image_asset_id" not in (reset_draft["sku_items"][0].get("overrides") or {})
+    assert reset_draft["images_manually_modified_at"] == ""
+    assert reset_draft["image_preparation"] == {}
+
+    # 素材池保留已生成素材，不影响其他草稿与素材复用
+    latest_product = app.products.load_product_from_index("prod-reset-img", "")
+    pool_ids = {item["id"] for item in latest_product["source"]["image_pool"]}
+    assert {"raw-1", "raw-2", "sku-raw-1", "gen-1", "gen-sku-1", "upload-1"} <= pool_ids
+
+    # 历史批次从当前草稿工作台隐藏，但仍可按 conversation_id 追溯
+    assert app.image_batches.latest_for_draft("draft-reset-img") is None
+    assert app.image_batches.get("batch-reset-running") is not None
+
+    # 准备状态与列表进度彻底回到未加工初始状态
+    prep = image_preparation_status(latest_product, reset_draft)
+    assert prep["status"] == "unprocessed"
+    assert prep["manually_modified"] is False
+    reset_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-reset-img")
+    assert {s["key"]: s["state"] for s in reset_row["progress"]["steps"]}["images"] == "partial"

@@ -5,7 +5,7 @@
 - 不导出采集箱状态与采集日志（导入后宿主商品固定 ``in_library=False``，不进入接收方采集箱）；
 - 按草稿与 SKU 实际引用裁剪图片池，避免携带多余采集废图；
 - 清空所有 UPC/条码字段（保留 ``master_sku`` 与草稿 ``sku``）、发布运行态及图片平台/S3 托管交付态；
-- 完整保留文案、类目、属性、核价、运费、物流方案与 SKU 配置，由目标账号的发布预检统一核对。
+- 完整保留文案、类目（含禁售/待确认筛查阻断记录 ``category_block``）、属性、核价、运费、物流方案与 SKU 配置，由目标账号的发布预检与当前禁售名单统一核对。
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ except Exception:  # pragma: no cover
 from erp_web.db import new_draft_id
 from erp_web.product_model import (
     PLATFORMS,
+    normalize_category_block,
     normalize_platform_draft,
     validate_product_root_fields,
 )
@@ -103,7 +104,6 @@ _DRAFT_SERVER_PUBLISH_DEFAULTS: dict[str, Any] = {
     "status": "",
     "publish_status": "",
     "category_precheck": {},
-    "category_block": {},
     "last_precheck": {},
     "last_precheck_target": {},
     "last_publish_task": {},
@@ -405,6 +405,12 @@ def _prepare_draft_for_export(draft: dict[str, Any]) -> dict[str, Any]:
         target = deepcopy(raw_target)
         for key, default in _DRAFT_SERVER_PUBLISH_DEFAULTS.items():
             target[key] = deepcopy(default)
+        raw_target_block = target.pop("categoryBlock", None)
+        target["category_block"] = normalize_category_block(
+            target.get("category_block")
+            if isinstance(target.get("category_block"), dict)
+            else raw_target_block
+        )
         target["validation_errors"] = []
         target["attributes"] = _strip_barcode_attributes(target.get("attributes"))
         if isinstance(target.get("sites_to_sell"), list):
@@ -418,6 +424,28 @@ def _prepare_draft_for_export(draft: dict[str, Any]) -> dict[str, Any]:
             target["sites_to_sell"] = cleaned_ops
         cleaned_targets.append(target)
     exported["target_sites"] = cleaned_targets
+
+    raw_root_block = exported.pop("categoryBlock", None)
+    root_block = normalize_category_block(
+        exported.get("category_block")
+        if isinstance(exported.get("category_block"), dict)
+        else raw_root_block
+    )
+    primary_target = cleaned_targets[0] if cleaned_targets else None
+    primary_block = (
+        primary_target.get("category_block")
+        if isinstance(primary_target, dict) and isinstance(primary_target.get("category_block"), dict)
+        else {}
+    )
+    exported["category_block"] = (
+        deepcopy(primary_block)
+        if primary_block
+        else (
+            {}
+            if isinstance(primary_target, dict) and str(primary_target.get("category_id") or "").strip()
+            else root_block
+        )
+    )
 
     cleaned_skus: list[dict[str, Any]] = []
     for raw_row in exported.get("sku_items") or []:

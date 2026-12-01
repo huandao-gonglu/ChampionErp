@@ -266,7 +266,10 @@ onMounted(() => {
   <WorkspaceDialog
     :open="true"
     title="1688 采购货源管理"
-    width="760px"
+    variant="drawer"
+    width="680px"
+    :modal="false"
+    :z-index="60"
     :close-disabled="busy || resolving"
     @close="emit('close')"
   >

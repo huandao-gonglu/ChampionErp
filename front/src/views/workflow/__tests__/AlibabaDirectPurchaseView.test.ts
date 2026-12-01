@@ -432,13 +432,14 @@ describe('AlibabaDirectPurchaseView', () => {
     expect(wrapper.get('dialog').text()).toContain('88001001')
 
     // 内部按下、外部松开不关闭抽屉
+    const backdrop = wrapper.get('[data-testid="workspace-dialog-backdrop"]')
     await wrapper.get('dialog article').trigger('pointerdown', pointer)
-    await wrapper.get('dialog').trigger('pointerup', pointer)
+    await backdrop.trigger('pointerup', pointer)
     expect(wrapper.findComponent(WorkspaceDialog).props('open')).toBe(true)
 
     // 正常遮罩点击关闭抽屉
-    await wrapper.get('dialog').trigger('pointerdown', pointer)
-    await wrapper.get('dialog').trigger('pointerup', pointer)
+    await backdrop.trigger('pointerdown', pointer)
+    await backdrop.trigger('pointerup', pointer)
     expect(wrapper.findComponent(WorkspaceDialog).props('open')).toBe(false)
 
     // 预览并创建第二单

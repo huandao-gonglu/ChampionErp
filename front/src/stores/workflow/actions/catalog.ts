@@ -20,7 +20,6 @@ import {
   loadDraft as loadDraftApi,
   loadProduct as loadProductApi,
   saveDraft as saveDraftApi,
-  saveImagePool,
   saveProduct as saveProductApi,
   uploadImages,
 } from '@/api/workflow/catalog'
@@ -658,21 +657,6 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     }
   }
 
-  async function saveCurrentImagePool() {
-    loading.value = true
-    setError('')
-    try {
-      const result = await saveImagePool(product.value, product.value.source.imagePool)
-      product.value = result.product
-      if (result.productsIndex.length) productsIndex.value = result.productsIndex
-      addLog('图片池变更已保存。')
-    } catch (exc) {
-      setError(exc instanceof Error ? exc.message : '保存图片池失败')
-    } finally {
-      loading.value = false
-    }
-  }
-
   async function setMainImage(imageId: string) {
     loading.value = true
     setError('')
@@ -884,7 +868,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     productsRefreshing, draftsRefreshing, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, updateDraftTargets,
     updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip, toggleProductSelection,
     selectAllProducts, claimProductsToDrafts, generateCopyForSelectedProducts, enqueueSelectedProducts,
-    uploadReferenceImages, clearSourceImages, saveCurrentImagePool, setMainImage, deleteImages, editImagesWithPrompt,
+    uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,
     saveCurrentProduct, saveCurrentDraft, assignUpc, generateCopy, generateImagePromptPack, translateImages,
   }
 }

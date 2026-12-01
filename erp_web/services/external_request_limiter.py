@@ -9,6 +9,12 @@ from threading import Condition
 import time
 from typing import Callable, Literal
 
+from erp_shared.adaptive_concurrency import (
+    AimdScale as _AdaptiveState,
+    decrease_aimd_scale,
+    effective_concurrency,
+    increase_aimd_scale,
+)
 from erp_web.schemas.external_requests import ExternalRequestBlocked, QuotaPace, RequestContext, RequestFailure
 
 RATE_BACKOFF_STEPS = (2.0, 5.0, 15.0, 60.0)
@@ -55,15 +61,6 @@ class _CooldownState:
     kind: Literal["rate_limit", "transient", "interface_403"]
     probe_id: str = ""
     probe_until: float = 0.0
-
-
-@dataclass
-class _AdaptiveState:
-    """平台上限之下的当前有效比例；只在内存中存在，满额时删除。"""
-
-    scale: float
-    changed_at: float
-    decreased_at: float
 
 
 @dataclass
@@ -156,7 +153,7 @@ class ExternalRequestLimiter:
         return state.scale if state is not None else 1.0
 
     def _effective_concurrency(self, ctx: RequestContext, limit: PlatformLimit) -> int:
-        return max(1, int((limit.concurrency or 1) * self._scale(ctx, limit)))
+        return effective_concurrency(limit.concurrency or 1, self._scale(ctx, limit))
 
     def _decrease_unlocked(self, ctx: RequestContext, *, sent_at: float, now: float) -> None:
         """乘性减：同一批在途请求晚到的 429 只减一次。"""
@@ -165,12 +162,18 @@ class ExternalRequestLimiter:
             return
         key = self._adaptive_key(ctx, limit)
         state = self._adaptive.get(key)
-        if state is not None and sent_at <= state.decreased_at:
+        next_state = decrease_aimd_scale(
+            state,
+            sent_at=sent_at,
+            now=now,
+            decrease_factor=ADAPTIVE_DECREASE_FACTOR,
+            min_scale=ADAPTIVE_MIN_SCALE,
+        )
+        if next_state is state:
             return
-        scale = max(ADAPTIVE_MIN_SCALE, (state.scale if state else 1.0) * ADAPTIVE_DECREASE_FACTOR)
-        self._adaptive[key] = _AdaptiveState(scale=scale, changed_at=now, decreased_at=now)
+        self._adaptive[key] = next_state
         logging.getLogger(__name__).info(
-            "外部请求自适应降速：平台=%s，账号=%s，有效比例=%.3f", ctx.platform, ctx.account_id, scale,
+            "外部请求自适应降速：平台=%s，账号=%s，有效比例=%.3f", ctx.platform, ctx.account_id, next_state.scale,
         )
 
     def _increase_unlocked(self, ctx: RequestContext, *, now: float) -> None:
@@ -178,14 +181,18 @@ class ExternalRequestLimiter:
         limit = self._limits.get(ctx.platform, PlatformLimit())
         key = self._adaptive_key(ctx, limit)
         state = self._adaptive.get(key)
-        if state is None or now - state.changed_at < ADAPTIVE_INCREASE_INTERVAL:
+        if state is None:
             return
-        scale = state.scale + ADAPTIVE_INCREASE_STEP
-        if scale >= 1.0:
+        next_state = increase_aimd_scale(
+            state,
+            now=now,
+            increase_step=ADAPTIVE_INCREASE_STEP,
+            increase_interval=ADAPTIVE_INCREASE_INTERVAL,
+        )
+        if next_state is None:
             self._adaptive.pop(key, None)
         else:
-            state.scale = scale
-            state.changed_at = now
+            self._adaptive[key] = next_state
 
     def _matching_scopes(self, ctx: RequestContext) -> tuple[tuple[str, str, str, str], ...]:
         return (

@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as catalog from '@/api/workflow/catalog'
+import * as draftImagesApi from '@/api/draftImages'
 import { normalizeProductIndexItem } from '@/api/workflow/normalizers/responses'
 import { createEmptyProduct } from '@/constants/initialState'
 import { useWorkflowStore } from '@/stores/workflow'
@@ -128,15 +129,69 @@ it('草稿工作台原地替换视图，跳去补商品后可返回草稿再返�
   } finally { wrapper.unmount() }
 })
 
-it('商品编辑页各页签（含图片素材）与草稿编辑页共用同一右上角吸顶保存坐标', async () => {
-  const { wrapper, load, select } = await setup('library')
+it('商品编辑与草稿编辑顶栏保存按钮遵守脏状态禁用，并按页签收敛移除空转/冲突按钮', async () => {
+  const { wrapper, store, load, select } = await setup('library')
   try {
     load.mockResolvedValueOnce(response('first'))
     await select(0)
     const header = wrapper.get('section[aria-label="商品编辑工作台"] header.page-header-sticky')
     expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
+    expect(header.get('[data-testid="page-save-button"]').attributes('disabled')).toBeDefined()
 
+    // 图片素材页签即时落库，无主档未保存改动时不渲染冗余的「保存商品素材」按钮
     await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片素材'))!.trigger('click')
-    expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品素材')
+    expect(header.find('[data-testid="page-save-button"]').exists()).toBe(false)
+
+    // 修改主档字段后启用保存按钮，即使停留在图片素材页签也展示「保存商品」以防漏存
+    store.product.name = '已修改标题'
+    await flushPromises()
+    expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
+    expect(header.get('[data-testid="page-save-button"]').attributes('disabled')).toBeUndefined()
   } finally { wrapper.unmount() }
+
+  const draftEnv = await setup('drafts')
+  try {
+    vi.spyOn(draftImagesApi, 'fetchDraftImageState').mockResolvedValue({ unchanged: true, batch: null } as never)
+    vi.spyOn(draftEnv.store, 'loadDraft').mockImplementation(async () => {
+      draftEnv.store.currentDraft.draftId = 'draft-1'
+      draftEnv.store.currentDraft.productId = 'first'
+      draftEnv.store.currentDraft.platform = 'mercadolibre'
+      draftEnv.store.currentDraft.title = '原标题'
+      return true
+    })
+    draftEnv.wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', { draftId: 'draft-1', productId: 'first', platform: 'mercadolibre' }, 'text')
+    await flushPromises()
+
+    const draftWorkspace = draftEnv.wrapper.getComponent(DraftWorkspacePanel)
+    const saveBtn = () => draftWorkspace.find('[data-testid="page-save-button"]')
+    const switchTab = async (label: string) => {
+      await draftWorkspace.findAll('button[role="tab"]').find(tab => tab.text().includes(label))!.trigger('click')
+      await flushPromises()
+    }
+
+    // 文本页签展示保存草稿，未改动时禁用
+    expect(saveBtn().text()).toBe('保存草稿')
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+
+    // 图片、核价、发布预检页签在无未保存草稿内容时隐藏顶栏保存按钮
+    await switchTab('编辑图片')
+    expect(saveBtn().exists()).toBe(false)
+    await switchTab('核价')
+    expect(saveBtn().exists()).toBe(false)
+    // 仅调整核价费用参数不会触发顶栏保存草稿（核价通过页内应用售价保存）
+    draftEnv.store.pricingInput.domesticFreightCny = 12
+    await flushPromises()
+    expect(saveBtn().exists()).toBe(false)
+    await switchTab('发布预检')
+    expect(saveBtn().exists()).toBe(false)
+
+    // 修改草稿内容后，即使位于图片/预检页签也会显示启用的「保存草稿」（不再出现「保存图片设置」）
+    draftEnv.store.currentDraft.title = '新标题'
+    await flushPromises()
+    expect(saveBtn().text()).toBe('保存草稿')
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+    await switchTab('编辑图片')
+    expect(saveBtn().text()).toBe('保存草稿')
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+  } finally { draftEnv.wrapper.unmount() }
 })

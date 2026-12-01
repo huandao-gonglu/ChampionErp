@@ -194,7 +194,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
     enqueueSelectedProducts: combined.enqueueSelectedProducts,
     uploadReferenceImages: combined.uploadReferenceImages,
     clearSourceImages: combined.clearSourceImages,
-    saveCurrentImagePool: combined.saveCurrentImagePool,
     setMainImage: combined.setMainImage,
     deleteImages: combined.deleteImages,
     editImagesWithPrompt: combined.editImagesWithPrompt,

@@ -355,6 +355,47 @@ def test_managed_canvas_url_from_admin_overrides_local_url_without_breaking_fing
         config.model({**model_binding, "canvas_url": "https://untrusted.test/share/evil"})
 
 
+def test_browser_model_ignores_and_cleans_legacy_cli_fields_in_local_fingerprint(tmp_path):
+    import json
+    from desktop_runtime.config import LocalConfig
+    from erp_shared.browser_ai import canvas_connection_defaults
+    from erp_shared.desktop import local_configuration_fingerprint
+
+    config = LocalConfig(tmp_path)
+    defaults = canvas_connection_defaults()
+    # 模拟旧版前端将 CLI 默认字段误写入 browser 模型的 desktop-connections.json。
+    config.path.parent.mkdir(parents=True, exist_ok=True)
+    config.path.write_text(json.dumps({
+        "gemini_canvas_browser": {
+            **defaults,
+            "command": "",
+            "profile": "",
+            "sandbox": "read-only",
+        }
+    }))
+    model_binding = {
+        "id": "gemini_canvas_browser",
+        "connection_type": "browser",
+        "browser_provider": "gemini",
+        "canvas_managed": True,
+        "canvas_url": defaults["browser_url"],
+        "local_connection_id": "gemini_canvas_browser",
+        "local_config_fingerprint": local_configuration_fingerprint(defaults, connection_type="browser"),
+    }
+    effective = config.model(model_binding)
+    assert effective["browser_url"] == defaults["browser_url"]
+    assert "sandbox" not in effective
+    assert "command" not in effective
+
+    # 下次更新 browser 字段时自动清理残留 CLI 字段，返回一致的 browser 指纹。
+    updated = config.update({"gemini_canvas_browser": {**defaults, "browser_proxy": "http://127.0.0.1:7890"}})
+    assert set(updated["models"]["gemini_canvas_browser"]) == set(defaults)
+    assert updated["fingerprints"]["gemini_canvas_browser"] == local_configuration_fingerprint(
+        {**defaults, "browser_proxy": "http://127.0.0.1:7890"},
+        connection_type="browser",
+    )
+
+
 def _delegation_context(monkeypatch, broker):
     from types import SimpleNamespace
     import erp_web.context as context_module

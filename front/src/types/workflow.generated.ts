@@ -25,6 +25,7 @@ export interface BackendDesktopReply {
   error: string
   error_code: string
   outcome_unknown: boolean
+  trace: Record<string, unknown>
 }
 
 export interface BackendAlibabaAuthorizationStatus {
@@ -702,6 +703,7 @@ export interface BackendAiModelConfig {
   capability_profiles?: Record<string, BackendAiCapabilityProfile>
   timeout_seconds?: number
   thinking_enabled?: boolean
+  thinking_level?: string
   canvas_managed?: boolean
   canvas_url?: string
   local_connection_id?: string
@@ -733,6 +735,19 @@ export interface BackendCanvasAccountStatus {
   scope: string
   desktop_online: boolean
   accounts: Array<BackendCanvasAccountSummary>
+}
+
+export interface BackendCanvasImageModelOption {
+  id: string
+  label: string
+  supports_thinking_level: boolean
+  description: string
+}
+
+export interface BackendCanvasThinkingLevelOption {
+  value: string
+  label: string
+  description: string
 }
 
 export interface BackendAiReasoningSettings {
@@ -786,6 +801,7 @@ export interface BackendAppConfig {
   system_settings?: BackendSystemSettings
   forbidden_categories?: BackendForbiddenCategories
   image_hosting?: Record<string, unknown>
+  image_presets?: Record<string, unknown>
   ai_tool_approval_mode?: "ask" | "auto" | "full"
   ai_models?: Array<BackendAiModelConfig>
   ai_use_case_bindings?: Record<string, BackendAiUseCaseBinding>
@@ -866,6 +882,7 @@ export interface BackendImageBatchItemPayload {
   finished_at: string
   result_asset_ids?: Array<string>
   error_code?: string
+  trace?: Record<string, unknown> | null
 }
 
 export interface BackendImageBatchSnapshot {
@@ -886,6 +903,41 @@ export interface BackendImageBatchSnapshot {
   image_set?: BackendImageSetPlanPayload | null
 }
 
+export interface BackendImagePresetSlotPayload {
+  key: string
+  title: string
+  role: "main" | "detail" | "scene" | "selling_point" | "material" | "size" | "package"
+  prompt: string
+}
+
+export interface BackendImageStylePresetPayload {
+  id: string
+  name: string
+  description: string
+  builtin: boolean
+  platforms: Array<string>
+  aspect_ratio: "auto" | "1:1" | "3:4" | "4:3"
+  default_common_strategy?: "redraw_each" | "preset_slots"
+  style_prompt: string
+  main_page_prompt: string
+  secondary_page_prompt: string
+  sku_page_prompt: string
+  missing_sku_page_prompt: string
+  slots: Array<BackendImagePresetSlotPayload>
+}
+
+export interface BackendImagePresetsConfigurationPayload {
+  default_preset_by_platform: Record<string, string>
+  custom_presets: Array<BackendImageStylePresetPayload>
+}
+
+export interface BackendImagePresetsViewPayload {
+  default_preset_by_platform: Record<string, string>
+  presets: Array<BackendImageStylePresetPayload>
+  builtin_presets?: Array<BackendImageStylePresetPayload>
+  builtin_system_prompt?: string
+}
+
 export interface BackendImageSetPagePayload {
   key: string
   title: string
@@ -894,11 +946,41 @@ export interface BackendImageSetPagePayload {
   source_image_ids: Array<string>
   scope?: "common" | "sku"
   sku_ids?: Array<string>
+  sku_source_mode?: "original" | "synthesized"
+  visual_description?: string
 }
 
 export interface BackendImageSetPlanPayload {
   style: string
   pages: Array<BackendImageSetPagePayload>
+  mode?: "preset_direct" | "custom_plan"
+  common_strategy?: "redraw_each" | "preset_slots" | null
+  preset_id?: string
+  user_prompt?: string
+  aspect_ratio?: "auto" | "1:1" | "3:4" | "4:3"
+}
+
+export interface BackendSkuVisualSpecPayload {
+  sku_ids: Array<string>
+  reference_image_ids: Array<string>
+  visual_description: string
+}
+
+export interface BackendMissingSkuGroupPayload {
+  group_key: string
+  sku_ids: Array<string>
+  names: Array<string>
+  options_summary: string
+  has_visual_facts: boolean
+  auto_description: string
+  candidate_reference_ids: Array<string>
+}
+
+export interface BackendDraftSkuImageInspectionPayload {
+  bound_sku_count: number
+  missing_with_facts: Array<BackendMissingSkuGroupPayload>
+  missing_needs_visual_fact: Array<BackendMissingSkuGroupPayload>
+  candidate_reference_ids: Array<string>
 }
 
 export interface BackendMercadoLibreMarketplaceBinding {

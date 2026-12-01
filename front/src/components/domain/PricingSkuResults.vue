@@ -95,8 +95,8 @@ function status(entry: SkuPricingEntry) {
     </div>
     <footer class="pricing-results-footer"><span>共 {{ groups.length }} 个 SKU · {{ filtered.length }} 项报价<span v-if="filtered.length !== entries.length"> / 全部 {{ entries.length }} 项</span></span><span>连续滚动查看</span></footer>
   </section>
-  <WorkspaceDialog :open="!!activeEntry" title="SKU 核价明细" variant="drawer" width="544px" @close="detailKey = ''">
+  <WorkspaceDialog :open="!!activeEntry" title="SKU 核价明细" variant="drawer" width="544px" :modal="false" @close="detailKey = ''">
     <PricingSkuDetails v-if="activeEntry" :entry="activeEntry" :loading="loading" :stale="stale" :usd-cny-rate="usdCnyRate" @shipping-amount="emit('shippingAmount', activeEntry.target.targetKey, $event, activeEntry.row.sku_id)" @repair="emit('repair', activeEntry)" @retry="emit('retry')" />
-    <template #footer><button type="button" class="pricing-button w-full" @click="detailKey = ''">完成</button></template>
+    <template #footer><div class="pr-20"><button type="button" class="pricing-button w-full" @click="detailKey = ''">完成</button></div></template>
   </WorkspaceDialog>
 </template>

@@ -21,7 +21,7 @@
 脚本对外结果通过原生输出 hook 转为 JSON 可编码值，避免 `type(...)` 等 Python
 对象使整轮历史编码失败；内核与业务回执不变，版本缺口与移除条件见[共用业务数据读取](business-data-access.md)。
 `PythonToolBudget` 对 `run_code` 内嵌套工具调用发射原生 `CodeProgressEvent(CapabilityEvent)`（限频 150ms），并在遭遇 402/401/403 等致命模型故障时附带去重的 `fatal_errors` 立即推送；`vercel_ai_ui_service.py` 通过 `VercelAIEventStream.handle_capability_event` 映射为瞬态 `DataChunk(type="data-code-progress", transient=True)`；前端 `aiChat` 经 `onData` 接收并仅作实时展示，不写入消息历史。`ai_model_errors.py` 与 `ai_agent_factory.py` 在 402/401/403 时统一注入「功能 + 模型」归属文案及 `use_case_id`/`use_case_label`/`model_id`/`model_name` 详情，前端 `aiMessagePresentation.ts` 将 `business_write_receipts` 中嵌套的致命模型故障按模型去重提取至关注区红色告警卡并提供直达授权配置的入口。
-`ai_model_config.resolve_ai_model` 以 `global.chat` 作为默认通用模型：未单独覆盖时，文本/多模态通用功能（`category.product_match`/`copy.generate`/`copy.preview`/`text.translate`/`image.plan`）显式继承 `global.chat`，能力不足（如缺少识图）时明确报错而非按列表顺序静默回落；前端「功能绑定」主视图收敛为「默认通用模型 + 图片翻译/重绘模型」，其余用例及超时/生成参数收纳于折叠的「高级：按功能单独覆盖」。
+`ai_model_config.resolve_ai_model` 以 `global.chat` 作为默认通用模型：未单独覆盖时，文本/多模态通用功能（`category.product_match`/`copy.generate`/`copy.preview`/`text.translate`）显式继承 `global.chat`，能力不足时明确报错而非按列表顺序静默回落；已移除独立的 `image.plan` 子规划模型绑定（旧配置中的历史键在规范化时自动剥离）；前端「功能绑定」主视图收敛为「默认通用模型 + 图片翻译/重绘模型」，其余用例及超时/生成参数收纳于折叠的「高级：按功能单独覆盖」。
 当原生 `PrepareTools` 因工具额度耗尽或进入最后收尾保留窗口清空内部工具时，`DirectAndPythonToolset.get_tools` 同步返回空工具集；对于允许文本输出的 Agent（如 `global.chat`），`AiAgentFactory._bounded_model_settings` 同步设置 `ToolOrOutput(function_tools=[])` 避免继续调用空壳 `run_code`，而纯结构化输出 Agent（如 `category.product_match`）保留 `tool_choice` 未显式强制（由 `PrepareTools` 清空 `function_tools` 仅留 `final_result`），防止思考/不支持 `required` 的模型触发 `pydantic_ai.UserError`；若出现 `UserError`，`_safe_agent_error` 显式映射为不可重试的 `AI_MODEL_REQUEST_UNSUPPORTED`。
 
 `ai_tool_bridge.py` 将已有输出 Schema 通过原生 `Tool.prepare` / `ToolDefinition.return_schema`
@@ -183,7 +183,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 前端 `modelRequiresDesktop` 据此直接提交；没有或多台在线桌面时仍走桌面交接。AI 工具、审批恢复与
 `/api/image-processing/continue` 不使用代执行。回归见 `tests/test_desktop_split.py`。
 
-Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`canvas_managed=True`，自动匹配跳过，需显式绑定到 `image.translate`）展示于「授权配置 → AI 模型」左侧列表；其修图项目地址（`canvas_url`）由管理员在「系统设置 → 管理员共享设置」（`/api/admin/settings`）统一维护并经根库 `ConfigStore.gemini_canvas_url()` 下发，桌面端 `LocalConfig.model()` 经 `erp_shared.browser_ai.normalize_canvas_url` 白名单校验后生效（不破坏用户本机代理的 `local_config_fingerprint`）。Electron `embedded-browser.cjs` 按 ERP 账号哈希持久化多 Google 账号分区与元数据（兼容承接旧 `canvas` 分区，空闲保活 5 分钟），桌面端提供 `canvas.accounts` / `canvas.account.login` / `canvas.account.logout` / `canvas.account.toggle` 与后端 `/api/ai-config/canvas/account-{login,logout,toggle}`；登录态校验提取 Google 邮箱与名称，取消登录先核对任务未占用再彻底清空对应分区存储；多启用账号按可用数并行（上限 3 路）并在 429/401 时轮换与冷却；Canvas 请求过滤 `thought` 中间图并在单图模式收敛至最后一张有效终图，兼容中英文共享应用确认弹窗、HTTP 401 非 JSON 自动重登与 `AbortSignal.timeout`。网页端只读展示在线桌面账号摘要，任何配置/账号操作均经 `launchDesktop` 唤起桌面端。
+Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`canvas_managed=True`，自动匹配跳过，需显式绑定到 `image.translate`）展示于「授权配置 → AI 模型」左侧列表；支持在设置卡中直接选择图片模型（默认且当前实测可用 `gemini-3.1-flash-image-preview`，并支持自定义模型名）与思考深度（`thinking_level`：留空默认启用推荐的 `high` 视觉自检，或显式选 `high` / `minimal`），由 `erp_shared/browser_ai.py` 声明能力目录并经 `ai_model_config.public_ai_config` 下发，`LocalConfig.model()` 作为业务字段保留且不影响 `local_config_fingerprint`；桌面端执行 `canvas.edit` 时默认传 `responseModalities=["IMAGE"]` 与 `maxOutputTokens=32768`，按需写入 `imageConfig.aspectRatio` 与 `thinkingConfig.thinkingLevel`，偶发 `MAX_TOKENS` / `STOP` 无图时原地静默兜底重试 1 次，失败态仍经 `DesktopReply.trace` 透传并落盘到批次失败项。其修图项目地址（`canvas_url`）由管理员在「系统设置 → 管理员共享设置」（`/api/admin/settings`）统一维护并经根库 `ConfigStore.gemini_canvas_url()` 下发，桌面端 `LocalConfig.model()` 经 `erp_shared.browser_ai.normalize_canvas_url` 白名单校验后生效（不破坏用户本机代理的 `local_config_fingerprint`）。Electron `embedded-browser.cjs` 按 ERP 账号哈希持久化多 Google 账号分区与元数据（兼容承接旧 `canvas` 分区，空闲保活 5 分钟），桌面端提供 `canvas.accounts` / `canvas.account.login` / `canvas.account.logout` / `canvas.account.toggle` 与后端 `/api/ai-config/canvas/account-{login,logout,toggle}`；登录态校验提取 Google 邮箱与名称，取消登录先核对任务未占用再彻底清空对应分区存储；多启用账号按可用数并行（上限 3 路）并在 429/401 时轮换与冷却；Canvas 请求过滤 `thought` 中间图并在单图模式收敛至最后一张有效终图，同时提取轻量执行追踪（`actual_model_version`、`thought_summary`、`thought_image_count`、`has_thought_signature`、`usage`、`attempts`/`retried_reasons`），兼容中英文共享应用确认弹窗、HTTP 401 非 JSON 自动重登与 `AbortSignal.timeout`。网页端只读展示在线桌面账号摘要，任何配置/账号操作均经 `launchDesktop` 唤起桌面端。
 
 `source_collect_workflows.collect_browser_url` 调用本机 `collect.read`，后端才读目标商品、
 规范化、登记图片并经 `ProductStore` 保存。采集页面按已保存 URL 的方式执行。浏览器采集由桌面打开商品页，1688 API 采集由后端解析商品编号并使用当前账号授权。独立接口 `/api/collect-1688` 仍支持显式提交 URL 与模式。
@@ -246,6 +246,9 @@ Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model
 - `schemas/external_requests.py` 定义 RequestContext（含授权测试穿透 `bypass_auth_block` 与 AI 单轮请求上限 `max_operation_requests`）、阻断与写入未知契约；
   `ExternalRequestNotSent` 表示传输层确认尚未发送 HTTP 请求，记为 `not_sent` 且退回预算、不触发写入未知。平台错误由 `schemas/platform_errors.py` 持有。
 - `services/external_request_context.py` 关联 HTTP、领域 Job、AI Tool（默认单轮上限 40 次真实外发）的来源与取消/时间边界，仅读本地账号绑定。
+- `erp_shared/adaptive_concurrency.py` 提供无副作用纯内存 AIMD 缩放、阶梯退避与半开单探针恢复核，由后端 `services/external_request_limiter.py` 与桌面端 `desktop_runtime/gemini_canvas_runtime.py` 共用。
+- `erp_shared/image_trace.py` 提供跨生图通道（Gemini Canvas、OpenAI/Pydantic API 及未来网页绘图 Provider）共用的轻量执行追踪契约（`normalize_image_trace`、`enrich_image_trace`）与单原图像素差异度计算（`compute_image_diff_mad` / `suspected_unchanged`），在 `image_translate_service` 统一落盘到 `media_assets.raw.image_edit.trace` / `raw.image_translate.trace`。
+- 开发态单图干跑探针：`POST /api/dev/image-probe`（`http_route_units/dev_routes.py` → `services/dev_image_probe_service.py`）仅在 `scripts/dev.sh` 显式注入 ≥32 字节随机 `ERP_DEV_DEBUG_TOKEN`（写 `data/logs/dev-debug.token`、`0600`、退出清理）且本机回环非浏览器无反代头请求携带匹配 `X-Dev-Debug-Token` 时放行，生产/默认环境返回 `404`；支持内存态覆盖 `model`/`thinking_level`/`aspect_ratio`/`max_output_tokens`/`response_modalities`/`reframe_to_square` 委托在线桌面端试跑，不写商品素材池也不改 `app_config`，成功与无图失败态均返回完整 `trace`。
 - `services/external_request_limiter.py` 是进程内纯内存并发闸门、令牌桶、共享背压退避（429/420 按轮次 2s→5s→15s→60s，并发在途不重复升级）、5xx 内存短熔断与鉴权/账号熔断；Ozon 默认 3 并发 / 15 RPS，Yandex 默认按 `quota_key` 4 并发，Mercado 默认 4 并发。平台常量是上限：账号/并发配额级 429 按 AIMD 把有效并发与 RPS 减半（下限 1/4，同批在途只减一次），之后每 10 秒有成功加回 1/8；配额余量偏低时按 `QuotaPace` 均匀放行到重置时间。零 SQLite 轮询写锁。
 - `services/external_request_manager.py` 是 urllib API 外发唯一入口；普通 JSON、表单、图片上传与采集请求均接入。
   外部 Chrome 的版本检查、标签页查询/创建及外部标签验证轮询统一经 `desktop_runtime/browser_debug_http.py`；
@@ -353,7 +356,7 @@ Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model
   生成时重建预览并检查 `preview_fingerprint`，编辑只作用于本次请求的导出覆盖值。
   无品牌值取自模板元数据；中文型号只在整个已同步分组的俄文标题一致且无跨组重名时自动复用标题，
   不以选中子集决定型号。中文型号、完整字典中的无效品牌阻止导出；品牌字典不完整时提示到平台核对。
-  前端 `OzonExportDialog.vue` 复用 `WorkspaceDialog`；列表仅增加选择列和筛选栏的“操作”菜单。
+  前端 `OzonExportDialog.vue` 以原地二级页承载导出向导（行内编辑抽屉与标题修正对比复用 `WorkspaceDialog`）；列表仅增加选择列和筛选栏的“操作”菜单。
   字段与输出契约见 `schemas/ozon_template_export.py`，操作与验证说明见 [Ozon 模板导出](ozon-template-export.md)。
 - `http_route_units/online_product_routes.py` 是列表/详情及同步、单件状态刷新、修改、回读、人工结束、失败重试的唯一 HTTP 入口。
   `facades/online_product_facade.py` 负责请求转换；`facades/online_product_factory.py` 显式装配三个平台适配器。
@@ -658,57 +661,33 @@ CLI / Browser use case
 - 完整草稿准备的图片内容入口为 `draft_images_prepare` → `runtime_units/draft_image_prepare.py`，
   只在需要出图时检查规划 API 模型、重绘模型、桌面连接和可用参考图，通过后才登记准备任务并返回 `queued`。
   缺少桌面时保留当前图片指纹供继续处理，直到真正提交前不写入失败批次。
-  后台使用提交时的原图与 SKU 执行规划、生成、采用。
+  后台使用提交时的原图与 SKU 执行生成与采用（零子规划模型等待）。
   多草稿先提交，主对话继续做文案、属性和核价。商品事实读图默认仅接受来源原图。
-  无关资料更新可与规划并行；逐页入池时，内容相同的草稿保留版本，整套采用前复核素材、目标语言和 SKU，再合入最新草稿。规划和逐页生成共用图片请求并发上限。使用 Gemini Canvas 的批次在规划前检查通道，失败即返回原因。
+  无关资料更新可与出图并行；逐页入池时，内容相同的草稿保留版本，整套采用前复核素材、目标语言和 SKU，再合入最新草稿。使用 Gemini Canvas 的批次在建批前检查通道，失败即返回原因且不落死批次。
   独立工作完成后，`draft_images_wait` 经 Pydantic AI 原生 Deferred 和领域 Job 读取器等待实际采用结果。
   当前安装的 Harness BackgroundTools 在 run 因审批或补问暂停时会取消未完成任务，因此任务必须由领域库持有；
   若原生后台工具支持跨暂停恢复已登记领域任务，可重新评估此适配。服务重启结算为待核对，不重放生成。
-  `auto` 对未加工图片生成共用套图及已选 SKU 独立图；人工修改或历史加工素材返回待确认，
+  `auto` 对未加工图片按预设直出共用套图、已有原图 SKU 及缺图 SKU 补画；人工修改或历史加工素材返回待确认，
   等待确认期间其他资料可继续准备。共用参考优先使用当前草稿，草稿尚无共用图时，
-  从本商品适用于目标平台的非 SKU 素材中选取。自动规划最多读取 12 张可用参考，
-  优先主图与不同用途，再按原顺序补足。
+  从本商品适用于目标平台的非 SKU 素材中选取（最多 12 张，优先主图与不同用途）。
+  SKU 缺图由 `image_set_service.inspect_draft_sku_images` 自动分为三档：有独立原图直接走 SKU 主图预设；缺独立原图但规格文本明确（颜色/数量/组合清楚）按视觉维度去重（同款不同服装尺码合并为 1 组）自动走缺图预设合成；缺原图且外观模糊（如仅写“A款/规格1”）严禁盲画，返回 `status="needs_sku_visual_facts"` 及 `missing_skus` 引导主 AI 先调 `product_image_read` 查看来源原图并用 `sku_visual_specs` 传入真实外观描述与基准参考图（原图与资料均看不清时询问用户）。主 AI 如需深度重组杂乱素材，可直接以 `mode="custom_plan"` 传入 `custom_pages` 逐页策划。
   明确保留使用 `keep`，明确要求套图或确认重做使用 `regenerate`；
   两者绑定当前图片内容指纹，确认期间图片变化则拒绝旧决定。
   HTTP 草稿保存以共用图集合及 SKU 配图变化记录 `images_manually_modified_at`，
   排序、角色调整和 SKU 勾选不算人工内容修改；手动修图结果在资产 `raw.image_content_actor` 记录来源。
   `image_preparation` 是 Store 维护的当前版本决定，普通保存不能伪造或清除。
   缺少历史操作者证据时仅保护已加工素材，不推断由谁完成。
-  全批成功后一次采用，原图留在素材池；部分失败或结果未知保留原引用，按原批次核对，
+  全批成功后一次采用（含合成 SKU 图覆盖），原图留在素材池；部分失败或结果未知保留原引用，按原批次核对，
   不自动重放计费。当前已生成或已保留版本重复准备直接复用；新图片使旧决定失效。
   内容状态与上传、水印、托管链接独立，发布资源仍经 `product_publish_prepare` 检查和准备。
   `draft_prepare_for_market` 的图片步骤只整理现有引用，不能替代套图内容准备。
   回归见 `tests/test_draft_image_prepare.py`。
-- 草稿图片工作台提供独立的「生成套图」入口：`POST /api/draft-images/plan-set` 经
-  `image_facade` → `image_set_service.plan_image_set`，用 `image.plan` 绑定的识图 API 模型
-  和 `AiAgentFactory` 原生 `BinaryContent` / `PromptedOutput` 读取整组素材、生成可编辑方案。
-  此功能要求文本、JSON 和图片理解（`image_understanding`）三项能力。已有绑定保留模型 ID，曾仅通过文本和 JSON 测试的模型需补测图片理解。
-  设计提示词由 `image.plan` 独立配置，不加载文案或图片翻译 Prompt；事实约束由 focused service 注入。
-  方案是待生成图片的领域设计内容，
-  不包含下一步工具计划。生成前后复核草稿版本，模型等待和参考图片文件预检均在商品锁外。
-  `POST /api/draft-images/generate-set` 注册既有 `ImageBatchStore` 批次，每页作为独立输出项，
-  经 `image_translate_service` / `ai_gateway` 生成；`combine_references` 将同页多张参考图放进
-  一次原生多模态请求，API 与显式 Canvas 连接都不逐张套用相同提示词。结果只合入商品素材池，
-  不自动改变草稿引用。`schemas/image_sets.py` 定义方案，批次保存设计内容与真实结果资产 ID，
-  重新打开可恢复预览；单页重做引用原批次，保留未重做页面的实际状态和结果，不重新执行或计费。
-  套图范围支持全部生成、只生成共用主图、只生成 SKU 图。
-  `plan-set` 按实际目标接收共用参考图或启用的 `sku_ids`，也可同时接收两组。
-  只选 SKU 时从已绑定原图直接组成可编辑的规格图方案，无需共用图参考素材或共用图规划模型。
-  `sku_image_targets` 按真实当前图片关联合并目标，
-  共用方案完成后为每组添加沿用统一风格的 SKU 主图页面，不允许模型猜测规格绑定。
-  `ImageSetPage.scope/sku_ids` 区分共用与独立规格用途；旧页面缺省为共用图。
-  SKU 页面只能引用其绑定规格的一张当前原图，生成输入只包含绑定规格的事实，生成与重做均复核范围和来源；采用后的原素材关系
-  由真实生成资产的 `raw.image_set` 保留，用于原方案单页重做。无独立图片的规格继续使用共用套图。
-  采用由 `useDraftImageWorkbench` 同次保存共用引用和选中 SKU 的图片覆盖，SKU 结果不进入共用图集，
-  未采用或失败项保留当前图片；共用图可排序，第一张成为共用主图。整次采用复用本次打开的撤销边界，
-  撤销/重做一起恢复共用与 SKU 引用，不执行模型。旧图片批次缺省新增字段后继续读取，不重放历史任务。
-  已核对 Pydantic AI 2.44.0 的[多模态输入](https://pydantic.dev/docs/ai/core-concepts/input/)与
-  [结构化输出](https://pydantic.dev/docs/ai/core-concepts/output/)；沿用已有 Images Model 适配，
-  不增加 SDK 推理旁路或 Agent loop。回归见 `tests/test_image_sets.py` 及前端工作台/套图组件测试。
+- 套图视觉风格预设与三层提示词体系：内置系统提示词 `erp_web/assets/prompts/image_generation_system.json`（`ai_prompt_templates` 以 `image.generate` 加载）与 `platforms.json`（含 MercadoLibre / Yandex / Ozon 图片规范）构成不可违背的商品事实与平台红线；`schemas/image_presets.py` 与 `services/image_preset_service.py` 提供 4 套开箱内置预设及用户自定义预设（持久化于 `app_config.image_presets`，受保护不被通用客户端保存覆盖），经 `BusinessQuery` `settings.image_presets`（`GET /api/image-presets`）由页面与 AI 共用只读查询，`POST /api/image-presets/save` 保存；`ImagePresetsSettingsPanel.vue` 挂载于「系统设置 → 套图风格预设」。`compose_generation_prompt` 按实际 `aspect_ratio` 对齐平台参考画幅与版式描述（消除方图与竖版文案冲突），对 `no_text_page=True`（首图与已绑图 SKU 主图）采用极简直达提示词（锁定纯白 `#FFFFFF` 背景并去除多余中文属性 JSON 与多层重复红线），固定槽位参考图上限收敛至 2 张且无数字尺寸时 `size` 槽位自动切换为「核心结构与收纳」展示；`image_set_service.generate_page` 显式透传 `aspect_ratio` 至 `image_translate_service` → `ai_gateway`，且仅在 Gemini Canvas 单图无文字近似方图重构 `1:1`（无自定义 `user_prompt`）时自动走 `3:4` 生成 + `image_input_optimizer.expand_clean_studio_image_to_square` 边缘平滑无缝扩方以破除 `1:1→1:1` 复制锁定（不影响场景/卖点等副图）。用户补充要求（`user_prompt`）优先覆写预设默认视觉风格，但不可突破系统事实红线。
+- 草稿图片工作台「生成套图」与出图热路径优化：`POST /api/draft-images/plan-set` 经 `image_facade` → `image_set_service.build_preset_image_set` 确定性按预设与规格事实组装可编辑方案（支持共用图 `redraw_each` 原图 1 对 1 换风与 `preset_slots` 固定槽位直出、已有原图 SKU 及缺图 SKU 合成），无需独立规划模型或识图 API；`DraftImageSetDialog.vue` 支持「预览/微调方案」与「按预设直出」一键提交，并展示 `skuInspection` 缺图分档与合成图核对徽章。`POST /api/draft-images/generate-set` 注册既有 `ImageBatchStore` 批次，经 `image_translate_service` / `ai_gateway` 生成；`services/image_input_optimizer.py` 在送往 Gemini Canvas 与 API 生图模型前将大图等比压缩至长边 ≤ 1280px 高质 JPEG（保留磁盘无损原图，小图原样直通）；`desktop_runtime/gemini_canvas_runtime.py`、`gemini_browser_session.py` 与 Electron `embedded-browser.cjs` 支持单账号同热页面共享并发租约（单账号保守天花板 2 并发，按已启用健康账号数线性扩容至总护栏 8 路，桌面执行器将 `canvas.edit` 与控制/账号/1688 采集分池隔离），并复用 `erp_shared.adaptive_concurrency.AdaptiveAccountPool` 落实 429 同批去重、阶梯退避（30s→90s→300s）、半开单探针恢复、AIMD 加性回升、原子最轻负载调度、多账号并发预热、45 秒连接健康缓存、热页面跳过冗余登录探测与 `canvas_account_upsert` 写盘节流。`ImageSetPage.sku_source_mode`（`original`/`synthesized`）与 `visual_description` 区分原图 SKU 与规格合成 SKU，结果资产 `raw.image_set.synthesized_sku` 保留溯源，旧图片批次缺省新增字段后继续读取。回归见 `tests/test_image_presets.py`、`tests/test_image_sets.py`、`tests/test_gemini_canvas_runtime.py` 及前端工作台/预设组件测试。
 - 草稿图片 V2 由 `DraftImageWorkbench.vue` 展示共用主图与区域内去重后的当前 SKU 图片；同一资产可在两区展示，标明关联 SKU 及共用用途，勾选跨区同步，总数和处理提交按资产 ID 去重。`ProductImageEditorPanel.vue` 保留商品素材池入口。页面不做版本分组或 SKU 配图，历史错误加入的共用引用照实展示，不自动清理。
   `useDraftImageWorkbench.ts` 固定提交目标、清空提交选择；移出、添加、排序和撤销/重做经既有草稿保存入口立即持久化，只改图片引用，保留 SKU 独立引用、价格和源文件。上传在短锁内合入最新素材池，回执 `uploaded_image_ids` 只标识本次上传，不能按素材池增量猜测范围而混入另一草稿的结果。
   撤销栈限定本次打开的草稿工作台，切换工作台内标签保留，关闭或刷新后建立新边界；重新加载或外部更新改变图片引用时旧历史失效。一次批次只记录成功项形成的前后引用差异，重做不再生成或计费。保存回执丢失先重读真实状态，不假报撤销成功。
-  `POST /api/draft-images/process` 经 `image_facade` 注册既有 `ImageBatchStore` 批次后异步执行；`POST /api/draft-images/state` 只读查询当前草稿与原批次。批次携带草稿 ID，同草稿只准一批；进度快照必须在草稿读取前固定，避免终态配旧引用。前端断线保留请求 ID，重新打开按草稿恢复查询，不重发模型请求；仅排队或执行中的图片占用草稿。批次结束后释放草稿，已发送但结果未知的图片保留核对提示，可手动重新选择；登录或排队阶段明确未发送的超时计为普通失败。
+  `POST /api/draft-images/process` 经 `image_facade` 注册既有 `ImageBatchStore` 批次后异步执行；`POST /api/draft-images/state` 只读查询当前草稿与原批次；`POST /api/draft-images/confirm-keep` 经 `image_facade` 在校验版本和空闲批次后写入 `image_preparation.mode="kept"`，使人工确认保留的原图在草稿进度与 AI 准备中直接闭合为完成态。批次携带草稿 ID，同草稿只准一批；进度快照必须在草稿读取前固定，避免终态配旧引用。前端断线保留请求 ID，重新打开按草稿恢复查询，不重发模型请求；仅排队或执行中的图片占用草稿。批次结束后释放草稿，已发送但结果未知的图片保留核对提示，可手动重新选择；登录或排队阶段明确未发送的超时计为普通失败。
   `ProductStore.save_draft_content` 通过上下文显式注入的图片任务 guard 阻止冲突图片写入，页面保存入口另在短锁内检查任务；网络与模型调用不占商品锁。处理期间引用被其他路径改动时保留生成资产并拒绝套用到变化后的范围。
   `image_pool_core._pool_display_item` 保留 `derived_from_id`、`source_asset_id`、语言和供应商字段；历史仅有 `source_asset_id` 的前端读取映射继续保留。
   `replace_selected` 只替换当前草稿原有共用位置与 SKU 引用；SKU 专属结果不能追加到共用图集。显式输入 ID 不再受素材池旧勾选或平台标签二次过滤。
@@ -1760,14 +1739,14 @@ SKU 新草稿默认选品由 `sku_model.new_draft_sku_rows` 定义：全部启�
 - `runtime_units/order_source_bindings.py` 从冻结发布任务提取关联；`publish_bus.py` 在发布终态持久保存，采购服务仅在首次启用时一次性回填历史任务（由 `procurement_meta.publish_jobs_backfilled_v1` 标记），不再每次启动全表扫描 `publish_jobs`。采集箱美化展示规格文案不阻断底层 `(offer_id, sku_id, spec_id)` 自动采购身份。
 - 商品 SKU 持有脱离 `draft_id` 的稳定统一货号 `master_sku`（[sku_model.py](../erp_web/product_model/sku_model.py)），新草稿跨平台默认继承同一 `master_sku`（同平台复制草稿时追加副本后缀防撞 SKU）；采集箱删除商品（`remove_product_from_library`）在存在关联草稿时仅将商品移出采集箱（`in_library=false`），不再触发 `ON DELETE CASCADE` 误删草稿与图片，待关联草稿全部删除且无发布记录后自动回收孤儿主档。
 - 独立 SKU 货源映射由 `services/sku_procurement_service.py`（`order_procurement_facade.sku_source_command`、POST `/api/sku-sources/{resolve-1688,query,bind,set-default,remove,link-master}`）管理：店铺级映射保留在 `sales_sku_bindings`，跨平台共享货源与老店异名 SKU 归并分别保存在 `master_sku_sources` 与 `sku_master_links`，支持 1 个默认采购源 + 多个备选采购源。Yandex 使用企业级共享标识 `yandex:biz:*`，Ozon / Mercado 优先写入稳定原生账号标识 `{platform}:acc:{account_id}` 并兼容历史发布哈希读取，避免重授权字段变化导致货源失联。订单详情页（`OrderProcurementLine.vue`）与在线商品页（`OnlineProductsPanel.vue`）共用 `SkuSourceManagerDialog.vue`。
-- `OrderCenterPanel.vue` 负责订单页面编排与筛选，`OrderListTable.vue` 承载紧凑列表与分页；`OrderDetailPanel.vue` 为可直达的订单详情抽屉，`OrderNotificationsDrawer.vue` 承载通知、同步异常与重试。
+- `OrderCenterPanel.vue` 负责订单页面编排与筛选，`OrderListTable.vue` 承载紧凑列表与分页；`OrderDetailPanel.vue` 为可直达的原地订单详情工作区，`OrderNotificationsDrawer.vue` 承载通知、同步异常与重试。
 Yandex 交货信息由 `runtime_units/orders_yandex.py` 在订单同步及通知读取时调用 `services/order_handover_service.py`，按订单页批量查询并严格验证批次归属；`schemas/order_handover.py` 的结果随 `OrderSnapshot.handover` 一起持久化，由普通订单详情返回。`OrderHandoverPanel.vue` 只展示本地快照，不独立外发或刷新。批次分页失败走订单任务的失败与重试，保留旧快照；旧数据缺少该字段仍可读取。外部管理器仅把确切的批次搜索 PUT 归为只读，订单请求范围包含其 campaign 配额。
 地址备注由 `facades/order_address_note_facade.py` → `stores/order_address_note_store.py` 在订单领域库独立持久化；契约见 `schemas/order_address_notes.py`，GET/POST `/api/orders/address-note` 只读写本地。按平台、店铺和原地址匹配，平台同步不覆盖；保存校验订单地址与备注版本。`OrderAddressNote.vue` 提供点击展开、关闭自动保存的气泡，复用完整遮罩指针手势并向外层订单传播锁定状态。
 
 - Yandex 订单列表、详情和跨境报单统一使用已同步在线商品的图片。`order_procurement_facade` 校验订单所属店铺在当前授权企业范围内，使用企业与所选发布 campaign 标识的既有在线目录缓存；图片属于企业商品，可供同企业其他店铺读取，采购来源仍按各店铺身份隔离。`OnlineProductStore.thumbnails` 批量读取对应远端 SKU 的 HTTPS 缩略图；`OrderProcurementService.present_orders` 校验订单账号与 SKU 身份后补充图片，不发起远端请求、不改写原始订单快照。未同步、身份不符或图片缺失时显示占位，不回退到本地发布图片或 1688 采购图片。包裹编辑可从这些商品带入说明及图片，保存后为独立资料；已创建远端报单不因页面读取而自动更新。
 - 其他平台仍由 `order_source_bindings.py::published_sku_image` 从冻结 SKU 图片覆盖/事实引用或公共主图解析缩略图。历史采购绑定继续保留读取与补齐能力，图片不参与绑定身份，也不影响已确认采购来源。
 - `OrderThumbnail.vue` 统一商品缩略图及加载失败占位；`OrderProcurementLine.vue` 按 SKU 卡片承载来源确认与采购操作，`OrderPurchaseRecords.vue` 展示可展开的采购历史，`OrderSourceDialog.vue` 和 `OrderPurchaseDialog.vue` 分别负责来源编辑、采购登记。所有弹窗、抽屉共用 `WorkspaceDialog.vue` 与完整遮罩手势校验。
-- `OrderIntegrationSettings.vue` 承载设置页回调接入。未验证的平台规格链接只能作为商品链接展示，修改来源规格或链接后必须重新核验直达能力。
+- `OrderIntegrationSettings.vue` 收归于授权配置「店铺授权」页签内承载平台回调接入（展开懒加载并按公网地址脏状态启用保存）。未验证的平台规格链接只能作为商品链接展示，修改来源规格或链接后必须重新核验直达能力。
 
 ### 1688 采购状态与物流
 

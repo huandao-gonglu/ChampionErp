@@ -651,3 +651,47 @@ def test_assign_upc_writes_current_product_and_returns_full_payload(
         assert result["product"]["sku_items"][0]["barcode"] == "725272000007"
         assert "upc" not in result["product"]["drafts"]["mercadolibre"]
         assert isinstance(result["productsIndex"], list)
+
+
+def test_product_summary_and_copy_prompt_exclude_unselected_and_inactive_draft_skus(
+    app_dir: Path,
+) -> None:
+    product = {
+        "name": "便携保温杯",
+        "sku_items": [
+            {"id": "s1", "name": "樱花粉 500ml", "options": {"颜色": "樱花粉"}, "active": True},
+            {"id": "s2", "name": "曜石黑 750ml", "options": {"颜色": "曜石黑"}, "active": True},
+            {"id": "s3", "name": "停用金色款", "options": {"颜色": "金色"}, "active": False},
+        ],
+        "drafts": {
+            "ozon": {
+                "draft_id": "draft-ozon-1",
+                "platform": "ozon",
+                "sku_items": [
+                    {"sku_id": "s1", "selected": True},
+                    {"sku_id": "s2", "selected": False},
+                    {"sku_id": "s3", "selected": True},
+                ],
+            }
+        },
+    }
+
+    summary = json.loads(copy_service.product_summary(product, target_market="ozon"))
+    assert summary["SKU options"] == [{"name": "樱花粉 500ml", "options": {"颜色": "樱花粉"}}]
+
+    prompt = copy_service.build_copy_prompt_from_config(
+        str(app_dir),
+        {},
+        product,
+        "ozon",
+        "ru-RU",
+        "rewrite",
+    )
+    assert "樱花粉 500ml" in prompt["user"]
+    assert "曜石黑 750ml" not in prompt["user"]
+    assert "停用金色款" not in prompt["user"]
+
+    # 全部 SKU 取消勾选时，不向文案模型泄露未选规格
+    product["drafts"]["ozon"]["sku_items"][0]["selected"] = False
+    empty_summary = json.loads(copy_service.product_summary(product, target_market="ozon"))
+    assert "SKU options" not in empty_summary

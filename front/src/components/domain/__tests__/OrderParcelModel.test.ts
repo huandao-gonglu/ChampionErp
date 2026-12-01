@@ -83,12 +83,13 @@ it('一个包裹可带入不同商品的说明，不建立 SKU 数量分配', as
   expect(wrapper.get('textarea[aria-label="货物说明"]').element).toHaveProperty('value', expect.stringContaining('白色杯子'))
   expect(wrapper.get('input[aria-label="商品件数"]').element).toHaveProperty('value', '1')
 })
-it('内部按下外部松开不关闭，正常遮罩点击关闭', async () => {
-  const wrapper = render([parcel()]); const pointer = { isPrimary: true, button: 0, pointerId: 1 }
-  await wrapper.get('input').trigger('pointerdown', pointer); await wrapper.get('dialog').trigger('pointerup', pointer)
-  expect(wrapper.emitted('close')).toBeUndefined()
-  await wrapper.get('dialog').trigger('pointerdown', pointer); await wrapper.get('dialog').trigger('pointerup', pointer)
+it('原地子视图支持返回跨境履约和取消关闭，不渲染大弹窗', async () => {
+  const wrapper = render([parcel()])
+  expect(wrapper.find('dialog').exists()).toBe(false)
+  await wrapper.findAll('button').find(b => b.text().includes('返回跨境履约'))!.trigger('click')
   expect(wrapper.emitted('close')).toHaveLength(1)
+  await button(wrapper, '取消').trigger('click')
+  expect(wrapper.emitted('close')).toHaveLength(2)
 })
 it('版本冲突保留输入并停止重提，避免覆盖新清单', async () => {
   vi.mocked(fulfillmentCommand).mockRejectedValue(new Error('履约资料已更新，请刷新后再操作'))

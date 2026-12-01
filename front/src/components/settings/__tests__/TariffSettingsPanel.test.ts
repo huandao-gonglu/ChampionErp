@@ -28,11 +28,16 @@ beforeEach(() => {
 })
 
 describe('国际物流运费表', () => {
-  it('可分别查看当前表和管理员默认表', async () => {
+  it('可分别查看当前表和管理员默认表，并以原地二级页切换而不隐藏列表状态', async () => {
     const wrapper = open(); await flushPromises()
     await click(wrapper, '查看当前运费表')
     expect(fetchTariffRules).toHaveBeenLastCalledWith('yandex', 'effective')
-    await click(wrapper, '关闭')
+    expect(wrapper.find('[data-testid="tariff-rules-workspace"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="tariff-settings-overview"]').element as HTMLElement).style.display).toBe('none')
+    await wrapper.get('[data-testid="tariff-rules-back"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tariff-rules-workspace"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="tariff-settings-overview"]').element as HTMLElement).style.display).toBe('')
     await click(wrapper, '查看管理员默认表')
     expect(fetchTariffRules).toHaveBeenLastCalledWith('yandex', 'shared')
   })
@@ -65,18 +70,20 @@ describe('国际物流运费表', () => {
     expect(importTariffFile).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'shared', preview: false, expected_version: shared.version, content_base64: 'encoded-file' }))
   })
 
-  it('导入弹窗中从内容拖出不关闭，正常遮罩点击关闭', async () => {
+  it('导入弹窗为非模态，从内容拖出不关闭，正常遮罩点击关闭', async () => {
     const wrapper = open(); await flushPromises()
     await click(wrapper, '导入个人运费表')
-    const dialog = wrapper.get('dialog')
+    const importDialog = () => wrapper.findAllComponents(WorkspaceDialog)[0]
+    const backdrop = () => wrapper.get('[data-testid="workspace-dialog-backdrop"]')
+    expect(importDialog().props()).toMatchObject({ open: true, modal: false })
     const pointer = { isPrimary: true, button: 0, pointerId: 1 }
     await wrapper.get('input[type="file"]').trigger('pointerdown', pointer)
-    await dialog.trigger('pointerup', pointer)
-    expect((dialog.element as HTMLDialogElement).open).toBe(true)
-    await dialog.trigger('pointerdown', pointer)
-    await dialog.trigger('pointerup', pointer)
+    await backdrop().trigger('pointerup', pointer)
+    expect(importDialog().props('open')).toBe(true)
+    await backdrop().trigger('pointerdown', pointer)
+    await backdrop().trigger('pointerup', pointer)
     await flushPromises()
-    expect(wrapper.findAllComponents(WorkspaceDialog)[0].emitted('close')).toHaveLength(1)
-    expect(wrapper.findAllComponents(WorkspaceDialog)[0].props('open')).toBe(false)
+    expect(importDialog().emitted('close')).toHaveLength(1)
+    expect(importDialog().props('open')).toBe(false)
   })
 })

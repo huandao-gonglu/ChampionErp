@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as settingsApi from '@/api/workflow/settings'
 import { useAccountStore } from '@/stores/account'
 import AuthSettingsPanel from '../AuthSettingsPanel.vue'
+import { formatDateTime } from '@/utils/format'
 import { launchDesktop, receivedDesktopHandoff } from '@/utils/desktopHandoff'
 vi.mock('@/utils/desktopHandoff', async importOriginal => ({ ...await importOriginal<object>(), launchDesktop: vi.fn(), acknowledgeDesktopHandoff: vi.fn() }))
 
@@ -47,6 +48,8 @@ function mountPanel(aiConfig = {}, platformOptions = defaultPlatformOptions, sto
       stubs: {
         ProductResearchSettingsPanel: true,
         AlibabaSettingsPanel: true,
+        OrderIntegrationSettings: true,
+        teleport: true,
       },
     },
   })
@@ -197,11 +200,18 @@ describe('AuthSettingsPanel 固定 Gemini Canvas 多账号与桌面交接', () =
       await flushPromises()
       expect(toggleSpy).toHaveBeenCalledWith('acct_b', false)
 
+      await wrapper.get('[data-testid="canvas-image-model-select"]').setValue('gemini-3.1-flash-image-preview')
+      await wrapper.get('[data-testid="canvas-thinking-level-select"]').setValue('high')
       await wrapper.get('[data-testid="canvas-browser-proxy"]').setValue('http://127.0.0.1:7890')
       const payload = await save(wrapper)
       const savedCanvas = (payload.ai_models as Record<string, unknown>[]).find(m => m.id === 'gemini_canvas_browser')!
       expect(savedCanvas).toMatchObject({
-        canvas_managed: true, browser_provider: 'gemini', browser_proxy: 'http://127.0.0.1:7890', capabilities: ['image_edit'],
+        canvas_managed: true,
+        browser_provider: 'gemini',
+        model: 'gemini-3.1-flash-image-preview',
+        thinking_level: 'high',
+        browser_proxy: 'http://127.0.0.1:7890',
+        capabilities: ['image_edit'],
       })
       expect(savedCanvas).not.toHaveProperty('canvas_url')
     } finally {
@@ -307,6 +317,7 @@ describe('AuthSettingsPanel credential lifecycle', () => {
       .toEqual(['onebound'])
     expect(userWrapper.find('[data-testid="transient-1688-access-token"]').exists()).toBe(false)
     await userWrapper.get('[data-testid="auth-settings-tab-ai_models"]').trigger('click')
+    await userWrapper.get('input[placeholder="例如 DeepSeek 文本模型"]').setValue('我的模型')
     const payload = await save(userWrapper)
     expect(payload).not.toHaveProperty('1688_api')
     userWrapper.unmount()
@@ -433,6 +444,8 @@ describe('AuthSettingsPanel credential lifecycle', () => {
     expect(text).toContain('marketplace:offers、marketplace:prices')
     expect(text).toContain('仓库 9、7')
     expect(text).toContain('Campaign 级价格')
+    expect(text).toContain(`验证于 ${formatDateTime('2026-08-17T00:00:00Z')}`)
+    expect(text).not.toContain('2026-08-17T00:00:00Z')
   })
 
 })
@@ -588,8 +601,40 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
     })
     expect(payload).not.toHaveProperty('probe_messages')
     expect(payload).not.toHaveProperty('probe_image_prompt')
-    expect(dialog.findAll('button').every(button => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(wrapper.get('[data-testid="capability-probe-dialog"]').findAll('button').map(button => [button.text(), button.attributes('disabled') !== undefined])).toEqual([
+      ['关闭', true],
+      ['取消', true],
+      ['测试中', true],
+    ])
     wrapper.unmount()
+  })
+
+  it('能力测试弹窗不进入模态顶层并沿用遮罩手势：内部拖出不关闭，正常遮罩点击关闭', async () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
+    const wrapper = mountPanel({
+      ...qwenConfig,
+      ai_models: [{ ...qwenConfig.ai_models[0], capabilities: [] }],
+    })
+    try {
+      const toggle = wrapper.findAll('label').find(item => item.text().trim() === '文本')!.get('input')
+      await toggle.setValue(true)
+      expect(showModal).not.toHaveBeenCalled()
+      const dialog = wrapper.get('[data-testid="capability-probe-dialog"]')
+      const backdrop = wrapper.get('[data-testid="workspace-dialog-backdrop"]')
+      const pointer = { isPrimary: true, button: 0, pointerId: 1 }
+      expect(dialog.attributes('aria-modal')).toBe('false')
+
+      await dialog.get('[data-testid="capability-probe-description"]').trigger('pointerdown', pointer)
+      await backdrop.trigger('pointerup', pointer)
+      expect(wrapper.find('[data-testid="workspace-dialog-backdrop"]').exists()).toBe(true)
+
+      await backdrop.trigger('pointerdown', pointer)
+      await backdrop.trigger('pointerup', pointer)
+      expect(wrapper.find('[data-testid="workspace-dialog-backdrop"]').exists()).toBe(false)
+    } finally {
+      showModal.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('图片理解通过双图测试后才可用于套图规划', async () => {
@@ -779,7 +824,6 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
         { id: 'category.product_match', label: '商品类目候选匹配', required_capabilities: ['chat', 'json', 'tool_calling'] },
         { id: 'copy.generate', label: '商品 AI 文案', required_capabilities: ['chat', 'json'] },
         { id: 'text.translate', label: '翻译', required_capabilities: ['chat', 'json'] },
-        { id: 'image.plan', label: '套图规划（需支持识图）', required_capabilities: ['chat', 'json', 'image_understanding'] },
       ],
       ai_use_case_bindings: {
         'global.chat': { model_id: 'main_ds' },
@@ -794,9 +838,6 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
     expect(primary.findAll('[data-testid^="primary-binding-card-"]')).toHaveLength(2)
     expect(primary.text()).toContain('默认通用模型')
     expect(primary.text()).toContain('图片翻译/重绘模型')
-    // 默认模型不支持图片理解，主槽位直接提醒套图规划需单独覆盖
-    expect(wrapper.get('[data-testid="default-model-capability-gaps"]').text()).toContain('套图规划')
-    expect(wrapper.get('[data-testid="default-model-capability-gaps"]').text()).toContain('图片理解')
 
     const advanced = wrapper.get<HTMLDetailsElement>('[data-testid="ai-bindings-advanced"]')
     expect(advanced.element.open).toBe(false)
@@ -869,23 +910,33 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
     expect(saved.ai_use_case_bindings).toEqual({})
   })
 
-  it('整体页面保存按钮统一位于吸顶 PageHeader 右上角，不下沉到内容卡片中', async () => {
+  it('整体页面保存按钮统一位于吸顶 PageHeader 右上角，未修改时禁用，订单通知接入收归店铺授权页签', async () => {
     const wrapper = mountPanel(qwenConfig)
     const pageHeader = () => wrapper.get('header.page-header-sticky')
     const contentCard = () => wrapper.findAll('section')[0]!
 
     expect(pageHeader().get('button.page-save-btn').text()).toBe('保存 AI 设置')
+    expect(pageHeader().get('button.page-save-btn').attributes('disabled')).toBeDefined()
     expect(contentCard().findAll('button').some(b => b.text() === '保存 AI 设置')).toBe(false)
+    expect(wrapper.find('order-integration-settings-stub').exists()).toBe(false)
+
+    await wrapper.get('input[placeholder="例如 DeepSeek 文本模型"]').setValue('新名称')
+    expect(pageHeader().get('button.page-save-btn').attributes('disabled')).toBeUndefined()
 
     await wrapper.get('[data-testid="auth-settings-tab-ai_bindings"]').trigger('click')
     expect(pageHeader().get('[data-testid="save-ai-bindings"]').text()).toBe('保存功能绑定')
+    expect(pageHeader().get('[data-testid="save-ai-bindings"]').attributes('disabled')).toBeDefined()
     expect(contentCard().find('[data-testid="save-ai-bindings"]').exists()).toBe(false)
+    expect(wrapper.find('order-integration-settings-stub').exists()).toBe(false)
 
     await wrapper.get('[data-testid="auth-settings-tab-stores"]').trigger('click')
     expect(pageHeader().get('button.page-save-btn').text()).toBe('保存当前平台授权')
+    expect(pageHeader().get('button.page-save-btn').attributes('disabled')).toBeDefined()
     expect(contentCard().findAll('button').some(b => b.text() === '保存当前平台授权')).toBe(false)
+    expect(wrapper.find('order-integration-settings-stub').exists()).toBe(true)
 
     await wrapper.get('[data-testid="auth-settings-tab-alibaba"]').trigger('click')
     expect(pageHeader().find('button.page-save-btn').exists()).toBe(false)
+    expect(wrapper.find('order-integration-settings-stub').exists()).toBe(false)
   })
 })

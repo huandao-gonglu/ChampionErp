@@ -889,6 +889,21 @@ class ConfigStore:
             self.save_app_config({**config, "system_settings": validated})
             return validated
 
+    def image_presets_view(self, *, include_system_prompt: bool = True) -> dict:
+        from erp_web.services.image_preset_service import list_image_presets
+        return list_image_presets(self.load_app_config(), include_system_prompt=include_system_prompt)
+
+    def save_image_presets(self, payload: dict) -> dict:
+        from erp_web.schemas.image_presets import ImagePresetsConfiguration
+        from erp_web.services.image_preset_service import list_image_presets
+
+        validated = ImagePresetsConfiguration.model_validate(payload).model_dump()
+        with self._save_lock:
+            config = self.load_app_config()
+            merged = {**config, "image_presets": validated}
+            self.save_app_config(merged)
+            return list_image_presets(merged, include_system_prompt=True)
+
     def save_ai_tool_approval_mode(self, mode: AiToolApprovalMode) -> AiToolApprovalMode:
         """在同一配置锁内更新单项，保留模型与店铺等其他配置。"""
         with self._save_lock:
@@ -982,7 +997,7 @@ class ConfigStore:
         for key, value in incoming.items():
             if key in {"ai_models", "ai_use_case_bindings"}:
                 continue
-            if key in {"1688_api", "system_settings", "pricing_templates", "yandex_warehouses", "forbidden_categories", "image_hosting"}:
+            if key in {"1688_api", "system_settings", "pricing_templates", "yandex_warehouses", "forbidden_categories", "image_hosting", "image_presets"}:
                 # 专用入口维护这些配置，避免授权页的旧快照覆盖最新设置。
                 continue
             if key not in allowed_keys:

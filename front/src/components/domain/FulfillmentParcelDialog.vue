@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { PhPlus, PhDotsThree } from '@phosphor-icons/vue'
-import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import { PhArrowLeft, PhPlus, PhDotsThree } from '@phosphor-icons/vue'
 import { fetchFulfillment, fulfillmentCommand } from '@/api/fulfillment'
 import type { FulfillmentDetail, DomesticParcel } from '@/types/fulfillment'
 import type { OrderDetail } from '@/types/orders'
@@ -71,20 +70,25 @@ onMounted(async () => {
 })
 </script>
 <template>
-  <WorkspaceDialog
-    :open="true"
-    title="管理国内包裹"
-    width="1040px"
-    class="order-ui parcel-editor-dialog"
-    :close-disabled="busy"
-    @close="emit('close')"
+  <section
+    class="order-ui detail-card parcel-editor-page"
+    aria-label="管理国内包裹"
+    data-testid="fulfillment-parcel-editor"
   >
-    <div class="order-row parcel-editor-summary">
-      <p>
-        本订单 {{ parcels.length }} 个包裹 · 本次已选 {{ includedCount }} 个 · <span :class="value.parcels_confirmed && unchanged ? 'list-confirmed' : 'list-unconfirmed'">
-          {{ value.parcels_confirmed && unchanged ? '清单已确认' : '清单待确认' }}
-        </span>
-      </p><button
+    <header class="parcel-editor-header">
+      <div class="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+          :disabled="busy"
+          @click="emit('close')"
+        >
+          <PhArrowLeft :size="15" aria-hidden="true" />返回跨境履约
+        </button>
+        <span class="h-5 w-px shrink-0 bg-accent-200 dark:bg-dark-700" aria-hidden="true" />
+        <h3 class="text-base font-bold">管理国内包裹</h3>
+      </div>
+      <button
         type="button"
         class="order-button"
         :disabled="busy || locked"
@@ -92,6 +96,13 @@ onMounted(async () => {
       >
         <PhPlus :size="18" aria-hidden="true" />新增包裹
       </button>
+    </header>
+    <div class="order-row parcel-editor-summary mt-3">
+      <p>
+        本订单 {{ parcels.length }} 个包裹 · 本次已选 {{ includedCount }} 个 · <span :class="value.parcels_confirmed && unchanged ? 'list-confirmed' : 'list-unconfirmed'">
+          {{ value.parcels_confirmed && unchanged ? '清单已确认' : '清单待确认' }}
+        </span>
+      </p>
     </div>
     <p class="order-muted mt-2">
       订单 {{ order.order.order_id }} · 登记实际运单；补寄可直接新增包裹。
@@ -199,20 +210,19 @@ onMounted(async () => {
     <p class="order-muted mt-4">
       勾选参与本次报单的包裹。保存包裹仅更新资料；保存并确认清单后，参与包裹将按本单方案提交或更新。
     </p>
-    <template #footer>
-      <div class="order-footer">
-        <button class="order-button" :disabled="busy" @click="emit('close')">
-          取消
-        </button><button class="order-button" :disabled="busy || locked" @click="save(false)">
-          保存包裹
-        </button><button class="order-button order-primary" :disabled="busy || locked" @click="save(true)">
-          {{ busy ? '保存中…' : '保存并确认清单' }}
-        </button>
-      </div>
-    </template>
-  </WorkspaceDialog>
+    <footer class="order-footer mt-4 border-t border-[var(--order-border)] pt-4">
+      <button type="button" class="order-button" :disabled="busy" @click="emit('close')">
+        取消
+      </button><button type="button" class="order-button" :disabled="busy || locked" @click="save(false)">
+        保存包裹
+      </button><button type="button" class="order-button order-primary" :disabled="busy || locked" @click="save(true)">
+        {{ busy ? '保存中…' : '保存并确认清单' }}
+      </button>
+    </footer>
+  </section>
 </template>
 <style scoped>
+.parcel-editor-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--order-border); }
 .parcel-editor-summary { flex-wrap: wrap; gap: 12px; }
 .list-confirmed { color: var(--order-positive); }
 .list-unconfirmed { color: var(--order-warning); }

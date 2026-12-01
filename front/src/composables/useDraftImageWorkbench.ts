@@ -2,7 +2,18 @@ import { hasLocalOperations, modelOperationReason, modelRequiresDesktop } from '
 import { handoffModelOperation, launchDesktop, type DesktopImageSetAction } from '@/utils/desktopHandoff'
 import { withAiConversation } from '@/services/withAiConversation'
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
-import { fetchDraftImageState, generateDraftImageSet, planDraftImageSet, processDraftImages, type DraftImagePoll, type ImageSetPlan } from '@/api/draftImages'
+import {
+  confirmKeepDraftImages,
+  fetchDraftImageState,
+  generateDraftImageSet,
+  planDraftImageSet,
+  processDraftImages,
+  resetDraftImages,
+  type DraftImagePoll,
+  type DraftSkuImageInspection,
+  type ImageSetPlan,
+  type PlanDraftImageSetOptions,
+} from '@/api/draftImages'
 import { saveDraft, uploadImages } from '@/api/workflow/catalog'
 import type { DraftMutationResponse, ProductMutationResponse } from '@/api/workflow/normalizers'
 import type { ImageBatchSnapshot } from '@/api/imageBatches'
@@ -40,6 +51,7 @@ export function useDraftImageWorkbench(options: {
 }) {
   const { draft, active } = options
   const batch = ref<ImageBatchSnapshot | null>(null)
+  const skuInspection = ref<DraftSkuImageInspection | null>(null)
   const checking = ref(true)
   const saving = ref(false)
   const pending = ref('')
@@ -95,6 +107,7 @@ export function useDraftImageWorkbench(options: {
     }
     const changed = next && (next.conversation_id !== observedBatch || !next.terminal || Boolean(pending.value))
     if (!('unchanged' in result) && (!('product' in result) || changed || checking.value)) accept(result)
+    if ('skuInspection' in result && result.skuInspection !== undefined) skuInspection.value = result.skuInspection ?? null
     batch.value = next
     if (!next) return
     observedBatch = next.conversation_id
@@ -121,6 +134,7 @@ export function useDraftImageWorkbench(options: {
   }
   // 套图结果只写入商品素材池，草稿版本不变；版本一致的轮询不带素材，需要在发现缺图时补读一次。
   let assetsRequested = ''
+  let inspectionRequested = ''
   async function refreshResultAssets(result: DraftImagePoll, token: number) {
     if (!('unchanged' in result) || !result.batch) return
     const known = new Set(options.productContext.value.imagePool.map(image => image.id))
@@ -130,17 +144,41 @@ export function useDraftImageWorkbench(options: {
     const requested = missing.join(',')
     if (!requested || requested === assetsRequested) return
     assetsRequested = requested
+    inspectionRequested = `${draft.value.draftId}:${draft.value.updatedAt}`
     const full = await fetchDraftImageState(draft.value.draftId, result.batch.conversation_id)
     if (token !== epoch) return
-    // 只合入素材，不覆盖页面上尚未保存的草稿编辑。
+    // 只合入素材与缺图诊断，不覆盖页面上尚未保存的草稿编辑。
     options.productContext.value.imagePool = full.imagePool
+    if (full.skuInspection !== undefined) skuInspection.value = full.skuInspection ?? null
+  }
+  async function refreshMissingSkuInspection(result: DraftImagePoll, token: number) {
+    if (!('unchanged' in result) || skuInspection.value !== null) return
+    const versionKey = `${draft.value.draftId}:${draft.value.updatedAt}`
+    if (inspectionRequested === versionKey) return
+    const poolIds = new Set(options.productContext.value.imagePool.map(image => image.id))
+    const sourceById = new Map(options.productContext.value.skuItems.map(sku => [sku.id, sku]))
+    const hasUnboundSelectedSku = draft.value.skuItems.some(row => {
+      if (!row.selected) return false
+      const assetId = String(row.overrides.image_asset_id ?? sourceById.get(row.sku_id)?.image_asset_id ?? '')
+      return !assetId || !poolIds.has(assetId)
+    })
+    if (!hasUnboundSelectedSku) return
+    inspectionRequested = versionKey
+    const full = await fetchDraftImageState(draft.value.draftId)
+    if (token !== epoch) return
+    if (full.skuInspection !== undefined) skuInspection.value = full.skuInspection ?? null
   }
   async function poll(token = epoch) {
     if (!active.value || token !== epoch) return
     try {
       const result = await fetchDraftImageState(draft.value.draftId, awaitingDesktop.value?.requestId || pending.value, draft.value.updatedAt)
       if (token !== epoch) return
-      if (!saving.value) { applyState(result); checking.value = false; await refreshResultAssets(result, token) }
+      if (!saving.value) {
+        applyState(result)
+        checking.value = false
+        await refreshResultAssets(result, token)
+        await refreshMissingSkuInspection(result, token)
+      }
     } catch {
       if (token !== epoch) return
       notice.value = '暂时无法查询图片任务，正在重新连接…'
@@ -156,10 +194,14 @@ export function useDraftImageWorkbench(options: {
     clearTimeout(timer)
     timer = setTimeout(() => void poll(), 2000)
   }
-  watch([() => active.value, () => draft.value.draftId], ([opened, id]) => {
+  watch([() => active.value, () => draft.value.draftId], ([opened, id], [, prevId]) => {
     ++epoch
     clearTimeout(timer)
     batch.value = null; pending.value = ''; past.value = []; future.value = []
+    if (id !== prevId) {
+      skuInspection.value = null
+      inspectionRequested = ''
+    }
     awaitingDesktop.value = null; assetsRequested = ''
     processingBefore = null; observedBatch = ''; saving.value = false; notice.value = ''
     acceptedSignature = signature(snapshotDraftImages(draft.value))
@@ -236,19 +278,26 @@ export function useDraftImageWorkbench(options: {
     }
   }
 
-  async function planSet(ids: string[], count: number | undefined, prompt: string, skuIds: string[] = []) {
-    if (busy.value || (!ids.length && !skuIds.length)) return
-    if (ids.length && platformBlocked('image.plan')) return
+  async function planSet(
+    ids: string[],
+    count: number | undefined,
+    prompt: string,
+    skuIds: string[] = [],
+    planOptions: PlanDraftImageSetOptions = {},
+  ) {
+    if (busy.value || (!ids.length && !skuIds.length && !planOptions.skuVisualSpecs?.length)) return
     const token = epoch
     saving.value = true; notice.value = ''
     try {
-      if (!await options.save()) { notice.value = '保存草稿失败，尚未规划套图。'; return }
+      if (!await options.save()) { notice.value = '保存草稿失败，尚未组装套图方案。'; return }
       if (token !== epoch) return
-      const result = await withAiConversation('AI 规划套图', id =>
-        planDraftImageSet(draft.value, ids, count, prompt, skuIds, id))
-      if (token === epoch) return result
+      const result = await planDraftImageSet(draft.value, ids, count, prompt, skuIds, planOptions)
+      if (token === epoch) {
+        if (result.skuInspection !== undefined) skuInspection.value = result.skuInspection ?? null
+        return result
+      }
     } catch (error) {
-      if (token === epoch) notice.value = error instanceof Error ? error.message : '套图规划失败，请检查识图模型配置。'
+      if (token === epoch) notice.value = error instanceof Error ? error.message : '套图方案组装失败，请核对参考素材和规格描述。'
     } finally { if (token === epoch) saving.value = false }
   }
 
@@ -376,8 +425,49 @@ export function useDraftImageWorkbench(options: {
     } catch (error) { if (token === epoch) notice.value = error instanceof Error ? error.message : '上传失败。' }
     finally { if (token === epoch) saving.value = false }
   }
+  async function confirmKeep() {
+    if (busy.value || !draft.value.draftId || !draft.value.images.length) return
+    const token = epoch
+    saving.value = true; notice.value = ''
+    try {
+      const result = await confirmKeepDraftImages(draft.value)
+      if (token !== epoch) return
+      accept(result)
+      notice.value = '已确认保留当前图片（草稿图片状态已标记为完成）。'
+    } catch (error) {
+      if (token !== epoch) return
+      notice.value = error instanceof Error ? error.message : '确认保留图片失败，请重试。'
+    } finally {
+      if (token === epoch) saving.value = false
+    }
+  }
+  async function resetOriginal() {
+    if (busy.value || !draft.value.draftId) return
+    const token = epoch
+    saving.value = true; notice.value = ''
+    try {
+      const result = await resetDraftImages(draft.value)
+      if (token !== epoch) return
+      accept(result)
+      if ('skuInspection' in result && result.skuInspection !== undefined) {
+        skuInspection.value = result.skuInspection ?? null
+      }
+      batch.value = result.batch ?? null
+      observedBatch = ''
+      pending.value = ''
+      remember(draft.value.draftId, '')
+      past.value = []
+      future.value = []
+      notice.value = '已恢复为初始原图，已生成素材仍保留在商品素材池中。'
+    } catch (error) {
+      if (token !== epoch) return
+      notice.value = error instanceof Error ? error.message : '恢复原图失败，请重试。'
+    } finally {
+      if (token === epoch) saving.value = false
+    }
+  }
   return {
-    busy, checking, batch, notice, undoLabel, redoLabel, start, resumeTranslation, resumeImageSet, add, upload, planSet, generateSet,
+    busy, checking, batch, skuInspection, notice, undoLabel, redoLabel, start, resumeTranslation, resumeImageSet, add, upload, confirmKeep, resetOriginal, planSet, generateSet,
     applySet: (refs: DraftImageRef[], skuPageKeys: string[] = []) => {
       const current = batch.value
       if (!current?.image_set || (!refs.length && !skuPageKeys.length)) return

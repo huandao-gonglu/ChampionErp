@@ -19,14 +19,12 @@ const props = defineProps<{
   error?: string
   showTranslateAction?: boolean
   embedded?: boolean
-  hideSaveAction?: boolean
 }>()
 
 const emit = defineEmits<{
   translate: [imageIds: string[]]
   imageEdit: [request: ImageEditRequest]
   upload: [files: File[]]
-  save: []
   setMain: [imageId: string]
   delete: [imageIds: string[]]
   clear: []
@@ -73,14 +71,12 @@ function assignSkus(changes: SkuImageBatchChange[]) {
       :images="images"
       :loading="loading"
       :show-translate-action="showTranslateAction === true"
-      :hide-save-action="hideSaveAction === true"
       :sku-assignments="skuAssignments"
       @assign-skus="assignSkus"
       @translate="emit('translate', $event)"
       @image-edit="emit('imageEdit', $event)"
       @upload="emit('upload', $event)"
       @clear="emit('clear')"
-      @save="emit('save')"
       @set-main="emit('setMain', $event)"
       @delete="emit('delete', $event)"
     />

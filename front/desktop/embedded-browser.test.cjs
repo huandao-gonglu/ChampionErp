@@ -381,3 +381,72 @@ test('交互式 Google 登录在网络等待前立即弹出窗口并直接打开
   assert.equal(await recovered, true)
   assert.equal(views[0].webContents.getURL(), canvas.url)
 })
+
+test('Canvas 同一热页面支持多调用共享并发租约，退场与单路失败不误伤同页在飞请求', async () => {
+  const { browser, call, views } = fixture()
+  const page1 = await call('open', canvas, 'req-1')
+  const control = new EventEmitter()
+  let detachedCount = 0
+  views[0].webContents.debugger = Object.assign(control, {
+    isAttached: () => !!control.attached,
+    attach() { control.attached = true },
+    detach() { control.attached = false; detachedCount += 1 },
+    async sendCommand() { return { result: { value: true } } },
+  })
+  await call('command', { page: page1, method: 'Runtime.evaluate', params: { expression: '1' } }, 'req-1')
+  assert.equal(control.attached, true)
+
+  // 第二个并发调用复用同一热页面，不新建第二个 WebContentsView。
+  const page2 = await call('open', canvas, 'req-2')
+  assert.equal(page2, page1)
+  assert.equal(views.length, 1)
+  await call('command', { page: page1, method: 'Runtime.evaluate', params: { expression: '2' } }, 'req-2')
+  await assert.rejects(call('command', { page: page1, method: 'Runtime.evaluate' }, 'req-other'), /其他操作/)
+  // 仍有并发租约时 detach_debugger 拒绝断开 CDP。
+  assert.equal(await call('detach_debugger', { page: page1 }, 'req-2'), false)
+  assert.equal(detachedCount, 0)
+
+  // 第一路先释放回热池，不关闭页面也不断开 CDP 调试器。
+  await call('release_canvas', { page: page1 }, 'req-1')
+  assert.equal(views[0].webContents.isDestroyed(), false)
+  assert.equal(detachedCount, 0)
+  // 第二路也释放后，页面进入空闲热池且仍保持 CDP 挂载。
+  await call('release_canvas', { page: page1 }, 'req-2')
+  assert.equal(views[0].webContents.isDestroyed(), false)
+  assert.equal(detachedCount, 0)
+
+  // 再次并发进入：req-3 触发 401 调 close，仅标记旧页退场而不杀同页在飞的 req-4。
+  assert.equal(await call('open', canvas, 'req-3'), page1)
+  assert.equal(await call('open', canvas, 'req-4'), page1)
+  await call('close', { page: page1 }, 'req-3')
+  assert.equal(views[0].webContents.isDestroyed(), false)
+  // 新请求 req-5 跳过退场旧页，干净地新开第二页。
+  const freshPage = await call('open', canvas, 'req-5')
+  assert.notEqual(freshPage, page1)
+  assert.equal(views.length, 2)
+  // req-4 完成后，退场旧页立刻回收销毁，freshPage 不受影响。
+  await call('release_canvas', { page: page1 }, 'req-4')
+  assert.equal(views[0].webContents.isDestroyed(), true)
+  assert.equal(views[1].webContents.isDestroyed(), false)
+  browser.finish('req-5')
+  assert.equal(views[1].webContents.isDestroyed(), true)
+})
+
+test('后台 Gemini 窗口手动点关闭改为安全隐藏，登录窗口仍正常关闭', async () => {
+  const { call, windows, views } = fixture()
+  const page = await call('open', canvas, 'bg-1')
+  await call('show', { page, reason: 'CANVAS_PREVIEW' }, 'bg-1')
+  assert.equal(windows[0].isVisible(), true)
+  let prevented = false
+  windows[0].emit('close', { preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(windows[0].isVisible(), false)
+  assert.equal(views[0].webContents.isDestroyed(), false)
+
+  // 显式登录窗口关闭时不被拦截。
+  const loginPage = await call('open', { ...canvas, profile: 'acct_login', show: true }, 'login-1')
+  assert.ok(loginPage)
+  let loginPrevented = false
+  windows[1].emit('close', { preventDefault() { loginPrevented = true } })
+  assert.equal(loginPrevented, false)
+})

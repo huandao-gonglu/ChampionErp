@@ -9,10 +9,11 @@ from .desktop_connection_service import (
     delegate_connection_id,
     delegate_desktop_connection,
 )
-from . import image_service
+from . import image_input_optimizer, image_service
 
 
 from erp_shared.browser_ai import CANVAS_PREVIEW_WAIT_SECONDS, is_canvas_model
+from erp_shared.image_trace import normalize_image_aspect_ratio, normalize_image_trace
 
 
 def _with_managed_canvas_url(model):
@@ -62,12 +63,17 @@ def canvas_accounts_status():
     return {'scope': 'web_offline', 'desktop_online': False, 'accounts': []}
 
 
+def _clear_backend_check_cache() -> None:
+    from . import image_translate_service
+    image_translate_service.clear_batch_connection_cache()
+
+
 def login_canvas_account(app_dir, model, *, profile='', force_login=False, check_only=False, timeout=45):
     del app_dir
     model = _with_managed_canvas_url(model)
     wait_seconds = timeout + CANVAS_PREVIEW_WAIT_SECONDS + (0 if check_only else 300)
     try:
-        return call_desktop(
+        result = call_desktop(
             'canvas.account.login',
             {
                 'model': model,
@@ -78,6 +84,8 @@ def login_canvas_account(app_dir, model, *, profile='', force_login=False, check
             },
             timeout=wait_seconds,
         )
+        _clear_backend_check_cache()
+        return result
     except DesktopUnavailable as exc:
         if exc.outcome_unknown:
             raise DesktopUnavailable('未收到桌面端的 Google 账号登录结果，请确认桌面连接后重试。') from exc
@@ -85,11 +93,15 @@ def login_canvas_account(app_dir, model, *, profile='', force_login=False, check
 
 
 def logout_canvas_account(profile: str):
-    return call_desktop('canvas.account.logout', {'profile': str(profile or '').strip()}, timeout=30)
+    result = call_desktop('canvas.account.logout', {'profile': str(profile or '').strip()}, timeout=30)
+    _clear_backend_check_cache()
+    return result
 
 
 def toggle_canvas_account(profile: str, enabled: bool):
-    return call_desktop('canvas.account.toggle', {'profile': str(profile or '').strip(), 'enabled': bool(enabled)}, timeout=15)
+    result = call_desktop('canvas.account.toggle', {'profile': str(profile or '').strip(), 'enabled': bool(enabled)}, timeout=15)
+    _clear_backend_check_cache()
+    return result
 
 
 class GeminiCanvasProvider(AiImageEditProvider):
@@ -105,10 +117,27 @@ class GeminiCanvasProvider(AiImageEditProvider):
                          if (path := image_service.resolve_local_path(str(item.get(key) or ''), request.app_dir)) and path.is_file()), None)
             if path is None or path.stat().st_size > 20 * 1024 * 1024:
                 raise ValueError('Canvas 源图片不存在或超过 20 MB。')
-            images.append({'id': str(item.get('id') or ''), 'data': base64.b64encode(path.read_bytes()).decode('ascii')})
-        result = call_desktop('canvas.edit', {'model': _with_managed_canvas_url(request.model), 'prompt': request.prompt,
-            'images': images, 'mode': request.mode, 'count': request.count,
-            'combine_references': request.combine_references, 'timeout_seconds': int(request.timeout_seconds)}, timeout=request.timeout_seconds + 300 + CANVAS_PREVIEW_WAIT_SECONDS)
+            optimized_bytes, _ = image_input_optimizer.optimize_reference_image(path)
+            images.append({'id': str(item.get('id') or ''), 'data': base64.b64encode(optimized_bytes).decode('ascii')})
+        aspect_ratio = normalize_image_aspect_ratio(getattr(request, 'aspect_ratio', ''))
+        params = {
+            'model': _with_managed_canvas_url(request.model),
+            'prompt': request.prompt,
+            'images': images,
+            'mode': request.mode,
+            'count': request.count,
+            'combine_references': request.combine_references,
+            'timeout_seconds': int(request.timeout_seconds),
+        }
+        if aspect_ratio:
+            params['aspect_ratio'] = aspect_ratio
+        max_output_tokens = getattr(request, 'max_output_tokens', None)
+        if max_output_tokens is not None:
+            params['max_output_tokens'] = int(max_output_tokens)
+        response_modalities = getattr(request, 'response_modalities', None)
+        if response_modalities:
+            params['response_modalities'] = [str(m).strip().upper() for m in response_modalities if str(m).strip()]
+        result = call_desktop('canvas.edit', params, timeout=request.timeout_seconds + 300 + CANVAS_PREVIEW_WAIT_SECONDS)
         from io import BytesIO
         from PIL import Image
         outputs = []
@@ -123,7 +152,11 @@ class GeminiCanvasProvider(AiImageEditProvider):
             suffix = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp'}.get(mime)
             if not suffix or item.get('mime') != mime:
                 raise ValueError('Canvas 返回图片格式无效。')
-            outputs.append({**{k: v for k, v in item.items() if k != 'data'}, 'bytes': raw, 'suffix': suffix})
+            output = {k: v for k, v in item.items() if k not in {'data', 'trace'}}
+            trace = normalize_image_trace(item.get('trace'))
+            if trace:
+                output['trace'] = trace
+            outputs.append({**output, 'bytes': raw, 'suffix': suffix})
         if not outputs:
             raise RuntimeError('Canvas 没有返回图片。')
         return outputs

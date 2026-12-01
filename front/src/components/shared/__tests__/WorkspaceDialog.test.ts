@@ -3,9 +3,10 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import WorkspaceDialog from '../WorkspaceDialog.vue'
 enableAutoUnmount(afterEach)
 const pointer = { isPrimary: true, button: 0, pointerId: 1 }
-function render(closeDisabled = false, modal = true) {
+function render(closeDisabled = false, modal = true, zIndex?: number) {
   return mount(WorkspaceDialog, {
-    props: { open: true, title: '采购来源', variant: 'drawer', closeDisabled, modal },
+    attachTo: document.body,
+    props: { open: true, title: '采购来源', variant: 'drawer', closeDisabled, modal, zIndex },
     slots: { default: '<input aria-label="规格" />' },
     global: { stubs: { teleport: true } },
   })
@@ -73,5 +74,26 @@ describe('WorkspaceDialog 抽屉与弹窗关闭', () => {
     await wrapper.get('dialog').trigger('pointercancel', pointer)
     await wrapper.get('dialog').trigger('pointerup', pointer)
     expect(wrapper.emitted('close')).toBeUndefined()
+  })
+  it('非模态弹窗支持自定义层级、自动聚焦，并支持嵌套弹窗任意顺序关闭后恢复页面滚动', async () => {
+    document.body.style.overflow = ''
+    const outer = render(false, false)
+    await flushPromises()
+    expect(document.body.style.overflow).toBe('hidden')
+
+    const inner = render(false, false, 60)
+    await flushPromises()
+    expect(inner.get('[data-testid="workspace-dialog-backdrop"]').attributes('style')).toContain('z-index: 60')
+    expect(inner.get('dialog').attributes('style')).toContain('z-index: 60')
+    expect(document.activeElement).toBe(inner.get('button[autofocus]').element)
+
+    // 外层先关、内层后关，不应残留 body overflow: hidden
+    await outer.setProps({ open: false })
+    await flushPromises()
+    expect(document.body.style.overflow).toBe('hidden')
+
+    await inner.setProps({ open: false })
+    await flushPromises()
+    expect(document.body.style.overflow).toBe('')
   })
 })

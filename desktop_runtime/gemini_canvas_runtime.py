@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
 from io import BytesIO
 import json
 import re
 import time
-from threading import Lock
+from threading import Condition, Lock
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -17,21 +19,60 @@ from uuid import uuid4
 from PIL import Image
 
 from . import browser_ai_runtime, embedded_browser, gemini_browser_session
+from erp_shared.adaptive_concurrency import AdaptiveAccountPool
+from erp_shared.browser_ai import (
+    CANVAS_PREVIEW_WAIT_SECONDS,
+    DEFAULT_GEMINI_CANVAS_IMAGE_MODEL,
+    DEFAULT_GEMINI_CANVAS_THINKING_LEVEL,
+    canvas_model_supports_thinking_level,
+    is_canvas_model,
+    normalize_canvas_thinking_level,
+    normalize_canvas_url,
+)
 from erp_shared.desktop import LocalImageEditRequest as AiImageEditRequest
+from erp_shared.image_trace import normalize_image_aspect_ratio, normalize_image_trace
 from pathlib import Path
 CAPABILITY_IMAGE_EDIT = "image_edit"
 from .embedded_browser import is_browser_bound, is_navigation_error
 from .operation import check_cancellation
 
 
-DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image-preview"
+DEFAULT_IMAGE_MODEL = DEFAULT_GEMINI_CANVAS_IMAGE_MODEL
+DEFAULT_CANVAS_MAX_OUTPUT_TOKENS = 32768
+DEFAULT_CANVAS_RESPONSE_MODALITIES = ("IMAGE",)
+EMPTY_IMAGE_RETRY_FINISH_REASONS = frozenset({"MAX_TOKENS", "STOP"})
+EMPTY_IMAGE_RETRY_SETTLE_SECONDS = 1.0
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-PREVIEW_REVEAL_SECONDS = 5
-RATE_LIMIT_COOLDOWN_SECONDS = 120.0
-_session_locks: dict[str, Lock] = {}
+PREVIEW_REVEAL_SECONDS = 15
+# 单账号保守天花板（不越界探测以免触发 Google 风控），横向随已启用健康账号数自动扩容，总护栏 8 路。
+SINGLE_ACCOUNT_MAX_CONCURRENCY = 2
+MAX_TOTAL_CONCURRENCY = 8
+CANVAS_RATE_BACKOFF_STEPS = (30.0, 90.0, 300.0)
+CANVAS_AIMD_INCREASE_STEP = 0.25
+CANVAS_AIMD_INCREASE_INTERVAL = 30.0
+CONNECTION_CHECK_CACHE_TTL_SECONDS = 45.0
+AUTH_RETRY_SETTLE_SECONDS = 1.5
+_profile_init_locks: dict[str, Lock] = {}
+_profile_inflight: dict[str, int] = {}
+_exclusive_profiles: set[str] = set()
+_profile_claims: dict[str, int] = {}
 _cooldown_until: dict[str, float] = {}
+_rate_pool = AdaptiveAccountPool(
+    per_account_ceiling=SINGLE_ACCOUNT_MAX_CONCURRENCY,
+    backoff_steps=CANVAS_RATE_BACKOFF_STEPS,
+    decrease_factor=0.5,
+    min_scale=0.5,
+    increase_step=CANVAS_AIMD_INCREASE_STEP,
+    increase_interval=CANVAS_AIMD_INCREASE_INTERVAL,
+)
+_active_generation_request: ContextVar[str] = ContextVar("canvas_generation_request_id", default="")
+_warm_contexts: dict[tuple[str, str, str], tuple[str, str, int]] = {}
+_last_synced_status: dict[str, tuple[str, str, str, str]] = {}
+_check_cache: dict[tuple[str, str, tuple[str, ...]], tuple[float, int, int]] = {}
+_inflight_profiles: set[str] = set()
 _rr_cursor = 0
 _locks_guard = Lock()
+_profile_condition = Condition(_locks_guard)
 
 # 只处理当前已配置的 Gemini 共享应用确认框，兼容中英文提示，按钮限定在匹配的可见弹窗内。
 _SHARED_APP_CONTINUE_SCRIPT = r"""(expected => {
@@ -90,6 +131,69 @@ def list_canvas_accounts() -> list[dict[str, Any]]:
     return _decorate_accounts(accounts if isinstance(accounts, list) else [])
 
 
+def _sync_external_cooldown_clear_unlocked(profile: str, now: float) -> None:
+    if profile not in _cooldown_until and _rate_pool.is_cooling(profile, now):
+        _rate_pool.clear_cooldown(profile)
+
+
+def _profile_cooldown_until_unlocked(profile: str, now: float) -> float:
+    _sync_external_cooldown_clear_unlocked(profile, now)
+    pool_until = _rate_pool.cooldown_until(profile, now)
+    ext_until = _cooldown_until.get(profile, 0.0)
+    effective = max(pool_until, ext_until)
+    if effective <= now:
+        _cooldown_until.pop(profile, None)
+        return 0.0
+    return effective
+
+
+def _profile_concurrency_limit_unlocked(profile: str, now: float | None = None) -> int:
+    current = time.monotonic() if now is None else now
+    _sync_external_cooldown_clear_unlocked(profile, current)
+    if _cooldown_until.get(profile, 0.0) > current:
+        return 0
+    return _rate_pool.effective_limit(profile, current, ceiling=SINGLE_ACCOUNT_MAX_CONCURRENCY)
+
+
+def _profile_concurrency_limit(profile: str, now: float | None = None) -> int:
+    with _locks_guard:
+        return _profile_concurrency_limit_unlocked(profile, now)
+
+
+def _claim_profile(profile: str) -> None:
+    if not profile:
+        return
+    with _locks_guard:
+        if profile not in _inflight_profiles:
+            _profile_claims[profile] = 0
+        _profile_claims[profile] = _profile_claims.get(profile, 0) + 1
+        _inflight_profiles.add(profile)
+
+
+def _release_profile_claim(profile: str) -> None:
+    if not profile:
+        return
+    with _locks_guard:
+        remaining = _profile_claims.get(profile, 0) - 1
+        if remaining > 0:
+            _profile_claims[profile] = remaining
+        else:
+            _profile_claims.pop(profile, None)
+            _inflight_profiles.discard(profile)
+
+
+def _invalidate_warm_profile(profile: str, *, page_id: str = "") -> None:
+    if not profile:
+        return
+    with _locks_guard:
+        for key in [k for k in _warm_contexts if k[1] == profile]:
+            cached = _warm_contexts.get(key)
+            if page_id and cached is not None and cached[0] != page_id:
+                continue
+            _warm_contexts.pop(key, None)
+        _check_cache.clear()
+
+
 def _sync_account_status(
     profile: str,
     *,
@@ -98,9 +202,19 @@ def _sync_account_status(
     status: str = "signed_in",
     last_error: str = "",
     only_if_exists: bool = False,
+    force: bool = False,
 ) -> dict[str, Any] | None:
     if not is_browser_bound() or not profile:
         return None
+    normalized_err = str(last_error or "")[:500]
+    signature = (email, name, status, normalized_err)
+    if not force and status == "signed_in":
+        with _locks_guard:
+            previous = _last_synced_status.get(profile)
+            if previous is not None and previous[2] == "signed_in" and previous[3] == "" and (
+                (not email or previous[0] == email) and (not name or previous[1] == name)
+            ):
+                return None
     try:
         if only_if_exists:
             existing = list_canvas_accounts()
@@ -110,29 +224,66 @@ def _sync_account_status(
             "profile": profile,
             "status": status,
             "last_checked_at": _utc_now(),
-            "last_error": str(last_error or "")[:500],
+            "last_error": normalized_err,
         }
         if email:
             payload["email"] = email
         if name:
             payload["name"] = name
-        return embedded_browser.request("canvas_account_upsert", timeout=10, **payload)
+        result = embedded_browser.request("canvas_account_upsert", timeout=10, **payload)
+        with _locks_guard:
+            _last_synced_status[profile] = signature
+        return result
     except Exception:
         return None
 
 
-def _mark_rate_limited(profile: str, error_text: str) -> None:
+def _mark_rate_limited(
+    profile: str,
+    error_text: str,
+    *,
+    request_id: str = "",
+    sent_at: float | None = None,
+) -> None:
+    now = time.monotonic()
     with _locks_guard:
-        _cooldown_until[profile] = time.monotonic() + RATE_LIMIT_COOLDOWN_SECONDS
-    _sync_account_status(profile, status="rate_limited", last_error=error_text, only_if_exists=True)
+        _sync_external_cooldown_clear_unlocked(profile, now)
+        cd = _rate_pool.record_rate_limit(
+            profile,
+            request_id=request_id or uuid4().hex,
+            sent_at=now if sent_at is None else sent_at,
+            now=now,
+        )
+        _cooldown_until[profile] = cd.until
+        _check_cache.clear()
+        _profile_condition.notify_all()
+    _sync_account_status(profile, status="rate_limited", last_error=error_text, only_if_exists=True, force=True)
 
 
-def _clear_rate_limit(profile: str) -> None:
+def _record_profile_success(profile: str, *, request_id: str = "") -> None:
+    now = time.monotonic()
+    with _locks_guard:
+        _sync_external_cooldown_clear_unlocked(profile, now)
+        prev_limit = _rate_pool.effective_limit(profile, now, ceiling=SINGLE_ACCOUNT_MAX_CONCURRENCY)
+        was_half_open = _rate_pool.is_half_open(profile, now)
+        _rate_pool.record_success(profile, request_id=request_id, now=now)
+        if not _rate_pool.is_cooling(profile, now):
+            _cooldown_until.pop(profile, None)
+        next_limit = _rate_pool.effective_limit(profile, now, ceiling=SINGLE_ACCOUNT_MAX_CONCURRENCY)
+        if was_half_open or next_limit != prev_limit:
+            _check_cache.clear()
+        _profile_condition.notify_all()
+
+
+def _clear_rate_limit(profile: str, *, clear_throttle: bool = False) -> None:
     with _locks_guard:
         _cooldown_until.pop(profile, None)
-
-
-from erp_shared.browser_ai import CANVAS_PREVIEW_WAIT_SECONDS, is_canvas_model, normalize_canvas_url
+        if clear_throttle:
+            _rate_pool.reset_account(profile)
+            _check_cache.clear()
+        else:
+            _rate_pool.clear_cooldown(profile)
+        _profile_condition.notify_all()
 
 
 def _canvas_url(model: dict[str, Any]) -> str:
@@ -184,7 +335,8 @@ def _canvas_context(cdp, timeout: float = CANVAS_PREVIEW_WAIT_SECONDS, *, expect
     start = time.monotonic()
     deadline = start + max(0, timeout)
     shown_reason = ""
-    consent_clicked = False
+    # 热复用页面已通过共享弹窗确认，跳过重跑确认脚本以减少往返。
+    consent_clicked = bool(getattr(cdp, "reused_warm", False))
     while True:
         check_cancellation()
         if expected_url and not consent_clicked:
@@ -235,44 +387,215 @@ def _verify_page(cdp, wanted):
         raise CanvasPreparationError("当前 Gemini 页面与模型配置的 Canvas 地址不一致。")
 
 
+def _probe_canvas_ready(cdp, session_id: str, context_id: int) -> bool:
+    try:
+        return bool(_evaluate(
+            cdp,
+            """(() => Boolean(
+                document.querySelector('script[data-bard-client-injected="true"]') &&
+                Function.prototype.toString.call(window.fetch).includes('requestFetch')
+            ))()""",
+            session_id=session_id,
+            context_id=context_id,
+            timeout=8,
+        ))
+    except Exception:
+        return False
+
+
+def _detach_page_debugger(cdp) -> bool:
+    page_id = str(getattr(cdp, "id", "") or "")
+    if not is_browser_bound() or not page_id:
+        return True
+    try:
+        return bool(embedded_browser.request("detach_debugger", page=page_id, timeout=10))
+    except Exception:
+        return False
+
+
+def _acquire_profile_slot(
+    profile: str,
+    deadline: float,
+    *,
+    exclusive: bool,
+    generation_request_id: str = "",
+) -> None:
+    with _profile_condition:
+        while True:
+            check_cancellation()
+            now = time.monotonic()
+            inflight = _profile_inflight.get(profile, 0)
+            if exclusive:
+                can_enter = inflight == 0 and profile not in _exclusive_profiles
+                wait_cap = 0.5
+            elif generation_request_id:
+                cooldown_until = _profile_cooldown_until_unlocked(profile, now)
+                if cooldown_until > now:
+                    can_enter = False
+                    wait_cap = min(0.5, cooldown_until - now)
+                else:
+                    limit = max(1, _profile_concurrency_limit_unlocked(profile, now))
+                    can_enter = (
+                        profile not in _exclusive_profiles
+                        and inflight < limit
+                        and _rate_pool.try_claim_probe(profile, generation_request_id, now)
+                    )
+                    wait_cap = 0.5
+            else:
+                limit = max(1, _profile_concurrency_limit_unlocked(profile, now))
+                can_enter = profile not in _exclusive_profiles and inflight < limit
+                wait_cap = 0.5
+            if can_enter:
+                _profile_inflight[profile] = inflight + 1
+                if exclusive:
+                    _exclusive_profiles.add(profile)
+                return
+            remaining = deadline - now
+            if remaining <= 0:
+                raise gemini_browser_session.CanvasPreparationTimeout("Gemini 浏览器正在处理其他图片，本次尚未发送。")
+            _profile_condition.wait(timeout=min(wait_cap, remaining))
+
+
+def _release_profile_slot(
+    profile: str,
+    *,
+    exclusive: bool,
+    generation_request_id: str = "",
+) -> None:
+    with _profile_condition:
+        remaining = _profile_inflight.get(profile, 0) - 1
+        if remaining > 0:
+            _profile_inflight[profile] = remaining
+        else:
+            _profile_inflight.pop(profile, None)
+        if exclusive:
+            _exclusive_profiles.discard(profile)
+        if generation_request_id:
+            _rate_pool.release_probe(profile, generation_request_id)
+        _profile_condition.notify_all()
+
+
+def _acquire_init_lock(profile: str, deadline: float) -> Lock:
+    with _locks_guard:
+        init_lock = _profile_init_locks.setdefault(profile, Lock())
+    while not init_lock.acquire(timeout=0.5):
+        check_cancellation()
+        if time.monotonic() >= deadline:
+            raise gemini_browser_session.CanvasPreparationTimeout("Gemini 浏览器正在准备会话，本次尚未发送。")
+    return init_lock
+
+
+def _open_and_prepare(
+    app_dir,
+    model,
+    expected,
+    expected_url: str,
+    profile: str,
+    app_key: str,
+    timeout: int,
+    *,
+    force_login: bool,
+    allow_interactive: bool,
+    use_warm: bool,
+) -> tuple[ExitStack, Any, str, int]:
+    attempt_stack = ExitStack()
+    cdp = None
+    try:
+        warm_entry = None
+        if use_warm and not force_login:
+            with _locks_guard:
+                warm_entry = _warm_contexts.get((app_key, profile, expected_url))
+        connect_kwargs: dict[str, Any] = {
+            "force_login": force_login,
+            "allow_interactive": allow_interactive,
+        }
+        if warm_entry:
+            connect_kwargs["warm_page_id"] = warm_entry[0]
+        cdp = attempt_stack.enter_context(gemini_browser_session.connect_gemini_page(
+            app_dir, model, min(timeout, 45), **connect_kwargs,
+        ))
+        reused_warm = bool(getattr(cdp, "reused_warm", False))
+        page_id = str(getattr(cdp, "id", "") or "")
+        _verify_page(cdp, expected)
+        if reused_warm and warm_entry and warm_entry[0] == page_id:
+            cached_session, cached_context = warm_entry[1], warm_entry[2]
+            if _probe_canvas_ready(cdp, cached_session, cached_context):
+                return attempt_stack, cdp, cached_session, cached_context
+            # 缓存上下文失效：仅本调用持有时卸载调试器重探；有其他并发调用在飞时标记退场并新开页面。
+            if not _detach_page_debugger(cdp):
+                return attempt_stack, cdp, "", -1
+            session, context = _canvas_context(cdp, expected_url=expected_url)
+            return attempt_stack, cdp, session, context
+        session, context = _canvas_context(cdp, expected_url=expected_url)
+        if not reused_warm:
+            # 人工展开预览时可能导航到其他分享页；提交前再次核对归属。
+            _verify_page(cdp, expected)
+        return attempt_stack, cdp, session, context
+    except BaseException:
+        if cdp is not None:
+            cdp.reusable = False
+        attempt_stack.close()
+        raise
+
+
 @contextmanager
 def _connection(app_dir, model, timeout, force_login=False, *, allow_interactive: bool = True):
     check_cancellation()
     expected = urlsplit(_canvas_url(model))
+    expected_url = f"{expected.scheme}://{expected.netloc}{expected.path}"
     profile = str(model.get("browser_profile") or "default")
-    with _locks_guard:
-        lock = _session_locks.setdefault(profile, Lock())
+    app_key = str(app_dir or "")
+    exclusive = bool(force_login)
+    generation_request_id = "" if exclusive else _active_generation_request.get()
     deadline = time.monotonic() + max(1, timeout) + gemini_browser_session.LOGIN_WAIT_SECONDS
-    while not lock.acquire(timeout=0.5):
-        check_cancellation()
-        if time.monotonic() >= deadline:
-            raise gemini_browser_session.CanvasPreparationTimeout("Gemini 浏览器正在处理另一张图片，本次尚未发送。")
+    _acquire_profile_slot(
+        profile,
+        deadline,
+        exclusive=exclusive,
+        generation_request_id=generation_request_id,
+    )
     try:
         check_cancellation()
         with ExitStack() as stack:
             cdp = None
+            page_id = ""
+            # 初始化锁仅覆盖页面打开、登录校验与 iframe 通道探测；进入模型 fetch 前即释放以允许同账号并发。
+            init_lock = _acquire_init_lock(profile, deadline)
             try:
-                cdp = stack.enter_context(gemini_browser_session.connect_gemini_page(
-                    app_dir, model, min(timeout, 45), force_login=force_login, allow_interactive=allow_interactive,
-                ))
-                _verify_page(cdp, expected)
-                session, context = _canvas_context(
-                    cdp, expected_url=f"{expected.scheme}://{expected.netloc}{expected.path}",
+                check_cancellation()
+                attempt_stack, cdp, session, context = _open_and_prepare(
+                    app_dir, model, expected, expected_url, profile, app_key, timeout,
+                    force_login=force_login, allow_interactive=allow_interactive, use_warm=True,
                 )
-                # 人工展开预览时可能导航到其他分享页；提交前再次核对归属。
-                _verify_page(cdp, expected)
+                if context == -1:
+                    stale_page_id = str(getattr(cdp, "id", "") or "")
+                    _invalidate_warm_profile(profile, page_id=stale_page_id)
+                    if cdp is not None:
+                        cdp.reusable = False
+                        if hasattr(cdp, "close_on_exit"):
+                            cdp.close_on_exit = True
+                    attempt_stack.close()
+                    attempt_stack, cdp, session, context = _open_and_prepare(
+                        app_dir, model, expected, expected_url, profile, app_key, timeout,
+                        force_login=force_login, allow_interactive=allow_interactive, use_warm=False,
+                    )
+                stack.push(attempt_stack.pop_all())
+                page_id = str(getattr(cdp, "id", "") or "")
+                if page_id:
+                    with _locks_guard:
+                        _warm_contexts[(app_key, profile, expected_url)] = (page_id, session, context)
             except (
                 CanvasPreparationError,
                 gemini_browser_session.CanvasPreparationTimeout,
                 gemini_browser_session.CanvasLoginRequired,
             ):
-                if cdp is not None:
-                    cdp.reusable = False
+                _invalidate_warm_profile(profile, page_id=str(getattr(cdp, "id", "") or ""))
                 raise
             except Exception as exc:
-                if cdp is not None:
-                    cdp.reusable = False
+                _invalidate_warm_profile(profile, page_id=str(getattr(cdp, "id", "") or ""))
                 raise CanvasPreparationError(f"Canvas 准备失败，图片尚未发送。{exc}") from exc
+            finally:
+                init_lock.release()
             _sync_account_status(
                 profile,
                 email=getattr(cdp, "account_email", ""),
@@ -281,17 +604,27 @@ def _connection(app_dir, model, timeout, force_login=False, *, allow_interactive
                 last_error="",
             )
             yield cdp, session, context
+            if not getattr(cdp, "reusable", True):
+                _invalidate_warm_profile(profile, page_id=page_id)
     finally:
-        lock.release()
+        _release_profile_slot(
+            profile,
+            exclusive=exclusive,
+            generation_request_id=generation_request_id,
+        )
 
 
-def _select_candidate_profiles(model: dict[str, Any]) -> list[str]:
+def _select_candidate_profiles(model: dict[str, Any], *, claim_first: bool = False) -> list[str]:
     global _rr_cursor
     fallback = [str(model.get("browser_profile") or "canvas")]
     if not is_browser_bound():
+        if claim_first:
+            _claim_profile(fallback[0])
         return fallback
     accounts = list_canvas_accounts()
     if not accounts:
+        if claim_first:
+            _claim_profile(fallback[0])
         return fallback
     enabled = [item for item in accounts if item.get("enabled", True)]
     if not enabled:
@@ -300,29 +633,40 @@ def _select_candidate_profiles(model: dict[str, Any]) -> list[str]:
     with _locks_guard:
         ready = [
             str(item["profile"]) for item in enabled
-            if item.get("status") != "signed_out" and _cooldown_until.get(str(item["profile"]), 0.0) <= now
+            if item.get("status") != "signed_out" and _profile_cooldown_until_unlocked(str(item["profile"]), now) <= now
         ]
         if not ready:
             cooling = sorted(
                 (str(item["profile"]) for item in enabled if item.get("status") != "signed_out"),
-                key=lambda p: _cooldown_until.get(p, 0.0),
+                key=lambda p: _profile_cooldown_until_unlocked(p, now),
             )
             if not cooling:
                 raise CanvasPreparationError("所有已启用的 Google 账号均未登录，请前往设置重新登录。")
-            earliest = max(1, int(_cooldown_until.get(cooling[0], now) - now))
+            earliest = max(1, int(_profile_cooldown_until_unlocked(cooling[0], now) - now))
             raise RuntimeError(f"所有已启用的 Google 账号均处于限流冷却中（约 {earliest} 秒后恢复），请稍后重试或添加新的 Google 账号。")
         start = _rr_cursor % len(ready)
         _rr_cursor += 1
         rotated = ready[start:] + ready[:start]
-        free = []
-        busy = []
-        for profile in rotated:
-            lock = _session_locks.get(profile)
-            if lock is not None and lock.locked():
-                busy.append(profile)
-            else:
-                free.append(profile)
-        return free + busy
+
+        def _load_key(profile: str) -> tuple[int, int, int, int]:
+            active_slots = _profile_inflight.get(profile, 0)
+            claimed = _profile_claims.get(profile, 0) if profile in _inflight_profiles else 0
+            load = max(active_slots, claimed, 1 if profile in _inflight_profiles else 0)
+            limit = max(1, _profile_concurrency_limit_unlocked(profile, now))
+            probe_busy = 1 if _rate_pool.is_probe_inflight(profile, now) else 0
+            half_open = 1 if _rate_pool.is_half_open(profile, now) else 0
+            saturated = 1 if (profile in _exclusive_profiles or probe_busy or load >= limit) else 0
+            return (saturated, probe_busy, load, half_open)
+
+        # 横向优先把并发分散到负载最低的健康账号；半开探针账号在同负载时让位于健康账号。
+        ordered = sorted(rotated, key=_load_key)
+        if claim_first and ordered:
+            chosen = ordered[0]
+            if chosen not in _inflight_profiles:
+                _profile_claims[chosen] = 0
+            _profile_claims[chosen] = _profile_claims.get(chosen, 0) + 1
+            _inflight_profiles.add(chosen)
+        return ordered
 
 
 def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = False) -> dict[str, Any]:
@@ -330,21 +674,58 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
         accounts = list_canvas_accounts()
         if accounts:
             candidates = _select_candidate_profiles(model)
-            last_error: Exception | None = None
-            for profile in candidates:
+            cache_key = (str(app_dir or ""), _canvas_url(model), tuple(sorted(candidates)))
+            now = time.monotonic()
+            with _locks_guard:
+                cached = _check_cache.get(cache_key)
+                if cached and cached[0] > now:
+                    return {"ready_accounts": cached[1], "max_concurrency": cached[2]}
+            warmup_targets = candidates[:min(MAX_TOTAL_CONCURRENCY, len(candidates))]
+
+            def _warm_one(profile: str) -> str | None:
                 effective = {**model, "browser_profile": profile}
+                with _connection(app_dir, effective, timeout, force_login=False):
+                    return profile
+
+            ready_profiles: list[str] = []
+            last_error: Exception | None = None
+            if len(warmup_targets) == 1:
                 try:
-                    with _connection(app_dir, effective, timeout, force_login=False):
-                        pass
-                    return {"ready_accounts": min(3, max(1, len(candidates)))}
+                    warmed = _warm_one(warmup_targets[0])
+                    if warmed:
+                        ready_profiles.append(warmed)
                 except Exception as exc:
                     last_error = exc
-                    continue
+            else:
+                with ThreadPoolExecutor(max_workers=len(warmup_targets), thread_name_prefix="canvas-warmup") as pool:
+                    futures = [pool.submit(copy_context().run, _warm_one, profile) for profile in warmup_targets]
+                    for future in futures:
+                        try:
+                            warmed = future.result()
+                            if warmed:
+                                ready_profiles.append(warmed)
+                        except Exception as exc:
+                            last_error = exc
+            if ready_profiles:
+                effective_ready = min(MAX_TOTAL_CONCURRENCY, max(1, len(ready_profiles)))
+                with _locks_guard:
+                    now_after = time.monotonic()
+                    total_capacity = sum(max(1, _profile_concurrency_limit_unlocked(p, now_after)) for p in ready_profiles)
+                    max_concurrency = min(MAX_TOTAL_CONCURRENCY, max(1, total_capacity))
+                    _check_cache[cache_key] = (
+                        now_after + CONNECTION_CHECK_CACHE_TTL_SECONDS,
+                        effective_ready,
+                        max_concurrency,
+                    )
+                return {"ready_accounts": effective_ready, "max_concurrency": max_concurrency}
             if last_error is not None:
                 raise last_error
     with _connection(app_dir, model, timeout, force_login=force_login):
         pass
-    return {"ready_accounts": 1}
+    fallback_profile = str(model.get("browser_profile") or "default")
+    with _locks_guard:
+        fallback_concurrency = min(MAX_TOTAL_CONCURRENCY, max(1, _profile_concurrency_limit_unlocked(fallback_profile)))
+    return {"ready_accounts": 1, "max_concurrency": fallback_concurrency}
 
 
 def login_canvas_account(
@@ -365,10 +746,12 @@ def login_canvas_account(
         ) as (cdp, _session, _context):
             email = getattr(cdp, "account_email", "")
             name = getattr(cdp, "account_name", "")
-        _clear_rate_limit(target_profile)
+        _clear_rate_limit(target_profile, clear_throttle=True)
         saved = _sync_account_status(
-            target_profile, email=email, name=name, status="signed_in", last_error="",
+            target_profile, email=email, name=name, status="signed_in", last_error="", force=True,
         ) or {}
+        with _locks_guard:
+            _check_cache.clear()
         accounts = _decorate_accounts(saved.get("accounts") or list_canvas_accounts())
         account = next((item for item in accounts if item.get("profile") == target_profile), saved.get("account") or {
             "id": target_profile, "profile": target_profile, "email": email, "name": name,
@@ -395,6 +778,9 @@ def logout_canvas_account(profile: str) -> dict[str, Any]:
         raise RuntimeError("该 Google 账号正在执行修图任务，请等待完成后再取消登录。")
     try:
         _clear_rate_limit(target)
+        _invalidate_warm_profile(target)
+        with _locks_guard:
+            _last_synced_status.pop(target, None)
         result = embedded_browser.request("canvas_account_logout", timeout=15, profile=target)
         accounts = result.get("accounts") if isinstance(result, dict) else []
         return {"ok": True, "accounts": _decorate_accounts(accounts)}
@@ -406,6 +792,8 @@ def toggle_canvas_account(profile: str, enabled: bool) -> dict[str, Any]:
     target = str(profile or "").strip()
     if not target:
         raise ValueError("缺少 Google 账号标识。")
+    with _locks_guard:
+        _check_cache.clear()
     result = embedded_browser.request("canvas_account_set_enabled", timeout=10, profile=target, enabled=bool(enabled))
     accounts = result.get("accounts") if isinstance(result, dict) else []
     return {"ok": True, "accounts": _decorate_accounts(accounts)}
@@ -431,9 +819,43 @@ def _source_part(app_dir, item: dict[str, Any]) -> dict[str, Any]:
     return {"inlineData": {"mimeType": mime, "data": base64.b64encode(raw).decode("ascii")}}
 
 
-def _decode_results(data: dict[str, Any], source_id: str, mode: str, *, count: int = 1) -> list[dict[str, Any]]:
+class CanvasGenerationError(RuntimeError):
+    outcome_unknown = False
+
+    def __init__(self, message: str, *, trace: dict[str, Any] | None = None, finish_reason: str = "") -> None:
+        super().__init__(message)
+        self.trace = dict(trace) if isinstance(trace, dict) else {}
+        self.finish_reason = str(finish_reason or "").strip()
+
+
+def _format_empty_image_error(raw_error: str, finish_reason: str) -> str:
+    reason = str(finish_reason or "").strip().upper()
+    if reason == "MAX_TOKENS":
+        return "Canvas 思考轮次耗尽输出上限，未返回图片（MAX_TOKENS），可重试当前页或切换为标准思考深度。"
+    if reason == "STOP" and "Canvas 未返回图片" in raw_error:
+        return "Canvas 本次未输出图片（STOP），请重试当前页。"
+    return str(raw_error)[:1000]
+
+
+def _decode_results(
+    data: dict[str, Any],
+    source_id: str,
+    mode: str,
+    *,
+    count: int = 1,
+    trace: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    normalized_trace = normalize_image_trace(trace if trace is not None else data.get("trace"))
     if data.get("error"):
-        raise RuntimeError(str(data["error"])[:1000])
+        finish_reason = str(normalized_trace.get("finish_reason") or "").strip()
+        message = _format_empty_image_error(str(data["error"]), finish_reason)
+        if normalized_trace:
+            raise CanvasGenerationError(
+                message,
+                trace=normalized_trace,
+                finish_reason=finish_reason,
+            )
+        raise RuntimeError(message)
     results = []
     for item in data.get("images") or []:
         if item.get("thought") is True:
@@ -448,8 +870,11 @@ def _decode_results(data: dict[str, Any], source_id: str, mode: str, *, count: i
         suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(mime)
         if not suffix or item.get("mimeType") != mime:
             raise RuntimeError("Canvas 返回的图片格式与实际内容不一致。")
-        results.append({"provider": "Gemini Canvas", "mode": mode, "source_id": source_id,
-                        "bytes": raw, "suffix": suffix, "mime": mime})
+        row = {"provider": "Gemini Canvas", "mode": mode, "source_id": source_id,
+               "bytes": raw, "suffix": suffix, "mime": mime}
+        if normalized_trace:
+            row["trace"] = normalized_trace
+        results.append(row)
     if not results:
         raise RuntimeError("Gemini Canvas 未返回真实图片；本次没有生成资产。")
     if count == 1 and len(results) > 1:
@@ -485,15 +910,53 @@ _REQUEST_SCRIPT = """async (url, payload, timeoutMs) => {
             status: response.status,
             error: `Canvas 请求失败（HTTP ${response.status}）：${data.error?.message || '未提供原因'}`,
         };
-        const images = (data.candidates || []).flatMap(c =>
-            (c.content?.parts || [])
-                .filter(p => p && p.thought !== true)
-                .map(p => p.inlineData || p.inline_data)
-                .filter(p => p && p.data && (p.mimeType || p.mime_type || '').startsWith('image/'))
-        ).map(p => ({data: p.data, mimeType: p.mimeType || p.mime_type}));
+        const allParts = (data.candidates || []).flatMap(c => c.content?.parts || []).filter(Boolean);
+        const images = allParts
+            .filter(p => p.thought !== true)
+            .map(p => p.inlineData || p.inline_data)
+            .filter(p => p && p.data && (p.mimeType || p.mime_type || '').startsWith('image/'))
+            .map(p => ({data: p.data, mimeType: p.mimeType || p.mime_type}));
+        const thoughtImageCount = allParts
+            .filter(p => p.thought === true)
+            .map(p => p.inlineData || p.inline_data)
+            .filter(p => p && p.data && (p.mimeType || p.mime_type || '').startsWith('image/')).length;
+        const responseText = allParts
+            .filter(p => p.thought !== true && typeof p.text === 'string' && p.text.trim())
+            .map(p => p.text.trim()).join('\\n\\n').slice(0, 2000);
+        const thoughtSummary = allParts
+            .filter(p => p.thought === true && typeof p.text === 'string' && p.text.trim())
+            .map(p => p.text.trim()).join('\\n\\n').slice(0, 2000);
+        const hasThoughtSignature = allParts.some(p => Boolean(p.thoughtSignature || p.thought_signature));
+        const um = data.usageMetadata || {};
+        const invocations = Array.isArray(um.modelInvocationTokenCounts) ? um.modelInvocationTokenCounts : [];
+        let thoughtTokens = typeof um.thoughtsTokenCount === 'number' ? um.thoughtsTokenCount : null;
+        if (thoughtTokens === null && invocations.length) {
+            const internalTextSum = invocations.reduce((acc, inv) => {
+                const details = Array.isArray(inv?.candidatesTokensDetails) ? inv.candidatesTokensDetails : [];
+                return acc + details.filter(d => d?.modality === 'TEXT' && typeof d.tokenCount === 'number')
+                    .reduce((s, d) => s + d.tokenCount, 0);
+            }, 0);
+            if (internalTextSum > 0) thoughtTokens = internalTextSum;
+        }
+        const usage = {};
+        if (typeof um.promptTokenCount === 'number') usage.prompt_tokens = um.promptTokenCount;
+        if (typeof um.candidatesTokenCount === 'number') usage.output_tokens = um.candidatesTokenCount;
+        if (typeof um.totalTokenCount === 'number') usage.total_tokens = um.totalTokenCount;
+        if (typeof thoughtTokens === 'number') usage.thought_tokens = thoughtTokens;
+        if (invocations.length) usage.invocation_rounds = invocations.length;
+        const trace = {
+            actual_model_version: data.modelVersion || '',
+            response_id: data.responseId || '',
+            finish_reason: data.candidates?.[0]?.finishReason || '',
+            response_text: responseText,
+            thought_summary: thoughtSummary,
+            thought_image_count: thoughtImageCount,
+            has_thought_signature: hasThoughtSignature,
+            usage,
+        };
         if (!images.length) return {error: `Canvas 未返回图片：${
-            data.promptFeedback?.blockReason || data.candidates?.[0]?.finishReason || '未提供原因'}`};
-        return {images};
+            data.promptFeedback?.blockReason || data.candidates?.[0]?.finishReason || '未提供原因'}`, trace};
+        return {images, trace};
     } catch (error) {
         const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
         return {
@@ -506,72 +969,253 @@ _REQUEST_SCRIPT = """async (url, payload, timeoutMs) => {
 }"""
 
 
+def _sleep_cancellable(seconds: float) -> None:
+    if seconds <= 0:
+        return
+    deadline = time.monotonic() + seconds
+    while True:
+        check_cancellation()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.25, remaining))
+
+
 class GeminiCanvasProvider:
     provider_id = "gemini_canvas"
 
     def supports(self, model, capability) -> bool:
         return capability == CAPABILITY_IMAGE_EDIT and is_canvas_model(model)
 
-    def _run_once(self, request: AiImageEditRequest, model: dict[str, Any], url: str, payload: dict[str, Any], force_login: bool) -> dict[str, Any]:
+    def _run_once(
+        self,
+        request: AiImageEditRequest,
+        model: dict[str, Any],
+        url: str,
+        payload: dict[str, Any],
+        force_login: bool,
+        *,
+        allow_interactive: bool = True,
+    ) -> tuple[dict[str, Any], bool, str, str, float]:
         timeout_ms = max(1000, int(request.timeout_seconds * 1000))
-        with _connection(request.app_dir, model, request.timeout_seconds, force_login) as (cdp, session, context):
-            check_cancellation()
-            try:
-                data = _evaluate(
-                    cdp,
-                    f"({_REQUEST_SCRIPT})({json.dumps(url)}, {json.dumps(payload)}, {timeout_ms})",
-                    session_id=session, context_id=context, timeout=request.timeout_seconds,
-                )
-            except (TimeoutError, OSError, RuntimeError) as exc:
-                if hasattr(cdp, "reusable"):
-                    cdp.reusable = False
-                detail = str(exc).strip()
-                suffix = f"（{detail}）" if detail else ""
-                raise RuntimeError(f"Canvas 请求结果未知，请核对浏览器结果后再决定是否重试；不会自动重发。{suffix}") from exc
-            if isinstance(data, dict) and data.get("timedOut"):
-                if hasattr(cdp, "reusable"):
-                    cdp.reusable = False
-                raise RuntimeError(str(data.get("error") or "Canvas 请求超时，结果未知，请核对浏览器结果后再决定是否重试；不会自动重发。"))
+        request_id = uuid4().hex
+        sent_at = time.monotonic()
+        token = _active_generation_request.set(request_id)
+        try:
+            connection_cm = (
+                _connection(request.app_dir, model, request.timeout_seconds, force_login)
+                if allow_interactive
+                else _connection(request.app_dir, model, request.timeout_seconds, force_login, allow_interactive=False)
+            )
+            with connection_cm as (cdp, session, context):
+                reused_warm = bool(getattr(cdp, "reused_warm", False))
+                page_id = str(getattr(cdp, "id", "") or "")
+                sent_at = time.monotonic()
+                check_cancellation()
+                try:
+                    data = _evaluate(
+                        cdp,
+                        f"({_REQUEST_SCRIPT})({json.dumps(url)}, {json.dumps(payload)}, {timeout_ms})",
+                        session_id=session, context_id=context, timeout=request.timeout_seconds + 15,
+                    )
+                except (TimeoutError, OSError, RuntimeError) as exc:
+                    if hasattr(cdp, "reusable"):
+                        cdp.reusable = False
+                    detail = str(exc).strip()
+                    suffix = f"（{detail}）" if detail else ""
+                    raise RuntimeError(f"Canvas 请求结果未知，请核对浏览器结果后再决定是否重试；不会自动重发。{suffix}") from exc
+                if isinstance(data, dict) and data.get("timedOut"):
+                    if hasattr(cdp, "reusable"):
+                        cdp.reusable = False
+                    raise RuntimeError(str(data.get("error") or "Canvas 请求超时，结果未知，请核对浏览器结果后再决定是否重试；不会自动重发。"))
+                if isinstance(data, dict) and data.get("authenticationRequired"):
+                    if hasattr(cdp, "reusable"):
+                        cdp.reusable = False
+                    if hasattr(cdp, "close_on_exit"):
+                        cdp.close_on_exit = True
+        finally:
+            _active_generation_request.reset(token)
         if not isinstance(data, dict):
             raise RuntimeError("Canvas 返回无效结果。")
-        return data
+        return data, reused_warm, page_id, request_id, sent_at
 
     def edit_images(self, request: AiImageEditRequest) -> list[dict[str, Any]]:
         if request.count != 1:
             raise ValueError("Canvas 每张原图只生成一张结果，请使用现有图片批次处理多张原图。")
         if not request.prompt.strip() or not request.images:
             raise ValueError("Canvas 修图需要源图片和修改说明。")
-        name = str(request.model.get("model") or "") or DEFAULT_IMAGE_MODEL
+        name = str(request.model.get("model") or "").strip() or DEFAULT_IMAGE_MODEL
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,160}", name):
             raise ValueError("Canvas 图片模型名称格式无效。")
+        thinking_level = normalize_canvas_thinking_level(request.model.get("thinking_level"))
+        effective_thinking_level = (
+            (thinking_level or DEFAULT_GEMINI_CANVAS_THINKING_LEVEL)
+            if canvas_model_supports_thinking_level(name)
+            else ""
+        )
+        aspect_ratio = normalize_image_aspect_ratio(getattr(request, "aspect_ratio", ""))
+        raw_modalities = getattr(request, "response_modalities", None)
+        modalities = [
+            mod
+            for item in (raw_modalities or DEFAULT_CANVAS_RESPONSE_MODALITIES)
+            if (mod := str(item or "").strip().upper()) in {"TEXT", "IMAGE"}
+        ]
+        if "IMAGE" not in modalities:
+            modalities.append("IMAGE")
+        modalities = list(dict.fromkeys(modalities))
+        raw_max_tokens = getattr(request, "max_output_tokens", None)
+        effective_max_tokens = (
+            int(raw_max_tokens)
+            if isinstance(raw_max_tokens, int) and not isinstance(raw_max_tokens, bool) and raw_max_tokens >= 1024
+            else DEFAULT_CANVAS_MAX_OUTPUT_TOKENS
+        )
+        generation_config: dict[str, Any] = {
+            "responseModalities": modalities,
+            "maxOutputTokens": effective_max_tokens,
+        }
+        if aspect_ratio:
+            generation_config["imageConfig"] = {"aspectRatio": aspect_ratio}
+        if effective_thinking_level:
+            generation_config["thinkingConfig"] = {"thinkingLevel": effective_thinking_level.upper()}
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{name}:generateContent?key="
         results = []
         groups = [request.images] if request.combine_references else [[item] for item in request.images]
         for group in groups:
             payload = {"contents": [{"parts": [{"text": request.prompt}, *[_source_part(request.app_dir, item) for item in group]]}],
-                       "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}}
-            candidates = _select_candidate_profiles(request.model)
+                       "generationConfig": generation_config}
+            candidates = _select_candidate_profiles(request.model, claim_first=True)
+            claimed_first = candidates[0] if candidates else ""
             data: dict[str, Any] = {}
-            for idx, profile in enumerate(candidates):
-                has_next = idx + 1 < len(candidates)
-                effective_model = request.model if not is_browser_bound() else {**request.model, "browser_profile": profile}
-                data = self._run_once(request, effective_model, url, payload, False)
-                if data.get("rateLimited"):
-                    _mark_rate_limited(profile, str(data.get("error") or ""))
-                    if has_next:
-                        continue
-                    break
-                if data.get("authenticationRequired"):
-                    _sync_account_status(profile, status="login_required", last_error=str(data.get("error") or ""), only_if_exists=True)
-                    if has_next:
-                        continue
-                    # 仅对明确未通过认证且没有其他可用账号的拒绝回执重新登录；超时、断连和额度错误不重发。
-                    data = self._run_once(request, effective_model, url, payload, True)
-                    break
-                _clear_rate_limit(profile)
-                break
+            started = time.monotonic()
+            attempts = 0
+            retried_reasons: list[str] = []
+            try:
+                for idx, profile in enumerate(candidates):
+                    has_next = idx + 1 < len(candidates)
+                    effective_model = request.model if not is_browser_bound() else {**request.model, "browser_profile": profile}
+                    if idx == 0:
+                        claimed_first = ""
+                    else:
+                        _claim_profile(profile)
+                    try:
+                        attempts += 1
+                        data, reused_warm, page_id, req_id, sent_at = self._run_once(request, effective_model, url, payload, False)
+                        if data.get("rateLimited"):
+                            _mark_rate_limited(profile, str(data.get("error") or ""), request_id=req_id, sent_at=sent_at)
+                            if has_next:
+                                retried_reasons.append("rate_limited")
+                                continue
+                            break
+                        if data.get("authenticationRequired"):
+                            _invalidate_warm_profile(profile, page_id=page_id)
+                            if reused_warm:
+                                # 长批次复用热页后可能仅是 iframe 短期转发态失效；先关闭旧页并静默重开新页，避免直接弹窗打断或误判掉线。
+                                _sleep_cancellable(AUTH_RETRY_SETTLE_SECONDS)
+                                retried_reasons.append("auth_warm_reopen")
+                                attempts += 1
+                                try:
+                                    data, _, retry_page_id, retry_req_id, retry_sent_at = self._run_once(
+                                        request,
+                                        effective_model,
+                                        url,
+                                        payload,
+                                        False,
+                                        allow_interactive=not has_next,
+                                    )
+                                except gemini_browser_session.CanvasLoginRequired as exc:
+                                    retry_page_id = ""
+                                    retry_req_id = ""
+                                    retry_sent_at = time.monotonic()
+                                    data = {
+                                        "authenticationRequired": True,
+                                        "error": str(exc) or str(data.get("error") or ""),
+                                    }
+                                if data.get("rateLimited"):
+                                    _mark_rate_limited(profile, str(data.get("error") or ""), request_id=retry_req_id, sent_at=retry_sent_at)
+                                    if has_next:
+                                        retried_reasons.append("rate_limited")
+                                        continue
+                                    break
+                                if not data.get("authenticationRequired"):
+                                    if data.get("images"):
+                                        _record_profile_success(profile, request_id=retry_req_id)
+                                    break
+                                _invalidate_warm_profile(profile, page_id=retry_page_id)
+                            _sync_account_status(profile, status="login_required", last_error=str(data.get("error") or ""), only_if_exists=True, force=True)
+                            if has_next:
+                                retried_reasons.append("auth_switch_account")
+                                continue
+                            # 仅对明确未通过认证且没有其他可用账号的拒绝回执重新登录；超时、断连和额度错误不重发。
+                            retried_reasons.append("auth_relogin")
+                            attempts += 1
+                            data, _, login_page_id, login_req_id, login_sent_at = self._run_once(request, effective_model, url, payload, True)
+                            if data.get("rateLimited"):
+                                _mark_rate_limited(profile, str(data.get("error") or ""), request_id=login_req_id, sent_at=login_sent_at)
+                            elif data.get("authenticationRequired"):
+                                _invalidate_warm_profile(profile, page_id=login_page_id)
+                                _sync_account_status(
+                                    profile,
+                                    status="login_required",
+                                    last_error=str(data.get("error") or ""),
+                                    only_if_exists=True,
+                                    force=True,
+                                )
+                            else:
+                                _clear_rate_limit(profile, clear_throttle=True)
+                                if data.get("images"):
+                                    _record_profile_success(profile, request_id=login_req_id)
+                            break
+                        if data.get("images"):
+                            _record_profile_success(profile, request_id=req_id)
+                            break
+                        empty_reason = str(
+                            (data.get("trace") or {}).get("finish_reason")
+                            if isinstance(data.get("trace"), dict)
+                            else ""
+                        ).strip().upper()
+                        if empty_reason in EMPTY_IMAGE_RETRY_FINISH_REASONS:
+                            # 偶发 MAX_TOKENS / STOP 无图属于明确未出图，原地静默兜底重试 1 次，避免整套里偶发红叉。
+                            _sleep_cancellable(EMPTY_IMAGE_RETRY_SETTLE_SECONDS)
+                            retried_reasons.append(f"empty_image_{empty_reason.lower()}")
+                            attempts += 1
+                            data, _, _, retry_req_id, retry_sent_at = self._run_once(
+                                request, effective_model, url, payload, False, allow_interactive=False,
+                            )
+                            if data.get("rateLimited"):
+                                _mark_rate_limited(profile, str(data.get("error") or ""), request_id=retry_req_id, sent_at=retry_sent_at)
+                                if has_next:
+                                    retried_reasons.append("rate_limited")
+                                    continue
+                            elif data.get("images"):
+                                _record_profile_success(profile, request_id=retry_req_id)
+                        break
+                    finally:
+                        _release_profile_claim(profile)
+            finally:
+                if claimed_first:
+                    _release_profile_claim(claimed_first)
+            raw_trace = dict(data.get("trace")) if isinstance(data.get("trace"), dict) else {}
+            merged_trace = normalize_image_trace({
+                **raw_trace,
+                "channel": "gemini_canvas",
+                "provider": "Gemini Canvas",
+                "requested_model": name,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "attempts": attempts,
+                "retried_reasons": retried_reasons,
+                "request_params": {
+                    "mode": request.mode,
+                    "aspect_ratio": aspect_ratio,
+                    "thinking_level": effective_thinking_level,
+                    "combine_references": bool(request.combine_references),
+                    "reference_count": len(group),
+                    "response_modalities": modalities,
+                    **({"max_output_tokens": effective_max_tokens} if effective_max_tokens is not None else {}),
+                },
+            })
             results.extend(_decode_results(
-                data, "" if request.combine_references else str(group[0].get("id") or ""), request.mode, count=request.count,
+                data, "" if request.combine_references else str(group[0].get("id") or ""), request.mode,
+                count=request.count, trace=merged_trace,
             ))
         return results
 

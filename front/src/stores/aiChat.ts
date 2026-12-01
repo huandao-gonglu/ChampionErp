@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, nextTick, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, nextTick, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { Chat } from '@ai-sdk/vue'
 import { DefaultChatTransport } from 'ai'
@@ -25,6 +25,10 @@ function isStreamDisconnectError(cause: unknown): boolean {
 }
 export function createChatConversationId(): string {
   return GLOBAL_CHAT_CONVERSATION_PREFIX + crypto.randomUUID().replace(/-/g, '')
+}
+let activeVisibilityCleanup: (() => void) | null = null
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.hidden
 }
 
 export const useAiChatStore = defineStore('aiChat', () => {
@@ -70,6 +74,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
   let directRunMessageId: string | null = null
   let eventSource: EventSource | null = null
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let eventsWanted = false
+  let pausedWhileHidden = false
+  let localVisibilityCleanup: (() => void) | null = null
   let generation = 0
   let stopRequestVersion = 0
   const inputDrafts = new Map<string, DesktopChatState>()
@@ -189,33 +196,103 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return restorePromise
   }
 
-  function disconnectEvents(): void {
+  function detachVisibilityListeners(): void {
+    if (!localVisibilityCleanup) return
+    const cleanup = localVisibilityCleanup
+    localVisibilityCleanup = null
+    if (activeVisibilityCleanup === cleanup) activeVisibilityCleanup = null
+    cleanup()
+  }
+  function attachVisibilityListeners(): void {
+    if (localVisibilityCleanup || typeof document === 'undefined') return
+    activeVisibilityCleanup?.()
+    const handleVisibilityChange = () => {
+      const id = activeConversationId.value
+      if (!id || !eventsWanted) return
+      if (isDocumentHidden()) {
+        if (eventSource || retryTimer) {
+          clearTransport()
+          pausedWhileHidden = true
+        }
+        return
+      }
+      if (pausedWhileHidden || (!eventSource && !retryTimer && !isBusy.value)) {
+        pausedWhileHidden = false
+        void resyncFromServer(id)
+      }
+    }
+    const handlePageHide = () => { clearTransport() }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', handlePageHide)
+    const cleanup = () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      if (typeof window !== 'undefined') window.removeEventListener('pagehide', handlePageHide)
+    }
+    localVisibilityCleanup = cleanup
+    activeVisibilityCleanup = cleanup
+  }
+  function clearTransport(): void {
     eventSource?.close()
     eventSource = null
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = undefined
   }
+  function disconnectEvents(): void {
+    eventsWanted = false
+    pausedWhileHidden = false
+    clearTransport()
+    detachVisibilityListeners()
+  }
+  function scheduleResync(conversationId: string, delayMs: number, attempt = 0, force = false): void {
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = undefined
+    if (activeConversationId.value !== conversationId) return
+    eventsWanted = true
+    attachVisibilityListeners()
+    if (isDocumentHidden()) {
+      pausedWhileHidden = true
+      return
+    }
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      void resyncFromServer(conversationId, attempt, force)
+    }, delayMs)
+  }
+  onScopeDispose(() => disconnectEvents())
   function connectEvents(conversationId: string, afterVersion = historyVersion.value): void {
     if (activeConversationId.value !== conversationId) return
-    disconnectEvents()
+    clearTransport()
+    eventsWanted = true
+    attachVisibilityListeners()
     if (typeof EventSource === 'undefined') return
+    if (isDocumentHidden()) {
+      pausedWhileHidden = true
+      return
+    }
+    pausedWhileHidden = false
     const source = new EventSource(conversationEventsUrl(conversationId, afterVersion))
     eventSource = source
     source.onmessage = () => {
       if (eventSource !== source) return
       source.close()
+      eventSource = null
       void resyncFromServer(conversationId)
     }
     source.onerror = () => {
       source.close()
       if (eventSource !== source) return
-      retryTimer = setTimeout(() => void resyncFromServer(conversationId), 1000)
+      eventSource = null
+      if (isDocumentHidden()) {
+        pausedWhileHidden = true
+        return
+      }
+      scheduleResync(conversationId, 1000)
     }
   }
   async function resyncFromServer(conversationId: string, attempt = 0, force = false): Promise<void> {
     if (activeConversationId.value !== conversationId) return
     if (!force && !parallelActive.value && isBusy.value && (!receivedMessages.value.length || stopping.value)) {
-      if (stopping.value) retryTimer = setTimeout(() => void resyncFromServer(conversationId), 500)
+      if (stopping.value) scheduleResync(conversationId, 500)
       return
     }
     const requestGeneration = ++generation
@@ -233,20 +310,19 @@ export const useAiChatStore = defineStore('aiChat', () => {
       }))
       if (!pendingInputIds.size) latestMessageId.value = detail.latest_message_id ?? latestMessageId.value
       if (parallelPolling.value) {
-        if (retryTimer) clearTimeout(retryTimer)
-        retryTimer = setTimeout(() => void resyncFromServer(conversationId, 0, true), 1000)
+        scheduleResync(conversationId, 1000, 0, true)
       }
       if (isBusy.value) {
         if (receivedMessages.value.length && !parallelPolling.value) {
           connectEvents(conversationId, detail.history_version)
-          if (typeof EventSource === 'undefined') retryTimer = setTimeout(() => void resyncFromServer(conversationId), 2000)
+          if (typeof EventSource === 'undefined') scheduleResync(conversationId, 2000)
         }
         return
       }
       runActive.value = (detail.run_active ?? false) || hasInFlightPending(conversationId)
       if (runActive.value && detail.run_status === 'cancelled') stopping.value = true
       if (stopping.value && runActive.value) {
-        retryTimer = setTimeout(() => void resyncFromServer(conversationId), 2000)
+        scheduleResync(conversationId, 2000)
         return
       }
       stopping.value = false
@@ -262,14 +338,14 @@ export const useAiChatStore = defineStore('aiChat', () => {
       localError.value = detail.run_error ? Object.assign(new Error(detail.run_error.message), { code: detail.run_error.code }) : undefined
       receivedNotice.value = ''
       if (!parallelPolling.value) connectEvents(conversationId)
-      if (!parallelPolling.value && (watchingActionJob.value || hasExternalPending.value || (runActive.value && typeof EventSource === 'undefined'))) retryTimer = setTimeout(() => void resyncFromServer(conversationId), 2000)
+      if (!parallelPolling.value && (watchingActionJob.value || hasExternalPending.value || (runActive.value && typeof EventSource === 'undefined'))) scheduleResync(conversationId, 2000)
     } catch (cause) {
       if (requestGeneration !== generation || activeConversationId.value !== conversationId) return
       if ((cause as AiChatError)?.code === 'CHAT_DELETED') {
         applyConversationChange(conversationId, 'delete')
         return
       }
-      if (attempt < 3) retryTimer = setTimeout(() => void resyncFromServer(conversationId, attempt + 1), 500 * 2 ** attempt)
+      if (attempt < 3) scheduleResync(conversationId, 500 * 2 ** attempt, attempt + 1)
       else {
         if (stopping.value) {
           stopping.value = false
@@ -418,7 +494,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
       id, role: 'user', parts: [{ type: 'text', text: title }],
       metadata: { manual_ai_action: { title, state: 'running' } satisfies ManualAiAction },
     }]
-    if (typeof EventSource === 'undefined') retryTimer = setTimeout(() => void resyncFromServer(id), 300)
+    if (typeof EventSource === 'undefined') scheduleResync(id, 300)
     return id
   }
   function finishManualAction(id: string, cause?: unknown): void {
@@ -668,7 +744,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     receivedNotice.value = ''
     finishRestore()
     connectEvents(id)
-    if (runActive.value || parallelPolling.value || hasExternalPending.value || watchingActionJob.value) retryTimer = setTimeout(() => void resyncFromServer(id), 200)
+    if (runActive.value || parallelPolling.value || hasExternalPending.value || watchingActionJob.value) scheduleResync(id, 200)
   }
   function estimatePackageDimensions(draftId: string, skuIds: string[], markets: string[]): void {
     startConversation()

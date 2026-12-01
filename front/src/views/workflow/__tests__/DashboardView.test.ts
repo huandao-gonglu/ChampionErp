@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import DashboardView from '../DashboardView.vue'
 import * as dashboardApi from '@/api/dashboard'
@@ -199,6 +199,7 @@ function mountDashboard() {
 }
 
 describe('DashboardView', () => {
+  enableAutoUnmount(afterEach)
   beforeEach(() => {
     setActivePinia(createPinia())
     const appStore = useAppStore()
@@ -251,5 +252,31 @@ describe('DashboardView', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await flushPromises()
     expect(root.classes()).not.toContain('fixed')
+  })
+
+  it('pauses 30s analytics polling when tab is hidden and refreshes when visible again', async () => {
+    vi.useFakeTimers()
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    const fetchSpy = vi.spyOn(dashboardApi, 'fetchDashboardAnalytics').mockResolvedValue(sampleAnalytics)
+    const wrapper = mountDashboard()
+    try {
+      await flushPromises()
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    }
   })
 })

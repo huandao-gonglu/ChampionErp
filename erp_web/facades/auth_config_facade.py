@@ -211,6 +211,37 @@ def _resolve_canvas_model_for_auth(body: dict[str, Any]) -> dict[str, Any]:
     return {**target, "canvas_managed": True, "canvas_url": managed_url}
 
 
+def _sync_canvas_model_fingerprint_if_needed(model: dict[str, Any]) -> None:
+    """登录成功且本机连接指纹已由桌面端更新时，同步回写后端绑定指纹，避免后续套图因指纹失配被拦截。"""
+    from erp_web.services.desktop_connection_service import current_desktop_connection
+
+    if not current_desktop_connection():
+        return
+    fingerprint = str(model.get("local_config_fingerprint") or "").strip()
+    local_id = str(model.get("local_connection_id") or model.get("id") or "").strip()
+    model_id = str(model.get("id") or "").strip()
+    if not fingerprint or not (model_id or local_id):
+        return
+    app_dir = _app_dir()
+    app_config = load_app_config()
+    models = app_config.get("ai_models") if isinstance(app_config.get("ai_models"), list) else []
+    changed = False
+    for row in models:
+        if not isinstance(row, dict) or str(row.get("connection_type") or "") != "browser":
+            continue
+        row_id = str(row.get("id") or "").strip()
+        row_local_id = str(row.get("local_connection_id") or row_id).strip()
+        if (model_id and row_id == model_id) or (local_id and row_local_id == local_id):
+            if str(row.get("local_config_fingerprint") or "").strip() != fingerprint:
+                row["local_config_fingerprint"] = fingerprint
+                if local_id:
+                    row["local_connection_id"] = local_id
+                changed = True
+            break
+    if changed:
+        config_service.save_config_snapshot(app_dir, app_config)
+
+
 def canvas_account_login_payload(body: dict[str, Any]) -> ResponseWithStatus:
     from erp_web.services import gemini_canvas_runtime
     try:
@@ -223,6 +254,8 @@ def canvas_account_login_payload(body: dict[str, Any]) -> ResponseWithStatus:
             check_only=bool(body.get("check_only")),
             timeout=int(model.get("timeout_seconds") or 45),
         )
+        if isinstance(result, dict) and result.get("ok"):
+            _sync_canvas_model_fingerprint_if_needed(model)
         return {
             **result,
             "canvas_status": {

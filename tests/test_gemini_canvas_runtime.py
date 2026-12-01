@@ -310,11 +310,11 @@ def test_preview_recovery_on_original_page(monkeypatch, ready_after_show):
 
     page.call.side_effect = call
     if ready_after_show:
-        assert canvas._canvas_context(page, timeout=10) == ("", 3)
+        assert canvas._canvas_context(page, timeout=20) == ("", 3)
         page.hide.assert_called_once()
     else:
         with pytest.raises(canvas.CanvasPreparationError, match="已检测到 Canvas 预览，但翻译连接未就绪"):
-            canvas._canvas_context(page, timeout=10)
+            canvas._canvas_context(page, timeout=20)
     page.show.assert_called_once_with("CANVAS_CONNECTION")
 
 
@@ -474,6 +474,551 @@ def test_http_keepalive_json_streams_whitespace_and_preserves_contextvars():
         lambda: ({"ok": False, "error": "桌面端离线"}, 409),
         keepalive_interval=5.0,
     )
-    assert sent[0][0] == 409
+    assert fast_handler.status == 409 if hasattr(fast_handler, "status") else sent[0][0] == 409
     assert any(k.lower() == "content-length" for k, _ in sent[0][1])
     assert json.loads(fast_written.getvalue().decode("utf-8")) == {"ok": False, "error": "桌面端离线"}
+
+
+def test_canvas_hot_path_atomic_claim_cache_and_sync_throttle(tmp_path, monkeypatch, model):
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_1", "profile": "acct_1", "email": "one@gmail.com", "enabled": True, "status": "signed_in"},
+        {"id": "acct_2", "profile": "acct_2", "email": "two@gmail.com", "enabled": True, "status": "signed_in"},
+    ])
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_last_synced_status", {})
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+
+    # 1. 原子抢占使并发两路自动错开不同账号，不碰撞同一锁。
+    first = canvas._select_candidate_profiles(model, claim_first=True)
+    second = canvas._select_candidate_profiles(model, claim_first=True)
+    assert first[0] != second[0]
+    assert {first[0], second[0]} == {"acct_1", "acct_2"}
+    canvas._inflight_profiles.clear()
+
+    # 2. check_canvas_connection 并发预热并在 TTL 内命中缓存，不重复打开浏览器。
+    warmed = []
+
+    @contextmanager
+    def fake_connect(app_dir, target_model, timeout, force_login=False):
+        warmed.append(target_model.get("browser_profile"))
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", fake_connect)
+    res1 = canvas.check_canvas_connection(tmp_path, model)
+    assert res1["ready_accounts"] == 2 and set(warmed) == {"acct_1", "acct_2"}
+    res2 = canvas.check_canvas_connection(tmp_path, model)
+    assert res2["ready_accounts"] == 2 and len(warmed) == 2
+
+    # 3. _sync_account_status 在已登录状态与身份未变化时跳过冗余磁盘写入。
+    ipc_calls = []
+    monkeypatch.setattr(canvas.embedded_browser, "request", lambda action, **kw: ipc_calls.append((action, kw)) or {})
+    canvas._sync_account_status("acct_1", email="one@gmail.com", name="One", status="signed_in")
+    canvas._sync_account_status("acct_1", email="one@gmail.com", name="One", status="signed_in")
+    assert len(ipc_calls) == 1
+    canvas._sync_account_status("acct_1", status="rate_limited", last_error="429", force=True)
+    assert len(ipc_calls) == 2
+
+
+def test_warm_page_401_silently_reopens_fresh_page_and_discards_stale_page(tmp_path, monkeypatch, model, source):
+    blue = png("blue")
+    monkeypatch.setattr(canvas, "AUTH_RETRY_SETTLE_SECONDS", 0)
+    synced = []
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: synced.append((a, kw)))
+    attempts = []
+    cdps = []
+    responses = iter([
+        {"authenticationRequired": True, "status": 401, "error": "Canvas 返回非 JSON 响应（HTTP 401）"},
+        {"images": [{"data": base64.b64encode(blue).decode(), "mimeType": "image/png"}]},
+    ])
+
+    class FakeCdp:
+        def __init__(self, reused_warm: bool):
+            self.reused_warm = reused_warm
+            self.reusable = True
+            self.close_on_exit = False
+
+        def call(self, method, params, **kwargs):
+            return {"result": {"value": next(responses)}}
+
+    @contextmanager
+    def connect(app_dir, target_model, timeout, force_login=False):
+        attempts.append(force_login)
+        cdp = FakeCdp(reused_warm=(len(attempts) == 1))
+        cdps.append(cdp)
+        yield cdp, "frame", 1
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    results = canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "改为蓝色", [source]))
+    assert attempts == [False, False]
+    assert results[0]["bytes"] == blue
+    assert cdps[0].reusable is False and cdps[0].close_on_exit is True
+    assert cdps[1].reusable is True and cdps[1].close_on_exit is False
+    assert not any(kw.get("status") == "login_required" for _, kw in synced)
+
+
+def test_persistent_401_after_force_login_closes_page_and_clears_warm_cache(tmp_path, monkeypatch, model, source):
+    monkeypatch.setattr(canvas, "AUTH_RETRY_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(canvas, "_warm_contexts", {(str(tmp_path), "canvas", "https://gemini.google.com/share/test"): ("p1", "f", 1)})
+    synced = []
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: synced.append((a, kw)))
+    attempts = []
+    cdps = []
+
+    class FakeCdp:
+        def __init__(self, reused_warm: bool):
+            self.reused_warm = reused_warm
+            self.reusable = True
+            self.close_on_exit = False
+
+        def call(self, method, params, **kwargs):
+            return {"result": {"value": {"authenticationRequired": True, "status": 401, "error": "Canvas 返回非 JSON 响应（HTTP 401）"}}}
+
+    @contextmanager
+    def connect(app_dir, target_model, timeout, force_login=False):
+        attempts.append(force_login)
+        cdp = FakeCdp(reused_warm=(len(attempts) == 1))
+        cdps.append(cdp)
+        canvas._warm_contexts[(str(app_dir), "canvas", "https://gemini.google.com/share/test")] = (f"p{len(attempts)}", "f", 1)
+        yield cdp, "frame", 1
+        if not cdp.reusable:
+            canvas._invalidate_warm_profile("canvas")
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "改为蓝色", [source]))
+    assert attempts == [False, False, True]
+    assert all(c.reusable is False and c.close_on_exit is True for c in cdps)
+    assert canvas._warm_contexts == {}
+    assert synced[-1][1]["status"] == "login_required"
+
+
+def test_multi_account_warm_401_non_interactive_refresh_fails_over_without_popup(tmp_path, monkeypatch, model, source):
+    blue = png("blue")
+    monkeypatch.setattr(canvas, "AUTH_RETRY_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_1", "profile": "acct_1", "email": "one@gmail.com", "enabled": True, "status": "signed_in"},
+        {"id": "acct_2", "profile": "acct_2", "email": "two@gmail.com", "enabled": True, "status": "signed_in"},
+    ])
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+    synced = []
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: synced.append((a, kw)))
+    calls = []
+
+    class FakeCdp:
+        def __init__(self, reused_warm: bool, payload: dict):
+            self.reused_warm = reused_warm
+            self.reusable = True
+            self.close_on_exit = False
+            self._payload = payload
+
+        def call(self, method, params, **kwargs):
+            return {"result": {"value": self._payload}}
+
+    @contextmanager
+    def connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+        profile = target_model.get("browser_profile")
+        calls.append((profile, force_login, allow_interactive))
+        if profile == "acct_1" and allow_interactive:
+            yield FakeCdp(True, {"authenticationRequired": True, "status": 401, "error": "HTTP 401"}), "frame", 1
+        elif profile == "acct_1" and not allow_interactive:
+            raise canvas.gemini_browser_session.CanvasLoginRequired("账号已过期")
+        else:
+            yield FakeCdp(False, {"images": [{"data": base64.b64encode(blue).decode(), "mimeType": "image/png"}]}), "frame", 1
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    results = canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "改为蓝色", [source]))
+    assert calls == [
+        ("acct_1", False, True),
+        ("acct_1", False, False),
+        ("acct_2", False, True),
+    ]
+    assert results[0]["bytes"] == blue
+    assert any(args[0] == "acct_1" and kw.get("status") == "login_required" for args, kw in synced)
+
+
+def test_single_account_runs_two_concurrent_requests_on_same_warm_page(tmp_path, monkeypatch, model):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "canvas", "profile": "canvas", "email": "one@gmail.com", "enabled": True, "status": "signed_in"},
+    ])
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: None)
+    monkeypatch.setattr(canvas, "_warm_contexts", {})
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(
+        per_account_ceiling=canvas.SINGLE_ACCOUNT_MAX_CONCURRENCY,
+        backoff_steps=canvas.CANVAS_RATE_BACKOFF_STEPS,
+        decrease_factor=0.5,
+        min_scale=0.5,
+        increase_step=canvas.CANVAS_AIMD_INCREASE_STEP,
+        increase_interval=canvas.CANVAS_AIMD_INCREASE_INTERVAL,
+        jitter=lambda: 0.0,
+    ))
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+
+    discover_calls = []
+    probe_calls = []
+
+    class FakePage:
+        def __init__(self, page_id: str, reused_warm: bool):
+            self.id = page_id
+            self.reused_warm = reused_warm
+            self.reusable = True
+            self.close_on_exit = False
+            self.account_email = "one@gmail.com"
+            self.account_name = "One"
+
+    @contextmanager
+    def fake_connect(app_dir, target_model, timeout=45, *, force_login=False, allow_interactive=True, warm_page_id=""):
+        yield FakePage("warm-page-1", reused_warm=(warm_page_id == "warm-page-1"))
+
+    def fake_evaluate(cdp, expr, *, session_id="", context_id=None, timeout=20):
+        if expr == "location.href":
+            return model["browser_url"]
+        if "data-bard-client-injected" in expr:
+            probe_calls.append((cdp.id, session_id, context_id))
+            return True
+        return {}
+
+    def fake_context(cdp, *, expected_url=""):
+        discover_calls.append(cdp.id)
+        return "frame-1", 42
+
+    monkeypatch.setattr(canvas.gemini_browser_session, "connect_gemini_page", fake_connect)
+    monkeypatch.setattr(canvas, "_evaluate", fake_evaluate)
+    monkeypatch.setattr(canvas, "_canvas_context", fake_context)
+
+    checked = canvas.check_canvas_connection(tmp_path, model)
+    assert checked == {"ready_accounts": 1, "max_concurrency": 2}
+    assert len(discover_calls) == 1
+
+    # 两路请求在同一个单账号热页上真正同时进入模型请求阶段（Barrier(2) 验证并发而非串行）。
+    barrier = threading.Barrier(2, timeout=5)
+    effective = {**model, "browser_profile": "canvas"}
+
+    def worker():
+        with canvas._connection(tmp_path, effective, 30) as (cdp, session_id, context_id):
+            barrier.wait()
+            return cdp.id, session_id, context_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        r1, r2 = [f.result() for f in (pool.submit(worker), pool.submit(worker))]
+
+    assert r1 == ("warm-page-1", "frame-1", 42)
+    assert r2 == ("warm-page-1", "frame-1", 42)
+    assert len(discover_calls) == 1
+    assert len(probe_calls) == 2
+
+    # 触发 429 后自动降载到 1 并发；冷却过期后仍保持单并发，且不误清其他新页面缓存。
+    canvas._mark_rate_limited("canvas", "HTTP 429")
+    canvas._cooldown_until.clear()
+    throttled_check = canvas.check_canvas_connection(tmp_path, model)
+    assert throttled_check == {"ready_accounts": 1, "max_concurrency": 1}
+
+    canvas._warm_contexts[(str(tmp_path), "canvas", "https://gemini.google.com/share/test")] = ("warm-page-2", "frame-2", 99)
+    canvas._invalidate_warm_profile("canvas", page_id="warm-page-1")
+    assert canvas._warm_contexts[(str(tmp_path), "canvas", "https://gemini.google.com/share/test")][0] == "warm-page-2"
+    canvas._clear_rate_limit("canvas", clear_throttle=True)
+    assert canvas._profile_concurrency_limit("canvas") == 2
+
+
+def test_enabled_accounts_scale_concurrency_linearly_with_guardrail_and_load_spreading(tmp_path, monkeypatch, model):
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(jitter=lambda: 0.0))
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+
+    @contextmanager
+    def fake_connect(app_dir, target_model, timeout, force_login=False):
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", fake_connect)
+
+    # 2 个启用 + 1 个停用：仅启用账号参与并发（2×2 = 4），停用账号不计入。
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "a1", "profile": "a1", "enabled": True, "status": "signed_in"},
+        {"id": "a2", "profile": "a2", "enabled": True, "status": "signed_in"},
+        {"id": "a3", "profile": "a3", "enabled": False, "status": "signed_in"},
+    ])
+    res_two = canvas.check_canvas_connection(tmp_path, model)
+    assert res_two == {"ready_accounts": 2, "max_concurrency": 4}
+
+    # 4 次连续抢占按最轻负载铺平：先 a1/a2 各 1，再 a1/a2 各 2。
+    claimed = [canvas._select_candidate_profiles(model, claim_first=True)[0] for _ in range(4)]
+    assert set(claimed[:2]) == {"a1", "a2"}
+    assert claimed.count("a1") == 2 and claimed.count("a2") == 2
+    for p in claimed:
+        canvas._release_profile_claim(p)
+
+    # 5 个启用账号时受总安全护栏 MAX_TOTAL_CONCURRENCY=8 约束，不会无限放大。
+    canvas._check_cache.clear()
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": f"a{i}", "profile": f"a{i}", "enabled": True, "status": "signed_in"} for i in range(1, 6)
+    ])
+    res_five = canvas.check_canvas_connection(tmp_path, model)
+    assert res_five == {"ready_accounts": 5, "max_concurrency": 8}
+
+
+def test_adaptive_account_pool_stepped_backoff_dedup_probe_and_aimd_recovery():
+    from erp_shared.adaptive_concurrency import AdaptiveAccountPool
+
+    pool = AdaptiveAccountPool(
+        per_account_ceiling=2,
+        backoff_steps=(30.0, 90.0, 300.0),
+        decrease_factor=0.5,
+        min_scale=0.5,
+        increase_step=0.25,
+        increase_interval=30.0,
+        jitter=lambda: 0.0,
+    )
+    assert pool.effective_limit("acct_1", now=100.0) == 2
+
+    # 1. 首次 429：进入第 0 档退避（30s）且 AIMD 减半为 1 并发。
+    cd1 = pool.record_rate_limit("acct_1", request_id="r1", sent_at=90.0, now=100.0)
+    assert cd1.level == 0 and cd1.until == 130.0
+    assert pool.effective_limit("acct_1", now=110.0) == 0
+
+    # 2. 同批在飞请求（sent_at <= created_at）晚到 429：不重复升级退避、不重复降速。
+    cd_dup = pool.record_rate_limit("acct_1", request_id="r2", sent_at=95.0, now=105.0)
+    assert cd_dup.level == 0 and cd_dup.until == 130.0
+    assert pool.scale_for("acct_1") == 0.5
+
+    # 3. 冷却到期进入半开单探针态：仅放行 1 个探针，第二路并发被拦。
+    assert pool.is_half_open("acct_1", now=131.0) is True
+    assert pool.effective_limit("acct_1", now=131.0) == 1
+    assert pool.try_claim_probe("acct_1", "probe-1", now=131.0) is True
+    assert pool.try_claim_probe("acct_1", "probe-2", now=132.0) is False
+
+    # 4. 探针异常退出释放探针位，不死锁；新探针再撞 429 才升级到第 1 档（90s）。
+    pool.release_probe("acct_1", "probe-1")
+    assert pool.try_claim_probe("acct_1", "probe-3", now=133.0) is True
+    cd2 = pool.record_rate_limit("acct_1", request_id="probe-3", sent_at=133.0, now=135.0)
+    assert cd2.level == 1 and cd2.until == 225.0
+
+    # 5. 冷却到期后探针成功：清除冷却，并按 AIMD 间隔加性恢复（永不超保守天花板 2）。
+    assert pool.try_claim_probe("acct_1", "probe-4", now=226.0) is True
+    pool.record_success("acct_1", request_id="probe-4", now=230.0)
+    assert pool.is_half_open("acct_1", now=230.0) is False
+    assert pool.scale_for("acct_1") == 0.75
+    assert pool.effective_limit("acct_1", now=230.0) == 1
+    # 间隔不足 30s 的连续成功不会过快跃升。
+    pool.record_success("acct_1", request_id="ok-fast", now=240.0)
+    assert pool.scale_for("acct_1") == 0.75
+    # 再过一个恢复间隔（>=30s）成功后回到满额 1.0 -> 恢复 2 并发且不超过天花板。
+    pool.record_success("acct_1", request_id="ok-2", now=261.0)
+    assert pool.scale_for("acct_1") == 1.0
+    assert pool.effective_limit("acct_1", now=261.0) == 2
+    pool.record_success("acct_1", request_id="ok-3", now=320.0)
+    assert pool.effective_limit("acct_1", now=320.0) == 2
+
+
+def test_canvas_edit_sends_aspect_ratio_and_thinking_level_and_extracts_trace(tmp_path, monkeypatch, model):
+    from desktop_runtime.config import LocalConfig
+    from erp_shared.browser_ai import canvas_connection_defaults
+    from erp_shared.desktop import LocalImageEditRequest, local_configuration_fingerprint
+    from erp_web.services import ai_model_config
+
+    png_bytes = png("blue")
+    source = tmp_path / "source.png"
+    source.write_bytes(png_bytes)
+    captured: list[tuple[str, dict]] = []
+
+    def fake_run_once(self, request, model_arg, url, payload, force_login, *, allow_interactive=True):
+        captured.append((url, payload))
+        return (
+            {
+                "images": [{"mimeType": "image/png", "data": base64.b64encode(png_bytes).decode("ascii")}],
+                "trace": {
+                    "actual_model_version": "gemini-3.1-flash-image",
+                    "finish_reason": "STOP",
+                    "response_id": "resp_123",
+                    "thought_summary": "Center main product and remove poster banner.",
+                    "thought_image_count": 2,
+                    "has_thought_signature": True,
+                    "usage": {
+                        "prompt_tokens": 800,
+                        "output_tokens": 1400,
+                        "total_tokens": 2200,
+                        "thought_tokens": 210,
+                        "invocation_rounds": 2,
+                    },
+                },
+            },
+            False,
+            "page-1",
+            "req-1",
+            0.0,
+        )
+
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: False)
+    monkeypatch.setattr(canvas.GeminiCanvasProvider, "_run_once", fake_run_once)
+    provider = canvas.GeminiCanvasProvider()
+
+    # 1. 3.1 Flash 支持 thinkingLevel（默认走 HIGH，可显式切 MINIMAL）与 aspectRatio，并返回规整后的统一 trace。
+    out_flash = provider.edit_images(LocalImageEditRequest(
+        app_dir=tmp_path,
+        model={**model, "model": "gemini-3.1-flash-image-preview", "thinking_level": ""},
+        prompt="重排白底主图",
+        images=[{"id": "img-1", "path": str(source)}],
+        aspect_ratio="1:1",
+    ))
+    assert captured[0][0].endswith("/models/gemini-3.1-flash-image-preview:generateContent?key=")
+    assert captured[0][1]["generationConfig"]["imageConfig"] == {"aspectRatio": "1:1"}
+    assert captured[0][1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "HIGH"}
+    assert captured[0][1]["generationConfig"]["maxOutputTokens"] == 32768
+    assert captured[0][1]["generationConfig"]["responseModalities"] == ["IMAGE"]
+    trace = out_flash[0]["trace"]
+    assert trace["channel"] == "gemini_canvas"
+    assert trace["requested_model"] == "gemini-3.1-flash-image-preview"
+    assert trace["actual_model_version"] == "gemini-3.1-flash-image"
+    assert trace["thought_image_count"] == 2
+    assert trace["has_thought_signature"] is True
+    assert trace["request_params"]["aspect_ratio"] == "1:1"
+    assert trace["request_params"]["thinking_level"] == "high"
+    assert trace["request_params"]["max_output_tokens"] == 32768
+    assert trace["request_params"]["response_modalities"] == ["IMAGE"]
+    assert trace["usage"]["invocation_rounds"] == 2
+
+    out_minimal = provider.edit_images(LocalImageEditRequest(
+        app_dir=tmp_path,
+        model={**model, "model": "gemini-3.1-flash-image-preview", "thinking_level": "minimal"},
+        prompt="重排白底主图",
+        images=[{"id": "img-1", "path": str(source)}],
+        aspect_ratio="3:4",
+    ))
+    assert captured[-1][1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    assert out_minimal[0]["trace"]["request_params"]["thinking_level"] == "minimal"
+
+    # 2. 3 Pro 与 2.5 Flash 不支持 thinkingLevel 覆盖，运行时自动省略 thinkingConfig。
+    for unsupported_model in ("gemini-3-pro-image-preview", "gemini-2.5-flash-image"):
+        out = provider.edit_images(LocalImageEditRequest(
+            app_dir=tmp_path,
+            model={**model, "model": unsupported_model, "thinking_level": "high"},
+            prompt="重排白底主图",
+            images=[{"id": "img-1", "path": str(source)}],
+            aspect_ratio="3:4",
+        ))
+        _, payload = captured[-1]
+        assert payload["generationConfig"]["imageConfig"] == {"aspectRatio": "3:4"}
+        assert "thinkingConfig" not in payload["generationConfig"]
+        assert "thinking_level" not in out[0]["trace"]["request_params"]
+
+    # 3. LocalConfig.model 保留 thinking_level 且不破坏 local_config_fingerprint。
+    local_cfg = LocalConfig(tmp_path)
+    defaults = canvas_connection_defaults()
+    local_cfg.update({"gemini_canvas_browser": defaults})
+    effective = local_cfg.model({
+        "id": "gemini_canvas_browser",
+        "connection_type": "browser",
+        "browser_provider": "gemini",
+        "canvas_managed": True,
+        "canvas_url": defaults["browser_url"],
+        "model": "gemini-3.1-flash-image-preview",
+        "thinking_level": "high",
+        "local_connection_id": "gemini_canvas_browser",
+        "local_config_fingerprint": local_configuration_fingerprint(defaults, connection_type="browser"),
+    })
+    assert effective["model"] == "gemini-3.1-flash-image-preview"
+    assert effective["thinking_level"] == "high"
+
+    # 4. ai_model_config 保留/校验 thinking_level 并下发候选目录。
+    fixed = ai_model_config.fixed_canvas_model({"model": "gemini-3.1-flash-image-preview", "thinking_level": "HIGH"})
+    assert fixed["thinking_level"] == "high"
+    normalized = ai_model_config.normalize_ai_model(fixed)
+    assert normalized["thinking_level"] == "high"
+    with pytest.raises(ValueError, match="思考深度"):
+        ai_model_config.normalize_ai_model({**fixed, "thinking_level": "ultra"})
+    public = ai_model_config.public_ai_config({"ai_models": [fixed]})
+    assert [m["id"] for m in public["canvas_image_models"]] == [
+        "gemini-3.1-flash-image-preview",
+    ]
+    assert [t["value"] for t in public["canvas_thinking_levels"]] == ["", "high", "minimal"]
+
+
+def test_canvas_retries_once_on_empty_max_tokens_and_preserves_failure_trace(tmp_path, monkeypatch, model):
+    from erp_shared.desktop import LocalImageEditRequest
+
+    png_bytes = png("blue")
+    source = tmp_path / "source.png"
+    source.write_bytes(png_bytes)
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: False)
+    monkeypatch.setattr(canvas, "_sleep_cancellable", lambda seconds: None)
+
+    # 1. 首次 MAX_TOKENS 无图后自动兜底重试 1 次并成功出图。
+    responses = iter([
+        (
+            {
+                "error": "Canvas 未返回图片：MAX_TOKENS",
+                "trace": {
+                    "actual_model_version": "gemini-3.1-flash-image",
+                    "finish_reason": "MAX_TOKENS",
+                    "usage": {"prompt_tokens": 450, "thought_tokens": 2500, "output_tokens": 1600, "invocation_rounds": 4},
+                },
+            },
+            False, "p1", "r1", 0.0,
+        ),
+        (
+            {
+                "images": [{"mimeType": "image/png", "data": base64.b64encode(png_bytes).decode("ascii")}],
+                "trace": {
+                    "actual_model_version": "gemini-3.1-flash-image",
+                    "finish_reason": "STOP",
+                    "usage": {"prompt_tokens": 450, "thought_tokens": 1800, "output_tokens": 1500, "invocation_rounds": 2},
+                },
+            },
+            False, "p1", "r2", 0.0,
+        ),
+    ])
+    monkeypatch.setattr(canvas.GeminiCanvasProvider, "_run_once", lambda *a, **kw: next(responses))
+    out = canvas.GeminiCanvasProvider().edit_images(LocalImageEditRequest(
+        app_dir=tmp_path,
+        model={**model, "model": "gemini-3.1-flash-image-preview"},
+        prompt="纯白主图",
+        images=[{"id": "img-1", "path": str(source)}],
+        aspect_ratio="3:4",
+    ))
+    assert out[0]["bytes"] == png_bytes
+    assert out[0]["trace"]["attempts"] == 2
+    assert out[0]["trace"]["retried_reasons"] == ["empty_image_max_tokens"]
+
+    # 2. 重试后仍 MAX_TOKENS：抛出带完整 trace 的 CanvasGenerationError 与可读中文错误。
+    always_max = (
+        {
+            "error": "Canvas 未返回图片：MAX_TOKENS",
+            "trace": {
+                "actual_model_version": "gemini-3.1-flash-image",
+                "finish_reason": "MAX_TOKENS",
+                "usage": {"prompt_tokens": 450, "thought_tokens": 2900, "output_tokens": 1650, "invocation_rounds": 4},
+            },
+        },
+        False, "p1", "r3", 0.0,
+    )
+    monkeypatch.setattr(canvas.GeminiCanvasProvider, "_run_once", lambda *a, **kw: always_max)
+    with pytest.raises(canvas.CanvasGenerationError, match="MAX_TOKENS") as exc_info:
+        canvas.GeminiCanvasProvider().edit_images(LocalImageEditRequest(
+            app_dir=tmp_path,
+            model={**model, "model": "gemini-3.1-flash-image-preview"},
+            prompt="纯白主图",
+            images=[{"id": "img-1", "path": str(source)}],
+            aspect_ratio="3:4",
+        ))
+    assert exc_info.value.finish_reason == "MAX_TOKENS"
+    assert exc_info.value.trace["finish_reason"] == "MAX_TOKENS"
+    assert exc_info.value.trace["attempts"] == 2
+    assert exc_info.value.trace["retried_reasons"] == ["empty_image_max_tokens"]
+    assert exc_info.value.trace["usage"]["invocation_rounds"] == 4

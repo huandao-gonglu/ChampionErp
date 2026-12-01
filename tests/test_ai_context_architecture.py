@@ -83,20 +83,25 @@ def test_image_batch_keeps_native_model_boundary_and_domain_only_progress():
     assert "/api/v1/ai-work/conversations/<conversation_id>/image-batch" in DYNAMIC_GET_HANDLERS
     from erp_web.http_route_units.image_routes import IMAGE_POST_PATHS
     from erp_web.schemas.requests import REQUEST_CONTRACTS
-    for path in ("/api/draft-images/state", "/api/draft-images/process", "/api/draft-images/plan-set", "/api/draft-images/generate-set"):
+    for path in ("/api/draft-images/state", "/api/draft-images/confirm-keep", "/api/draft-images/reset", "/api/draft-images/process", "/api/draft-images/plan-set", "/api/draft-images/generate-set", "/api/image-presets/save"):
         assert path in IMAGE_POST_PATHS and path in REQUEST_CONTRACTS
     facade = (ROOT / "erp_web/facades/image_facade.py").read_text()
     assert "run_image_batch(" in facade
     assert "image_draft_guard" in (ROOT / "erp_web/stores/product_store.py").read_text()
 
 
-def test_image_set_uses_native_agent_and_existing_image_execution():
-    """套图仅增加设计语义，共用模型、批次、素材池与草稿保存边界。"""
+def test_image_set_uses_preset_direct_and_existing_image_execution():
+    """套图移除独立规划模型，采用预设直出/主 AI 规划并共用现有生图与批次边界。"""
     source = (ROOT / "erp_web/services/image_set_service.py").read_text()
-    assert "AiAgentFactory(" in source and "PromptedOutput(ImageSetPlan)" in source
-    assert "BinaryContent(" in source and "image_translate_service.edit_images(" in source
+    assert "AiAgentFactory(" not in source and "plan_image_set" not in source
+    assert "image_preset_service.compose_generation_prompt(" in source
+    assert "image_translate_service.edit_images(" in source
     targets = {target for _, target in imported_targets([ROOT / "erp_web/services/image_set_service.py"])}
     assert not any(target.startswith(("openai", "httpx", "sqlite3", "requests")) for target in targets)
+    from erp_web.business_query_composition import BUSINESS_QUERIES
+    assert BUSINESS_QUERIES.http_queries.get("/api/image-presets") == "settings.image_presets"
+    from erp_web.services import ai_model_config
+    assert "image.plan" not in ai_model_config.AI_USE_CASES
 
 
 def test_draft_image_preparation_reuses_native_deferred_and_domain_owners():

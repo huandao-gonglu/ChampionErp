@@ -2,11 +2,50 @@
 import { computed, inject, ref } from 'vue'
 import { routerKey } from 'vue-router'
 import { fetchAiConfig, loginCanvasAccount, logoutCanvasAccount, toggleCanvasAccount } from '@/api/workflow/settings'
-import type { BackendCanvasAccountStatus, BackendCanvasAccountSummary, UnknownRecord } from '@/types/workflow'
+import { formatDateTime } from '@/utils/format'
+import type {
+  BackendCanvasAccountStatus,
+  BackendCanvasAccountSummary,
+  BackendCanvasImageModelOption,
+  BackendCanvasThinkingLevelOption,
+  UnknownRecord,
+} from '@/types/workflow'
+
+const DEFAULT_CANVAS_IMAGE_MODEL = 'gemini-3.1-flash-image-preview'
+const CUSTOM_MODEL_VALUE = '__custom__'
+
+const FALLBACK_CANVAS_IMAGE_MODELS: BackendCanvasImageModelOption[] = [
+  {
+    id: 'gemini-3.1-flash-image-preview',
+    label: 'Gemini 3.1 Flash Image（Canvas 默认）',
+    supports_thinking_level: true,
+    description: '当前 Gemini Canvas 实测可用生图模型，支持切换极简/深度思考；如需尝试其他模型，可切换下方「自定义模型名」。',
+  },
+]
+
+const FALLBACK_CANVAS_THINKING_LEVELS: BackendCanvasThinkingLevelOption[] = [
+  {
+    value: '',
+    label: '默认（推荐 · 深度 High 视觉自检）',
+    description: '默认启用深度视觉自检（2~3 轮推理），搭配精简提示词约 30~46 秒/张，复杂海报去字与多配件还原最稳。',
+  },
+  {
+    value: 'high',
+    label: '深度（High · 视觉自检）',
+    description: '显式启用 2~3 轮内部视觉自检，显著减少多配件畸变与中文残留。',
+  },
+  {
+    value: 'minimal',
+    label: '极简（Minimal · 最快）',
+    description: '单轮快速出图（约 20~35 秒/张），适合简单纯白底微调；复杂多配件海报偶发结构畸变。',
+  },
+]
 
 const props = defineProps<{
   model: UnknownRecord
   canvasStatus: BackendCanvasAccountStatus
+  canvasImageModels?: BackendCanvasImageModelOption[]
+  canvasThinkingLevels?: BackendCanvasThinkingLevelOption[]
   isBoundToImageTranslate: boolean
   desktopShell: boolean
   localOperations: boolean
@@ -26,6 +65,7 @@ const emit = defineEmits<{
 
 const pendingAction = ref('')
 const feedback = ref<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
+const customModelMode = ref(false)
 
 const accounts = computed<BackendCanvasAccountSummary[]>(() => props.canvasStatus.accounts || [])
 const enabledAccounts = computed(() => accounts.value.filter(item => item.enabled !== false))
@@ -33,6 +73,54 @@ const signedInCount = computed(() => accounts.value.filter(item => item.status =
 const desktopBlocked = computed(() => props.desktopShell && !props.localOperations)
 const controlsBusy = computed(() => props.locked || Boolean(pendingAction.value))
 const managedCanvasUrl = computed(() => fieldText('canvas_url') || fieldText('browser_url'))
+const imageModelOptions = computed<BackendCanvasImageModelOption[]>(() => (
+  props.canvasImageModels?.length ? props.canvasImageModels : FALLBACK_CANVAS_IMAGE_MODELS
+))
+const thinkingLevelOptions = computed<BackendCanvasThinkingLevelOption[]>(() => (
+  props.canvasThinkingLevels?.length ? props.canvasThinkingLevels : FALLBACK_CANVAS_THINKING_LEVELS
+))
+const rawModelName = computed(() => fieldText('model').trim())
+const presetModelIds = computed(() => new Set(imageModelOptions.value.map(item => item.id)))
+const selectModelValue = computed(() => {
+  if (customModelMode.value) return CUSTOM_MODEL_VALUE
+  if (!rawModelName.value) return DEFAULT_CANVAS_IMAGE_MODEL
+  return presetModelIds.value.has(rawModelName.value) ? rawModelName.value : CUSTOM_MODEL_VALUE
+})
+const showCustomModelInput = computed(() => selectModelValue.value === CUSTOM_MODEL_VALUE)
+const effectiveModelId = computed(() => rawModelName.value || DEFAULT_CANVAS_IMAGE_MODEL)
+const selectedModelOption = computed(() => (
+  imageModelOptions.value.find(item => item.id === effectiveModelId.value) || null
+))
+
+function modelSupportsThinkingLevel(modelId: string): boolean {
+  const option = imageModelOptions.value.find(item => item.id === modelId)
+  if (option) return option.supports_thinking_level
+  const lower = (modelId || DEFAULT_CANVAS_IMAGE_MODEL).trim().toLowerCase()
+  if (lower.includes('pro') || lower.includes('2.5') || lower.includes('2.0')) return false
+  return lower.includes('flash-image') && lower.includes('3')
+}
+
+const supportsThinkingLevel = computed(() => modelSupportsThinkingLevel(effectiveModelId.value))
+const effectiveThinkingLevel = computed(() => (
+  supportsThinkingLevel.value ? fieldText('thinking_level').trim().toLowerCase() : ''
+))
+const selectedThinkingOption = computed(() => (
+  thinkingLevelOptions.value.find(item => item.value === effectiveThinkingLevel.value)
+  || thinkingLevelOptions.value[0]
+))
+const modelDescription = computed(() => (
+  selectedModelOption.value?.description
+  || '自定义 Gemini 图片模型 ID；修改后点击右上角「保存 AI 设置」生效。'
+))
+const thinkingLevelHint = computed(() => {
+  if (supportsThinkingLevel.value) {
+    return selectedThinkingOption.value?.description || ''
+  }
+  if (effectiveModelId.value.toLowerCase().includes('pro')) {
+    return '当前模型默认内置深度思考，不支持单独降级或切换思考深度。'
+  }
+  return '当前所选模型不支持思考深度调节，运行时将自动忽略此项。'
+})
 
 function openManagedCanvasSettings() {
   if (router) {
@@ -249,6 +337,52 @@ function handleToggleAccount(account: BackendCanvasAccountSummary, enabled: bool
 function handleWebInputClick() {
   if (!props.desktopShell) emit('handoffDesktop')
 }
+
+function handleWebSelectPointerDown(event: Event) {
+  if (!props.desktopShell) {
+    event.preventDefault()
+    emit('handoffDesktop')
+  }
+}
+
+function handleModelSelectChange(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (!props.desktopShell) {
+    select.value = selectModelValue.value
+    emit('handoffDesktop')
+    return
+  }
+  const value = select.value
+  if (value === CUSTOM_MODEL_VALUE) {
+    customModelMode.value = true
+    return
+  }
+  customModelMode.value = false
+  emit('updateField', 'model', value)
+  if (!modelSupportsThinkingLevel(value) && fieldText('thinking_level')) {
+    emit('updateField', 'thinking_level', '')
+  }
+}
+
+function handleCustomModelInput(event: Event) {
+  if (!props.desktopShell) return
+  const value = eventText(event)
+  emit('updateField', 'model', value)
+  if (!modelSupportsThinkingLevel(value.trim() || DEFAULT_CANVAS_IMAGE_MODEL) && fieldText('thinking_level')) {
+    emit('updateField', 'thinking_level', '')
+  }
+}
+
+function handleThinkingLevelChange(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (!props.desktopShell) {
+    select.value = effectiveThinkingLevel.value
+    emit('handoffDesktop')
+    return
+  }
+  if (!supportsThinkingLevel.value) return
+  emit('updateField', 'thinking_level', select.value)
+}
 </script>
 
 <template>
@@ -362,7 +496,7 @@ function handleWebInputClick() {
             <p class="mt-1 text-xs text-accent-500 dark:text-accent-400">
               <span v-if="account.email && account.name">{{ account.name }} · </span>
               <span>会话 {{ account.profile }}</span>
-              <span v-if="account.last_checked_at"> · 最近核验 {{ account.last_checked_at }}</span>
+              <span v-if="account.last_checked_at"> · 最近核验 {{ formatDateTime(account.last_checked_at) }}</span>
             </p>
             <p v-if="account.last_error && account.status !== 'signed_in'" class="mt-1 text-xs text-rose-600 dark:text-rose-300">
               {{ account.last_error }}
@@ -421,6 +555,70 @@ function handleWebInputClick() {
 
     <div class="rounded-lg border border-accent-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900">
       <div class="grid gap-3 md:grid-cols-2">
+        <label class="block">
+          <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">图片模型</span>
+          <select
+            data-testid="canvas-image-model-select"
+            class="input"
+            :value="selectModelValue"
+            :disabled="controlsBusy || desktopBlocked"
+            @mousedown="handleWebSelectPointerDown"
+            @change="handleModelSelectChange"
+          >
+            <option
+              v-for="option in imageModelOptions"
+              :key="option.id"
+              :value="option.id"
+            >
+              {{ option.label }}
+            </option>
+            <option :value="CUSTOM_MODEL_VALUE">自定义模型名…</option>
+          </select>
+          <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">
+            {{ modelDescription }}
+          </span>
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">思考深度</span>
+          <select
+            data-testid="canvas-thinking-level-select"
+            class="input"
+            :value="effectiveThinkingLevel"
+            :disabled="controlsBusy || desktopBlocked || !supportsThinkingLevel"
+            @mousedown="handleWebSelectPointerDown"
+            @change="handleThinkingLevelChange"
+          >
+            <option
+              v-for="option in thinkingLevelOptions"
+              :key="option.value || 'default'"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
+          </select>
+          <span
+            data-testid="canvas-thinking-level-hint"
+            class="mt-1 block text-xs text-accent-500 dark:text-accent-400"
+          >
+            {{ thinkingLevelHint }}
+          </span>
+        </label>
+        <label v-if="showCustomModelInput" class="block md:col-span-2">
+          <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">自定义图片模型名</span>
+          <input
+            data-testid="canvas-image-model-custom"
+            class="input font-mono text-sm"
+            :value="fieldText('model')"
+            :disabled="controlsBusy || desktopBlocked"
+            :readonly="!desktopShell"
+            placeholder="例如 gemini-3.1-flash-image-preview"
+            @click="handleWebInputClick"
+            @input="handleCustomModelInput"
+          />
+          <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">
+            填写 Google Generative Language 支持的图片模型 ID；留空将回退到默认模型 {{ DEFAULT_CANVAS_IMAGE_MODEL }}。
+          </span>
+        </label>
         <label class="block md:col-span-2">
           <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">本机浏览器代理（所有 Google 账号共用）</span>
           <input
@@ -433,7 +631,7 @@ function handleWebInputClick() {
             @click="handleWebInputClick"
             @input="desktopShell && emit('updateField', 'browser_proxy', eventText($event))"
           />
-          <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">支持 HTTP、HTTPS 和 SOCKS5，地址中不填写账号密码；修改后点击右上角「保存 AI 设置」生效。</span>
+          <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">支持 HTTP、HTTPS 和 SOCKS5，地址中不填写账号密码；模型、思考深度与代理修改后点击右上角「保存 AI 设置」生效。</span>
         </label>
         <label class="block">
           <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">显示名称</span>
@@ -485,18 +683,6 @@ function handleWebInputClick() {
                 {{ isAdmin ? '所有账号共用此地址，可在「系统设置 → 管理员共享设置」中统一更换。' : '由管理员在「系统设置 → 管理员共享设置」统一维护，所有账号自动生效。' }}
               </span>
             </div>
-            <label class="block md:col-span-2">
-              <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">图片模型名</span>
-              <input
-                class="input"
-                :value="fieldText('model')"
-                :disabled="controlsBusy || desktopBlocked"
-                :readonly="!desktopShell"
-                placeholder="默认 gemini-3.1-flash-image-preview"
-                @click="handleWebInputClick"
-                @input="desktopShell && emit('updateField', 'model', eventText($event))"
-              />
-            </label>
           </div>
         </details>
       </div>

@@ -134,7 +134,7 @@ class AgentRunStorage:
         # 端能力边界由具体工具执行时校验并返回（含桌面交接），不在动态指令里预先告知无本机执行器，
         # 避免模型在网页端跳过图片工具直接拒绝处理。
         other_model_limits = (reason for use_case, reason in availability["blocked_use_cases"].items()
-                              if use_case not in {"image.translate", "image.plan"})
+                              if use_case != "image.translate")
         return "\n".join(filter(None, (background, action_context, page_context_instructions(self.page_context),
                                       *other_model_limits)))
 

@@ -90,6 +90,33 @@ describe('订单通知状态', () => {
     await vi.advanceTimersByTimeAsync(20000)
     expect(fetchOrderSummary).toHaveBeenCalledTimes(2)
   })
+  it('标签页切入后台时暂停轮询，回到前台时立即补刷并恢复轮询', async () => {
+    vi.useFakeTimers()
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    const store = useOrderNotificationsStore()
+    try {
+      store.start()
+      await flushPromises()
+      expect(fetchOrderSummary).toHaveBeenCalledTimes(1)
+
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(fetchOrderSummary).toHaveBeenCalledTimes(1)
+
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fetchOrderSummary).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(fetchOrderSummary).toHaveBeenCalledTimes(3)
+    } finally {
+      store.stop()
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    }
+  })
   it('总数减少后自动退回最后有效页', async () => {
     const store = useOrderNotificationsStore()
     store.offset = 18

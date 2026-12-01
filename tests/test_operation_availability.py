@@ -81,7 +81,7 @@ def test_model_and_collection_rules_follow_current_connection_and_actual_binding
     with bind_desktop_connection(key):
         assert 'image.translate' not in operation_availability(config)['blocked_use_cases']
         assert not catalog.get('text_translate').unavailable_reason(None)
-        assert 'API 模型' in operation_availability(config)['blocked_use_cases']['image.plan']
+        assert 'image.plan' not in operation_availability(config)['blocked_use_cases']
         context.desktop_connections.disconnect(key)
         assert '断开' in operation_availability(config)['blocked_use_cases']['image.translate']
     config['ai_models'].insert(0, {'id': 'api_image', 'connection_type': 'api', 'capabilities': ['image_edit']})

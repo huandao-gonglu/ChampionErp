@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useOrderNotificationsStore } from '@/stores/orderNotifications'
 import { orderPlatformNames } from '@/types/orders'
 const store = useOrderNotificationsStore()
 const publicUrl = ref('')
+const loaded = ref(false)
 const copied = ref('')
+const publicUrlDirty = computed(() => loaded.value && publicUrl.value.trim() !== (store.integrations.public_url || '').trim())
 function date(value: string) {
   return value ? new Date(value).toLocaleString('zh-CN') : '尚未接收'
 }
@@ -16,10 +18,20 @@ async function copy(value: string) {
     copied.value = '复制失败，请选中地址手动复制'
   }
 }
-onMounted(async () => {
+async function load() {
   await store.loadIntegrations()
   publicUrl.value = store.integrations.public_url
-})
+  loaded.value = true
+}
+function onToggle(event: Event) {
+  const details = event.target as HTMLDetailsElement
+  if (details.open && !loaded.value) void load()
+}
+async function save() {
+  if (store.busy || !publicUrlDirty.value) return
+  await store.command('configure', { public_url: publicUrl.value.trim() })
+  if (!store.error) publicUrl.value = store.integrations.public_url
+}
 </script>
 <template>
   <section
@@ -28,7 +40,7 @@ onMounted(async () => {
   >
     <h2 class="card-title">订单通知接入</h2>
     <p v-if="store.error" role="alert">{{ store.error }}</p>
-    <details class="mt-4 rounded-lg border border-accent-200 p-3 dark:border-dark-700">
+    <details class="mt-4 rounded-lg border border-accent-200 p-3 dark:border-dark-700" @toggle="onToggle">
       <summary class="cursor-pointer font-semibold">平台回调接入</summary>
       <p class="muted mt-3">
         填写转发到本机服务的公网 HTTPS
@@ -37,14 +49,14 @@ onMounted(async () => {
       </p>
       <form
         class="mt-3 flex flex-wrap gap-2"
-        @submit.prevent="store.command('configure', { public_url: publicUrl })"
+        @submit.prevent="save"
       >
         <label class="flex-1">公网地址<input
           v-model="publicUrl"
           class="input mt-1 w-full"
           placeholder="https://erp.example.com"
           type="url"
-        /></label><button class="btn btn-primary self-end" :disabled="store.busy">保存接入地址</button>
+        /></label><button class="btn btn-primary self-end" :disabled="store.busy || !publicUrlDirty">保存接入地址</button>
       </form>
       <article
         v-for="integration in store.integrations.platforms"

@@ -653,4 +653,40 @@ describe('原生等待与批量入口', () => {
     FakeEventSource.instances.at(-1)!.emit({ type: 'resync_required', history_version: 2 })
     await vi.waitFor(() => expect(store.error).toBeUndefined())
   })
+
+  it('标签页切入后台时释放 EventSource，回到前台时自动重同步并恢复订阅', async () => {
+    vi.stubGlobal('EventSource', FakeEventSource)
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    try {
+      const store = useAiChatStore()
+      const id = store.startConversation()
+      const initialCount = FakeEventSource.instances.length
+      const firstSource = FakeEventSource.instances.at(-1)!
+      expect(firstSource.readyState).toBe(FakeEventSource.OPEN)
+
+      // 切到后台：立即关闭 SSE，避免占满浏览器连接池。
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(firstSource.readyState).toBe(FakeEventSource.CLOSED)
+
+      // 后台期间显式调用 connectEvents 也不会立刻新建连接。
+      store.connectEvents(id)
+      expect(FakeEventSource.instances.length).toBe(initialCount)
+
+      // 回到前台：先拉取最新历史再恢复 EventSource。
+      mocks.fetchUiMessages.mockResolvedValue({
+        ok: true, conversation_id: id, created_at: '', updated_at: '',
+        history_version: 5, messages: [],
+      })
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.waitFor(() => expect(FakeEventSource.instances.length).toBe(initialCount + 1))
+      expect(FakeEventSource.instances.at(-1)?.url).toContain('after_history_version=5')
+      expect(FakeEventSource.instances.at(-1)?.readyState).toBe(FakeEventSource.OPEN)
+      store.disconnectEvents()
+    } finally {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    }
+  })
 })

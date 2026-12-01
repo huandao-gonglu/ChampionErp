@@ -209,7 +209,7 @@ onBeforeUnmount(() => { disposed = true })
     </div>
     <p class="pricing-footnote" role="status"><PhCheckCircle v-if="notice || allApplied" :size="16" class="text-primary-600" /><PhWarningCircle v-else-if="issues.length" :size="16" class="text-amber-600" /><PhLightning v-else :size="16" class="text-primary-600" /><span>{{ notice || (allApplied ? `${entries.length} 项售价已保存到当前草稿。` : '参数改动后请点击「计算核价」，确认报价后点击「应用售价」保存至当前草稿。') }}</span><button v-if="issues.length" type="button" class="pricing-text-button ml-auto" @click="problemsOpen = true">查看 {{ issues.length }} 项异常</button></p>
     <PricingScopeDialog :open="scopeOpen" :input="input" :sku-items="skuItems" :skus="productContext.skuItems" :targets="input.targets" :store-config="storeConfig" :disabled="applying" @close="scopeOpen = false" />
-    <WorkspaceDialog :open="problemsOpen" title="处理核价异常" variant="drawer" width="544px" @close="problemsOpen = false">
+    <WorkspaceDialog :open="problemsOpen" title="处理核价异常" variant="drawer" width="544px" :modal="false" @close="problemsOpen = false">
       <p class="pricing-subtle text-sm">{{ issues.length }} 项报价待处理，全部选中项就绪后再统一应用。</p>
       <p v-if="allInputErrors.length || (error && !issues.length)" class="pricing-inline-warning mt-5">{{ allInputErrors.join('；') || error }}</p>
       <article v-for="group in issueGroups" :key="`${group.market}:${group.message}`" class="pricing-template-card">
@@ -226,7 +226,7 @@ onBeforeUnmount(() => { disposed = true })
           </ul>
         </details>
       </article>
-      <template #footer><div class="flex gap-3"><button type="button" class="pricing-button flex-1" @click="problemsOpen = false">返回核价</button><button type="button" class="pricing-button pricing-button-primary flex-1" :disabled="loading || !canCalculate" @click="requestPreview(); problemsOpen = false">重新核价</button></div></template>
+      <template #footer><div class="flex gap-3 pr-20"><button type="button" class="pricing-button flex-1" @click="problemsOpen = false">返回核价</button><button type="button" class="pricing-button pricing-button-primary flex-1" :disabled="loading || !canCalculate" @click="requestPreview(); problemsOpen = false">重新核价</button></div></template>
     </WorkspaceDialog>
   </section>
 </template>

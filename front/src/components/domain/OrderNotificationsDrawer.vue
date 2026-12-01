@@ -21,6 +21,7 @@ const processingNames = {
     title="通知与同步"
     variant="drawer"
     width="540px"
+    :modal="false"
     class="order-ui"
     :close-disabled="store.busy"
     @close="$emit('close')"

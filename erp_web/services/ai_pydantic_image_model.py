@@ -35,6 +35,7 @@ from pydantic_ai.native_tools import ImageGenerationTool
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.providers import Provider
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RequestUsage
 
 
 def _user_content(messages: Sequence[ModelMessage]) -> tuple[str, list[BinaryContent]]:
@@ -79,24 +80,44 @@ def _response_parts(response: Any, provider_name: str) -> list[FilePart | TextPa
     for item in items:
         b64_json = str(getattr(item, "b64_json", "") or "").strip()
         url = str(getattr(item, "url", "") or "").strip()
+        revised_prompt = str(getattr(item, "revised_prompt", "") or "").strip()
         if b64_json:
+            part_kwargs: dict[str, Any] = {}
+            if revised_prompt:
+                part_kwargs["provider_name"] = provider_name
+                part_kwargs["provider_details"] = {"revised_prompt": revised_prompt}
             parts.append(
                 FilePart(
                     content=BinaryContent(
                         data=base64.b64decode(b64_json),
                         media_type="image/png",
-                    )
+                    ),
+                    **part_kwargs,
                 )
             )
         elif url:
+            details: dict[str, Any] = {"image_url": url}
+            if revised_prompt:
+                details["revised_prompt"] = revised_prompt
             parts.append(
                 TextPart(
                     url,
                     provider_name=provider_name,
-                    provider_details={"image_url": url},
+                    provider_details=details,
                 )
             )
     return parts
+
+
+def _response_usage(response: Any) -> RequestUsage:
+    raw = getattr(response, "usage", None)
+    if raw is None:
+        return RequestUsage()
+    input_tokens = int(getattr(raw, "input_tokens", 0) or 0)
+    output_tokens = int(getattr(raw, "output_tokens", 0) or 0)
+    if input_tokens <= 0 and output_tokens <= 0:
+        return RequestUsage()
+    return RequestUsage(input_tokens=input_tokens, output_tokens=output_tokens)
 
 
 class OpenAIImagesModel(Model[AsyncOpenAI]):
@@ -232,6 +253,7 @@ class OpenAIImagesModel(Model[AsyncOpenAI]):
             raise RuntimeError("图片 Provider 没有返回图片数据。")
         return ModelResponse(
             parts=parts,
+            usage=_response_usage(response),
             model_name=self.model_name,
             provider_name=self.system,
         )

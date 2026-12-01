@@ -187,7 +187,7 @@ describe('紧凑订单列表', () => {
     expect(store.page.counts[state]).toBe(1)
     await wrapper.get('a[aria-label="查看订单 0"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('dialog header .order-badge').text()).toBe(label)
+    expect(wrapper.get('.order-detail header .order-badge').text()).toBe(label)
     if (note) {
       expect(wrapper.get('tbody tr td:nth-child(4) .order-muted').text()).toBe('来自平台同步')
       expect(wrapper.get('tbody tr td:nth-child(4)').text()).not.toContain(note)
@@ -195,10 +195,10 @@ describe('紧凑订单列表', () => {
       expect(wrapper.get('button[aria-label="关闭订单资料"]').element.closest('dialog')!.textContent).toContain(note)
       await wrapper.get('button[aria-label="关闭订单资料"]').trigger('click')
     }
-    expect(wrapper.get('dialog header .order-badge').text()).toBe(label)
+    expect(wrapper.get('.order-detail header .order-badge').text()).toBe(label)
     expect(store.state).toBe(state)
   })
-  it('详情在列表上打开，关闭后保持平台、状态、搜索和页码', async () => {
+  it('详情在列表上原地替换打开，返回后保持平台、状态、搜索和页码', async () => {
     const store = useOrderNotificationsStore()
     store.platform = 'ozon'
     store.state = 'pending_shipment'
@@ -217,7 +217,7 @@ describe('紧凑订单列表', () => {
     expect(router.currentRoute.value.query.order).toBe(orders[0]!.id)
     expect(wrapper.findComponent(OrderDetailPanel).exists()).toBe(true)
     expect(wrapper.findAll('tbody tr')).toHaveLength(9)
-    await wrapper.get('button[aria-label="关闭订单详情"]').trigger('click')
+    await wrapper.get('button[aria-label="返回订单列表"]').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query).toEqual({ tab: 'orders' })
     expect([store.platform, store.state, store.query, store.offset]).toEqual([
@@ -254,11 +254,11 @@ describe('紧凑订单列表', () => {
     await wrapper.findAll('nav[aria-label="订单详情内容"] button').find(button => button.text() === otherTab)!.trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query.orderTab).toBe(target === 'fulfillment' ? 'procurement' : 'fulfillment')
-    await wrapper.get('button[aria-label="关闭订单详情"]').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="返回订单列表"]').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.query).toEqual({ tab: 'orders' })
     await link.trigger('click'); await flushPromises()
     expect(wrapper.get('nav[aria-label="订单详情内容"] .order-primary').text()).toBe(targetLabel)
-    await wrapper.get('button[aria-label="关闭订单详情"]').trigger('click'); await flushPromises()
+    await wrapper.get('button[aria-label="返回订单列表"]').trigger('click'); await flushPromises()
     await wrapper.get('a[aria-label="查看订单 0"]').trigger('click'); await flushPromises()
     expect(wrapper.get('nav[aria-label="订单详情内容"] .order-primary').text()).toBe('商品与采购')
   })

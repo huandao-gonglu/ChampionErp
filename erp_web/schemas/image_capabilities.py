@@ -6,6 +6,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
+from .image_sets import (
+    CustomImageSetPageSpec,
+    ImageSetCommonStrategy,
+    ImageSetPlanMode,
+    SkuVisualSpec,
+)
+
 
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
 
@@ -48,32 +55,105 @@ class ChatImagesSaveResult(BaseModel):
     asset_ids: list[str]
 
 
+class MissingSkuFactItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    group_key: str
+    sku_ids: list[str]
+    names: list[str]
+    options_summary: str = ""
+    candidate_reference_ids: list[str] = Field(default_factory=list)
+
+
 class DraftImagesPrepareRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
     decision: Literal["auto", "keep", "regenerate"] = Field(default="auto", description=(
-        "完整准备默认 auto：未手动修改时生成共用主图及 SKU 套图；已处理则返回待确认。"
+        "完整准备默认 auto：未手动修改时按预设生成共用主图及 SKU 套图；已处理则返回待确认。"
         "用户明确保留现图时用 keep；明确要求生成套图或确认重做时用 regenerate。不得代替用户确认。"))
     expected_fingerprint: str = Field(default="", max_length=64, description="keep/regenerate 须传最近读取的 image_preparation.fingerprint，防止确认期间图片变化。")
-    count: int = Field(default=6, ge=2, le=8)
-    prompt: str = Field(default="", max_length=4000)
+    mode: ImageSetPlanMode = Field(
+        default="preset_direct",
+        description="preset_direct 直接按内置系统提示词+风格预设+用户补充出图（默认、零规划等待）；custom_plan 使用主 AI 自行策划的 custom_pages 逐页出图。",
+    )
+    preset_id: str = Field(default="", max_length=64, description="套图风格预设 ID；留空自动采用该平台默认预设，可先通过 settings.image_presets 查询可用预设。")
+    common_strategy: ImageSetCommonStrategy | None = Field(
+        default=None,
+        description="预设直出时的共用图策略；留空跟随所选风格预设默认策略（默认 preset_slots 按模板固定槽位直出）；可显式传 redraw_each 按参考原图 1 对 1 换风。",
+    )
+    count: int | None = Field(
+        default=None,
+        ge=1,
+        le=8,
+        description="共用图张数；留空自动采用所选预设配置的槽位数（preset_slots）或最多 6 张（redraw_each）。",
+    )
+    prompt: str = Field(default="", max_length=4000, description="用户补充或修改的视觉风格、构图与文案要求（优先覆写预设默认风格）。")
+    style: str = Field(default="", max_length=2000, description="custom_plan 模式下可选的整体视觉风格说明；留空沿用所选预设风格。")
+    custom_pages: list[CustomImageSetPageSpec] = Field(
+        default_factory=list,
+        max_length=8,
+        description="仅 mode='custom_plan' 时传入，由主 AI 自己策划的逐页共用图方案（首张 role 必须为 main）。",
+    )
+    sku_visual_specs: list[SkuVisualSpec] = Field(
+        default_factory=list,
+        max_length=30,
+        description="为缺少独立原图的 SKU 提供的外观事实描述与基准参考图 ID（主 AI 可结合商品资料或 product_image_read 读来源原图后填写）。",
+    )
+    skip_ambiguous_missing_skus: bool = Field(
+        default=False,
+        description="若缺图 SKU 外观模糊且用户明确表示先跳过这些规格时设为 true；默认 false 会在缺失视觉事实时返回待补全清单。",
+    )
+    scope: Literal["all", "common_only"] = Field(
+        default="all",
+        description="生成范围：all 同时生成共用主图和 SKU 图；common_only 仅生成共用主图（适合超多 SKU 草稿先出主图）。",
+    )
+    confirm_large_batch: bool = Field(
+        default=False,
+        description="单草稿预计生成超过 20 张时，须经用户确认后设为 true 并传入最新 expected_fingerprint 才提交全量批次。",
+    )
 
 
 class DraftImagesPrepareResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     draft_id: str
-    status: Literal["queued", "needs_confirmation", "kept", "generated", "failed", "needs_selection"]
+    status: Literal["queued", "needs_confirmation", "needs_sku_visual_facts", "kept", "generated", "failed", "needs_selection"]
     fingerprint: str
     message: str
     batch_id: str = ""
+    planned_count: int = 0
     generated_count: int = 0
     failed_count: int = 0
+    synthesized_sku_count: int = 0
+    missing_skus: list[MissingSkuFactItem] = Field(default_factory=list)
+
+
+class DraftImageBatchRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    draft_id: TrimmedText = Field(min_length=1, max_length=160)
+    batch_id: TrimmedText = Field(min_length=1, max_length=200)
 
 
 class DraftImagesWaitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    draft_id: TrimmedText = Field(min_length=1, max_length=160)
-    batch_id: TrimmedText = Field(min_length=1, max_length=200, description="提交套图时返回的批次编号。")
+    draft_id: TrimmedText = Field(default="", max_length=160, description="单草稿等待时传入草稿 ID；多草稿请改传 batches。")
+    batch_id: TrimmedText = Field(default="", max_length=200, description="单草稿等待时传入提交套图返回的批次编号；多草稿请改传 batches。")
+    batches: list[DraftImageBatchRef] = Field(
+        default_factory=list,
+        max_length=50,
+        description="多草稿批量等待时一次传入全部 (draft_id, batch_id)，无需拆分多次调用。",
+    )
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> "DraftImagesWaitRequest":
+        has_single = bool(self.draft_id or self.batch_id)
+        has_batch = bool(self.batches)
+        if has_single and has_batch:
+            raise ValueError("单草稿等待与批量 batches 不能同时传入。")
+        if has_batch:
+            return self
+        if not self.draft_id or not self.batch_id:
+            raise ValueError("请提供 draft_id 与 batch_id，或传入 batches 列表。")
+        return self
 
 
 class ImagePoolUploadRequest(BaseModel):

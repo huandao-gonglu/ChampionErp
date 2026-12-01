@@ -15,7 +15,10 @@ def prepare_local_model(model):
         saved = call_desktop('config.read', timeout=30)['models'].get(reference)
         # 另一台桌面可能尚未配置此连接，保存其他设置时保留已有绑定。
         if saved is not None or not result.get('local_config_fingerprint'):
-            result['local_config_fingerprint'] = local_configuration_fingerprint(saved or {})
+            result['local_config_fingerprint'] = local_configuration_fingerprint(
+                saved or {},
+                connection_type=model.get('connection_type'),
+            )
     elif not result.get('local_connection_id'):
         raise DesktopUnavailable('请在桌面端配置并测试本机模型连接。')
     result['local_connection_id'] = reference

@@ -12,10 +12,20 @@ DesktopOperation = Literal[
     'canvas.accounts', 'canvas.account.login', 'canvas.account.logout', 'canvas.account.toggle',
     'cli.run', 'cli.status', 'config.read', 'config.write', 'auth.open',
 ]
-LOCAL_MODEL_FIELDS = frozenset({
-    'command', 'profile', 'sandbox', 'browser_mode', 'browser_profile',
-    'browser_port', 'browser_url', 'browser_proxy',
+BROWSER_LOCAL_MODEL_FIELDS = frozenset({
+    'browser_mode', 'browser_profile', 'browser_port', 'browser_url', 'browser_proxy',
 })
+CLI_LOCAL_MODEL_FIELDS = frozenset({'command', 'profile', 'sandbox'})
+LOCAL_MODEL_FIELDS = BROWSER_LOCAL_MODEL_FIELDS | CLI_LOCAL_MODEL_FIELDS
+
+
+def local_fields_for_connection_type(connection_type: Any = '') -> frozenset[str]:
+    kind = str(connection_type or '').strip().lower()
+    if kind == 'browser':
+        return BROWSER_LOCAL_MODEL_FIELDS
+    if kind == 'cli':
+        return CLI_LOCAL_MODEL_FIELDS
+    return LOCAL_MODEL_FIELDS
 
 
 class DesktopCall(TypedDict):
@@ -32,6 +42,7 @@ class DesktopReply(TypedDict):
     error: NotRequired[str]
     error_code: NotRequired[str]
     outcome_unknown: NotRequired[bool]
+    trace: NotRequired[dict[str, Any]]
 
 
 class ActionParams(BaseModel):
@@ -66,6 +77,9 @@ class CanvasParams(ModelParams):
     mode: str = 'edit'
     count: int = 1
     combine_references: bool = False
+    aspect_ratio: str = ''
+    max_output_tokens: int | None = Field(default=None, ge=1024, le=65536)
+    response_modalities: list[Literal['TEXT', 'IMAGE']] | None = None
 
 
 class CanvasAccountLoginParams(ActionParams):
@@ -125,10 +139,14 @@ class LocalImageEditRequest:
     count: int = 1
     timeout_seconds: int = 180
     combine_references: bool = False
+    aspect_ratio: str = ''
+    max_output_tokens: int | None = None
+    response_modalities: tuple[str, ...] | None = None
 
 
-def local_configuration_fingerprint(model):
+def local_configuration_fingerprint(model, *, connection_type: Any = ''):
     import hashlib
     import json
-    value = {key: model[key] for key in sorted(LOCAL_MODEL_FIELDS) if key in model}
+    allowed = local_fields_for_connection_type(connection_type or (model.get('connection_type') if isinstance(model, dict) else ''))
+    value = {key: model[key] for key in sorted(allowed) if key in model}
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()

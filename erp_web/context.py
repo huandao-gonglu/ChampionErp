@@ -249,7 +249,10 @@ class AppContext:
             return self._wechat
 
     def _notify_conversation_changed(self, conversation_id: str) -> None:
-        """仅唤醒已经创建的渠道；提交历史不反向构造后台资源。"""
+        """仅唤醒已经创建的渠道与事件流；提交历史不反向构造后台资源。"""
+        messages = self._pydantic_messages
+        if messages is not None:
+            messages.notify_version_changed(conversation_id)
         channel = self._wechat
         if channel is not None:
             channel.wake()
@@ -672,6 +675,9 @@ class AppContext:
             alibaba_read_cache = self._alibaba_read_cache
             category_catalog_store = self._category_catalog_store
             wechat = self._wechat
+            pydantic_messages = self._pydantic_messages
+        if pydantic_messages is not None:
+            pydantic_messages.close()
         if self._desktop_connections is not None:
             self._desktop_connections.close()
         if wechat is not None:

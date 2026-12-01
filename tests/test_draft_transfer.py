@@ -618,3 +618,232 @@ def test_draft_zip_groups_multiple_drafts_of_same_product(tmp_path: Path) -> Non
     finally:
         source_ctx.close()
         target_ctx.close()
+
+
+def _save_forbidden_categories(ctx: AppContext, *pairs: tuple[str, str]) -> None:
+    ctx.config.shared_config.save_forbidden_categories(
+        {
+            "platform": "yandex",
+            "filename": "forbidden-test.xlsx",
+            "imported_at": "2026-11-30T00:00:00Z",
+            "categories": [
+                {"category_id": cid, "name": name}
+                for cid, name in pairs
+            ],
+        }
+    )
+
+
+def test_draft_zip_export_and_import_preserves_forbidden_and_unresolved_category_blocks(tmp_path: Path) -> None:
+    source_ctx = _make_context(tmp_path, "user-ban-src")
+    target_ctx = _make_context(tmp_path, "user-ban-dst")
+    try:
+        _save_forbidden_categories(source_ctx, ("13793701", "Удобрения и уход за растениями"))
+        _save_forbidden_categories(target_ctx, ("13793701", "Удобрения и уход за растениями"))
+
+        forbidden_block = {
+            "code": "CATEGORY_FORBIDDEN_NO_ALTERNATIVE",
+            "reason": "最匹配的类目属于禁售范围，且无合规替代类目：60491375（上级类目 13793701 在禁售名单中）",
+            "matched_category_ids": ["60491375"],
+            "matched_forbidden_ids": ["13793701"],
+            "checked_at": "2026-11-30T06:00:00+00:00",
+        }
+        unresolved_block = {
+            "code": "CATEGORY_MATCH_UNRESOLVED",
+            "reason": "类目候选需要人工确认",
+            "checked_at": "2026-11-30T06:05:00+00:00",
+        }
+
+        with bind_context(source_ctx):
+            product_single = source_ctx.products.save_product(
+                {
+                    "product_id": "prod_ban_single",
+                    "name": "植物营养液",
+                    "source": {"source_platform": "1688", "title": "植物营养液"},
+                    "sku_items": [{"id": "sku-1", "name": "500ml", "cost_cny": "12", "active": True}],
+                },
+                preserve_platform_facts=False,
+            )
+            single_draft_id = source_ctx.db.upsert_draft_model(
+                product_single["product_id"],
+                "yandex",
+                {
+                    "draft_id": "draft_ban_single",
+                    "product_id": product_single["product_id"],
+                    "source_product_id": product_single["product_id"],
+                    "enabled": True,
+                    "platform": "yandex",
+                    "platforms": ["yandex"],
+                    "site": "global",
+                    "language": "ru-RU",
+                    "category_id": "",
+                    "category_block": forbidden_block,
+                    "target_sites": [
+                        {
+                            "platform": "yandex",
+                            "site": "global",
+                            "language": "ru-RU",
+                            "category_id": "",
+                            "category_block": forbidden_block,
+                        }
+                    ],
+                    "sku_items": [{"sku_id": "sku-1", "selected": True}],
+                },
+            )
+
+            product_multi = source_ctx.products.save_product(
+                {
+                    "product_id": "prod_ban_multi",
+                    "name": "多市场营养液",
+                    "source": {"source_platform": "1688", "title": "多市场营养液"},
+                    "sku_items": [{"id": "sku-1", "name": "500ml", "cost_cny": "18", "active": True}],
+                },
+                preserve_platform_facts=False,
+            )
+            multi_draft_id = source_ctx.db.upsert_draft_model(
+                product_multi["product_id"],
+                "ozon",
+                {
+                    "draft_id": "draft_ban_multi",
+                    "product_id": product_multi["product_id"],
+                    "source_product_id": product_multi["product_id"],
+                    "enabled": True,
+                    "platform": "ozon",
+                    "platforms": ["ozon", "yandex"],
+                    "site": "global",
+                    "language": "ru-RU",
+                    "target_sites": [
+                        {
+                            "platform": "ozon",
+                            "site": "global",
+                            "language": "ru-RU",
+                            "category_id": "17028922",
+                            "description_category_id": "17028922",
+                            "category_block": {},
+                        },
+                        {
+                            "platform": "yandex",
+                            "site": "global",
+                            "language": "ru-RU",
+                            "category_id": "",
+                            "category_block": forbidden_block,
+                        },
+                    ],
+                    "sku_items": [{"sku_id": "sku-1", "selected": True}],
+                },
+            )
+
+            product_unresolved = source_ctx.products.save_product(
+                {
+                    "product_id": "prod_unresolved",
+                    "name": "待确认类目商品",
+                    "source": {"source_platform": "1688", "title": "待确认类目商品"},
+                    "sku_items": [{"id": "sku-1", "name": "默认", "cost_cny": "20", "active": True}],
+                },
+                preserve_platform_facts=False,
+            )
+            unresolved_draft_id = source_ctx.db.upsert_draft_model(
+                product_unresolved["product_id"],
+                "yandex",
+                {
+                    "draft_id": "draft_unresolved",
+                    "product_id": product_unresolved["product_id"],
+                    "source_product_id": product_unresolved["product_id"],
+                    "enabled": True,
+                    "platform": "yandex",
+                    "platforms": ["yandex"],
+                    "site": "global",
+                    "language": "ru-RU",
+                    "category_block": unresolved_block,
+                    "target_sites": [
+                        {
+                            "platform": "yandex",
+                            "site": "global",
+                            "language": "ru-RU",
+                            "category_id": "",
+                            "category_block": unresolved_block,
+                        }
+                    ],
+                    "sku_items": [{"sku_id": "sku-1", "selected": True}],
+                },
+            )
+
+            zip_bytes, _filename, count, _missing = export_drafts_archive(
+                {"draft_ids": [single_draft_id, multi_draft_id, unresolved_draft_id]}
+            )
+            assert count == 3
+
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                exported_by_name = {
+                    item["product"]["name"]: item["drafts"][0]
+                    for item in manifest["items"]
+                }
+                assert exported_by_name["植物营养液"]["category_block"] == forbidden_block
+                assert exported_by_name["植物营养液"]["target_sites"][0]["category_block"] == forbidden_block
+                assert exported_by_name["多市场营养液"]["category_block"] == {}
+                assert exported_by_name["多市场营养液"]["target_sites"][0]["category_block"] == {}
+                assert exported_by_name["多市场营养液"]["target_sites"][1]["category_block"] == forbidden_block
+                assert exported_by_name["待确认类目商品"]["category_block"] == unresolved_block
+
+                # 模拟导入包中夹带非 canonical 脏键，导入归一化时必须剥离
+                exported_by_name["植物营养液"]["category_block"]["unexpected_extra"] = "drop-me"
+                exported_by_name["植物营养液"]["target_sites"][0]["category_block"]["unexpected_extra"] = "drop-me"
+                tampered_buf = io.BytesIO()
+                with zipfile.ZipFile(tampered_buf, "w") as out_zf:
+                    out_zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+                tampered_zip = tampered_buf.getvalue()
+
+        with bind_context(target_ctx):
+            imported, status = import_drafts_archive(tampered_zip)
+            assert status == 200
+            assert imported["imported"] == 3
+            new_single_id, new_multi_id, new_unresolved_id = imported["importedDraftIds"]
+
+            rows_from_resp = {row["draft_id"]: row for row in imported["draftsIndex"]}
+            rows_from_list = {row["draft_id"]: row for row in target_ctx.products.load_draft_list_rows("all")}
+            rows_from_index = {row["draft_id"]: row for row in target_ctx.products.load_drafts_index("all")}
+
+            for row_map in (rows_from_resp, rows_from_list, rows_from_index):
+                single_row = row_map[new_single_id]
+                assert single_row["status"] == "category_forbidden"
+                assert single_row["progress"]["forbidden"] is True
+                assert single_row["progress"]["status_label"] == "禁售类目"
+                assert single_row["progress"]["prep_stage"] == "category_forbidden"
+                assert "13793701" in single_row["progress"]["alert"]
+
+                multi_row = row_map[new_multi_id]
+                assert multi_row["status"] == "category_forbidden"
+                assert multi_row["progress"]["forbidden"] is True
+                assert multi_row["progress"]["status_label"] == "禁售类目"
+                markets = {m["platform"]: m for m in multi_row["progress"]["markets"]}
+                assert markets["yandex"]["forbidden"] is True
+                assert markets["ozon"]["forbidden"] is False
+
+                unresolved_row = row_map[new_unresolved_id]
+                assert unresolved_row["progress"]["forbidden"] is False
+                assert unresolved_row["progress"]["prep_stage"] == "needs_confirmation"
+
+            restored_single = target_ctx.products.draft_record(new_single_id)
+            assert restored_single["category_block"] == forbidden_block
+            assert restored_single["target_sites"][0]["category_block"] == forbidden_block
+            assert "unexpected_extra" not in restored_single["category_block"]
+
+            # 导入后的禁售草稿再次导出仍完整保留 category_block
+            re_zip, _re_name, re_count, _ = export_drafts_archive({"draft_ids": [new_single_id]})
+            assert re_count == 1
+            with zipfile.ZipFile(io.BytesIO(re_zip), "r") as zf:
+                re_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                re_draft = re_manifest["items"][0]["drafts"][0]
+                assert re_draft["category_block"] == forbidden_block
+                assert re_draft["target_sites"][0]["category_block"] == forbidden_block
+
+            # 目标环境移除 13793701 后，导入草稿动态解除禁售标记
+            _save_forbidden_categories(target_ctx, ("999999", "其他禁售类目"))
+            unbanned_rows = {row["draft_id"]: row for row in target_ctx.products.load_draft_list_rows("all")}
+            assert unbanned_rows[new_single_id]["progress"]["forbidden"] is False
+            assert unbanned_rows[new_single_id]["progress"]["prep_stage"] == "pending"
+            assert unbanned_rows[new_multi_id]["progress"]["forbidden"] is False
+    finally:
+        source_ctx.close()
+        target_ctx.close()

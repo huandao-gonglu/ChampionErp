@@ -594,25 +594,25 @@ def compute_draft_progress(
     processed_image_count = max(0, int(facts.get("processed_image_count") or 0))
     image_prep_mode = _text(facts.get("image_preparation_mode")).lower()
     images_manual_at = _text(facts.get("images_manually_modified_at"))
-    if image_prep_mode in {"generated", "kept"}:
+    if image_count == 0:
+        image_state = "pending"
+        image_summary = "尚未选择草稿图片"
+    elif image_prep_mode in {"generated", "kept"}:
         image_state = "done"
         image_summary = (
             f"图片已加工就绪（{image_count} 张）"
             if image_prep_mode == "generated"
             else f"图片已确认保留（{image_count} 张）"
         )
-    elif images_manual_at:
-        image_state = "attention"
-        image_summary = "图片有手工改动，待确认保留或重做"
     elif processed_image_count > 0:
         image_state = "done"
         image_summary = f"已有 {processed_image_count} 张加工/上传图"
-    elif image_count > 0:
+    elif images_manual_at:
+        image_state = "attention"
+        image_summary = "已手工调整原图，请加工图片或确认保留原图"
+    else:
         image_state = "partial"
         image_summary = f"已选 {image_count} 张原图，尚未加工"
-    else:
-        image_state = "pending"
-        image_summary = "尚未选择草稿图片"
 
     # 4. 属性
     if attr_blocked_messages:

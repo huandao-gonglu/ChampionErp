@@ -44,7 +44,7 @@ function confirm() {
 </script>
 
 <template>
-  <WorkspaceDialog :open="open" title="核价范围" variant="drawer" width="544px" :close-disabled="disabled" @close="emit('close')">
+  <WorkspaceDialog :open="open" title="核价范围" variant="drawer" width="544px" :modal="false" :close-disabled="disabled" @close="emit('close')">
     <p class="pricing-subtle text-sm">选择本次核价的规格与市场。</p>
     <section class="mt-6">
       <h4 class="flex items-center gap-2 font-semibold"><PhPackage :size="18" class="text-primary-600" />商品范围<span class="pricing-tag ml-auto">已选 {{ selectedIds.length }} / {{ skuItems.length }}</span></h4>
@@ -64,6 +64,6 @@ function confirm() {
     </section>
 
     <p class="pricing-inline-note mt-6">确认范围后请点击「计算核价」。采购成本和包装资料按每个 SKU 读取，具体物流渠道可在结果明细中查看。</p>
-    <template #footer><div class="flex justify-end gap-3"><button type="button" class="pricing-button" :disabled="disabled" @click="emit('close')">取消</button><button type="button" class="pricing-button pricing-button-primary" :disabled="disabled || !selectedIds.length || !selectedMarkets.length" @click="confirm">确认范围</button></div></template>
+    <template #footer><div class="flex justify-end gap-3 pr-20"><button type="button" class="pricing-button" :disabled="disabled" @click="emit('close')">取消</button><button type="button" class="pricing-button pricing-button-primary" :disabled="disabled || !selectedIds.length || !selectedMarkets.length" @click="confirm">确认范围</button></div></template>
   </WorkspaceDialog>
 </template>

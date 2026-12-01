@@ -127,6 +127,18 @@ def test_explicit_processed_image_replacement_only_changes_current_draft():
     assert "overrides" not in product["drafts"]["ozon"]["sku_items"][0]
 
 
+def test_explicit_processed_image_replacement_skips_unselected_skus():
+    product = product_fixture()
+    product["sku_items"][0]["image_asset_id"] = "red"
+    product["sku_items"][1]["image_asset_id"] = "red"
+    draft = deepcopy(product["drafts"]["ozon"])
+    draft["sku_items"][0]["selected"] = True
+    draft["sku_items"][1]["selected"] = False
+    replace_draft_sku_images(product, draft, [{"id": "translated", "derived_from_id": "red"}])
+    assert draft["sku_items"][0]["overrides"]["image_asset_id"] == "translated"
+    assert "image_asset_id" not in (draft["sku_items"][1].get("overrides") or {})
+
+
 def test_saved_sku_image_override_survives_reload_without_changing_product(tmp_path):
     with temp_app_context(tmp_path) as app:
         product = product_fixture()

@@ -38,13 +38,17 @@ describe('图片水印设置', () => {
     expect(wrapper.text()).toContain('水印设置已保存')
   })
 
-  it('允许文字和图片同时保存，清空两者后也可保存并自动预览原图', async () => {
+  it('允许文字和图片同时保存，未修改时禁用，清空两者后也可保存并自动预览原图', async () => {
     vi.mocked(fetchSystemSettings).mockResolvedValueOnce({ orders_auto_sync_interval_hours: 12, watermark: { ...watermark, text: '品牌', image_data_url: 'data:image/png;base64,cG5n' }, wechat_forward_types: [] })
     const wrapper = open(); await updatePreview()
     expect(wrapper.get('textarea').element.value).toBe('品牌')
     expect(wrapper.find('img[alt="已上传的水印图片"]').exists()).toBe(true)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').setValue('品牌新文案')
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     await wrapper.get('form').trigger('submit'); await flushPromises()
-    expect(vi.mocked(saveSystemSettings).mock.calls[0]![0].watermark).toMatchObject({ text: '品牌', image_data_url: 'data:image/png;base64,cG5n' })
+    expect(vi.mocked(saveSystemSettings).mock.calls[0]![0].watermark).toMatchObject({ text: '品牌新文案', image_data_url: 'data:image/png;base64,cG5n' })
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
     await wrapper.get('textarea').setValue('')
     await wrapper.findAll('button').find(node => node.text() === '移除图片')!.trigger('click')
     await updatePreview()

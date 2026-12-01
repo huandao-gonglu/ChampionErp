@@ -8,6 +8,7 @@ import type { BackendWatermarkSettings } from '@/types/workflow.generated'
 const formId = useId()
 const formEl = ref<HTMLFormElement | null>(null)
 const settings = ref<BackendWatermarkSettings | null>(null)
+const savedSnapshot = ref('')
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
@@ -17,11 +18,12 @@ const sampleName = ref('')
 const previewMessage = ref('')
 const previewLoading = ref(false)
 const hasContent = computed(() => Boolean(settings.value?.text.trim() || settings.value?.image_data_url))
+const dirty = computed(() => Boolean(settings.value) && JSON.stringify(settings.value) !== savedSnapshot.value)
 const saveAction = computed<PageSaveAction | null>(() => (
   settings.value
     ? {
         label: busy.value ? '保存中…' : '保存水印设置',
-        disabled: busy.value || loading.value,
+        disabled: busy.value || loading.value || !dirty.value,
         form: formId,
         submitForm: () => formEl.value?.requestSubmit(),
       }
@@ -63,16 +65,26 @@ function schedulePreview() {
 watch(settings, schedulePreview, { deep: true, flush: 'sync' })
 async function load() {
   loading.value = true; error.value = ''
-  try { const result = await fetchSystemSettings(); if (!disposed) settings.value = result.watermark }
+  try {
+    const result = await fetchSystemSettings()
+    if (!disposed) {
+      settings.value = result.watermark
+      savedSnapshot.value = JSON.stringify(result.watermark)
+    }
+  }
   catch (exc) { if (!disposed) error.value = exc instanceof Error ? exc.message : '操作失败' }
   finally { if (!disposed) loading.value = false }
 }
 async function save() {
-  if (busy.value || !settings.value) return
+  if (busy.value || !settings.value || !dirty.value) return
   busy.value = true; error.value = ''; notice.value = ''
   try {
     const result = await saveSystemSettings({ watermark: { ...settings.value } })
-    if (!disposed) { settings.value = result.watermark; notice.value = '水印设置已保存' }
+    if (!disposed) {
+      settings.value = result.watermark
+      savedSnapshot.value = JSON.stringify(result.watermark)
+      notice.value = '水印设置已保存'
+    }
   } catch (exc) { if (!disposed) error.value = exc instanceof Error ? exc.message : '操作失败' }
   finally { if (!disposed) busy.value = false }
 }

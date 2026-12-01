@@ -490,13 +490,16 @@ def image_edit(
 
 @ai_tool(
     name="draft_images_prepare",
-    description=("准备草稿图片内容，使用套图能力生成共用主图和已选 SKU 的独立图片。"
-                 "工具会自动挑选最多 12 张共用参考图，无需用户勾选。完整草稿准备先用 auto：手动修改或已有加工图片返回 needs_confirmation，询问保留还是重做，默认保留。"
-                 "明确保留用 keep；用户明确要求生成套图或确认重做用 regenerate，须传当前图片 fingerprint。"
-                 "queued 表示已提交，立即继续其他草稿和资料；独立工作完成后用 draft_images_wait 等待原批次。当前已完成版本自动复用，原图保留。"),
+    description=("准备草稿套图（共用主图、已有原图 SKU 及缺图 SKU 补画）。默认走预设直出（mode='preset_direct'，零规划等待，自动套用内置系统规则+平台默认风格预设，可用 preset_id/prompt 覆写风格）。"
+                 "自动检查已选 SKU 是否缺图：规格差异明确（如颜色/件数清楚）的缺图 SKU 会自动按基准图+规格事实合并合成；"
+                 "若存在外观模糊的缺图 SKU，返回 status='needs_sku_visual_facts' 及 missing_skus 清单，此时先用 product_image_read 查看来源原图，再用 sku_visual_specs 描述外观并指定基准参考图 ID 重新提交（图与资料均看不清时向用户询问，严禁编造）。"
+                 "单草稿预计超过 20 张时返回 needs_confirmation，需向用户确认改为仅共用图（scope='common_only'）或明确确认全量（confirm_large_batch=true + expected_fingerprint）。"
+                 "如需深度重组杂乱素材，可用 mode='custom_plan' 传入主 AI 自己策划的 custom_pages。"
+                 "完整草稿准备先用 auto：已有加工图返回 needs_confirmation，明确保留用 keep，确认重做用 regenerate 并传 fingerprint（未完成批次重做会自动复用上次已成功单页）。"
+                 "queued 表示已提交，立即继续其他资料准备，完成后用 draft_images_wait 等待回执。"),
     permission="image.write", side_effect="write", approval_required=False,
     idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual",
-    version="2",
+    version="3",
 )
 def draft_images_prepare(
     request: DraftImagesPrepareRequest,
@@ -517,12 +520,31 @@ DRAFT_IMAGE_JOB_TYPE = "draft_image_preparation"
 
 @ai_tool(
     name="draft_images_wait", permission="product.read", execution_mode="persistent_job", recovery_policy="retry_safe",
-    description="独立资料工作完成后等待此前提交的套图批次，返回生成及采用结果。多个批次同轮调用，无需轮询。",
+    description="独立资料工作完成后等待此前提交的套图批次，返回生成及采用结果。单个批次传 draft_id + batch_id；多个草稿批次请一次通过 batches 列表传入全部 (draft_id, batch_id) 统一等待，不要拆分多次调用，也无需轮询。",
 )
 def draft_images_wait(
     request: DraftImagesWaitRequest,
     scope: Annotated[ImageCapabilityScope, Injected()],
 ) -> JobReferenceResult:
+    if request.batches:
+        batch_ids: list[str] = []
+        seen: set[str] = set()
+        for ref in request.batches:
+            job = scope.context.image_batches.preparation(ref.batch_id)
+            if not job or job.draft_id != ref.draft_id:
+                raise BusinessCapabilityError("IMAGE_JOB_NOT_FOUND", f"未找到属于草稿 {ref.draft_id} 的套图任务。")
+            if job.batch_id not in seen:
+                seen.add(job.batch_id)
+                batch_ids.append(job.batch_id)
+        if len(batch_ids) == 1:
+            only = scope.context.image_batches.preparation(batch_ids[0])
+            return JobReferenceResult(job_id=batch_ids[0], job_type=DRAFT_IMAGE_JOB_TYPE, summary=only.message if only else "")
+        group_id = scope.context.image_batches.save_wait_group(batch_ids)
+        return JobReferenceResult(
+            job_id=group_id,
+            job_type=DRAFT_IMAGE_JOB_TYPE,
+            summary=f"正在等待 {len(batch_ids)} 份草稿套图完成…",
+        )
     job = scope.context.image_batches.preparation(request.batch_id)
     if not job or job.draft_id != request.draft_id:
         raise BusinessCapabilityError("IMAGE_JOB_NOT_FOUND", "未找到属于该草稿的套图任务。")

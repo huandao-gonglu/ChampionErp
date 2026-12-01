@@ -606,6 +606,88 @@ def test_image_edit_failure_does_not_fallback_to_generation(
     assert calls == ["edit"]
 
 
+def test_openai_images_model_and_direct_edit_record_unified_trace(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    raw = ai_model_probe_service._image_edit_probe_bytes()
+    source = tmp_path / "source.png"
+    source.write_bytes(raw)
+
+    class Images:
+        async def edit(self, **kwargs):
+            item = type(
+                "ImageItem",
+                (),
+                {
+                    "b64_json": base64.b64encode(raw).decode("ascii"),
+                    "url": None,
+                    "revised_prompt": "Clean white studio background with centered item.",
+                },
+            )()
+            usage = type("Usage", (), {"input_tokens": 320, "output_tokens": 1024})()
+            return type("ImageResponse", (), {"data": [item], "usage": usage})()
+
+    class Client:
+        images = Images()
+
+    class FakeProvider(Provider[object]):
+        _client = Client()
+
+        @property
+        def name(self) -> str:
+            return "openai"
+
+        @property
+        def base_url(self) -> str:
+            return "https://api.example.com/v1"
+
+        @property
+        def client(self) -> object:
+            return self._client
+
+    binding = _binding(required=("image_edit",))
+    monkeypatch.setattr(
+        ai_direct_request_service,
+        "create_pydantic_model_binding",
+        lambda *args, **kwargs: type(binding)(
+            model=OpenAIImagesModel("gpt-image-1", provider=FakeProvider()),
+            model_settings=binding.model_settings,
+            model_id=binding.model_id,
+            model_name="gpt-image-1",
+            provider_id="openai",
+            provider_family=binding.provider_family,
+            api_style="openai_compatible",
+            model_config={"id": "img-api", "provider": "OpenAI", "model": "gpt-image-1"},
+            required_capabilities=("image_edit",),
+        ),
+    )
+
+    results = ai_direct_request_service.edit_images(
+        app_dir=tmp_path,
+        use_case_id="image.translate",
+        model={"id": "img-api"},
+        required_capabilities=("image_edit",),
+        prompt="clean white ecom",
+        images=[{"id": "source-1", "path": str(source)}],
+        size="1024x1024",
+        quality="medium",
+        count=1,
+        timeout_seconds=30,
+        aspect_ratio="1:1",
+    )
+    assert len(results) == 1
+    trace = results[0]["trace"]
+    assert trace["channel"] == "api:openai_compatible"
+    assert trace["requested_model"] == "gpt-image-1"
+    assert trace["actual_model_version"] == "gpt-image-1"
+    assert trace["revised_prompt"] == "Clean white studio background with centered item."
+    assert trace["usage"] == {"prompt_tokens": 320, "output_tokens": 1024, "total_tokens": 1344}
+    assert trace["request_params"]["aspect_ratio"] == "1:1"
+    assert trace["request_params"]["size"] == "1024x1024"
+    assert trace["elapsed_ms"] >= 0
+
+
 def test_focused_image_model_returns_pydantic_file_part() -> None:
     raw = ai_model_probe_service._image_edit_probe_bytes()
     calls: list[dict[str, object]] = []

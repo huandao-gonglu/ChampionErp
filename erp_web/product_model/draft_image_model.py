@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from .common import IMAGE_USAGES, text_or_empty
+from .common import IMAGE_USAGES, SOURCE_IMAGE_ORIGINS, text_or_empty
 from .image_pool_model import normalize_image_pool
 
 DRAFT_IMAGE_ROLES = ("main", "detail", "size", "scene", "package", "selling_point", "material", "other")
@@ -116,6 +116,33 @@ def draft_image_refs_from_pool(product: dict[str, Any], platform: str = "") -> l
     return normalize_draft_image_refs(refs)
 
 
+def original_draft_image_refs_from_pool(product: dict[str, Any], platform: str = "") -> list[dict[str, Any]]:
+    """从商品素材池还原草稿初始共用原图，排除 AI 加工/派生图与规格图。"""
+    source = product.get("source") if isinstance(product.get("source"), dict) else {}
+    raw_pool = normalize_image_pool(
+        source.get("image_pool") if isinstance(source.get("image_pool"), list) else [],
+        "source",
+    )
+    source_pool = [
+        item
+        for item in raw_pool
+        if text_or_empty(item.get("origin")).lower() in SOURCE_IMAGE_ORIGINS
+        and not text_or_empty(item.get("derived_from_id"))
+        and not item.get("is_sku")
+        and text_or_empty(item.get("status")).lower() != "empty"
+    ]
+    if not source_pool:
+        source_pool = [
+            item
+            for item in raw_pool
+            if text_or_empty(item.get("origin")).lower() == "local_upload"
+            and not text_or_empty(item.get("derived_from_id"))
+            and not item.get("is_sku")
+            and text_or_empty(item.get("status")).lower() != "empty"
+        ]
+    return draft_image_refs_from_pool({"source": {"image_pool": source_pool}}, platform)
+
+
 def draft_image_refs_from_assets(items: list[dict[str, Any]], start_order: int = 0) -> list[dict[str, Any]]:
     refs = []
     for offset, item in enumerate(items):
@@ -179,4 +206,5 @@ __all__ = [
     "normalize_draft_image_ref",
     "normalize_draft_image_refs",
     "normalize_draft_image_role",
+    "original_draft_image_refs_from_pool",
 ]

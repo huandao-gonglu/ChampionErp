@@ -12,6 +12,8 @@ from uuid import NAMESPACE_URL, uuid5
 from pydantic import ValidationError
 
 from erp_web.context import get_context
+from erp_web.product_model.draft_image_model import original_draft_image_refs_from_pool
+from erp_web.product_model.image_preparation import image_content_fingerprint
 from erp_web.runtime_units.draft_image_prepare import prepare_draft_images
 from erp_web.schemas.chat_conversations import is_global_id, reply_root
 from erp_web.schemas.image_capabilities import DraftImagesPrepareRequest
@@ -22,7 +24,7 @@ from erp_web.runtime_units.image_processing import process_selected_images
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.services.desktop_connection_service import delegate_desktop_connection, desktop_unavailable_reason
 from erp_web.services.operation_availability import require_model_platform
-from erp_web.schemas.image_sets import MAX_IMAGE_SET_REFERENCES, ImageSetPlan
+from erp_web.schemas.image_sets import MAX_IMAGE_SET_REFERENCES, ImageSetPlan, SkuVisualSpec
 from erp_web.services import image_set_service
 from erp_web.runtime_units.image_pool import (
     append_images_to_product_pool,
@@ -265,6 +267,76 @@ def image_batch_payload(conversation_id: str) -> dict:
     return {"ok": True, "image_batch": batch.snapshot() if batch else None}
 
 
+def confirm_keep_draft_images_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    """人工确认当前草稿图片可直接保留使用，写入 image_preparation.mode='kept'。"""
+    context = get_context()
+    draft_id = str(body.get("draft_id") or "").strip()
+    expected_updated_at = str(body.get("updated_at") or "").strip()
+    with context.image_batches.lock, context.products.mutation_scope({"draft_id": draft_id}):
+        draft = context.products.draft_record(draft_id)
+        if not draft:
+            return {"ok": False, "error": "草稿不存在。"}, 404
+        if not draft.get("images"):
+            raise RequestValidationError("草稿暂无共用主图，请先添加图片后再确认。")
+        if expected_updated_at and draft.get("updated_at") != expected_updated_at:
+            return {
+                "ok": False,
+                "error": "草稿已在其他位置更新，请刷新后重试。",
+                "error_code": "VERSION_CONFLICT",
+            }, 409
+        context.image_batches.assert_draft_idle(draft_id)
+        product = context.products.load_product_from_index(str(draft.get("product_id") or ""), "")
+        fingerprint = image_content_fingerprint(product, draft)
+        result, error, status = context.products.save_draft_detail(
+            {"draft_id": draft_id, "updated_at": draft["updated_at"]},
+            image_preparation={"mode": "kept", "fingerprint": fingerprint},
+        )
+    return (error or result), status
+
+
+def reset_draft_images_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    """将当前草稿的图片绑定、SKU 图片覆盖与准备状态恢复为商品初始原图，不删除素材池文件。"""
+    context = get_context()
+    draft_id = str(body.get("draft_id") or "").strip()
+    expected_updated_at = str(body.get("updated_at") or "").strip()
+    with context.image_batches.lock, context.products.mutation_scope({"draft_id": draft_id}):
+        draft = context.products.draft_record(draft_id)
+        if not draft:
+            return {"ok": False, "error": "草稿不存在。"}, 404
+        if expected_updated_at and draft.get("updated_at") != expected_updated_at:
+            return {
+                "ok": False,
+                "error": "草稿已在其他位置更新，请刷新后重试。",
+                "error_code": "VERSION_CONFLICT",
+            }, 409
+        context.image_batches.assert_draft_idle(draft_id)
+        product = context.products.load_product_from_index(str(draft.get("product_id") or ""), "")
+        original_images = original_draft_image_refs_from_pool(product, str(draft.get("platform") or ""))
+        reset_sku_items = deepcopy(draft.get("sku_items") if isinstance(draft.get("sku_items"), list) else [])
+        for row in reset_sku_items:
+            if isinstance(row, dict) and isinstance(row.get("overrides"), dict):
+                row["overrides"].pop("image_asset_id", None)
+        result, error, status = context.products.save_draft_detail(
+            {
+                "draft_id": draft_id,
+                "updated_at": draft["updated_at"],
+                "images": original_images,
+                "sku_items": reset_sku_items,
+            },
+            reset_image_state=True,
+        )
+        if error is not None:
+            return error, status
+        context.image_batches.dismiss_for_draft(draft_id)
+        draft_obj = result.get("draft") or {}
+        inspection = (
+            image_set_service.inspect_draft_sku_images(_app_dir(), product, draft_obj)
+            if draft_obj and product.get("product_id")
+            else None
+        )
+    return {**result, "image_batch": None, "skuInspection": inspection}, status
+
+
 def draft_image_state_payload(body: dict[str, Any]) -> ResponseWithStatus:
     context = get_context()
     draft_id = str(body.get("draft_id") or "")
@@ -283,14 +355,24 @@ def draft_image_state_payload(body: dict[str, Any]) -> ResponseWithStatus:
         if context.db.draft_updated_at(draft_id) == known_version:
             return {"ok": True, "unchanged": True, "image_batch": snapshot}, 200
         detail, error, status = context.products.load_draft_detail_from_index(draft_id, editor_only=True)
-        return error or {**detail, "image_batch": snapshot}, status
+        if error:
+            return error, status
+        draft_obj = detail.get("draft") or {}
+        product_obj = context.products.load_product_from_index(str(draft_obj.get("product_id") or ""), "")
+        inspection = (
+            image_set_service.inspect_draft_sku_images(_app_dir(), product_obj, draft_obj)
+            if draft_obj and product_obj.get("product_id")
+            else None
+        )
+        return {**detail, "image_batch": snapshot, "skuInspection": inspection}, status
     draft = context.products.draft_record(draft_id)
     if not draft:
         return {"ok": False, "error": "草稿不存在。"}, 404
     product = context.products.load_product_from_index(draft["product_id"], "")
+    inspection = image_set_service.inspect_draft_sku_images(_app_dir(), product, draft)
     return {**_saved_product_response(product), "draft": draft,
             "productContext": context.products.draft_product_context(product),
-            "image_batch": snapshot}, 200
+            "image_batch": snapshot, "skuInspection": inspection}, 200
 
 
 def process_draft_images_payload(body: dict[str, Any]) -> ResponseWithStatus:
@@ -353,32 +435,48 @@ def plan_draft_image_set_payload(body: dict[str, Any]) -> ResponseWithStatus:
         product, draft = _image_set_target(body)
         reference_ids = body.get("source_image_ids") or []
         sources = _image_set_sources(product, draft, reference_ids) if reference_ids else []
+        raw_specs = body.get("sku_visual_specs") or []
         try:
-            sku_targets = image_set_service.sku_image_targets(product, draft, body.get("sku_ids") or [])
+            sku_visual_specs = [SkuVisualSpec.model_validate(item) for item in raw_specs]
+        except ValidationError as exc:
+            raise RequestValidationError(f"缺图 SKU 外观描述无效：{exc.errors()[0].get('msg', '请检查填写内容')}") from None
+        config = load_app_config()
+        raw_strategy = str(body.get("common_strategy") or "").strip()
+        try:
+            plan = image_set_service.build_preset_image_set(
+                app_dir=_app_dir(),
+                config=config,
+                product=product,
+                draft=draft,
+                sources=sources,
+                sku_ids=list(body.get("sku_ids") or []),
+                sku_visual_specs=sku_visual_specs,
+                preset_id=str(body.get("preset_id") or "").strip(),
+                common_strategy=raw_strategy or None,
+                count=body.get("count"),
+                prompt=str(body.get("prompt") or "").strip(),
+                include_missing_skus=True,
+            )
         except ValueError as exc:
             raise RequestValidationError(str(exc)) from None
-        sku_sources = (_image_set_sources(product, draft, [target["source_id"] for target in sku_targets], limit=None)
-                       if sku_targets else [])
-    # 共用图由识图模型规划，独立 SKU 图直接使用草稿中的规格与原图关联。
-    if sources:
-        config = load_app_config()
-        require_model_platform(config, "image.plan")
+        inspection = image_set_service.inspect_draft_sku_images(_app_dir(), product, draft)
+    return {
+        "ok": True,
+        "plan": plan.model_dump(),
+        "updated_at": draft["updated_at"],
+        "skuInspection": inspection,
+    }, 200
+
+
+def save_image_presets_payload(body: dict[str, Any]) -> ResponseWithStatus:
     try:
-        for source in sku_sources:
-            image_set_service.reference_content(_app_dir(), [source])
-        prompt = (body.get("prompt") or "").strip()
-        common_plan = None
-        if sources:
-            common_plan = image_set_service.plan_image_set(
-                app_dir=_app_dir(), config=config,
-                product=product, draft=draft, sources=sources, count=body.get("count", 6), prompt=prompt,
-            )
-        plan = image_set_service.assemble_image_set(common_plan, sku_targets, sku_prompt="" if common_plan else prompt)
+        saved = get_context().config.save_image_presets(body)
+    except ValidationError as exc:
+        detail = exc.errors()[0].get("msg", "参数无效") if exc.errors() else "参数无效"
+        return {"ok": False, "error": f"套图风格预设无效：{detail}"}, 400
     except ValueError as exc:
-        raise RequestValidationError(str(exc)) from None
-    with context.image_batches.lock, context.products.mutation_scope({"draft_id": draft["draft_id"]}):
-        _image_set_target(body)
-    return {"ok": True, "plan": plan.model_dump(), "updated_at": draft["updated_at"]}, 200
+        return {"ok": False, "error": f"套图风格预设无效：{exc}"}, 400
+    return {"ok": True, **saved}, 200
 
 
 def generate_draft_image_set_payload(body: dict[str, Any]) -> ResponseWithStatus:
@@ -417,11 +515,18 @@ def generate_draft_image_set_payload(body: dict[str, Any]) -> ResponseWithStatus
             except ValidationError:
                 raise RequestValidationError("套图方案无效，请检查统一风格、主图和每页参考素材。") from None
         ids = list(dict.fromkeys(id for page in plan.pages for id in page.source_image_ids))
+        strict_ids = list(dict.fromkeys(
+            id for page in plan.pages
+            if not (page.scope == "sku" and page.sku_source_mode == "synthesized")
+            for id in page.source_image_ids
+        ))
         try:
-            image_set_service.validate_sku_pages(plan, product, draft, retry=bool(base_id))
+            image_set_service.validate_sku_pages(plan, product, draft, retry=bool(base_id), app_dir=_app_dir())
         except ValueError as exc:
             raise RequestValidationError(str(exc), status_code=409) from None
-        sources = _image_set_sources(product, draft, ids, require_current=not base_id, limit=None)
+        if strict_ids and not base_id:
+            _image_set_sources(product, draft, strict_ids, require_current=True, limit=None)
+        sources = _image_set_sources(product, draft, ids, require_current=False, limit=None)
     # 文件预检与配置读取在锁外；注册时再次核对草稿版本和任务归属。
     try:
         for source in sources:
@@ -482,7 +587,10 @@ IMAGE_PAYLOAD_HANDLERS: dict[str, ImagePayloadHandler] = {
     "/api/draft-images/plan-set": plan_draft_image_set_payload,
     "/api/draft-images/generate-set": _delegated(generate_draft_image_set_payload),
     "/api/draft-images/state": draft_image_state_payload,
+    "/api/draft-images/confirm-keep": confirm_keep_draft_images_payload,
+    "/api/draft-images/reset": reset_draft_images_payload,
     "/api/draft-images/process": _delegated(process_draft_images_payload),
+    "/api/image-presets/save": save_image_presets_payload,
     "/api/image-processing/continue": continue_image_operation,
     "/api/image-pool/upload": upload_images_payload,
     "/api/image-pool/save": save_image_pool_payload,
@@ -517,10 +625,14 @@ __all__ = [
     "sync_generated_images_into_pool",
     "IMAGE_PAYLOAD_HANDLERS",
     "apply_image_action_payload",
+    "confirm_keep_draft_images_payload",
+    "reset_draft_images_payload",
     "edit_images_payload",
     "image_batch_payload",
     "handle_image_payload",
+    "plan_draft_image_set_payload",
     "save_image_pool_payload",
+    "save_image_presets_payload",
     "sync_generated_images_payload",
     "translate_images_payload",
     "upload_images_payload",

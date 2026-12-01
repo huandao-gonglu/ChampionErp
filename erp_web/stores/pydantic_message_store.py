@@ -9,9 +9,11 @@ history（存在 ``ToolCallPart`` 但尚无 ``ToolReturnPart``）是合法且必
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Sequence
+import threading
+from typing import Any, Iterator, Sequence
 
 from pydantic_ai.messages import (
     ModelMessage,
@@ -125,6 +127,58 @@ class PydanticMessageStore:
 
     def __init__(self, db: ErpDatabase) -> None:
         self.db = db
+        self._waiters_lock = threading.Lock()
+        self._waiters: dict[str, set[threading.Event]] = {}
+        self._closed = False
+
+    def is_closed(self) -> bool:
+        with self._waiters_lock:
+            return self._closed
+
+    @contextmanager
+    def watch_version(self, conversation_id: str) -> Iterator[threading.Event]:
+        """订阅指定对话的进程内版本变化事件，退出时自动注销。"""
+
+        normalized_id = _required_conversation_id(conversation_id)
+        waiter = threading.Event()
+        with self._waiters_lock:
+            if self._closed:
+                waiter.set()
+            else:
+                self._waiters.setdefault(normalized_id, set()).add(waiter)
+        try:
+            yield waiter
+        finally:
+            with self._waiters_lock:
+                bucket = self._waiters.get(normalized_id)
+                if bucket is not None:
+                    bucket.discard(waiter)
+                    if not bucket:
+                        self._waiters.pop(normalized_id, None)
+
+    def notify_version_changed(self, conversation_id: str) -> None:
+        """唤醒等待该对话版本更新的进程内订阅者。"""
+
+        normalized_id = str(conversation_id or "").strip()
+        if not normalized_id:
+            return
+        with self._waiters_lock:
+            waiters = tuple(self._waiters.get(normalized_id, ()))
+        for waiter in waiters:
+            waiter.set()
+
+    def close(self) -> None:
+        """关闭存储并唤醒所有阻塞中的事件流订阅者。"""
+
+        with self._waiters_lock:
+            self._closed = True
+            waiters = [
+                waiter
+                for bucket in self._waiters.values()
+                for waiter in bucket
+            ]
+        for waiter in waiters:
+            waiter.set()
 
     def save(
         self,
@@ -140,7 +194,9 @@ class PydanticMessageStore:
             messages_json,
             now=datetime.now(timezone.utc).isoformat(),
         )
-        return _history_from_row(row)
+        history = _history_from_row(row)
+        self.notify_version_changed(normalized_id)
+        return history
 
     def get(self, conversation_id: str) -> PydanticMessageHistory | None:
         """读取并验证一份消息历史。"""
@@ -189,9 +245,11 @@ class PydanticMessageStore:
     def delete(self, conversation_id: str) -> bool:
         """删除指定 conversation 的消息历史。"""
 
-        return self.db.delete_pydantic_message_history(
-            _required_conversation_id(conversation_id)
-        )
+        normalized_id = _required_conversation_id(conversation_id)
+        deleted = self.db.delete_pydantic_message_history(normalized_id)
+        if deleted:
+            self.notify_version_changed(normalized_id)
+        return deleted
 
 
 __all__ = [

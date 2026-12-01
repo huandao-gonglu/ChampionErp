@@ -130,8 +130,6 @@ def test_automatic_image_preparation_checks_endpoint_before_creating_job(monkeyp
 
     # 执行条件恢复后继续原范围，旧阻塞不占用或污染生成记录。
     config["ai_use_case_bindings"]["image.translate"] = {"model_id": "vision-test"}
-    monkeypatch.setattr(image_set_service, "plan_image_set",
-                        lambda **_: image_set_service.ImageSetPlan.model_validate(plan()))
     image_model(monkeypatch, raw)
     queued = prepare_draft_images(request, context=context, operation_key="prepare",
                                   handoff_fingerprint=blocked.value.fingerprint)
@@ -189,8 +187,6 @@ def test_draft_images_prepare_runs_direct_not_in_python_and_hands_off_on_web(mon
     assert action == {"conversation_id": CONVERSATION, "tool_call_id": "prep-direct"}
     # 桌面恢复继续同一草稿套图操作。
     config["ai_use_case_bindings"]["image.translate"] = {"model_id": "vision-test"}
-    monkeypatch.setattr(image_set_service, "plan_image_set",
-                        lambda **_: image_set_service.ImageSetPlan.model_validate(plan()))
     image_model(monkeypatch, raw)
     key = context.desktop_connections.connect()["connection_id"]
     with bind_desktop_connection(key):

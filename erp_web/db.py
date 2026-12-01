@@ -757,6 +757,7 @@ class ErpDatabase:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self._write_lock = threading.Lock()
+        self._storage_initialized = False
         self._initialize_schema()
 
     # -- connection & schema ------------------------------------------------
@@ -786,23 +787,36 @@ class ErpDatabase:
         os.close(descriptor)
         self._restrict_database_file_permissions()
 
+    def _ensure_storage_initialized(self) -> None:
+        """在首次建库或打开时完成私有文件创建、WAL 启用与权限收敛。"""
+        with self._write_lock:
+            if self._storage_initialized and self.db_path.exists():
+                return
+            self._create_private_database_file()
+            conn = sqlite3.connect(self.db_path, timeout=10)
+            try:
+                conn.execute("PRAGMA busy_timeout = 5000")
+                conn.execute("PRAGMA journal_mode = WAL")
+            finally:
+                conn.close()
+            self._restrict_database_file_permissions()
+            self._storage_initialized = True
+
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         # timeout + busy_timeout + WAL: the ThreadingHTTPServer request threads
         # and the publishing bus worker pool write concurrently; without these
         # settings SQLite raises "database is locked" under load.
-        self._create_private_database_file()
+        if not self._storage_initialized or not self.db_path.exists():
+            self._ensure_storage_initialized()
         conn = sqlite3.connect(self.db_path, timeout=10)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA journal_mode = WAL")
-            self._restrict_database_file_permissions()
             yield conn
         finally:
             conn.close()
-            self._restrict_database_file_permissions()
 
     def _inspect_schema_without_mutation(
         self,
@@ -860,6 +874,9 @@ class ErpDatabase:
                 except BaseException:
                     conn.rollback()
                     raise
+            self._restrict_database_file_permissions()
+        else:
+            self._ensure_storage_initialized()
         self._maybe_seed_upc_pool()
 
     def _maybe_seed_upc_pool(self) -> None:

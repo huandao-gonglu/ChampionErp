@@ -15,6 +15,7 @@ from erp_web.schemas.accounts import AccountError, AccountSession, SESSION_SECON
 class AccountStore:
     def __init__(self, path: Path):
         self.path = Path(path)
+        self._session_revocation_epoch = 0
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -147,9 +148,14 @@ class AccountStore:
             user = dict(row)
             return AccountSession(user, digest, user.pop("csrf_token"), user.pop("expires_at"))
 
+    @property
+    def session_revocation_epoch(self) -> int:
+        return self._session_revocation_epoch
+
     def revoke_session(self, token_hash):
         with self._connection() as db:
             db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+        self._session_revocation_epoch += 1
 
     def session_valid(self, token_hash):
         with self._connection() as db:
@@ -168,6 +174,7 @@ class AccountStore:
             db.execute("UPDATE users SET password_hash=?,updated_at=? WHERE id=?", (password_hash, time.time(), user_id))
             db.execute("INSERT INTO newapi_sync(user_id,session_ref,action) VALUES (?,?,'revoke')", (user_id, ""))
             db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        self._session_revocation_epoch += 1
 
     def rehash_password(self, user_id, old_hash, new_hash):
         with self._connection() as db:
@@ -183,6 +190,8 @@ class AccountStore:
                        (user_id, "", "disable" if status == "disabled" else "enable"))
             if status == "disabled":
                 db.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        if status == "disabled":
+            self._session_revocation_epoch += 1
 
     @staticmethod
     def newapi_session_ref(token_hash):

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { imageUrl, skuPublishImages, type SkuImageAssignment } from '@/utils/draftImages'
 import type { DraftDetail, ImageAsset } from '@/types/workflow'
+
 const props = defineProps<{ draft: DraftDetail; images: ImageAsset[]; assignments: SkuImageAssignment[] }>()
 const selectedId = ref('')
 const preview = ref<ImageAsset | null>(null)
@@ -13,26 +14,68 @@ const imageMap = computed(() => new Map(props.images.map(image => [image.id, ima
 const missingSkuImage = computed(() => Boolean(sku.value?.imageAssetId && !imageMap.value.has(sku.value.imageAssetId)))
 const rows = computed(() => sku.value ? skuPublishImages(props.draft, sku.value, props.images).map(ref => ({ ...ref, image: imageMap.value.get(ref.assetId) })) : [])
 </script>
+
 <template>
-  <section class="card" aria-label="SKU 发布图片预览">
-    <h2 class="card-title">SKU 发布图片预览</h2>
-    <p class="muted mt-1">按当前编辑内容展示单个 SKU 的图片与顺序。保存后生效，图片格式、数量等平台要求仍以发布预检为准。</p>
-    <label v-if="candidates.length" class="mt-4 block text-sm">查看 SKU<select v-model="selectedId" class="input mt-1"><option v-for="item in candidates" :key="item.skuId" :value="item.skuId">{{ item.name }}</option></select></label>
-    <p v-else class="mt-4 text-sm text-slate-500">尚未选择发布的 SKU，请先在 SKU 页选择。</p>
+  <section class="space-y-4" aria-label="SKU 发布图片预览">
+    <p class="muted text-xs">按当前编辑内容展示单个 SKU 实际发布时的图片顺序；平台格式、数量等校验仍以发布预检为准。</p>
+
+    <div v-if="candidates.length" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-200 bg-accent-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
+      <label class="flex min-w-0 flex-1 items-center gap-2.5 text-xs font-semibold text-accent-700 dark:text-accent-200">
+        <span class="shrink-0">查看 SKU</span>
+        <select v-model="selectedId" class="input max-w-xs py-1.5 text-xs font-normal">
+          <option v-for="item in candidates" :key="item.skuId" :value="item.skuId">{{ item.name }}</option>
+        </select>
+      </label>
+      <span v-if="sku && !missingSkuImage" class="status-badge" :data-tone="rows.length ? 'success' : 'warning'">
+        {{ !sku.imageAssetId ? '使用公共图集主图' : sku.inherited ? '主图沿用商品默认图' : '主图由当前草稿单独设置' }} · 共 {{ rows.length }} 张
+      </span>
+    </div>
+    <p v-else class="rounded-xl border border-accent-200 bg-accent-50 p-4 text-xs text-accent-500 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-400">
+      尚未选择发布的 SKU，请先在 SKU 页选择。
+    </p>
+
     <template v-if="sku">
-      <p v-if="missingSkuImage" role="alert" class="mt-3 text-sm text-rose-600">该 SKU 关联图片已不在素材库，无法组装发布图片，请重新设置 SKU 主图。</p>
+      <p v-if="missingSkuImage" role="alert" class="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-xs font-medium text-danger-700 dark:border-danger-500/30 dark:bg-danger-500/10 dark:text-danger-200">
+        该 SKU 关联图片已不在素材库，无法组装发布图片，请重新设置 SKU 主图。
+      </p>
       <template v-else>
-        <p class="mt-3 text-sm">{{ !sku.imageAssetId ? '使用公共图集主图' : sku.inherited ? '主图沿用商品默认图' : '主图由当前草稿单独设置' }} · 共 {{ rows.length }} 张</p>
-        <p v-if="!rows.length" role="alert" class="mt-2 text-sm text-rose-600">尚无明确的图片选择，请设置 SKU 主图或加入公共图集后再预检。</p>
-        <div class="mt-3 grid max-h-[26rem] grid-cols-3 gap-3 overflow-auto">
-          <div v-for="(row, index) in rows" :key="row.assetId" :data-preview-image-id="row.assetId">
-            <button v-if="row.image" type="button" class="block w-full rounded-lg border focus-visible:ring-4 focus-visible:ring-primary-500 dark:border-dark-700" :aria-label="`预览 SKU 发布图片 ${index + 1}`" @click="preview = row.image"><img :src="imageUrl(row.image)" referrerpolicy="no-referrer" :alt="`发布图片 ${index + 1}`" class="aspect-square w-full object-contain" /></button>
-            <p v-else class="text-sm text-rose-600">公共素材缺失，请重新选图</p>
-            <p class="mt-1 text-xs">{{ index + 1 }} · {{ index === 0 ? '主图' : '附图' }}</p>
-          </div>
+        <p v-if="!rows.length" role="alert" class="rounded-xl border border-danger-200 bg-danger-50 px-3.5 py-2.5 text-xs font-medium text-danger-700 dark:border-danger-500/30 dark:bg-danger-500/10 dark:text-danger-200">
+          尚无明确的图片选择，请设置 SKU 主图或加入公共图集后再预检。
+        </p>
+        <div v-else class="grid max-h-[26rem] grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
+          <article
+            v-for="(row, index) in rows"
+            :key="row.assetId"
+            :data-preview-image-id="row.assetId"
+            class="overflow-hidden rounded-2xl border bg-white dark:bg-dark-900"
+            :class="index === 0 ? 'border-primary-500 ring-1 ring-primary-200 dark:ring-primary-500/30' : 'border-accent-200 dark:border-dark-700'"
+          >
+            <div class="relative aspect-square bg-accent-50 p-1.5 dark:bg-dark-800">
+              <button
+                v-if="row.image"
+                type="button"
+                class="block h-full w-full focus-visible:ring-2 focus-visible:ring-primary-500"
+                :aria-label="`预览 SKU 发布图片 ${index + 1}`"
+                @click="preview = row.image"
+              >
+                <img :src="imageUrl(row.image)" referrerpolicy="no-referrer" :alt="`发布图片 ${index + 1}`" class="h-full w-full object-contain" />
+              </button>
+              <p v-else class="flex h-full items-center justify-center p-2 text-center text-xs text-danger-600">公共素材缺失，请重新选图</p>
+              <span
+                class="pointer-events-none absolute left-2 top-2 rounded-sm px-1.5 py-0.5 text-[11px] font-semibold"
+                :class="index === 0 ? 'bg-primary-600 text-white' : 'bg-accent-950/70 text-white'"
+              >
+                {{ index === 0 ? '01 主图' : String(index + 1).padStart(2, '0') }}
+              </span>
+            </div>
+            <p class="px-2.5 py-1.5 text-xs text-accent-600 dark:text-accent-300">{{ index + 1 }} · {{ index === 0 ? '主图' : '附图' }}</p>
+          </article>
         </div>
       </template>
     </template>
   </section>
-  <WorkspaceDialog :open="Boolean(preview)" title="SKU 发布图片预览" @close="preview = null"><img v-if="preview" :src="imageUrl(preview)" referrerpolicy="no-referrer" alt="SKU 发布图片完整预览" class="mx-auto max-h-[70dvh] max-w-full object-contain" /></WorkspaceDialog>
+
+  <WorkspaceDialog :open="Boolean(preview)" title="SKU 发布图片预览" @close="preview = null">
+    <img v-if="preview" :src="imageUrl(preview)" referrerpolicy="no-referrer" alt="SKU 发布图片完整预览" class="mx-auto max-h-[70dvh] max-w-full object-contain" />
+  </WorkspaceDialog>
 </template>

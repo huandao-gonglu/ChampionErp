@@ -19,6 +19,23 @@ PUBLIC_POST_PATHS = frozenset({"/api/account/login", "/api/account/register", "/
 CALLBACK_POST_PATHS = frozenset({f"/api/{p}/notifications" for p in ("mercadolibre", "ozon", "yandex")})
 CALLBACK_GET_PATHS = frozenset({"/auth/alibaba/callback", "/auth/mercadolibre/callback"})
 INTERNAL_NEWAPI_PATHS = frozenset({"/api/internal/newapi/exchange", "/api/internal/newapi/launch", "/api/internal/newapi/session", "/api/internal/newapi/user"})
+DEV_DEBUG_POST_PATHS = frozenset({"/api/dev/image-probe"})
+
+
+def _dev_debug_context(runtime):
+    with runtime._lock:
+        contexts = list(runtime._contexts.values())
+    active_desktop = [
+        ctx
+        for ctx in contexts
+        if ctx._desktop_connections is not None and ctx._desktop_connections.delegate_connection()
+    ]
+    if len(active_desktop) == 1:
+        return active_desktop[0]
+    admin = runtime.store.admin()
+    if admin is not None:
+        return runtime.context_for(admin)
+    return runtime.root
 
 
 def current_session():
@@ -79,6 +96,33 @@ def _authenticate(handler, stack, public_pages):
     runtime = account_runtime(handler)
     parsed = urlsplit(handler.path)
     method = handler.command
+    if method == "POST" and parsed.path in DEV_DEBUG_POST_PATHS:
+        from erp_web.services.dev_image_probe_service import dev_debug_token
+        expected = dev_debug_token()
+        provided = str(handler.headers.get("X-Dev-Debug-Token") or "").strip()
+        peer = str(handler.client_address[0] or "")
+        try:
+            is_loopback = ipaddress.ip_address(peer).is_loopback
+        except ValueError:
+            is_loopback = False
+        # 仅当开发脚本显式注入 >=32 字节随机令牌且为本机回环非浏览器直连时放行；
+        # 生产或任一门禁不满足时统一按 404 返回，不暴露接口存在。
+        if (
+            not expected
+            or not is_loopback
+            or handler.headers.get("Origin")
+            or handler.headers.get("Cookie")
+            or handler.headers.get("Sec-Fetch-Site")
+            or handler.headers.get("X-Forwarded-For")
+            or handler.headers.get("X-Real-IP")
+            or not provided
+            or not secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+        ):
+            raise AccountError("Not Found", status_code=404, error_code="NOT_FOUND")
+        handler.account_session = None
+        handler.desktop_scope_allowed = False
+        stack.enter_context(bind_context(_dev_debug_context(runtime)))
+        return
     if method == "POST" and parsed.path in INTERNAL_NEWAPI_PATHS:
         secret = runtime.newapi.secret
         if (len(secret) < 32 or not secrets.compare_digest(handler.headers.get("Authorization", "").encode(), ("Bearer " + secret).encode())

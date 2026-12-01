@@ -1,8 +1,10 @@
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchOrders, fetchOrderIntegrations, fetchOrderSummary, orderCommand } from '@/api/orders'
 import { ORDER_PAGE_SIZE } from '@/types/orders'
 import type { OrderIntegrations, OrdersPage, OrderSummary, OrderCenterFilters } from '@/types/orders'
+
+let activeOrderVisibilityCleanup: (() => void) | null = null
 
 export const useOrderNotificationsStore = defineStore('order-notifications', () => {
   const page = ref<OrdersPage>({
@@ -106,17 +108,47 @@ export const useOrderNotificationsStore = defineStore('order-notifications', () 
         summaryError.value = exc instanceof Error ? exc.message : '订单摘要读取失败'
     }
   }
+  function isDocumentHidden() {
+    return typeof document !== 'undefined' && document.hidden
+  }
+  function handleVisibilityChange() {
+    if (!running) return
+    if (isDocumentHidden()) {
+      if (timer) clearTimeout(timer)
+      timer = undefined
+      return
+    }
+    if (timer) clearTimeout(timer)
+    timer = undefined
+    void tick(++lifecycle)
+  }
   async function tick(epoch: number) {
+    if (!running || epoch !== lifecycle || isDocumentHidden()) return
     await Promise.all([refreshSummary(), ...(listActive.value ? [refresh()] : [])])
-    if (running && epoch === lifecycle)
+    if (running && epoch === lifecycle && !isDocumentHidden())
       timer = setTimeout(() => {
+        timer = undefined
         void tick(epoch)
       }, 5000)
+  }
+  let visibilityCleanup: (() => void) | null = null
+  function detachVisibility() {
+    if (!visibilityCleanup) return
+    const cleanup = visibilityCleanup
+    visibilityCleanup = null
+    if (activeOrderVisibilityCleanup === cleanup) activeOrderVisibilityCleanup = null
+    cleanup()
   }
   function start() {
     if (running) return
     running = true
-    void tick(++lifecycle)
+    if (typeof document !== 'undefined') {
+      activeOrderVisibilityCleanup?.()
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+      visibilityCleanup = () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+      activeOrderVisibilityCleanup = visibilityCleanup
+    }
+    if (!isDocumentHidden()) void tick(++lifecycle)
   }
   function stop() {
     running = false
@@ -124,7 +156,10 @@ export const useOrderNotificationsStore = defineStore('order-notifications', () 
     generation++
     summaryGeneration++
     if (timer) clearTimeout(timer)
+    timer = undefined
+    detachVisibility()
   }
+  onScopeDispose(stop)
   async function filter(nextPlatform: string, nextState: string, nextOffset = 0) {
     platform.value = nextPlatform
     state.value = nextState

@@ -178,7 +178,15 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
     <p v-if="!value" class="order-muted py-8" role="status">
       正在读取履约资料…
     </p>
-    <template v-if="value">
+    <FulfillmentParcelDialog
+      v-if="modal === 'parcels' && value"
+      :value="value"
+      :order="order"
+      :focus-parcel-id="focusedParcelId"
+      @close="close"
+      @saved="parcelsSaved"
+    />
+    <template v-else-if="value">
       <div v-if="!embedded" class="order-row fulfillment-context">
         <h3>{{ status === '待报单' ? '准备跨境报单' : title }}</h3><span class="order-badge" :data-tone="tone">
           {{ status }}
@@ -496,19 +504,12 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
       </Teleport>
     </template>
 
-    <FulfillmentParcelDialog
-      v-if="modal === 'parcels' && value"
-      :value="value"
-      :order="order"
-      :focus-parcel-id="focusedParcelId"
-      @close="close"
-      @saved="parcelsSaved"
-    />
     <WorkspaceDialog
       v-if="modal === 'label' && value"
       :open="true"
       title="更新国际面单"
       width="720px"
+      :modal="false"
       class="order-ui"
       :close-disabled="pending"
       @close="close"
@@ -562,6 +563,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
       :open="true"
       title="取消履约"
       width="600px"
+      :modal="false"
       class="order-ui"
       :close-disabled="pending"
       @close="close"
@@ -585,6 +587,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
       :open="true"
       title="履约异常详情"
       width="640px"
+      :modal="false"
       class="order-ui"
       @close="close"
     >
@@ -603,6 +606,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
       :open="true"
       title="报单方案与校验"
       width="640px"
+      :modal="false"
       class="order-ui"
       @close="close"
     >
@@ -640,6 +644,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
       :open="true"
       title="国内包裹轨迹"
       width="640px"
+      :modal="false"
       class="order-ui"
       @close="close"
     >
@@ -664,6 +669,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
       :open="true"
       title="历史履约记录"
       width="640px"
+      :modal="false"
       class="order-ui"
       @close="close"
     >

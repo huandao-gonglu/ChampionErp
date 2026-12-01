@@ -144,7 +144,13 @@ def _wait_auth_state(
 
 @contextmanager
 def connect_gemini_page(
-    app_dir, model, timeout: int = 45, *, force_login: bool = False, allow_interactive: bool = True,
+    app_dir,
+    model,
+    timeout: int = 45,
+    *,
+    force_login: bool = False,
+    allow_interactive: bool = True,
+    warm_page_id: str = "",
 ):
     if force_login and not allow_interactive:
         raise CanvasLoginRequired("当前 Google 账号需要重新登录。")
@@ -161,8 +167,9 @@ def connect_gemini_page(
         open_kwargs['show'] = True
     page_id = request('open', **open_kwargs)
     page = EmbeddedPage(page_id)
-    # 页面由本次管道调用持有，异常、取消和执行器退出均由桌面端释放。
-    if force_login or _wait_auth_state(page, timeout) != 'signed_in':
+    page.reused_warm = bool(warm_page_id and not force_login and page_id == warm_page_id)
+    # 命中热复用页面时跳过冗余登录探测，交由调用方做单次轻量 Canvas 通道探针（失败自动回退完整检测）。
+    if not page.reused_warm and (force_login or _wait_auth_state(page, timeout) != 'signed_in'):
         if not allow_interactive:
             raise CanvasLoginRequired("当前 Google 账号未登录或登录已过期，请重新登录。")
         if not force_login:
@@ -177,8 +184,13 @@ def connect_gemini_page(
     try:
         yield page
     finally:
-        # 仅释放仍健康的页面回空闲池；超时/连接中断等已失活页面交由桌面 finish 关闭。
-        if getattr(page, 'reusable', True):
+        # 401 等需立即废弃的页面显式关闭，避免留在空闲池被下一次请求复用；超时/断连等失活页面交由桌面 finish 处理。
+        if getattr(page, 'close_on_exit', False):
+            try:
+                request('close', page=page_id)
+            except Exception:
+                pass
+        elif getattr(page, 'reusable', True):
             try:
                 request('release_canvas', page=page_id)
             except Exception:

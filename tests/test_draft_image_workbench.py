@@ -135,7 +135,7 @@ def test_image_poll_reuses_loaded_draft_version(monkeypatch):
         assert status == 200 and response == {"ok": True, "unchanged": True, "image_batch": None}
     response, status = image_facade.draft_image_state_payload({**args, "known_updated_at": "旧版本"})
     assert status == 200 and response["draft"]["draft_id"] == draft["draft_id"]
-    assert set(response) == {"ok", "draft", "productContext", "image_batch"}
+    assert set(response) == {"ok", "draft", "productContext", "image_batch", "skuInspection"}
 
 
 def test_upload_merges_latest_pool_and_returns_only_own_asset_ids(monkeypatch):
@@ -182,3 +182,47 @@ def test_translation_preflight_failure_finishes_all_unsent_and_can_retry(monkeyp
     image_facade.process_draft_images_payload({**body, "request_id": "retry"})
     assert finish(draft["draft_id"])["image_batch"]["failed"] == 2
     assert len(checks) == 2 and set(submitted) == {"common", "red"}
+
+
+def test_unselected_sku_image_cannot_participate_in_draft_processing(monkeypatch):
+    product, draft = seeded()
+    context = get_context()
+    # 给 sku-1 绑定独立原图 pink 并取消勾选；sku-0 保持勾选绑定 red
+    product["sku_items"][1]["image_asset_id"] = "pink"
+    product = context.products.save_product(product)
+    draft = context.products.draft_record(draft["draft_id"])
+    draft["sku_items"][0]["selected"] = True
+    draft["sku_items"][1]["selected"] = False
+    saved, status = product_facade.save_draft_payload({"draft": draft})
+    assert status == 200
+    draft = saved["draft"]
+
+    # 仅属于未勾选 SKU 的图片不能被提交到草稿替换流程
+    with pytest.raises(RequestValidationError, match="不是草稿当前使用") as exc_info:
+        image_facade.process_draft_images_payload(request(product, draft, ["pink"], "unselected-only"))
+    assert exc_info.value.status_code == 409
+
+    # 即使未勾选 SKU 与已勾选 SKU 共用同一张原图 red，替换也只作用于已勾选 SKU
+    product = context.products.load_product_from_index(product["product_id"], "")
+    product["sku_items"][1]["image_asset_id"] = "red"
+    product = context.products.save_product(product)
+    draft = context.products.draft_record(draft["draft_id"])
+    assert draft["sku_items"][1]["selected"] is False
+    raw = ai_model_probe_service._image_edit_probe_bytes()
+    real_edit = image_translate_service.edit_images
+    monkeypatch.setattr(
+        image_translate_service,
+        "edit_images",
+        lambda app, source_product, config, *, image_ids, **kwargs: real_edit(
+            app,
+            source_product,
+            config,
+            image_ids=image_ids,
+            provider=lambda *_: [{"bytes": raw, "source_id": image_ids[0]}],
+            **kwargs,
+        ),
+    )
+    image_facade.process_draft_images_payload(request(product, draft, ["red"], "shared-selected-only"))
+    finished = finish(draft["draft_id"])
+    assert finished["draft"]["sku_items"][0]["overrides"].get("image_asset_id") not in (None, "", "red")
+    assert "image_asset_id" not in (finished["draft"]["sku_items"][1].get("overrides") or {})

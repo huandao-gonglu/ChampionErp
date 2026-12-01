@@ -490,7 +490,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
               </div>
             </div>
           </td>
-          <td data-testid="draft-created-at" class="tabular-nums text-accent-600 dark:text-accent-300" :title="row.createdAt || '-'">{{ formatDateTime(row.createdAt) }}</td>
+          <td data-testid="draft-created-at" class="tabular-nums text-accent-600 dark:text-accent-300" :title="formatDateTime(row.createdAt)">{{ formatDateTime(row.createdAt) }}</td>
           <td>
             <DraftLanguageSelect
               compact

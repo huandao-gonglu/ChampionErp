@@ -30,7 +30,9 @@ def main():
     lock = Lock()
     running = {}
     stopped = Event()
-    pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='desktop-operation')
+    # 重型图片生成与控制/账号/1688 采集分池执行，避免多账号并发出图占满执行器饿死设置页和预检。
+    image_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix='desktop-canvas-edit')
+    control_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='desktop-control')
 
     def emit(value):
         raw = json.dumps(value, ensure_ascii=False, allow_nan=False)
@@ -61,10 +63,16 @@ def main():
                 emit({'id': call_id, 'ok': True, 'result': result})
         except Exception as exc:
             logging.exception('本机操作失败：%s', message['operation'])
-            emit({'id': call_id, 'ok': False, 'error': str(exc) or '本机操作失败。',
-                  'error_code': getattr(exc, 'code', 'CHROME_NOT_FOUND' if isinstance(exc, FileNotFoundError) else 'DESKTOP_EXECUTION_FAILED'),
-                  'outcome_unknown': getattr(exc, 'outcome_unknown',
-                      isinstance(exc, (TimeoutError, OSError)) or '结果未知' in str(exc) or cancel.is_set())})
+            reply_payload = {
+                'id': call_id, 'ok': False, 'error': str(exc) or '本机操作失败。',
+                'error_code': getattr(exc, 'code', 'CHROME_NOT_FOUND' if isinstance(exc, FileNotFoundError) else 'DESKTOP_EXECUTION_FAILED'),
+                'outcome_unknown': getattr(exc, 'outcome_unknown',
+                    isinstance(exc, (TimeoutError, OSError)) or '结果未知' in str(exc) or cancel.is_set()),
+            }
+            trace = getattr(exc, 'trace', None)
+            if isinstance(trace, dict) and trace:
+                reply_payload['trace'] = trace
+            emit(reply_payload)
         finally:
             with lock:
                 running.pop(call_id, None)
@@ -91,10 +99,11 @@ def main():
                             not 0 < message['timeout'] <= 7200):
                         raise ValueError('本机调用标识或超时无效。')
                     with lock:
-                        if message['id'] in running or len(running) >= 16:
+                        if message['id'] in running or len(running) >= 32:
                             raise ValueError('本机调用重复或等待队列已满。')
                         cancel = running[message['id']] = Event()
-                    pool.submit(execute, message, cancel)
+                    target_pool = image_pool if message.get('operation') == 'canvas.edit' else control_pool
+                    target_pool.submit(execute, message, cancel)
                 except Exception as exc:
                     emit({'id': message.get('id', '') if isinstance(message, dict) else '',
                           'ok': False, 'error': str(exc), 'error_code': 'INVALID_DESKTOP_CALL'})
@@ -102,7 +111,8 @@ def main():
         stop()
         # 取消后即可释放专用浏览器，避免被仍在收尾的网络读取拖住。
         close_runtime_browsers()
-        pool.shutdown(wait=True, cancel_futures=True)
+        image_pool.shutdown(wait=True, cancel_futures=True)
+        control_pool.shutdown(wait=True, cancel_futures=True)
         close_runtime_browsers()
 
 

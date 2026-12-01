@@ -148,24 +148,35 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+function handleVisibilityChange() {
+  if (!document.hidden) {
+    updateClock()
+    void loadAnalytics(analytics.value !== null)
+  }
+}
+
 watch(windowDays, () => {
   void loadAnalytics(false)
 })
 
 onMounted(() => {
   updateClock()
-  clockTimer = setInterval(updateClock, 1000)
+  clockTimer = setInterval(() => {
+    if (!document.hidden) updateClock()
+  }, 1000)
   refreshTimer = setInterval(() => {
-    void loadAnalytics(true)
+    if (!document.hidden) void loadAnalytics(true)
   }, 30000)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
   window.addEventListener('keydown', handleKeydown)
-  void loadAnalytics(false)
+  if (!document.hidden) void loadAnalytics(false)
 })
 
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer)
   if (refreshTimer) clearInterval(refreshTimer)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
   window.removeEventListener('keydown', handleKeydown)
 })

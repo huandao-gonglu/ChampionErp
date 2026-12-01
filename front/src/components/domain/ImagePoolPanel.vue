@@ -4,7 +4,6 @@ import { vDesktop } from '@/utils/desktopHandoffDirective'
 import { modelOperationReason } from '@/utils/desktop'
 import { computed, ref, watch } from 'vue'
 import {
-  PhFloppyDisk,
   PhImage,
   PhMagicWand,
   PhMagnifyingGlass,
@@ -21,12 +20,11 @@ import type { ImageAsset } from '@/types/workflow'
 
 const props = defineProps<{
   images: ImageAsset[]; loading: boolean; showTranslateAction?: boolean
-  hideSaveAction?: boolean
   skuAssignments?: SkuImageAssignment[]
 }>()
 const emit = defineEmits<{
   translate: [imageIds: string[]]; imageEdit: [request: { prompt: string; imageIds: string[] }]
-  upload: [files: File[]]; clear: []; save: []; setMain: [imageId: string]; delete: [imageIds: string[]]
+  upload: [files: File[]]; clear: []; setMain: [imageId: string]; delete: [imageIds: string[]]
   assignSkus: [changes: SkuImageBatchChange[]]
 }>()
 const input = ref<HTMLInputElement | null>(null)
@@ -113,15 +111,6 @@ watch(() => props.images, () => {
           <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">商品共享素材，上传与 AI 处理结果会同步保存；删除共享素材会影响引用它的草稿。</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
-          <button
-            v-if="!hideSaveAction"
-            type="button"
-            class="btn btn-outline !min-h-8 !rounded-xl !px-2.5 !py-1 text-xs"
-            :disabled="loading || !images.length"
-            @click="emit('save')"
-          >
-            <PhFloppyDisk :size="14" aria-hidden="true" />保存商品素材
-          </button>
           <button
             type="button"
             class="btn btn-outline !min-h-8 !rounded-xl border-rose-200 !px-2.5 !py-1 text-xs text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10"

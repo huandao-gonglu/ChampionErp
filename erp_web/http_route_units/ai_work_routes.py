@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import urllib.parse
@@ -193,9 +192,8 @@ def handle_conversation_events(
         after_history_version=after_history_version,
     )
     handler.send_sse_headers(stream.sse_headers())
-    loop = asyncio.new_event_loop()
     try:
-        loop.run_until_complete(stream.stream(handler.write_sse_chunk))
+        stream.stream(handler.write_sse_chunk)
     except (BrokenPipeError, ConnectionResetError, OSError):
         # 客户端断开只结束当前订阅；不影响服务端 run 与 history 提交。
         pass
@@ -204,11 +202,6 @@ def handle_conversation_events(
             "AI Work 事件订阅异常结束：%s",
             conversation_id,
         )
-    finally:
-        try:
-            loop.run_until_complete(loop.shutdown_asyncgens())
-        finally:
-            loop.close()
 
 
 def handle_title(handler: JsonRequestHandler, parsed: object) -> None:

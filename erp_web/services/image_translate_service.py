@@ -13,15 +13,20 @@ import base64
 import binascii
 import mimetypes
 import os
+from threading import Event, Lock
 import time
 import urllib.request
 
+from erp_shared.browser_ai import canvas_model_supports_thinking_level
+from erp_shared.image_trace import enrich_image_trace, normalize_image_aspect_ratio
 from erp_web.services.external_request_manager import managed_urlopen
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from . import ai_gateway, ai_model_config, ai_prompt_templates, gemini_canvas_runtime, image_service
+from . import ai_gateway, ai_model_config, ai_prompt_templates, gemini_canvas_runtime, image_input_optimizer, image_service
+from .ai_run_cancellation import check_cancellation
+from .desktop_connection_service import current_desktop_connection, delegate_connection_id
 
 Provider = Callable[[dict[str, Any], dict[str, Any]], list[dict[str, Any]]]
 
@@ -30,6 +35,18 @@ DEFAULT_TARGET_LANGUAGE = "es"
 DEFAULT_IMAGE_SIZE = "1024x1024"
 MAX_PROVIDER_IMAGE_BYTES = 20 * 1024 * 1024
 IMAGE_AI_TIMEOUT_SECONDS = int(os.environ.get("AI_IMAGE_REQUEST_TIMEOUT_SECONDS", "180"))
+BATCH_CONNECTION_CACHE_TTL_SECONDS = 30.0
+MAX_BATCH_IMAGE_WORKERS = 8
+
+_connection_check_lock = Lock()
+_connection_check_cache: dict[tuple[Any, ...], tuple[float, int]] = {}
+_connection_check_inflight: dict[tuple[Any, ...], tuple[Event, dict[str, Any]]] = {}
+
+
+def clear_batch_connection_cache() -> None:
+    """清空后端 Canvas 预检缓存（Google 账号变更或登出时调用）。"""
+    with _connection_check_lock:
+        _connection_check_cache.clear()
 
 
 def service_status() -> dict[str, str]:
@@ -37,13 +54,66 @@ def service_status() -> dict[str, str]:
 
 
 def check_batch_connection(app_dir: Path, config: dict) -> int:
-    """预检后返回可并行发送的图片数；Canvas 按已启用 Google 账号数并行（最多 3 路）。"""
+    """预检后返回可并行发送的图片数；Canvas 同模型并发预检单飞合并并短时缓存，避免多草稿同时涌入打爆桌面队列。"""
     model = ai_gateway.resolve_model_for_use_case(app_dir, config, "image.translate")
-    if gemini_canvas_runtime.is_canvas_model(model):
-        checked = gemini_canvas_runtime.check_canvas_connection(app_dir, model)
-        ready = int((checked or {}).get("ready_accounts") or 1) if isinstance(checked, dict) else 1
-        return max(1, min(3, ready))
-    return 3
+    if not gemini_canvas_runtime.is_canvas_model(model):
+        return 3
+
+    conn_id = current_desktop_connection() or delegate_connection_id() or ""
+    cache_key = (
+        str(Path(app_dir)),
+        conn_id,
+        str(model.get("id") or ""),
+        str(model.get("canvas_url") or model.get("browser_url") or ""),
+        str(model.get("browser_profile") or ""),
+        id(gemini_canvas_runtime.check_canvas_connection),
+    )
+
+    while True:
+        check_cancellation()
+        with _connection_check_lock:
+            now = time.monotonic()
+            cached = _connection_check_cache.get(cache_key)
+            if cached is not None and cached[0] > now:
+                return cached[1]
+            inflight = _connection_check_inflight.get(cache_key)
+            if inflight is None:
+                done_event = Event()
+                holder: dict[str, Any] = {}
+                _connection_check_inflight[cache_key] = (done_event, holder)
+                leader = True
+            else:
+                done_event, holder = inflight
+                leader = False
+
+        if not leader:
+            while not done_event.wait(timeout=0.25):
+                check_cancellation()
+            if "error" in holder:
+                raise holder["error"]
+            if "ready" in holder:
+                return int(holder["ready"])
+            continue
+
+        try:
+            checked = gemini_canvas_runtime.check_canvas_connection(app_dir, model)
+            if isinstance(checked, dict) and checked.get("max_concurrency") is not None:
+                raw_workers = int(checked.get("max_concurrency") or 1)
+            else:
+                raw_workers = int((checked or {}).get("ready_accounts") or 1) if isinstance(checked, dict) else 1
+            workers = max(1, min(MAX_BATCH_IMAGE_WORKERS, raw_workers))
+            with _connection_check_lock:
+                _connection_check_cache[cache_key] = (time.monotonic() + BATCH_CONNECTION_CACHE_TTL_SECONDS, workers)
+            holder["ready"] = workers
+            return workers
+        except BaseException as exc:
+            holder["error"] = exc
+            raise
+        finally:
+            with _connection_check_lock:
+                if _connection_check_inflight.get(cache_key) == (done_event, holder):
+                    _connection_check_inflight.pop(cache_key, None)
+            done_event.set()
 
 
 def build_translate_prompt(
@@ -163,6 +233,69 @@ def _safe_suffix(suffix: str, mime: str = "") -> str:
     return text if text in SUPPORTED_SUFFIXES else ".png"
 
 
+def _trace_channel(cfg: dict[str, Any] | None) -> str:
+    if not isinstance(cfg, dict) or not cfg:
+        return ""
+    if gemini_canvas_runtime.is_canvas_model(cfg):
+        return "gemini_canvas"
+    conn = ai_model_config.model_connection_type(cfg)
+    if conn == ai_model_config.CONNECTION_TYPE_API:
+        style = str(cfg.get("api_style") or "").strip()
+        return f"api:{style}" if style else "api"
+    if conn == ai_model_config.CONNECTION_TYPE_BROWSER:
+        provider = str(cfg.get("browser_provider") or "").strip()
+        return f"browser:{provider}" if provider else "browser"
+    return conn
+
+
+def _build_item_trace(
+    app_dir: Path | str,
+    result: dict[str, Any],
+    *,
+    raw_bytes: bytes,
+    width: int,
+    height: int,
+    suffix: str,
+    default_mode: str,
+    cfg: dict[str, Any] | None = None,
+    source_item: dict[str, Any] | None = None,
+    source_items: list[dict[str, Any]] | None = None,
+    aspect_ratio: str = "",
+    combine_references: bool | None = None,
+    reframed_to_square: bool | None = None,
+) -> dict[str, Any]:
+    ref_items = [source_item] if source_item is not None else list(source_items or [])
+    source_paths = [path for item in ref_items if (path := _local_source_path(app_dir, item))]
+    model_cfg = cfg if isinstance(cfg, dict) else {}
+    mime = str(result.get("mime") or result.get("content_type") or "").split(";", 1)[0].strip()
+    if not mime:
+        mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".png": "image/png"}.get(suffix, "")
+    raw_thinking = str(model_cfg.get("thinking_level") or "").strip()
+    effective_thinking = (
+        raw_thinking
+        if raw_thinking and gemini_canvas_runtime.is_canvas_model(model_cfg) and canvas_model_supports_thinking_level(model_cfg.get("model"))
+        else ""
+    )
+    return enrich_image_trace(
+        result.get("trace"),
+        channel=_trace_channel(model_cfg),
+        provider=str(result.get("provider") or model_cfg.get("provider") or model_cfg.get("name") or "").strip(),
+        requested_model=str(model_cfg.get("model") or "").strip(),
+        mode=str(result.get("mode") or default_mode).strip(),
+        aspect_ratio=aspect_ratio,
+        size=str(model_cfg.get("size") or "").strip(),
+        quality=str(model_cfg.get("quality") or "").strip(),
+        thinking_level=effective_thinking,
+        combine_references=combine_references,
+        reframed_to_square=reframed_to_square,
+        source_paths=source_paths,
+        result_bytes=raw_bytes,
+        result_width=width,
+        result_height=height,
+        result_mime=mime,
+    )
+
+
 def _store_translated_item(
     app_dir: Path | str,
     result: dict[str, Any],
@@ -171,6 +304,9 @@ def _store_translated_item(
     target_language: str,
     platform_values: list[str],
     source_item: dict[str, Any] | None = None,
+    *,
+    cfg: dict[str, Any] | None = None,
+    source_items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     raw, suffix = _bytes_from_result(result)
     if not raw:
@@ -185,6 +321,24 @@ def _store_translated_item(
     dest.write_bytes(raw)
     width, height = image_service.image_dimensions(dest)
     rel_path = image_service.relative_to_app(dest, app_dir)
+    trace = _build_item_trace(
+        app_dir,
+        result,
+        raw_bytes=raw,
+        width=width,
+        height=height,
+        suffix=suffix,
+        default_mode="translate",
+        cfg=cfg,
+        source_item=source_item,
+        source_items=source_items,
+    )
+    translate_meta: dict[str, Any] = {
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "mode": result.get("mode", "translate"),
+    }
+    if trace:
+        translate_meta["trace"] = trace
     item = image_service.normalize_item(
         {
             "id": dest.stem,
@@ -203,7 +357,7 @@ def _store_translated_item(
             "derived_from_id": source_id,
             "target_language": target_language,
             "provider": result.get("provider", ""),
-            "raw": {"image_translate": {"created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": result.get("mode", "translate")}},
+            "raw": {"image_translate": translate_meta},
         },
         index,
         app_dir,
@@ -222,11 +376,26 @@ def _store_edited_item(
     platform_values: list[str],
     prompt: str,
     source_item: dict[str, Any] | None = None,
+    *,
+    cfg: dict[str, Any] | None = None,
+    source_items: list[dict[str, Any]] | None = None,
+    aspect_ratio: str = "",
+    combine_references: bool | None = None,
+    reframe_to_square: bool = False,
 ) -> dict[str, Any]:
     raw, suffix = _bytes_from_result(result)
     if not raw:
         raise RuntimeError("图片编辑结果为空，未收到图片数据")
-    suffix = _safe_suffix(suffix, str(result.get("mime") or result.get("content_type") or ""))
+    raw_mime = str(result.get("mime") or result.get("content_type") or "")
+    suffix = _safe_suffix(suffix, raw_mime)
+    reframed = False
+    if reframe_to_square:
+        effective_mime = raw_mime.split(";", 1)[0].strip() or {
+            ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".png": "image/png",
+        }.get(suffix, "image/jpeg")
+        raw, _, _, reframed = image_input_optimizer.expand_clean_studio_image_to_square(
+            raw, mime=effective_mime,
+        )
     target_dir = image_service.images_root(app_dir) / image_service.safe_segment(product_id, "edited") / "edited"
     target_dir.mkdir(parents=True, exist_ok=True)
     source_id = str((source_item or {}).get("id") or result.get("source_id") or index + 1).strip()
@@ -235,6 +404,28 @@ def _store_edited_item(
     dest.write_bytes(raw)
     width, height = image_service.image_dimensions(dest)
     rel_path = image_service.relative_to_app(dest, app_dir)
+    trace = _build_item_trace(
+        app_dir,
+        result,
+        raw_bytes=raw,
+        width=width,
+        height=height,
+        suffix=suffix,
+        default_mode="edit",
+        cfg=cfg,
+        source_item=source_item,
+        source_items=source_items,
+        aspect_ratio=aspect_ratio,
+        combine_references=combine_references,
+        reframed_to_square=True if reframed else None,
+    )
+    edit_meta: dict[str, Any] = {
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "mode": result.get("mode", "edit"),
+        "prompt": prompt,
+    }
+    if trace:
+        edit_meta["trace"] = trace
     item = image_service.normalize_item(
         {
             "id": dest.stem,
@@ -253,7 +444,7 @@ def _store_edited_item(
             "derived_from_id": source_id,
             "provider": result.get("provider", ""),
             "target_language": str((source_item or {}).get("target_language") or ""),
-            "raw": {"image_edit": {"created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "mode": result.get("mode", "edit"), "prompt": prompt}},
+            "raw": {"image_edit": edit_meta},
         },
         index,
         app_dir,
@@ -393,7 +584,17 @@ def translate_images(
     product_id = str(product.get("product_id") or "translated").strip() or "translated"
     items: list[dict[str, Any]] = []
     for index, result, source_item in _result_sources(generated, selected):
-        items.append(_store_translated_item(app_dir, result, product_id, index, target, platform_values, source_item))
+        items.append(_store_translated_item(
+            app_dir,
+            result,
+            product_id,
+            index,
+            target,
+            platform_values,
+            source_item,
+            cfg=cfg,
+            source_items=selected,
+        ))
 
     return {
         "ok": True,
@@ -418,10 +619,13 @@ def edit_images(
     image_ids: list[str] | None = None,
     provider: Provider | None = None,
     combine_references: bool = False,
+    aspect_ratio: str = "",
+    reframe_to_square: bool = False,
 ) -> dict[str, Any]:
     """Run image-to-image editing with the user's prompt and selected images."""
 
     user_prompt = build_image_edit_prompt(prompt)
+    normalized_aspect_ratio = normalize_image_aspect_ratio(aspect_ratio)
     requested_ids = [str(item).strip() for item in (image_ids or []) if str(item).strip()]
     config_error = ""
     try:
@@ -470,6 +674,7 @@ def edit_images(
         "platform": platform,
         "mode": "edit",
         "prompt": user_prompt,
+        "aspect_ratio": normalized_aspect_ratio,
         "app_dir": str(app_dir),
     }
     if provider is None and not any(_local_source_path(app_dir, item) for item in selected):
@@ -497,6 +702,7 @@ def edit_images(
             size=str(cfg.get("size") or DEFAULT_IMAGE_SIZE),
             quality=str(cfg.get("quality") or "medium"),
             combine_references=combine_references,
+            aspect_ratio=normalized_aspect_ratio,
         )
     if not generated:
         api_key = ai_model_config.model_api_key(cfg)
@@ -524,7 +730,20 @@ def edit_images(
     product_id = str(product.get("product_id") or "edited").strip() or "edited"
     items: list[dict[str, Any]] = []
     for index, result, source_item in _result_sources(generated, selected, combine_references=combine_references):
-        items.append(_store_edited_item(app_dir, result, product_id, index, platform_values, user_prompt, source_item))
+        items.append(_store_edited_item(
+            app_dir,
+            result,
+            product_id,
+            index,
+            platform_values,
+            user_prompt,
+            source_item,
+            cfg=cfg,
+            source_items=selected,
+            aspect_ratio=normalized_aspect_ratio,
+            combine_references=combine_references,
+            reframe_to_square=reframe_to_square,
+        ))
 
     return {
         "ok": True,

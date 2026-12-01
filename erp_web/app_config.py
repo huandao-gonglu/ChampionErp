@@ -8,6 +8,7 @@ from erp_web.services.image_hosting_config import normalize_image_hosting
 from erp_web.schemas.ai_approval import normalize_ai_tool_approval_mode
 from erp_web.schemas.config import SystemSettingsRequest
 from erp_web.schemas.forbidden_categories import ForbiddenCategoryConfiguration
+from erp_web.schemas.image_presets import ImagePresetsConfiguration
 from erp_web.schemas.pricing_templates import PricingTemplateSettings
 from erp_web.schemas.yandex_warehouses import YandexWarehouseConfiguration
 
@@ -49,6 +50,7 @@ def default_app_config() -> dict[str, Any]:
         "system_settings": SystemSettingsRequest().model_dump(),
         "forbidden_categories": ForbiddenCategoryConfiguration().model_dump(),
         "image_hosting": {"default_profile_id": "", "profiles": []},
+        "image_presets": ImagePresetsConfiguration().model_dump(),
         "ai_tool_approval_mode": "ask",
         "auto_ai_recognition": "0",
         "alibaba_cookie": "",
@@ -167,6 +169,9 @@ def normalize_app_config(config: dict[str, Any]) -> dict[str, Any]:
     }
     canonical["1688_api"] = next_1688_api
     canonical["image_hosting"] = normalize_image_hosting(incoming.get("image_hosting"))
+    canonical["image_presets"] = ImagePresetsConfiguration.model_validate(
+        incoming.get("image_presets") if isinstance(incoming.get("image_presets"), dict) else {}
+    ).model_dump()
     canonical["ai_models"] = ai_models
     canonical["ai_use_case_bindings"] = ai_use_case_bindings
     canonical["pricing_defaults"] = pricing_defaults

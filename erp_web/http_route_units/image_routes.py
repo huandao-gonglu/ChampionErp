@@ -12,7 +12,6 @@ IMAGE_POST_PATHS = frozenset(image_facade.IMAGE_PAYLOAD_HANDLERS)
 _AI_ACTIONS = {
     "/api/image-edit": "image_edit",
     "/api/image-translate": "image_translate",
-    "/api/draft-images/plan-set": "image_plan",
     "/api/draft-images/generate-set": "image_set",
     "/api/draft-images/process": lambda body: "image_edit" if body["operation"] == "edit" else "image_translate",
     "/api/image-processing/continue": "image_continue",

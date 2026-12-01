@@ -286,7 +286,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
             :aria-pressed="selectedId === row.id"
             @click.stop="emit('select', row.id)"
           >
-            <strong class="block truncate text-xs font-semibold text-accent-950 transition-colors group-hover:text-primary-700 dark:text-white dark:group-hover:text-primary-300">
+            <strong class="block truncate text-xs font-semibold text-accent-950 dark:text-white">
               {{ row.title || hostname(row.url) }}
             </strong>
             <span class="mt-0.5 block truncate font-mono text-[11px] text-accent-500 dark:text-accent-400" :title="row.url">{{ row.url }}</span>

@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
+import json
 from pathlib import Path
 import sqlite3
 from threading import RLock
@@ -28,6 +30,8 @@ class ImageBatchStore:
             # 准备任务覆盖规划、逐页生成和最终采用。普通工作台批次只记录逐页结果。
             conn.execute("""CREATE TABLE IF NOT EXISTS draft_image_preparations (
                 batch_id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, arguments TEXT NOT NULL, result TEXT NOT NULL)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS draft_image_wait_groups (
+                group_id TEXT PRIMARY KEY, payload TEXT NOT NULL)""")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_image_preparations_draft ON draft_image_preparations(draft_id)")
             conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_image_preparations_active
                             ON draft_image_preparations(draft_id) WHERE json_extract(result, '$.status')='queued'""")
@@ -140,6 +144,30 @@ class ImageBatchStore:
                             WHERE batch_id=? AND json_extract(result, '$.status')='queued'""",
                          (result.model_dump_json(), result.batch_id))
 
+    def save_wait_group(self, batch_ids: list[str]) -> str:
+        unique_ids = list(dict.fromkeys(str(bid).strip() for bid in batch_ids if str(bid).strip()))
+        digest = hashlib.sha256(json.dumps(unique_ids, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+        group_id = f"draft_image_wait_group_{digest}"
+        with self.lock, self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO draft_image_wait_groups VALUES (?, ?)",
+                (group_id, json.dumps(unique_ids, ensure_ascii=False)),
+            )
+        return group_id
+
+    def wait_group(self, group_id: str) -> list[str] | None:
+        if not str(group_id or "").startswith("draft_image_wait_group_"):
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload FROM draft_image_wait_groups WHERE group_id=?",
+                (group_id,),
+            ).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        return [str(item) for item in data] if isinstance(data, list) else None
+
     @staticmethod
     def blocks_changes(batch: ImageBatch) -> bool:
         return any(item.status in ("queued", "running") for item in batch.items)
@@ -148,8 +176,28 @@ class ImageBatchStore:
         with self._connect() as conn:
             row = conn.execute("""SELECT payload FROM image_batches
                 WHERE json_extract(payload, '$.draft_id') = ?
+                  AND COALESCE(json_extract(payload, '$.dismissed'), 0) = 0
                 ORDER BY json_extract(payload, '$.created_at') DESC, rowid LIMIT 1""", (draft_id,)).fetchone()
         return ImageBatch.model_validate_json(row[0]) if row else None
+
+    def dismiss_for_draft(self, draft_id: str) -> None:
+        """隐藏当前草稿已结束的历史图片批次，保留按 conversation_id 追溯的记录。"""
+        with self.lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """SELECT conversation_id, payload FROM image_batches
+                   WHERE json_extract(payload, '$.draft_id') = ?
+                     AND COALESCE(json_extract(payload, '$.dismissed'), 0) = 0""",
+                (draft_id,),
+            ).fetchall()
+            for conversation_id, payload in rows:
+                batch = ImageBatch.model_validate_json(payload)
+                if not self.blocks_changes(batch):
+                    batch.dismissed = True
+                    conn.execute(
+                        "UPDATE image_batches SET payload=? WHERE conversation_id=?",
+                        (batch.model_dump_json(), conversation_id),
+                    )
 
     def assert_draft_idle(self, draft_id: str) -> None:
         batch = self.latest_for_draft(draft_id)

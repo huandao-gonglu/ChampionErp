@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue'
 import { APP_NAME } from '@/constants/branding'
 import { version } from '../../../package.json'
-import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { companyName, supportEmail } from '@/legal/legal-info'
 import { agreementTitle, agreementVersion, agreementIntroduction, agreementSections } from '@/legal/user-agreement'
 import { privacyTitle, privacyVersion, privacyIntroduction, privacySections } from '@/legal/privacy-policy'
@@ -32,7 +31,7 @@ const legalDocument = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div v-show="!legalDocument" class="space-y-6" data-testid="about-overview">
     <section class="rounded-xl border border-accent-200 bg-accent-50 p-6 dark:border-dark-700 dark:bg-dark-950/70">
       <p class="text-xs font-semibold uppercase tracking-widest text-accent-500">关于</p>
       <div class="mt-3 flex flex-wrap items-center gap-3">
@@ -55,28 +54,37 @@ const legalDocument = computed(() => {
       </div>
       <div class="flex flex-wrap items-center justify-between gap-4 p-5">
         <div><h4 class="font-semibold">软件许可与服务协议</h4><p class="muted mt-1 text-sm">自行部署、免费使用、可选收费服务与 AI 使用责任</p></div>
-        <button type="button" class="btn btn-outline shrink-0" data-testid="view-agreement" aria-haspopup="dialog" @click="document = 'agreement'">查看<span class="sr-only">软件许可与服务协议</span></button>
+        <button type="button" class="btn btn-outline shrink-0" data-testid="view-agreement" @click="document = 'agreement'">查看<span class="sr-only">软件许可与服务协议</span></button>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-4 p-5">
         <div><h4 class="font-semibold">隐私政策</h4><p class="muted mt-1 text-sm">硬件信息的处理范围、保存期限与您的权利</p></div>
-        <button type="button" class="btn btn-outline shrink-0" data-testid="view-privacy" aria-haspopup="dialog" @click="document = 'privacy'">查看<span class="sr-only">隐私政策</span></button>
+        <button type="button" class="btn btn-outline shrink-0" data-testid="view-privacy" @click="document = 'privacy'">查看<span class="sr-only">隐私政策</span></button>
       </div>
     </div>
-
-    <WorkspaceDialog v-if="legalDocument" :open="true" :title="legalDocument.title" width="72rem" @close="document = null">
-      <article lang="zh-CN" class="mx-auto max-w-4xl space-y-7 text-sm leading-7">
-        <div>
-          <p class="text-accent-500 dark:text-accent-400">版本日期：{{ legalDocument.version }}</p>
-          <p class="mt-4 font-semibold">{{ legalDocument.introduction }}</p>
-        </div>
-        <section v-for="item in legalDocument.sections" :key="item.title">
-          <h4 class="mb-3 text-base font-bold">{{ item.title }}</h4>
-          <div class="space-y-3" :class="{ 'font-semibold': 'important' in item && item.important }">
-            <p v-for="paragraph in item.paragraphs" :key="paragraph">{{ paragraph }}</p>
-          </div>
-        </section>
-        <p class="border-t border-accent-200 pt-5 dark:border-dark-700">联系邮箱：<a class="break-all text-primary-700 underline dark:text-primary-300" :href="`mailto:${supportEmail}`">{{ supportEmail }}</a></p>
-      </article>
-    </WorkspaceDialog>
   </div>
+
+  <section v-if="legalDocument" class="space-y-6" data-testid="legal-document-workspace">
+    <header class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b border-accent-200 bg-white/95 pb-4 backdrop-blur-sm dark:border-dark-700 dark:bg-dark-900/95">
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-secondary" data-testid="legal-document-back" @click="document = null">← 返回关于</button>
+        <div>
+          <h3 class="text-lg font-semibold">{{ legalDocument.title }}</h3>
+          <p class="muted text-xs">版本日期：{{ legalDocument.version }}</p>
+        </div>
+      </div>
+    </header>
+    <article lang="zh-CN" class="mx-auto max-w-4xl space-y-7 pb-12 text-sm leading-7">
+      <div>
+        <p class="text-accent-500 dark:text-accent-400">版本日期：{{ legalDocument.version }}</p>
+        <p class="mt-4 font-semibold">{{ legalDocument.introduction }}</p>
+      </div>
+      <section v-for="item in legalDocument.sections" :key="item.title">
+        <h4 class="mb-3 text-base font-bold">{{ item.title }}</h4>
+        <div class="space-y-3" :class="{ 'font-semibold': 'important' in item && item.important }">
+          <p v-for="paragraph in item.paragraphs" :key="paragraph">{{ paragraph }}</p>
+        </div>
+      </section>
+      <p class="border-t border-accent-200 pt-5 dark:border-dark-700">联系邮箱：<a class="break-all text-primary-700 underline dark:text-primary-300" :href="`mailto:${supportEmail}`">{{ supportEmail }}</a></p>
+    </article>
+  </section>
 </template>

@@ -83,6 +83,7 @@ class EmbeddedPage:
     def __init__(self, page_id):
         self.id = page_id
         self.reusable = True
+        self.close_on_exit = False
         self.account_email = ''
         self.account_name = ''
 

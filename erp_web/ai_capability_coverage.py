@@ -119,6 +119,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
           ("GET", "/api/account/newapi"),
           *(("POST", path) for path in account_routes.HANDLED_PATHS),
       )),
+    AiCapabilityCoverageEntry(
+        method="POST",
+        path="/api/dev/image-probe",
+        business_domain="开发调试基础设施",
+        disposition="excluded",
+        reason="仅本机开发态显式注入随机令牌且回环非浏览器访问时开放的单图试跑探针，生产环境默认 404，不写入业务数据且不向模型暴露。",
+    ),
     *(AiCapabilityCoverageEntry(method="GET", path=path, business_domain="前端页面", disposition="excluded",
         reason="账号界面只加载页面资源；业务 API 独立认证。")
       for path in ("/login", "/register", "/account", "/admin/users")),
@@ -750,7 +757,11 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     # -------------------------------------------------- 图片（POST）
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/plan-set", business_domain="图片",
-        disposition="internal_only", reason="草稿图片工作台的整组素材规划，供用户调整套图方案。",
+        disposition="internal_only", reason="草稿图片工作台按风格预设与规格事实组装可编辑套图方案，无独立规划模型调用。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST", path="/api/image-presets/save", business_domain="图片",
+        disposition="internal_only", reason="系统设置与工作台保存个人套图视觉风格预设；AI 通过共用查询 settings.image_presets 读取。",
     ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/generate-set", business_domain="图片",
@@ -759,6 +770,10 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/state", business_domain="图片",
         disposition="internal_only", reason="草稿工作台按草稿恢复既有图片领域批次的只读展示。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST", path="/api/draft-images/reset", business_domain="图片",
+        disposition="internal_only", reason="草稿图片工作台将当前草稿图片绑定与准备状态恢复为商品初始原图，不删除素材池文件。",
     ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/process", business_domain="图片",

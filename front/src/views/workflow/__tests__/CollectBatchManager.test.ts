@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
 import CollectBatchManager from '../CollectBatchManager.vue'
 import type { CollectionLink } from '@/api/workflow/collectionLinks'
+import { formatDateTime } from '@/utils/format'
 
 const rows: CollectionLink[] = [
   { id: 'a', revision: 4, url: 'https://example.com/1', title: '扳手', mode: 'browser', status: 'failed', platform: 'generic', createdAt: '2026-11-19T01:30:00+00:00', updatedAt: '2026-11-20T01:30:00+00:00' },
@@ -27,7 +28,7 @@ it('添加时间列显示记录的添加时间，旧记录缺失时显示占位�
   expect(columnIndex).toBeGreaterThan(-1)
   const [known, unknown] = wrapper.findAll('tbody tr').map(row => row.findAll('td')[columnIndex])
   expect(known.get('time').attributes('datetime')).toBe(rows[0].createdAt)
-  expect(known.text()).toBe(new Date(rows[0].createdAt!).toLocaleString())
+  expect(known.text()).toBe(formatDateTime(rows[0].createdAt!))
   expect(unknown.text()).toBe('-')
 })
 

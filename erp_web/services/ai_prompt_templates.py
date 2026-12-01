@@ -9,7 +9,7 @@ SYSTEM_PROMPT_FILES = {
     "global.chat": "global_chat.json",
     "copy.generate": "copy_generate.json",
     "image.translate": "image_translate.json",
-    "image.plan": "image_set_plan.json",
+    "image.generate": "image_generation_system.json",
     "category.product_match": "category_product_match.json",
     "text.translate": "text_translate.json",
 }

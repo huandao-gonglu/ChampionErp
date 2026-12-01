@@ -188,12 +188,13 @@ describe('跨境履约操作', () => {
     expect(wrapper.text()).not.toContain('贴标')
   })
 
-  it('订单详情的录入包裹按钮打开表单；创建待确认只允许核实', async () => {
+  it('订单详情的录入包裹按钮在原地打开表单；创建待确认只允许核实', async () => {
     const wrapper = mount(OrderFulfillmentPanel, { props: { order }, global })
     await flushPromises()
     await wrapper.findAll('button').find(b => b.text() === '录入包裹')!.trigger('click')
-    expect(wrapper.get('dialog').text()).toContain('补寄可直接新增包裹')
-    expect(wrapper.get('dialog').find('optgroup').exists()).toBe(false)
+    const editor = wrapper.get('[data-testid="fulfillment-parcel-editor"]')
+    expect(editor.text()).toContain('补寄可直接新增包裹')
+    expect(editor.find('optgroup').exists()).toBe(false)
     wrapper.unmount()
     const unresolved = { ...detail(), create_unknown: true, editable: false, plan_editable: false, fulfillment_status: 'EXCEPTION' as const, error_message: '创建结果待确认' }
     vi.mocked(fetchFulfillment).mockResolvedValue(unresolved)

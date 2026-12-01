@@ -1,5 +1,9 @@
+<script lang="ts">
+const scrollLockState = new WeakMap<HTMLElement, { count: number; original: string }>()
+</script>
+
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useBackdropDismiss } from '@/composables/useBackdropDismiss'
 
 defineOptions({ inheritAttrs: false })
@@ -11,12 +15,20 @@ const props = withDefaults(
     width?: string
     closeDisabled?: boolean
     modal?: boolean
+    zIndex?: number
   }>(),
-  { variant: 'dialog', width: undefined, closeDisabled: false, modal: true }
+  { variant: 'dialog', width: undefined, closeDisabled: false, modal: true, zIndex: undefined }
 )
 const emit = defineEmits<{ close: [] }>()
 const titleId = useId()
 const dialog = ref<HTMLDialogElement | null>(null)
+const backdropStyle = computed(() => (props.zIndex != null ? { zIndex: props.zIndex } : undefined))
+const dialogStyle = computed(() => {
+  const style: Record<string, string | number> = {}
+  if (props.width) style['--workspace-dialog-width'] = props.width
+  if (!props.modal && props.zIndex != null) style.zIndex = props.zIndex
+  return Object.keys(style).length ? style : undefined
+})
 let restoreScroll = () => {}
 function requestClose() {
   if (!props.closeDisabled) emit('close')
@@ -41,24 +53,40 @@ watch(
     if (!dialog.value || props.open !== open) return
     if (open && !dialog.value.open) {
       const active = document.activeElement as HTMLElement | null
-      // 外层草稿本身可滚动，连同页面一起锁定；关闭后还原原有样式和焦点。
-      const locked: Array<[HTMLElement, string]> = []
+      // 外层草稿本身可滚动，连同页面一起锁定；嵌套弹窗通过引用计数确保任意关闭顺序都能完整还原。
+      const locked: HTMLElement[] = []
       let node: HTMLElement | null = active || document.body
       while (node) {
         if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) || node === document.body) {
-          locked.push([node, node.style.overflow])
-          node.style.overflow = 'hidden'
+          const current = scrollLockState.get(node)
+          if (current) {
+            current.count += 1
+          } else {
+            scrollLockState.set(node, { count: 1, original: node.style.overflow })
+            node.style.overflow = 'hidden'
+          }
+          locked.push(node)
         }
         node = node.parentElement
       }
       restoreScroll = () => {
-        locked.forEach(([element, overflow]) => {
-          element.style.overflow = overflow
+        locked.forEach((element) => {
+          const current = scrollLockState.get(element)
+          if (!current) return
+          current.count -= 1
+          if (current.count <= 0) {
+            element.style.overflow = current.original
+            scrollLockState.delete(element)
+          }
         })
         if (active?.isConnected) active.focus({ preventScroll: true })
       }
-      if (props.modal) dialog.value.showModal()
-      else dialog.value.show()
+      if (props.modal) {
+        dialog.value.showModal()
+      } else {
+        dialog.value.show()
+        dialog.value.querySelector<HTMLElement>('[autofocus]')?.focus({ preventScroll: true })
+      }
     } else if (!open) {
       dialog.value.close()
       resetBackdropPointer()
@@ -79,6 +107,7 @@ onBeforeUnmount(() => {
       v-if="open && !modal"
       data-testid="workspace-dialog-backdrop"
       class="fixed inset-0 z-50 bg-slate-950/70"
+      :style="backdropStyle"
       @pointerdown="recordBackdropPointer"
       @pointerup="dismissFromBackdrop"
       @pointercancel="resetBackdropPointer"
@@ -90,7 +119,7 @@ onBeforeUnmount(() => {
       :aria-modal="modal"
       :class="{ 'z-50': !modal }"
       :data-variant="variant"
-      :style="width ? { '--workspace-dialog-width': width } : undefined"
+      :style="dialogStyle"
       class="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-4xl rounded-3xl border border-accent-200 bg-white p-0 text-accent-950 shadow-xl backdrop:bg-slate-950/60 open:flex open:flex-col dark:border-dark-700 dark:bg-dark-900 dark:text-white"
       @cancel.prevent="requestClose"
       @keydown.esc="handleEscape"

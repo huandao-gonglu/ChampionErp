@@ -367,7 +367,7 @@ it('网页规划并编辑套图后交接桌面，桌面等待状态后打开套�
     await flushPromises()
     await wrapper.findAll('button').find(b => b.text() === '生成套图')!.trigger('click')
     await flushPromises()
-    await wrapper.findAll('button').find(b => b.text() === '自动规划套图')!.trigger('submit')
+    await wrapper.findAll('button').find(b => b.text() === '预览/微调方案')!.trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="image-set-dialog"] textarea').setValue('极简浅灰棚拍')
     await wrapper.findAll('button').find(b => b.text() === '开始生成 2 张')!.trigger('click')

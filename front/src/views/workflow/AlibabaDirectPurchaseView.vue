@@ -432,7 +432,7 @@ onMounted(() => {
                   :href="resolvedProduct.product_url"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="inline-flex items-center gap-1 font-semibold text-accent-950 hover:text-primary-700 hover:underline dark:text-white dark:hover:text-primary-300"
+                  class="inline-flex items-center gap-1 font-semibold text-accent-950 hover:underline dark:text-white"
                 >
                   <span class="break-words">{{ resolvedProduct.title }}</span>
                   <PhArrowSquareOut :size="14" class="shrink-0" aria-hidden="true" />
@@ -1120,6 +1120,7 @@ onMounted(() => {
       title="直购记录"
       variant="drawer"
       width="480px"
+      :modal="false"
       @close="recordsDrawerOpen = false"
     >
       <template #toolbar>

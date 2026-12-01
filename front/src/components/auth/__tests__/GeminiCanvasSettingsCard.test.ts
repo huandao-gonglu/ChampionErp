@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as settingsApi from '@/api/workflow/settings'
 import GeminiCanvasSettingsCard from '../GeminiCanvasSettingsCard.vue'
+import { formatDateTime } from '@/utils/format'
 
 describe('GeminiCanvasSettingsCard', () => {
   beforeEach(() => {
@@ -97,5 +98,113 @@ describe('GeminiCanvasSettingsCard', () => {
     expect(wrapper.emitted('accountsUpdated')).toBeUndefined()
     expect(wrapper.text()).toContain('HTTP 524')
     expect(wrapper.text()).toContain('keep@gmail.com')
+  })
+
+  it('将账号最近核验的 ISO 时间格式化为本地时间展示', () => {
+    const iso = '2026-11-30T13:35:00Z'
+    const wrapper = mount(GeminiCanvasSettingsCard, {
+      props: {
+        model: { id: 'gemini_canvas_fixed', name: 'Gemini Canvas 修图', connection_type: 'browser', canvas_managed: true },
+        canvasStatus: {
+          scope: 'desktop',
+          desktop_online: true,
+          accounts: [
+            {
+              id: 'acct_time',
+              profile: 'acct_time',
+              email: 'time@gmail.com',
+              enabled: true,
+              status: 'signed_in',
+              last_checked_at: iso,
+            },
+          ],
+        },
+        isBoundToImageTranslate: true,
+        desktopShell: true,
+        localOperations: true,
+        desktopReason: '',
+        locked: false,
+      },
+    })
+
+    expect(wrapper.text()).toContain(`最近核验 ${formatDateTime(iso)}`)
+    expect(wrapper.text()).not.toContain(iso)
+  })
+
+  it('支持选择预设图片模型、自定义模型与思考深度，不支持思考深度的模型自动禁用并清空旧值', async () => {
+    const wrapper = mount(GeminiCanvasSettingsCard, {
+      props: {
+        model: {
+          id: 'gemini_canvas_browser',
+          name: 'Gemini Canvas 修图',
+          connection_type: 'browser',
+          canvas_managed: true,
+          model: 'gemini-3.1-flash-image-preview',
+          thinking_level: 'high',
+        },
+        canvasStatus: { scope: 'desktop', desktop_online: true, accounts: [] },
+        isBoundToImageTranslate: true,
+        desktopShell: true,
+        localOperations: true,
+        desktopReason: '',
+        locked: false,
+      },
+    })
+
+    const modelSelect = wrapper.get('[data-testid="canvas-image-model-select"]')
+    const thinkingSelect = wrapper.get('[data-testid="canvas-thinking-level-select"]')
+    expect((modelSelect.element as HTMLSelectElement).value).toBe('gemini-3.1-flash-image-preview')
+    expect((thinkingSelect.element as HTMLSelectElement).value).toBe('high')
+    expect((thinkingSelect.element as HTMLSelectElement).disabled).toBe(false)
+    expect(wrapper.find('[data-testid="canvas-image-model-custom"]').exists()).toBe(false)
+
+    // 切换思考深度。
+    await thinkingSelect.setValue('minimal')
+    expect(wrapper.emitted('updateField')?.[0]).toEqual(['thinking_level', 'minimal'])
+
+    // 切换到自定义模型名并输入不支持思考深度调节的模型：自动清空旧 thinking_level 并禁用下拉。
+    await modelSelect.setValue('__custom__')
+    const customInput = wrapper.get('[data-testid="canvas-image-model-custom"]')
+    await customInput.setValue('gemini-3-pro-image-preview')
+    expect(wrapper.emitted('updateField')).toContainEqual(['model', 'gemini-3-pro-image-preview'])
+    expect(wrapper.emitted('updateField')).toContainEqual(['thinking_level', ''])
+
+    await wrapper.setProps({
+      model: {
+        ...wrapper.props('model'),
+        model: 'gemini-3-pro-image-preview',
+        thinking_level: '',
+      },
+    })
+    expect((wrapper.get('[data-testid="canvas-thinking-level-select"]').element as HTMLSelectElement).disabled).toBe(true)
+    expect(wrapper.get('[data-testid="canvas-thinking-level-hint"]').text()).toContain('内置深度思考')
+
+    // 输入支持思考深度调节的自定义模型名后恢复可用。
+    await customInput.setValue('gemini-3.5-flash-image-preview')
+    expect(wrapper.emitted('updateField')).toContainEqual(['model', 'gemini-3.5-flash-image-preview'])
+  })
+
+  it('网页端视图点击模型或思考深度选择时唤起桌面端且不修改配置', async () => {
+    const wrapper = mount(GeminiCanvasSettingsCard, {
+      props: {
+        model: {
+          id: 'gemini_canvas_browser',
+          name: 'Gemini Canvas 修图',
+          connection_type: 'browser',
+          canvas_managed: true,
+        },
+        canvasStatus: { scope: 'web_delegated', desktop_online: true, accounts: [] },
+        isBoundToImageTranslate: true,
+        desktopShell: false,
+        localOperations: false,
+        desktopReason: '',
+        locked: false,
+      },
+    })
+
+    await wrapper.get('[data-testid="canvas-image-model-select"]').trigger('mousedown')
+    await wrapper.get('[data-testid="canvas-thinking-level-select"]').trigger('mousedown')
+    expect(wrapper.emitted('handoffDesktop')).toHaveLength(2)
+    expect(wrapper.emitted('updateField')).toBeUndefined()
   })
 })

@@ -7,10 +7,42 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .desktop import local_configuration_fingerprint
+from .desktop import local_configuration_fingerprint, local_fields_for_connection_type
 
 CANVAS_PREVIEW_WAIT_SECONDS = 95
 DEFAULT_GEMINI_CANVAS_URL = "https://gemini.google.com/share/a3adc37e7008"
+DEFAULT_GEMINI_CANVAS_IMAGE_MODEL = "gemini-3.1-flash-image-preview"
+DEFAULT_GEMINI_CANVAS_THINKING_LEVEL = "high"
+GEMINI_CANVAS_IMAGE_MODELS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "gemini-3.1-flash-image-preview",
+        "label": "Gemini 3.1 Flash Image（Canvas 默认）",
+        "supports_thinking_level": True,
+        "description": "当前 Gemini Canvas 实测可用生图模型，支持切换极简/深度思考；如需尝试其他模型，可切换下方「自定义模型名」。",
+    },
+)
+GEMINI_CANVAS_THINKING_LEVELS: tuple[dict[str, str], ...] = (
+    {
+        "value": "",
+        "label": "默认（推荐 · 深度 High 视觉自检）",
+        "description": "默认启用深度视觉自检（2~3 轮推理），搭配精简提示词约 30~46 秒/张，复杂海报去字与多配件还原最稳。",
+    },
+    {
+        "value": "high",
+        "label": "深度（High · 视觉自检）",
+        "description": "显式启用 2~3 轮内部视觉自检，显著减少多配件畸变与中文残留。",
+    },
+    {
+        "value": "minimal",
+        "label": "极简（Minimal · 最快）",
+        "description": "单轮快速出图（约 20~35 秒/张），适合简单纯白底微调；复杂多配件海报偶发结构畸变。",
+    },
+)
+_ALLOWED_CANVAS_THINKING_LEVELS = frozenset({"", "minimal", "high"})
+_CANVAS_MODEL_THINKING_SUPPORT = {
+    item["id"]: bool(item.get("supports_thinking_level"))
+    for item in GEMINI_CANVAS_IMAGE_MODELS
+}
 BROWSER_AI_MODE_MANAGED_PROFILE = "managed_profile"
 BROWSER_AI_MODE_EXISTING_BROWSER = "existing_browser"
 BROWSER_AI_MODES = (BROWSER_AI_MODE_MANAGED_PROFILE, BROWSER_AI_MODE_EXISTING_BROWSER)
@@ -129,6 +161,24 @@ def is_canvas_model(model):
     return model.get('connection_type') == 'browser' and normalize_browser_provider(model.get('browser_provider')) == 'gemini'
 
 
+def normalize_canvas_thinking_level(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text in {"", "default", "auto"}:
+        return ""
+    if text in _ALLOWED_CANVAS_THINKING_LEVELS:
+        return text
+    raise ValueError("Gemini Canvas 思考深度仅支持默认、minimal 或 high。")
+
+
+def canvas_model_supports_thinking_level(model_name: Any) -> bool:
+    name = str(model_name or "").strip().lower() or DEFAULT_GEMINI_CANVAS_IMAGE_MODEL
+    if name in _CANVAS_MODEL_THINKING_SUPPORT:
+        return _CANVAS_MODEL_THINKING_SUPPORT[name]
+    if "pro" in name or "2.5" in name or "2.0" in name:
+        return False
+    return "flash-image" in name and "3" in name
+
+
 def canvas_connection_defaults() -> dict[str, str]:
     """桌面执行器和设置页共用的公开预置，不含用户代理和登录资料。"""
     return {
@@ -139,9 +189,10 @@ def canvas_connection_defaults() -> dict[str, str]:
 
 def resolve_local_settings(model, saved):
     if saved is not None:
-        return saved
+        allowed = local_fields_for_connection_type(model.get("connection_type") if isinstance(model, dict) else "")
+        return {key: value for key, value in saved.items() if key in allowed}
     if is_canvas_model(model):
         defaults = canvas_connection_defaults()
-        if model.get("local_config_fingerprint") == local_configuration_fingerprint(defaults):
+        if model.get("local_config_fingerprint") == local_configuration_fingerprint(defaults, connection_type="browser"):
             return defaults
     return {}

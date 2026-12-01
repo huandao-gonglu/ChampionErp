@@ -37,6 +37,9 @@ class AiImageEditRequest:
     count: int = 1
     timeout_seconds: int = 180
     combine_references: bool = False
+    aspect_ratio: str = ""
+    max_output_tokens: int | None = None
+    response_modalities: tuple[str, ...] | None = None
 
 
 __all__ = ["AiChatRequest", "AiImageEditRequest"]

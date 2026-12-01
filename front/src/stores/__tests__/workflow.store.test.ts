@@ -34,7 +34,6 @@ vi.mock('@/api/workflow/catalog', () => ({
   fetchDraftsIndex: vi.fn(),
   inspectCollectionVerification: vi.fn(),
   deleteProducts: vi.fn(),
-  saveImagePool: vi.fn(),
   imagePoolAction: vi.fn(),
   generateCopyBatch: vi.fn(),
   resumeCollection: vi.fn(),

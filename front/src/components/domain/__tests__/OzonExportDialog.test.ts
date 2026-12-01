@@ -96,13 +96,32 @@ describe('Ozon 模板导出弹窗', () => {
     expect(wrapper.findAll('button').find(b=>b.text()==='下一步：检查商品')!.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).not.toContain('圣诞装饰品.xlsx')
   })
-  it('内部按下外部松开不关闭，完整遮罩点击可关闭', async () => {
-    await flushPromises()
-    const dialog = wrapper.findAll('dialog')[0], pointer = { isPrimary: true, button: 0, pointerId: 1 }
-    await wrapper.get('input[type="file"]').trigger('pointerdown', pointer)
-    await dialog.trigger('pointerup', pointer)
-    expect(wrapper.emitted('close')).toBeUndefined()
-    await dialog.trigger('pointerdown', pointer); await dialog.trigger('pointerup', pointer)
-    expect(wrapper.emitted('close')).toHaveLength(1)
+  it('主流程以原地二级页呈现并支持返回在线商品；行内编辑抽屉保持非模态并遵守遮罩手势', async () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
+    try {
+      await flushPromises()
+      expect(showModal).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="ozon-export-workspace"]').exists()).toBe(true)
+      expect(wrapper.find('dialog[open]').exists()).toBe(false)
+      await wrapper.get('[data-testid="ozon-export-back"]').trigger('click')
+      expect(wrapper.emitted('close')).toHaveLength(1)
+
+      await upload(); await button('下一步：检查商品'); await button('编辑')
+      expect(showModal).not.toHaveBeenCalled()
+      const editDialog = wrapper.get('dialog[open]')
+      const backdrop = wrapper.get('[data-testid="workspace-dialog-backdrop"]')
+      const pointer = { isPrimary: true, button: 0, pointerId: 1 }
+      expect(editDialog.attributes('data-variant')).toBe('drawer')
+      expect(editDialog.attributes('aria-modal')).toBe('false')
+      await editDialog.get('input').trigger('pointerdown', pointer)
+      await backdrop.trigger('pointerup', pointer)
+      expect(wrapper.find('dialog[open]').exists()).toBe(true)
+      await backdrop.trigger('pointerdown', pointer)
+      await backdrop.trigger('pointerup', pointer)
+      await flushPromises()
+      expect(wrapper.find('dialog[open]').exists()).toBe(false)
+    } finally {
+      showModal.mockRestore()
+    }
   })
 })

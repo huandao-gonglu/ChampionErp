@@ -400,12 +400,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(keyword, value)
         self.end_headers()
 
+    _SSE_SESSION_CHECK_INTERVAL = 15.0
+
     def write_sse_chunk(self, chunk: bytes) -> None:
         """逐块写 SSE 并立即 flush，保证增量实时送达。"""
 
         session = getattr(self, "account_session", None)
-        if session is not None and not self.server.account_runtime.store.session_valid(session.token_hash):
-            raise BrokenPipeError("登录会话已失效，结束事件流。")
+        if session is not None:
+            now_mono = time.monotonic()
+            store = self.server.account_runtime.store
+            revocation_epoch = getattr(store, "session_revocation_epoch", None)
+            last_checked = getattr(self, "_sse_session_checked_at", None)
+            last_epoch = getattr(self, "_sse_session_revocation_epoch", None)
+            expired = getattr(session, "expires_at", float("inf")) <= time.time()
+            needs_check = (
+                expired
+                or last_checked is None
+                or revocation_epoch is None
+                or revocation_epoch != last_epoch
+                or (now_mono - last_checked) >= self._SSE_SESSION_CHECK_INTERVAL
+            )
+            if needs_check:
+                if expired or not store.session_valid(session.token_hash):
+                    raise BrokenPipeError("登录会话已失效，结束事件流。")
+                self._sse_session_checked_at = now_mono
+                self._sse_session_revocation_epoch = revocation_epoch
         self.wfile.write(chunk)
         self.wfile.flush()
 

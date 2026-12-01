@@ -260,7 +260,7 @@ const statusLabels: Record<string, string> = {
 
       <tr v-for="task in tasks" :key="task.id" :data-active="task.id === selectedId || undefined">
         <td class="min-w-0">
-          <button class="block max-w-full truncate text-left font-semibold text-accent-950 hover:text-primary-700 hover:underline dark:text-white dark:hover:text-primary-300" :disabled="checking" @click="select(task)">{{ task.title }}</button>
+          <button class="block max-w-full truncate text-left font-semibold text-accent-950 hover:underline dark:text-white" :disabled="checking" @click="select(task)">{{ task.title }}</button>
           <p class="mt-0.5 truncate font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ task.job_id }} · {{ operationLabels[task.operation] }}</p>
         </td>
         <td>
@@ -269,7 +269,7 @@ const statusLabels: Record<string, string> = {
         </td>
         <td class="text-accent-700 dark:text-accent-200">{{ task.platform }}</td>
         <td><span :class="badge(task.status)">{{ statusLabel(task.status) }}</span></td>
-        <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">{{ formatTime(task.created_at) }}</td>
+        <td class="whitespace-nowrap tabular-nums text-accent-600 dark:text-accent-300">{{ formatTime(task.created_at) }}</td>
         <td class="text-right">
           <div class="ws-table-actions">
             <button type="button" class="ws-row-btn ws-row-btn--primary" :disabled="checking" @click="select(task)">详情</button>

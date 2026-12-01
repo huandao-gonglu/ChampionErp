@@ -272,12 +272,24 @@ def build_job_status_readers(
     """装配按 job_type 注册的通用 Job 状态读取器（生命周期 + 进度展示）。"""
 
     active_context = context or get_context()
+    def _draft_label(draft_id: str) -> str:
+        draft = active_context.products.draft_record(draft_id)
+        if not draft:
+            return ""
+        title = str(draft.get("title") or "").strip()
+        if title:
+            return title
+        product = active_context.products.load_product_from_index(str(draft.get("product_id") or ""), "")
+        return str((product or {}).get("name") or (product or {}).get("title") or "").strip()
+
     return {
         ONLINE_PRODUCT_JOB_TYPE: OnlineProductJobReader(OnlineProductCapabilityScope(lambda: active_context.online_products).job),
         PRODUCT_RESEARCH_JOB_TYPE: ResearchJobStatusReader(),
         DRAFT_IMAGE_JOB_TYPE: DraftImageJobStatusReader(
             lambda key: active_context.image_batches.preparation(key),
             lambda key: active_context.image_batches.get(key),
+            load_wait_group=lambda key: active_context.image_batches.wait_group(key),
+            load_label=_draft_label,
         ),
     }
 

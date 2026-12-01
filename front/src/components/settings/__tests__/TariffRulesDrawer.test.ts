@@ -37,14 +37,11 @@ it('查看已导入规则，展示真实单位、适用限制并支持搜索和�
   expect(wrapper.text()).toContain('规则来源说明')
 })
 
-it('内容按下后拖到遮罩松开继续查看，正常遮罩点击可关闭', async () => {
+it('以原地二级页呈现而不渲染遮罩弹窗，点击返回按钮通知父页返回列表', async () => {
   const wrapper = open(); await flushPromises()
-  const pointer = { isPrimary: true, button: 0, pointerId: 1 }
-  await wrapper.get('input').trigger('pointerdown', pointer)
-  await wrapper.get('dialog').trigger('pointerup', pointer)
-  expect(wrapper.emitted('close')).toBeUndefined()
-  await wrapper.get('dialog').trigger('pointerdown', pointer)
-  await wrapper.get('dialog').trigger('pointerup', pointer)
+  expect(wrapper.find('[data-testid="tariff-rules-workspace"]').exists()).toBe(true)
+  expect(wrapper.find('dialog').exists()).toBe(false)
+  await wrapper.get('[data-testid="tariff-rules-back"]').trigger('click')
   expect(wrapper.emitted('close')).toHaveLength(1)
 })
 

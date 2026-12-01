@@ -7,11 +7,13 @@ import base64
 from dataclasses import replace
 import logging
 from pathlib import Path
+import time
 from typing import Any, Callable, Iterable, Sequence, TypeVar
 
 from pydantic_ai import direct
 from pydantic_ai.messages import (
     BinaryContent,
+    FilePart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -29,9 +31,10 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
 
 
-from . import ai_generation_settings, ai_model_config, image_service
+from . import ai_generation_settings, ai_model_config, image_input_optimizer, image_service
 from .ai_agent_instrumentation import AiAgentInstrumentation
 from erp_shared.ai_parsing import parse_json_text
+from erp_shared.image_trace import normalize_image_aspect_ratio, normalize_image_trace
 from .ai_model_errors import map_pydantic_model_error
 from .ai_model_factory import (
     PydanticModelBinding,
@@ -593,45 +596,95 @@ def _image_settings(binding: PydanticModelBinding, count: int) -> ModelSettings:
     return ModelSettings(**settings)
 
 
+def _response_usage_trace(response: ModelResponse) -> dict[str, int]:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {}
+    prompt_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+    output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+    if prompt_tokens <= 0 and output_tokens <= 0:
+        return {}
+    result: dict[str, int] = {}
+    if prompt_tokens > 0:
+        result["prompt_tokens"] = prompt_tokens
+    if output_tokens > 0:
+        result["output_tokens"] = output_tokens
+    result["total_tokens"] = prompt_tokens + output_tokens
+    return result
+
+
 def _image_results(
     response: ModelResponse,
     *,
     provider_name: str,
     mode: str,
     source_id: str = "",
+    base_trace: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    response_texts: list[str] = []
+    thought_texts: list[str] = []
+    for part in response.parts:
+        if isinstance(part, TextPart):
+            details = part.provider_details or {}
+            if not str(details.get("image_url") or "").strip():
+                text = str(part.content or "").strip()
+                if text:
+                    response_texts.append(text)
+        elif isinstance(part, ThinkingPart):
+            text = str(part.content or "").strip()
+            if text:
+                thought_texts.append(text)
+
+    common_trace: dict[str, Any] = {
+        **(base_trace or {}),
+        "actual_model_version": str(getattr(response, "model_name", "") or "").strip(),
+        "finish_reason": str(getattr(response, "finish_reason", "") or "").strip(),
+        "response_id": str(getattr(response, "provider_response_id", "") or "").strip(),
+        "response_text": "\n".join(response_texts),
+        "thought_summary": "\n".join(thought_texts),
+        "usage": _response_usage_trace(response),
+    }
+
     results: list[dict[str, Any]] = []
-    for content in response.files:
-        if not isinstance(content, BinaryContent) or not content.is_image:
-            continue
-        suffix = {
-            "image/jpeg": ".jpg",
-            "image/webp": ".webp",
-        }.get(content.media_type, ".png")
-        results.append(
-            {
+    for part in response.parts:
+        if isinstance(part, FilePart):
+            content = part.content
+            if not isinstance(content, BinaryContent) or not content.is_image:
+                continue
+            suffix = {
+                "image/jpeg": ".jpg",
+                "image/webp": ".webp",
+            }.get(content.media_type, ".png")
+            details = part.provider_details or {}
+            revised_prompt = str(details.get("revised_prompt") or "").strip()
+            trace = normalize_image_trace({**common_trace, "revised_prompt": revised_prompt})
+            item: dict[str, Any] = {
                 "provider": provider_name,
                 "mode": mode,
                 "source_id": source_id,
                 "suffix": suffix,
                 "b64_json": base64.b64encode(content.data).decode("ascii"),
             }
-        )
-    for part in response.parts:
-        if not isinstance(part, TextPart):
-            continue
-        details = part.provider_details or {}
-        url = str(details.get("image_url") or "").strip()
-        if url:
-            results.append(
-                {
-                    "provider": provider_name,
-                    "mode": mode,
-                    "source_id": source_id,
-                    "suffix": ".png",
-                    "url": url,
-                }
-            )
+            if trace:
+                item["trace"] = trace
+            results.append(item)
+        elif isinstance(part, TextPart):
+            details = part.provider_details or {}
+            url = str(details.get("image_url") or "").strip()
+            if not url:
+                continue
+            revised_prompt = str(details.get("revised_prompt") or "").strip()
+            trace = normalize_image_trace({**common_trace, "revised_prompt": revised_prompt})
+            item = {
+                "provider": provider_name,
+                "mode": mode,
+                "source_id": source_id,
+                "suffix": ".png",
+                "url": url,
+            }
+            if trace:
+                item["trace"] = trace
+            results.append(item)
     return results
 
 
@@ -648,6 +701,8 @@ def _image_request(
     size: str,
     quality: str,
     count: int,
+    aspect_ratio: str = "",
+    combine_references: bool = False,
 ) -> list[dict[str, Any]]:
     user_content: list[str | BinaryContent] = [prompt]
     if source is not None:
@@ -675,6 +730,7 @@ def _image_request(
         model_config=binding.model_config,
         required_capabilities=binding.required_capabilities,
     )
+    started = time.monotonic()
     response = _request(
         app_dir=app_dir,
         use_case_id=use_case_id,
@@ -685,16 +741,34 @@ def _image_request(
         emit_text_delta=None,
         emit_reasoning_delta=None,
     )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
     provider_name = str(
         binding.model_config.get("provider")
         or binding.model_config.get("name")
         or binding.provider_id
     )
+    ref_count = len(source) if isinstance(source, list) else (1 if source is not None else 0)
+    base_trace = {
+        "channel": f"api:{binding.api_style}" if binding.api_style else "api",
+        "provider": provider_name,
+        "requested_model": binding.model_name,
+        "elapsed_ms": elapsed_ms,
+        "attempts": 1,
+        "request_params": {
+            "mode": result_mode or action,
+            "aspect_ratio": normalize_image_aspect_ratio(aspect_ratio),
+            "size": size,
+            "quality": quality,
+            "combine_references": bool(combine_references),
+            "reference_count": ref_count,
+        },
+    }
     return _image_results(
         response,
         provider_name=provider_name,
         mode=result_mode or action,
         source_id=source_id,
+        base_trace=base_trace,
     )
 
 
@@ -759,6 +833,7 @@ def edit_images(
     count: int,
     timeout_seconds: int,
     combine_references: bool = False,
+    aspect_ratio: str = "",
 ) -> list[dict[str, Any]]:
     binding = create_pydantic_model_binding(
         model,
@@ -783,13 +858,17 @@ def edit_images(
             continue
         found_source = True
         source_id = str(item.get("id") or "").strip()
-        media_type = {
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".webp": "image/webp",
-        }.get(source_path.suffix.lower(), "image/png")
+        try:
+            source_bytes, media_type = image_input_optimizer.optimize_reference_image(source_path)
+        except Exception:
+            source_bytes = source_path.read_bytes()
+            media_type = {
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+            }.get(source_path.suffix.lower(), "image/png")
         if combine_references:
-            references.append(BinaryContent(data=source_path.read_bytes(), media_type=media_type))
+            references.append(BinaryContent(data=source_bytes, media_type=media_type))
             continue
         try:
             results.extend(
@@ -801,13 +880,15 @@ def edit_images(
                     action="edit",
                     result_mode=mode,
                     source=BinaryContent(
-                        data=source_path.read_bytes(),
+                        data=source_bytes,
                         media_type=media_type,
                     ),
                     source_id=source_id,
                     size=size,
                     quality=quality,
                     count=count,
+                    aspect_ratio=aspect_ratio,
+                    combine_references=False,
                 )
             )
         except Exception as exc:
@@ -820,6 +901,7 @@ def edit_images(
                 app_dir=app_dir, use_case_id=use_case_id, binding=binding, prompt=prompt,
                 action="edit", result_mode=mode, source=references, source_id="",
                 size=size, quality=quality, count=count,
+                aspect_ratio=aspect_ratio, combine_references=True,
             )
         except Exception as exc:
             last_error = exc

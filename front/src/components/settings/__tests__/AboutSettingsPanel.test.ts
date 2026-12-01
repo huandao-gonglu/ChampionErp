@@ -6,9 +6,8 @@ import AboutSettingsPanel from '../AboutSettingsPanel.vue'
 enableAutoUnmount(afterEach)
 afterEach(() => vi.unstubAllGlobals())
 const global = { stubs: { teleport: true } }
-const pointer = { isPrimary: true, button: 0, pointerId: 1 }
 describe('关于与法律声明', () => {
-  it('展示包版本和公司信息；协议与隐私政策独立打开且不发起网络请求', async () => {
+  it('展示包版本和公司信息；协议与隐私政策以原地阅读页独立打开且不发起网络请求', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     const wrapper = mount(AboutSettingsPanel, { global })
@@ -17,18 +16,22 @@ describe('关于与法律声明', () => {
     expect(wrapper.get('a').attributes('href')).toBe('mailto:huandao-gonglu@qq.com')
     await wrapper.get('[data-testid="view-agreement"]').trigger('click')
     await flushPromises()
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="about-overview"]').element as HTMLElement).style.display).toBe('none')
+    expect(wrapper.get('[data-testid="legal-document-workspace"]').text()).toContain('软件许可与服务协议')
     expect(wrapper.get('article').attributes('lang')).toBe('zh-CN')
-    expect(wrapper.get('dialog').text()).toContain('软件许可与服务协议')
     expect(wrapper.get('article').text()).toContain('免费提供下载、安装和基础功能使用')
     expect(wrapper.get('article').text()).not.toContain('diskid')
     expect(wrapper.get('article').text()).toContain('下载和安装由用户确认')
     expect(wrapper.get('article').text()).toContain('仅打开或关闭本协议不代表同意')
     expect(fetch).not.toHaveBeenCalled()
-    await wrapper.get('dialog').trigger('cancel')
-    expect(wrapper.find('dialog').exists()).toBe(false)
+    await wrapper.get('[data-testid="legal-document-back"]').trigger('click')
+    expect(wrapper.find('[data-testid="legal-document-workspace"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="about-overview"]').element as HTMLElement).style.display).toBe('')
     await wrapper.get('[data-testid="view-privacy"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('dialog').text()).toContain('隐私政策')
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="legal-document-workspace"]').text()).toContain('隐私政策')
     expect(wrapper.get('article').attributes('lang')).toBe('zh-CN')
     expect(wrapper.get('article').text()).toContain('MAC 地址')
     expect(wrapper.get('article').text()).toContain('diskid')
@@ -36,12 +39,8 @@ describe('关于与法律声明', () => {
     expect(wrapper.get('article').text()).toContain('自采集之日起 3 个月')
     expect(wrapper.get('article').text()).not.toContain('三、免费功能与收费服务')
     expect(fetch).not.toHaveBeenCalled()
-    await wrapper.get('article').trigger('pointerdown', pointer)
-    await wrapper.get('dialog').trigger('pointerup', pointer)
-    expect(wrapper.find('dialog').exists()).toBe(true)
-    await wrapper.get('dialog').trigger('pointerdown', pointer)
-    await wrapper.get('dialog').trigger('pointerup', pointer)
-    expect(wrapper.find('dialog').exists()).toBe(false)
+    await wrapper.get('[data-testid="legal-document-back"]').trigger('click')
+    expect(wrapper.find('[data-testid="legal-document-workspace"]').exists()).toBe(false)
   })
 
   it('Web 提供文本下载入口，不加载声明或打开全文弹窗', () => {

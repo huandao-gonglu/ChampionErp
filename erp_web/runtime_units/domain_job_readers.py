@@ -111,20 +111,113 @@ class ResearchJobStatusReader:
 
 
 class DraftImageJobStatusReader:
-    def __init__(self, load: Callable[[str], DraftImagesPrepareResult | None], load_batch=None):
+    def __init__(
+        self,
+        load: Callable[[str], DraftImagesPrepareResult | None],
+        load_batch=None,
+        *,
+        load_wait_group: Callable[[str], list[str] | None] | None = None,
+        load_label: Callable[[str], str] | None = None,
+    ):
         self.load = load
         self.load_batch = load_batch
+        self.load_wait_group = load_wait_group
+        self.load_label = load_label
+
+    def _label(self, draft_id: str) -> str:
+        if self.load_label is None or not draft_id:
+            return ""
+        try:
+            text = str(self.load_label(draft_id) or "").strip()
+        except Exception:
+            return ""
+        if len(text) > 24:
+            text = text[:23] + "…"
+        return f"「{text}」" if text else ""
+
+    def _read_group(self, batch_ids: list[str]) -> JobStateSnapshot:
+        running = 0
+        succeeded = 0
+        failed = 0
+        completed_imgs = 0
+        total_imgs = 0
+        active_notes: list[str] = []
+        failed_notes: list[str] = []
+        done_notes: list[str] = []
+        for bid in batch_ids:
+            result = self.load(bid)
+            if result is None:
+                failed += 1
+                failed_notes.append(f"{bid}：未找到任务")
+                continue
+            label = self._label(result.draft_id) or result.draft_id
+            batch = self.load_batch(bid) if self.load_batch is not None else None
+            counts = batch.snapshot() if batch is not None else None
+            if counts is not None:
+                completed_imgs += int(counts["completed"])
+                total_imgs += int(counts["total"])
+            elif result.planned_count:
+                total_imgs += int(result.planned_count)
+            if result.status == "queued":
+                running += 1
+                if counts is not None and len(active_notes) < 3:
+                    active_notes.append(f"{label} {counts['completed']}/{counts['total']}")
+                elif len(active_notes) < 3:
+                    active_notes.append(f"{label} 准备中")
+            elif result.status == "generated":
+                succeeded += 1
+                if len(done_notes) < 5:
+                    done_notes.append(label)
+            else:
+                failed += 1
+                reason = (result.message or "未完成").strip()
+                if len(reason) > 60:
+                    reason = reason[:59] + "…"
+                failed_notes.append(f"{label}：{reason}")
+
+        total_drafts = len(batch_ids)
+        img_part = f"，图片进度 {completed_imgs} / {total_imgs} 张" if total_imgs else ""
+        if running > 0:
+            detail_parts = []
+            if active_notes:
+                detail_parts.append("进行中：" + "、".join(active_notes))
+            if failed_notes:
+                detail_parts.append(f"已失败（{failed}）：" + "；".join(failed_notes[:2]))
+            tail = ("。" + "；".join(detail_parts)) if detail_parts else "。"
+            summary = f"共 {total_drafts} 份套图：已完成 {succeeded} 份、失败 {failed} 份、进行中 {running} 份{img_part}{tail}"
+            return JobStateSnapshot(status="running", last_external_status="queued", summary=summary[:500])
+
+        status: JobLifecycleStatus = "success" if failed == 0 else "failed"
+        external = "generated" if failed == 0 else "failed"
+        parts = [f"共 {total_drafts} 份套图已结束：成功 {succeeded} 份，失败 {failed} 份{img_part}。"]
+        if failed_notes:
+            parts.append("失败明细：" + "；".join(failed_notes[:8]))
+            if len(failed_notes) > 8:
+                parts.append(f"等共 {len(failed_notes)} 份失败。")
+        summary = "".join(parts)
+        error = "；".join(failed_notes) if failed_notes else ""
+        return JobStateSnapshot(
+            status=status,
+            last_external_status=external,
+            summary=summary[:500],
+            error=error[:2000],
+        )
 
     def read_job_state(self, job_id: str) -> JobStateSnapshot:
+        if self.load_wait_group is not None:
+            group = self.load_wait_group(job_id)
+            if group is not None:
+                return self._read_group(group)
         result = self.load(job_id)
         if result is None:
             return JobStateSnapshot(status="failed", error="未找到套图任务。")
         status = {"queued": "running", "generated": "success"}.get(result.status, "failed")
-        summary = result.message
+        prefix = self._label(result.draft_id)
+        summary = f"{prefix}{result.message}" if prefix and not result.message.startswith(prefix) else result.message
         if status == "running" and self.load_batch is not None:
             batch = self.load_batch(job_id)
             if batch is not None:
                 counts = batch.snapshot()
-                summary = f"已处理 {counts['completed']} / {counts['total']} 张，成功 {counts['success']} 张，失败 {counts['failed']} 张。"
+                summary = f"{prefix}已处理 {counts['completed']} / {counts['total']} 张，成功 {counts['success']} 张，失败 {counts['failed']} 张。"
         return JobStateSnapshot(status=status, last_external_status=result.status, summary=summary[:500],
                                 error=result.message[:2000] if status == "failed" else "")

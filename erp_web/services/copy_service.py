@@ -57,7 +57,49 @@ def normalize_copy_list(value: Any, limit: int | None = None) -> list[str]:
     return result
 
 
-def product_summary(product: dict[str, Any]) -> str:
+def _resolve_copy_draft(product: dict[str, Any], target_market: str = "") -> dict[str, Any] | None:
+    drafts = product.get("drafts")
+    if not isinstance(drafts, dict):
+        return None
+    market = str(target_market or "").strip().lower()
+    if market and isinstance(drafts.get(market), dict):
+        return drafts[market]
+    current_platform = str(product.get("current_draft_platform") or "").strip().lower()
+    if current_platform and isinstance(drafts.get(current_platform), dict):
+        return drafts[current_platform]
+    current_id = str(product.get("current_draft_id") or "").strip()
+    if current_id:
+        for candidate in drafts.values():
+            if isinstance(candidate, dict) and str(candidate.get("draft_id") or "").strip() == current_id:
+                return candidate
+    return None
+
+
+def _summary_sku_items(product: dict[str, Any], target_market: str = "") -> list[dict[str, Any]]:
+    active_skus = [
+        sku
+        for sku in product.get("sku_items", [])
+        if isinstance(sku, dict) and sku.get("active", True) is not False
+    ]
+    draft = _resolve_copy_draft(product, target_market)
+    if not draft:
+        return active_skus
+    draft_skus = draft.get("sku_items")
+    if not isinstance(draft_skus, list) or not draft_skus:
+        return active_skus
+    selected_ids = {
+        str(row.get("sku_id") or "").strip()
+        for row in draft_skus
+        if isinstance(row, dict) and row.get("selected")
+    }
+    return [
+        sku
+        for sku in active_skus
+        if str(sku.get("id") or "").strip() in selected_ids
+    ]
+
+
+def product_summary(product: dict[str, Any], *, target_market: str = "") -> str:
     source = product.get("source") if isinstance(product.get("source"), dict) else {}
     fields = {
         "Title": product.get("name") or source.get("title"),
@@ -72,7 +114,7 @@ def product_summary(product: dict[str, Any]) -> str:
         "Source attributes": source.get("attributes") or {},
         "SKU options": [
             {"name": sku.get("name", ""), "options": sku.get("options") or {}}
-            for sku in product.get("sku_items", []) if isinstance(sku, dict)
+            for sku in _summary_sku_items(product, target_market)
         ],
         "Package includes": "; ".join(normalize_copy_list(product.get("package_includes"), 8)),
     }
@@ -150,7 +192,7 @@ def build_copy_prompt_from_config(
             "market_label": market_label,
             "mode": mode,
             "title_limit": title_limit,
-            "product_summary": product_summary(product),
+            "product_summary": product_summary(product, target_market=target_market),
         },
     )
     return {

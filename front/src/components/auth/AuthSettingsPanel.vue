@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { desktopOperationReason, hasLocalOperations, modelOperationReason } from '@/utils/desktop'
+import { formatDateTime } from '@/utils/format'
 import { vDesktop } from '@/utils/desktopHandoffDirective'
 import { launchDesktop, useDesktopHandoffContext, receivedDesktopHandoff, acknowledgeDesktopHandoff } from '@/utils/desktopHandoff'
 import { computed, inject, reactive, ref, watch } from 'vue'
@@ -10,13 +11,25 @@ import GeminiCanvasSettingsCard from './GeminiCanvasSettingsCard.vue'
 import { testAiModel } from '@/api/workflow/settings'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
+import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { providePageSaveAction, type PageSaveAction } from '@/composables/usePageSaveAction'
 import ProductResearchSettingsPanel from '@/components/auth/ProductResearchSettingsPanel.vue'
 import AlibabaSettingsPanel from '@/components/auth/AlibabaSettingsPanel.vue'
 import CrossborderBusSettingsPanel from '@/components/auth/CrossborderBusSettingsPanel.vue'
+import OrderIntegrationSettings from '@/components/domain/OrderIntegrationSettings.vue'
 import { routeLocationKey } from 'vue-router'
 import { CAPABILITY_PROBE_DESCRIPTIONS } from '@/constants/aiCapabilityProbe'
-import type { AuthResult, BackendCanvasAccountStatus, Marketplace, MarketplaceOption, MercadoLibreAuthChecklist, MercadoLibreTestMode, UnknownRecord } from '@/types/workflow'
+import type {
+  AuthResult,
+  BackendCanvasAccountStatus,
+  BackendCanvasImageModelOption,
+  BackendCanvasThinkingLevelOption,
+  Marketplace,
+  MarketplaceOption,
+  MercadoLibreAuthChecklist,
+  MercadoLibreTestMode,
+  UnknownRecord,
+} from '@/types/workflow'
 import {
   MERCADOLIBRE_FULLY_MANAGED_UNSUPPORTED_MESSAGE,
   mercadoLibreAccountSiteId,
@@ -402,6 +415,9 @@ function normalizeAiModelRow(value: unknown, index: number): UnknownRecord {
     ...(connectionType === API_CONNECTION_TYPE && typeof record.thinking_enabled === 'boolean'
       ? { thinking_enabled: record.thinking_enabled }
       : {}),
+    ...(connectionType === BROWSER_CONNECTION_TYPE && firstText(record.thinking_level)
+      ? { thinking_level: firstText(record.thinking_level) }
+      : {}),
     capabilities: record.canvas_managed === true ? ['image_edit'] : asStringArray(record.capabilities),
     capability_profiles: normalizeCapabilityProfiles(record.capability_profiles),
     cli_tool: cliTool,
@@ -495,6 +511,8 @@ function normalizeUseCaseBindings(value: unknown): Record<string, UnknownRecord>
 }
 
 let lastIncomingAiModels: UnknownRecord[] = []
+const savedAiModelsSnapshot = ref('')
+const savedStoreFormSnapshot = ref<Record<string, string>>({})
 function fillFromProps() {
   const ml = asRecord(props.storeConfig.mercadolibre)
   const yandex = asRecord(props.storeConfig.yandex)
@@ -513,6 +531,7 @@ function fillFromProps() {
     if (!previous.has(model.id) && !incoming.some(row => row.id === model.id)) aiModels.value.push(model)
   }
   lastIncomingAiModels = JSON.parse(JSON.stringify(incoming)) as UnknownRecord[]
+  savedAiModelsSnapshot.value = JSON.stringify(lastIncomingAiModels)
   selectedAiModelIndex.value = Math.min(selectedAiModelIndex.value, Math.max(aiModels.value.length - 1, 0))
   aiUseCaseBindings.value = normalizeUseCaseBindings(props.aiConfig.ai_use_case_bindings || props.appConfig.ai_use_case_bindings)
   const rawCanvasStatus = asRecord(props.aiConfig.canvas_status)
@@ -530,6 +549,11 @@ function fillFromProps() {
   form.yandexCampaignId = String(yandex.campaign_id || '')
   form.ozonClientId = String(ozon.client_id || '')
   form.ozonApiKey = String(ozon.api_key || '')
+  savedStoreFormSnapshot.value = {
+    mercadolibre: JSON.stringify([form.mlAppId, form.mlClientSecret, form.mlRedirectUri]),
+    yandex: JSON.stringify([form.yandexApiToken, form.yandexCampaignId]),
+    ozon: JSON.stringify([form.ozonClientId, form.ozonApiKey]),
+  }
 }
 
 watch(() => [props.appConfig, props.aiConfig, props.storeConfig], fillFromProps, { immediate: true, deep: true })
@@ -541,6 +565,16 @@ const orderedAiModelEntries = computed(() => {
   return [...entries].sort((a, b) => rank(a.model) - rank(b.model))
 })
 const selectedFixedCanvas = computed(() => selectedAiModel.value?.canvas_managed === true)
+const canvasImageModels = computed<BackendCanvasImageModelOption[]>(() => (
+  Array.isArray(props.aiConfig.canvas_image_models)
+    ? props.aiConfig.canvas_image_models as BackendCanvasImageModelOption[]
+    : []
+))
+const canvasThinkingLevels = computed<BackendCanvasThinkingLevelOption[]>(() => (
+  Array.isArray(props.aiConfig.canvas_thinking_levels)
+    ? props.aiConfig.canvas_thinking_levels as BackendCanvasThinkingLevelOption[]
+    : []
+))
 const isCanvasBoundToImageTranslate = computed(() => {
   if (!selectedFixedCanvas.value || !selectedAiModel.value) return false
   return useCaseBindingField('image.translate', 'model_id') === firstText(selectedAiModel.value.id)
@@ -638,7 +672,6 @@ const INHERITING_USE_CASE_IDS = new Set([
   'copy.generate',
   'copy.preview',
   'text.translate',
-  'image.plan',
 ])
 const bindableUseCases = computed(() => aiUseCases.value.filter(useCase => useCase.global_binding !== false))
 const primaryBindableUseCases = computed(() => (
@@ -831,9 +864,9 @@ function useCaseBindingGenerationPayload(binding: UnknownRecord): UnknownRecord 
   return Object.keys(payload).length ? payload : null
 }
 
-function bindingPayload() {
+function formatBindingPayload(source: Record<string, UnknownRecord>) {
   return Object.fromEntries(
-    Object.entries(aiUseCaseBindings.value)
+    Object.entries(source)
       .filter(([useCaseId]) => bindableUseCases.value.some((useCase) => String(useCase.id || '') === useCaseId))
       .map(([useCaseId, binding]) => [
         useCaseId,
@@ -848,6 +881,10 @@ function bindingPayload() {
         return Boolean(firstText(record.model_id, record.timeout_override_seconds) || Object.keys(asRecord(record.generation)).length)
       }),
   )
+}
+
+function bindingPayload() {
+  return formatBindingPayload(aiUseCaseBindings.value)
 }
 
 function aiPayload(bindings: UnknownRecord): UnknownRecord {
@@ -877,6 +914,7 @@ function aiPayload(bindings: UnknownRecord): UnknownRecord {
         delete row.browser_port
         delete row.browser_url
         delete row.browser_proxy
+        delete row.thinking_level
         delete row.extra
       } else if (row.connection_type === BROWSER_CONNECTION_TYPE) {
         if (row.canvas_managed === true) {
@@ -887,10 +925,12 @@ function aiPayload(bindings: UnknownRecord): UnknownRecord {
           row.browser_url = firstText(row.canvas_url, row.browser_url)
           delete row.canvas_url
           row.capabilities = ['image_edit']
+          if (!firstText(row.thinking_level)) delete row.thinking_level
         } else {
           row.provider = firstText(row.provider, '浏览器 AI')
           row.browser_provider = firstText(row.browser_provider)
           row.browser_mode = firstText(row.browser_mode, BROWSER_MODE_MANAGED_PROFILE)
+          delete row.thinking_level
         }
         row.base_url = ''
         row.api_key = ''
@@ -916,6 +956,7 @@ function aiPayload(bindings: UnknownRecord): UnknownRecord {
         delete row.browser_port
         delete row.browser_url
         delete row.browser_proxy
+        delete row.thinking_level
       }
       delete row.generation_capabilities
       if (!localOperations.value && row.connection_type !== API_CONNECTION_TYPE) {
@@ -1920,19 +1961,37 @@ watch([receivedDesktopHandoff, () => props.modelsReading, () => aiModels.value.l
   finally { restoringModelHandoff = '' }
 }, { flush: 'post', immediate: true })
 
+const customRequestBodyDirty = computed(() => {
+  const savedBody = asRecord(asRecord(selectedAiModel.value?.extra).request_body)
+  const baselineText = Object.keys(savedBody).length ? JSON.stringify(savedBody, null, 2) : ''
+  return customRequestBodyEditor.text.trim() !== baselineText.trim()
+})
+const aiModelsDirty = computed(() => JSON.stringify(aiModels.value) !== savedAiModelsSnapshot.value || customRequestBodyDirty.value)
+const savedBindingsSnapshot = computed(() => JSON.stringify(
+  formatBindingPayload(normalizeUseCaseBindings(props.aiConfig.ai_use_case_bindings || props.appConfig.ai_use_case_bindings)),
+))
+const aiBindingsDirty = computed(() => JSON.stringify(bindingPayload()) !== savedBindingsSnapshot.value)
+const selectedStoreDirty = computed(() => {
+  const current = selectedStorePlatform.value === 'mercadolibre'
+    ? JSON.stringify([form.mlAppId, form.mlClientSecret, form.mlRedirectUri])
+    : selectedStorePlatform.value === 'yandex'
+      ? JSON.stringify([form.yandexApiToken, form.yandexCampaignId])
+      : JSON.stringify([form.ozonClientId, form.ozonApiKey])
+  return current !== (savedStoreFormSnapshot.value[selectedStorePlatform.value] ?? '')
+})
 const { action: childSaveAction } = providePageSaveAction()
 const pageSaveAction = computed<PageSaveAction | null>(() => {
   if (activeAuthSettingsTab.value === 'ai_models') {
     return {
       label: '保存 AI 设置',
-      disabled: aiControlsLocked.value,
+      disabled: aiControlsLocked.value || !aiModelsDirty.value,
       onClick: () => saveAiSettings('models'),
     }
   }
   if (activeAuthSettingsTab.value === 'ai_bindings') {
     return {
       label: '保存功能绑定',
-      disabled: aiControlsLocked.value,
+      disabled: aiControlsLocked.value || !aiBindingsDirty.value,
       testId: 'save-ai-bindings',
       onClick: () => saveAiSettings('bindings'),
     }
@@ -1940,7 +1999,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
   if (activeAuthSettingsTab.value === 'stores') {
     return {
       label: '保存当前平台授权',
-      disabled: props.loading,
+      disabled: props.loading || !selectedStoreDirty.value,
       onClick: () => emit('saveStore', selectedStorePayload()),
     }
   }
@@ -1958,28 +2017,35 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
         <PageSaveButton :action="pageSaveAction" />
       </template>
     </PageHeader>
-    <div v-if="capabilityProbeDialog.open" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm">
-      <div class="w-full max-w-3xl rounded-lg border border-accent-200 bg-white p-4 shadow-xl dark:border-dark-700 dark:bg-dark-900" role="dialog" aria-modal="true" :aria-label="`测试 ${capabilityProbeLabel}`" data-testid="capability-probe-dialog">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 class="font-semibold text-accent-950 dark:text-white">测试 {{ capabilityProbeLabel }}</h3>
-            <p class="mt-1 text-sm text-accent-500 dark:text-accent-400">确认成功后会启用该能力。</p>
-          </div>
-          <button class="btn btn-outline py-1.5 text-sm" type="button" :disabled="capabilityProbeDialog.pending" @click="closeCapabilityProbe()">关闭</button>
+    <WorkspaceDialog
+      :open="capabilityProbeDialog.open"
+      :title="`测试 ${capabilityProbeLabel}`"
+      width="42rem"
+      :modal="false"
+      :close-disabled="capabilityProbeDialog.pending"
+      data-testid="capability-probe-dialog"
+      @close="closeCapabilityProbe()"
+    >
+      <template #header="{ titleId }">
+        <div>
+          <h3 :id="titleId" class="font-semibold text-accent-950 dark:text-white">测试 {{ capabilityProbeLabel }}</h3>
+          <p class="mt-1 text-sm text-accent-500 dark:text-accent-400">确认成功后会启用该能力。</p>
         </div>
-        <p class="mt-4 text-sm" data-testid="capability-probe-description">{{ CAPABILITY_PROBE_DESCRIPTIONS[capabilityProbeDialog.capability] }}</p>
-        <div v-if="capabilityProbeDialog.error" class="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-100">
-          {{ capabilityProbeDialog.error }}
-        </div>
-        <div class="mt-4 flex flex-wrap justify-end gap-2">
+      </template>
+      <p class="text-sm" data-testid="capability-probe-description">{{ CAPABILITY_PROBE_DESCRIPTIONS[capabilityProbeDialog.capability] }}</p>
+      <div v-if="capabilityProbeDialog.error" class="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-100">
+        {{ capabilityProbeDialog.error }}
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <p v-if="localModelBlocked" role="status" class="muted mr-auto">{{ desktopReason }}</p>
           <button class="btn btn-outline py-1.5 text-sm" type="button" :disabled="capabilityProbeDialog.pending" @click="closeCapabilityProbe()">取消</button>
-          <p v-if="localModelBlocked" role="status" class="muted">{{ desktopReason }}</p>
           <button v-desktop="!selectedAiModelIsApi" class="btn btn-primary py-1.5 text-sm" type="button" :disabled="capabilityProbeDialog.pending || localModelBlocked" @click="confirmCapabilityProbe">
             {{ capabilityProbeDialog.pending ? '测试中' : '确定测试' }}
           </button>
         </div>
-      </div>
-    </div>
+      </template>
+    </WorkspaceDialog>
 
     <section class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
       <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="授权配置分类">
@@ -2036,6 +2102,8 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
               v-if="selectedAiModel && selectedFixedCanvas"
               :model="selectedAiModel"
               :canvas-status="canvasStatus"
+              :canvas-image-models="canvasImageModels"
+              :canvas-thinking-levels="canvasThinkingLevels"
               :is-bound-to-image-translate="isCanvasBoundToImageTranslate"
               :desktop-shell="desktopShell"
               :local-operations="localOperations"
@@ -2664,7 +2732,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
               <div v-if="yandexStoreMeta.hasMetadata" class="mt-3 rounded-lg border border-accent-200 bg-accent-50 p-3 text-sm dark:border-dark-700 dark:bg-dark-950/60">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="font-semibold text-accent-950 dark:text-white">已验证店铺信息</div>
-                  <span v-if="yandexStoreMeta.verifiedAt" class="text-xs text-accent-500 dark:text-accent-400">验证于 {{ yandexStoreMeta.verifiedAt }}</span>
+                  <span v-if="yandexStoreMeta.verifiedAt" class="text-xs text-accent-500 dark:text-accent-400">验证于 {{ formatDateTime(yandexStoreMeta.verifiedAt) }}</span>
                 </div>
                 <dl class="mt-2 grid gap-x-8 gap-y-1.5 text-xs text-accent-700 dark:text-accent-200 sm:grid-cols-2">
                   <div class="flex items-center justify-between gap-2"><dt class="text-accent-500 dark:text-accent-400">Business ID</dt><dd class="font-mono">{{ yandexStoreMeta.businessId || '-' }}</dd></div>
@@ -2697,7 +2765,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
               <dl class="mt-2 grid gap-x-8 gap-y-1.5 text-xs text-accent-700 dark:text-accent-200 sm:grid-cols-2">
                 <div class="flex items-center justify-between gap-2"><dt class="text-accent-500 dark:text-accent-400">当前发布货币</dt><dd data-testid="store-currency-value" class="font-mono">{{ storeCurrencyState.listingCurrency || '-' }}</dd></div>
                 <div class="flex items-center justify-between gap-2"><dt class="text-accent-500 dark:text-accent-400">来源</dt><dd data-testid="store-currency-source">{{ storeCurrencySourceLabel }}</dd></div>
-                <div class="flex items-center justify-between gap-2"><dt class="text-accent-500 dark:text-accent-400">最近验证时间</dt><dd>{{ storeCurrencyState.verifiedAt || '-' }}</dd></div>
+                <div class="flex items-center justify-between gap-2"><dt class="text-accent-500 dark:text-accent-400">最近验证时间</dt><dd>{{ formatDateTime(storeCurrencyState.verifiedAt) }}</dd></div>
                 <div v-if="storeCurrencyState.allowedCurrencies.length" class="flex items-center justify-between gap-2"><dt class="text-accent-500 dark:text-accent-400">允许币种</dt><dd>{{ storeCurrencyState.allowedCurrencies.join('、') }}</dd></div>
               </dl>
 
@@ -2746,6 +2814,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
               <pre class="mt-2 max-h-52 overflow-auto rounded bg-slate-950 p-3 text-xs text-slate-100">{{ JSON.stringify(selectedStoreResultDetails, null, 2) }}</pre>
             </div>
           </div>
+          <OrderIntegrationSettings v-if="activeAuthSettingsTab === 'stores'" class="mt-4" />
         </section>
 
         <template v-if="activeAuthSettingsTab === 'alibaba'">

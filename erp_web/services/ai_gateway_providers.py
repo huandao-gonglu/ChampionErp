@@ -384,6 +384,9 @@ def edit_images(
     count: int = 1,
     timeout_seconds: int | None = None,
     combine_references: bool = False,
+    aspect_ratio: str = "",
+    max_output_tokens: int | None = None,
+    response_modalities: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     client = _image_client(
         app_dir,
@@ -401,6 +404,9 @@ def edit_images(
             images=images, mode=mode, size=size, quality=quality, count=count,
             timeout_seconds=client.timeout_seconds,
             combine_references=combine_references,
+            aspect_ratio=aspect_ratio,
+            max_output_tokens=max_output_tokens,
+            response_modalities=response_modalities,
         ))
     return ai_direct_request_service.edit_images(
         app_dir=client.app_dir,
@@ -415,6 +421,7 @@ def edit_images(
         count=count,
         timeout_seconds=client.timeout_seconds,
         combine_references=combine_references,
+        aspect_ratio=aspect_ratio,
     )
 
 

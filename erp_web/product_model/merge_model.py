@@ -142,7 +142,7 @@ def validate_platform_draft_root_fields(
         )
 
 
-def _normalize_category_block(value: Any) -> dict[str, Any]:
+def normalize_category_block(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
     code = str(value.get("code") or "").strip().upper()
@@ -311,7 +311,7 @@ def normalize_draft_target_site(
             if isinstance(raw.get("categoryPrecheck"), dict)
             else {}
         ),
-        "category_block": _normalize_category_block(
+        "category_block": normalize_category_block(
             raw.get("category_block")
             if isinstance(raw.get("category_block"), dict)
             else raw.get("categoryBlock")
@@ -823,12 +823,17 @@ def _merge_platform_draft(
             if isinstance(current.get(alias), dict)
             else {}
         )
-    current["category_block"] = _normalize_category_block(
+    primary_block = normalize_category_block(primary_target.get("category_block"))
+    root_block = normalize_category_block(
         current.get("category_block")
         if isinstance(current.get("category_block"), dict)
         else current.get("categoryBlock")
-        if isinstance(current.get("categoryBlock"), dict)
-        else primary_target.get("category_block")
+    )
+    if not normalized_targets and root_block and not primary_block:
+        primary_target["category_block"] = deepcopy(root_block)
+        primary_block = deepcopy(root_block)
+    current["category_block"] = primary_block or (
+        {} if primary_target.get("category_id") else root_block
     )
     for field in ("last_precheck", "category_precheck"):
         current[field] = normalize_precheck(current[field])

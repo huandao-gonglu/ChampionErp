@@ -34,7 +34,9 @@ export function useAiDraftSync(options: {
   const pending = ref(false)
   const refreshing = ref(false)
   const refreshError = ref('')
-  const dirty = computed(() => baseline.value !== draftSignature() || pricingBaseline.value !== pricingSignature())
+  const draftDirty = computed(() => baseline.value !== draftSignature())
+  const pricingDirty = computed(() => pricingBaseline.value !== pricingSignature())
+  const dirty = computed(() => draftDirty.value || pricingDirty.value)
   let disposed = false
   let queued = false
   let generation = 0
@@ -152,5 +154,5 @@ export function useAiDraftSync(options: {
     ? `读取最新草稿失败：${refreshError.value}`
     : pending.value ? '草稿已有更新。当前页面有未保存的修改，已保留；重新加载将以最新保存的数据替换页面内容。' : '')
 
-  return { dirty, pending, refreshing, message, refresh }
+  return { dirty, draftDirty, pending, refreshing, message, refresh }
 }

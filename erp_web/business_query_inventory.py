@@ -3,7 +3,8 @@
 # 值是公开业务视图；含凭据的字段仅提供配置状态，不能读取原值。
 APP_CONFIG_READS = {
     'system_settings': 'settings.system', 'forbidden_categories': 'settings.forbidden_categories',
-    'image_hosting': 'settings.image_hosting', 'ai_tool_approval_mode': 'settings.approval',
+    'image_hosting': 'settings.image_hosting', 'image_presets': 'settings.image_presets',
+    'ai_tool_approval_mode': 'settings.approval',
     'auto_ai_recognition': 'settings.collection', 'alibaba_cookie': 'settings.collection',
     '1688_api': 'settings.collection', 'ai_models': 'settings.models',
     'ai_use_case_bindings': 'settings.model_bindings', 'pricing_defaults': 'settings.pricing_defaults',

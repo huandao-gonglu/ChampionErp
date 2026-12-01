@@ -16,10 +16,19 @@ from erp_web.services.operation_availability import require_model_platform
 
 
 def _draft_bindings(draft, product):
-    defaults = {sku["id"]: sku.get("image_asset_id", "") for sku in product.get("sku_items", [])}
-    return deepcopy([draft.get("images", []),
-                     [(row["sku_id"], row.get("overrides", {}).get("image_asset_id", defaults.get(row["sku_id"], "")))
-                      for row in draft.get("sku_items", [])]])
+    defaults = {
+        sku["id"]: sku.get("image_asset_id", "")
+        for sku in product.get("sku_items", [])
+        if sku.get("active", True)
+    }
+    return deepcopy([
+        draft.get("images", []),
+        [
+            (row["sku_id"], row.get("overrides", {}).get("image_asset_id", defaults.get(row["sku_id"], "")))
+            for row in draft.get("sku_items", [])
+            if row.get("selected") and row["sku_id"] in defaults
+        ],
+    ])
 
 
 def process_selected_images(context, product, body, *, translate, background=False, actor="user"):

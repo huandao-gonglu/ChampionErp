@@ -21,6 +21,7 @@ from .http_route_units import (
     category_routes,
     collect_routes,
     desktop_routes,
+    dev_routes,
     copy_routes,
     get_routes,
     order_routes,
@@ -63,6 +64,7 @@ GET_API_ROUTES = frozenset(
 POST_ROUTE_UNITS = (
     account_routes,
     desktop_routes,
+    dev_routes,
     alibaba_authorization_routes,
     alibaba_direct_purchase_routes,
     task_queue_routes,

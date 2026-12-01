@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
+import { formatDateTime } from '@/utils/format'
 import { useAiPageContextStore } from '@/stores/aiPageContext'
 import type { DraftIndexItem, MarketplaceOption } from '@/types/workflow'
 
@@ -106,7 +107,8 @@ describe('DraftBoxPanel', () => {
 
     expect(wrapper.text()).toContain('创建时间')
     const createdAt = wrapper.get('[data-testid="draft-created-at"]')
-    expect(createdAt.attributes('title')).toBe(row.createdAt)
+    expect(createdAt.attributes('title')).toBe(formatDateTime(row.createdAt))
+    expect(createdAt.attributes('title')).not.toContain('T')
     expect(createdAt.text()).toContain('2026')
     expect(createdAt.text()).toContain('12:34:56')
   })

@@ -149,13 +149,13 @@ describe('系统设置入口与同步间隔', () => {
     expect(wrapper.get('#system-settings-panel-about').text()).toContain('成都环岛公鹿科技有限公司')
     await wrapper.get('[data-testid="view-agreement"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('dialog').text()).toContain('软件许可与服务协议')
-    await wrapper.get('dialog').trigger('cancel')
+    expect(wrapper.get('[data-testid="legal-document-workspace"]').text()).toContain('软件许可与服务协议')
+    await wrapper.get('[data-testid="legal-document-back"]').trigger('click')
     await wrapper.get('[data-testid="view-privacy"]').trigger('click')
-    expect(wrapper.get('dialog').text()).toContain('隐私政策')
+    expect(wrapper.get('[data-testid="legal-document-workspace"]').text()).toContain('隐私政策')
     route.query.settings_section = 'general'
     await flushPromises()
-    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="legal-document-workspace"]').exists()).toBe(false)
     expect(wrapper.get('#system-settings-tab-general').attributes('aria-selected')).toBe('true')
   })
   it('保存有效间隔，低于 5 小时不可提交，失败保留输入', async () => {

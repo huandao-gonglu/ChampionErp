@@ -9,6 +9,7 @@ import { testApiConfig } from '@/api/workflow/settings'
 const formId = useId()
 const formEl = ref<HTMLFormElement | null>(null)
 const settings = ref<ManagedSettings | null>(null)
+const savedSnapshot = ref('')
 const oneboundQuota = ref<OneBoundQuotaView | null>(null)
 const secrets = ref({ alibaba: '', alibaba_crossborder: '', onebound: '', crossborderbus: '' })
 const applications = [
@@ -18,9 +19,21 @@ const applications = [
 const operation = ref<'load' | 'save' | 'test' | 'restore' | null>(null)
 const error = ref('')
 const notice = ref('')
+function editableSnapshot(value: ManagedSettings) {
+  return JSON.stringify({
+    exchange_rates: value.exchange_rates,
+    alibaba_api_application: value.alibaba_api_application,
+    alibaba: { app_key: value.alibaba.app_key, redirect_uri: value.alibaba.redirect_uri },
+    alibaba_crossborder: { app_key: value.alibaba_crossborder.app_key, redirect_uri: value.alibaba_crossborder.redirect_uri },
+    onebound: { api_key: value.onebound.api_key, initial_grant: value.onebound.initial_grant },
+    gemini_canvas_url: value.gemini_canvas_url,
+  })
+}
+const hasSecretInput = computed(() => Object.values(secrets.value).some(value => value.trim().length > 0))
+const dirty = computed(() => Boolean(settings.value) && (hasSecretInput.value || editableSnapshot(settings.value!) !== savedSnapshot.value))
 const saveAction = computed<PageSaveAction>(() => ({
   label: operation.value === 'save' ? '保存中…' : '保存共享设置',
-  disabled: !settings.value || operation.value !== null,
+  disabled: !settings.value || operation.value !== null || !dirty.value,
   form: formId,
   submitForm: () => formEl.value?.requestSubmit(),
 }))
@@ -35,6 +48,8 @@ async function load() {
   error.value = notice.value = ''
   try {
     settings.value = await fetchManagedSettings()
+    savedSnapshot.value = editableSnapshot(settings.value)
+    secrets.value = { alibaba: '', alibaba_crossborder: '', onebound: '', crossborderbus: '' }
     void loadOneBoundQuota()
   }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '共享设置读取失败' }
@@ -52,7 +67,7 @@ async function restoreKey() {
   finally { operation.value = null }
 }
 async function save() {
-  if (!settings.value || operation.value) return
+  if (!settings.value || operation.value || !dirty.value) return
   operation.value = 'save'
   error.value = notice.value = ''
   try {
@@ -76,6 +91,7 @@ async function save() {
       ...(secrets.value.crossborderbus.trim() ? { crossborderbus_client_secret: secrets.value.crossborderbus.trim() } : {}),
       gemini_canvas_url: value.gemini_canvas_url,
     })
+    savedSnapshot.value = editableSnapshot(settings.value)
     secrets.value = { alibaba: '', alibaba_crossborder: '', onebound: '', crossborderbus: '' }
     notice.value = '共享设置已保存'
     void loadOneBoundQuota()

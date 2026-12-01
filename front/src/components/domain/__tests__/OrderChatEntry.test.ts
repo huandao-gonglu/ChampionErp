@@ -32,7 +32,7 @@ describe('订单联系买家入口', () => {
       await entry.trigger('click')
       await flushPromises()
       expect(wrapper.findComponent(OrderChatDialog).props('orderId')).toBe('yandex:4:FBS:123')
-      expect(wrapper.get('button[aria-label="关闭订单详情"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('button[aria-label="返回订单列表"]').attributes('disabled')).toBeDefined()
     }
     expect(fetchOrderChatHistory).not.toHaveBeenCalled()
   })

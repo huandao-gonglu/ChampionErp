@@ -2,7 +2,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createEmptyDraftDetail, createEmptyDraftProductContext, createEmptyProduct } from '@/constants/initialState'
-import { fetchDraftImageState, generateDraftImageSet, planDraftImageSet, processDraftImages, type DraftImageState, type ImageSetPlan } from '@/api/draftImages'
+import { fetchDraftImageState, generateDraftImageSet, planDraftImageSet, processDraftImages, resetDraftImages, type DraftImageState, type ImageSetPlan } from '@/api/draftImages'
 import { saveDraft, uploadImages } from '@/api/workflow/catalog'
 import type { DraftMutationResponse } from '@/api/workflow/normalizers'
 import type { ImageBatchSnapshot } from '@/api/imageBatches'
@@ -15,7 +15,7 @@ vi.mock('@/utils/desktopHandoff', async importOriginal => {
   return { ...actual, launchDesktop: vi.fn() }
 })
 
-vi.mock('@/api/draftImages', () => ({ fetchDraftImageState: vi.fn(), processDraftImages: vi.fn(), planDraftImageSet: vi.fn(), generateDraftImageSet: vi.fn() }))
+vi.mock('@/api/draftImages', () => ({ fetchDraftImageState: vi.fn(), processDraftImages: vi.fn(), planDraftImageSet: vi.fn(), generateDraftImageSet: vi.fn(), resetDraftImages: vi.fn() }))
 vi.mock('@/api/workflow/catalog', () => ({ saveDraft: vi.fn(), uploadImages: vi.fn() }))
 vi.mock('@/services/withAiConversation', () => ({
   withAiConversation: (_title: string, execute: (id: string) => Promise<unknown>) => execute('conversation-image-test'),
@@ -95,9 +95,9 @@ describe('图片工作台操作与恢复', () => {
     expect(save).not.toHaveBeenCalled()
     await work.planSet([], undefined, '统一光线', ['red'])
     expect(save).toHaveBeenCalledOnce()
-    expect(planDraftImageSet).toHaveBeenCalledWith(draft.value, [], undefined, '统一光线', ['red'], 'conversation-image-test')
+    expect(planDraftImageSet).toHaveBeenCalledWith(draft.value, [], undefined, '统一光线', ['red'], {})
   })
-  it('套图先保存后规划，生成完成仍保留旧引用；采用与撤销只修改共用图', async () => {
+  it('套图先保存后组装，生成完成仍保留旧引用；采用与撤销只修改共用图', async () => {
     const { work, draft, response, save } = fixture()
     await flushPromises()
     const plan: ImageSetPlan = { style: '简洁留白', pages: [
@@ -107,7 +107,7 @@ describe('图片工作台操作与恢复', () => {
     vi.mocked(planDraftImageSet).mockResolvedValue({ ok: true, plan, updated_at: 'v1' })
     expect((await work.planSet(['common', 'shared'], 2, '明亮'))?.plan).toEqual(plan)
     expect(save).toHaveBeenCalledOnce()
-    expect(planDraftImageSet).toHaveBeenCalledWith(draft.value, ['common', 'shared'], 2, '明亮', [], 'conversation-image-test')
+    expect(planDraftImageSet).toHaveBeenCalledWith(draft.value, ['common', 'shared'], 2, '明亮', [], {})
     const active = { ...batch(), image_set: plan }
     vi.mocked(generateDraftImageSet).mockResolvedValue(response(draft.value, active))
     await work.generateSet(plan, 'v1')
@@ -535,5 +535,34 @@ describe('图片工作台操作与恢复', () => {
         plan: undefined, updatedAt: draft.value.updatedAt, baseRequestId: 'set-base', retryPageIds: ['main'],
       }, 'conversation-image-test')
     } finally { delete window.championDesktop }
+  })
+  it('恢复原图后更新草稿、清空旧批次与本地撤销栈并提示素材保留', async () => {
+    const { work, draft, response } = fixture()
+    await flushPromises()
+    await work.remove(['shared'])
+    expect(work.undoLabel.value).toContain('移出')
+    work.batch.value = batch(true)
+
+    const restored = clone(draft.value)
+    restored.updatedAt = 'reset-v2'
+    restored.images = [{ assetId: 'common', role: 'main', order: 0 }]
+    restored.skuItems[0].overrides = {}
+    vi.mocked(resetDraftImages).mockResolvedValueOnce({
+      ...response(restored, null),
+      draft: restored,
+      batch: null,
+      skuInspection: { bound_sku_count: 1, candidate_reference_ids: ['common'], missing_with_facts: [], missing_needs_visual_fact: [] },
+    } as DraftMutationResponse & { batch: ImageBatchSnapshot | null; skuInspection: { bound_sku_count: number; candidate_reference_ids: string[]; missing_with_facts: []; missing_needs_visual_fact: [] } })
+
+    const beforeReset = draft.value
+    await work.resetOriginal()
+    expect(resetDraftImages).toHaveBeenCalledWith(beforeReset)
+    expect(draft.value.updatedAt).toBe('reset-v2')
+    expect(draft.value.skuItems[0].overrides.image_asset_id).toBeUndefined()
+    expect(work.batch.value).toBeNull()
+    expect(work.undoLabel.value).toBe('')
+    expect(work.redoLabel.value).toBe('')
+    expect(work.skuInspection.value?.bound_sku_count).toBe(1)
+    expect(work.notice.value).toContain('已恢复为初始原图')
   })
 })

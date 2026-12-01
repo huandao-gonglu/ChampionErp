@@ -197,11 +197,8 @@ describe('订单采购交互', () => {
     expect(wrapper.get('.detail-task').text()).toContain('采购已登记 0/2 件')
     expect(wrapper.get('.sidebar-fact details').attributes('open')).toBeUndefined()
     expect(wrapper.get('.detail-task-footer').text()).toContain('登记采购单')
-    expect(wrapper.get('dialog').attributes('style')).toContain('1120px')
-    await wrapper
-      .findAll('button')
-      .find((b) => b.attributes('aria-label') === '关闭订单详情')!
-      .trigger('click')
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    await wrapper.get('button[aria-label="返回订单列表"]').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
   })
   it('仪表盘仅显示摘要和订单入口', () => {

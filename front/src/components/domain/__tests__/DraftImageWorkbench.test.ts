@@ -23,8 +23,8 @@ function fixture() {
   draft.skuItems = product.skuItems.map(sku => ({ sku_id: sku.id, selected: true, overrides: {}, sku: sku.id, stock: '20', pricing: {}, publications: {}, attributes_by_target: {} }))
   const busy = ref(false), batch = ref<ImageBatchSnapshot | null>(null)
   const controller: DraftImageWorkbenchController = {
-    busy: computed(() => busy.value), checking: ref(false), batch, notice: ref(''), undoLabel: computed(() => 'AI 修改 2 张'), redoLabel: computed(() => ''),
-    start: vi.fn(), resumeTranslation: vi.fn(), resumeImageSet: vi.fn(), add: vi.fn(), upload: vi.fn(), remove: vi.fn(), reorder: vi.fn(), undo: vi.fn(), redo: vi.fn(),
+    busy: computed(() => busy.value), checking: ref(false), batch, skuInspection: ref(null), notice: ref(''), undoLabel: computed(() => 'AI 修改 2 张'), redoLabel: computed(() => ''),
+    start: vi.fn(), resumeTranslation: vi.fn(), resumeImageSet: vi.fn(), add: vi.fn(), upload: vi.fn(), confirmKeep: vi.fn(), resetOriginal: vi.fn(), remove: vi.fn(), reorder: vi.fn(), undo: vi.fn(), redo: vi.fn(),
     planSet: vi.fn(), generateSet: vi.fn(), applySet: vi.fn(),
   }
   const wrapper = mount(DraftImageWorkbench, { attachTo: document.body, props: { draft, productContext: product, loading: false, controller }, global: { stubs: { Teleport: true } } })
@@ -54,7 +54,7 @@ describe('草稿图片 V2 工作台', () => {
     expect(controller.start).toHaveBeenCalledWith('translate', ['common'], '')
     expect(wrapper.vm.pendingImageAction()).toBeUndefined()
   })
-  it('按绑定分别限制修图和套图规划，已有素材仍可选中', async () => {
+  it('按绑定限制修图，预设直出套图不再被已退役的规划模型阻断', async () => {
     const { wrapper, draft } = fixture()
     await wrapper.get('[data-region="sku"] input[aria-label="选择处理图片 red"]').setValue(true)
     setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: [], desktop_reason: '使用桌面端', blocked_use_cases: { 'image.translate': 'Gemini Canvas 需要桌面端' } })
@@ -63,13 +63,14 @@ describe('草稿图片 V2 工作台', () => {
     expect(button(wrapper, '翻译图片').attributes('disabled')).toBeDefined()
     expect(button(wrapper, '生成套图').attributes('disabled')).toBeUndefined()
     expect(wrapper.text()).toContain('Gemini Canvas 需要桌面端')
-    setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: [], desktop_reason: '', blocked_use_cases: { 'image.plan': '套图规划需要 API 模型' } })
+    setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: [], desktop_reason: '', blocked_use_cases: {} })
     await flushPromises()
     expect(button(wrapper, 'AI 修改').attributes('disabled')).toBeUndefined()
     expect(button(wrapper, '生成套图').attributes('disabled')).toBeUndefined()
     await button(wrapper, '生成套图').trigger('click')
     await wrapper.get('input[value="sku"]').setValue()
-    expect(button(wrapper, '自动规划套图').attributes('disabled')).toBeUndefined()
+    expect(button(wrapper, '预览/微调方案').attributes('disabled')).toBeUndefined()
+    draft.images = []
     draft.skuItems.forEach(row => { row.selected = false })
     await flushPromises()
     expect(button(wrapper, '生成套图').attributes('disabled')).toBeDefined()
@@ -171,10 +172,11 @@ describe('草稿图片 V2 工作台', () => {
     await flushPromises()
     expect(wrapper.get('input[aria-label="选择处理图片 common"]').element).toHaveProperty('checked', false)
     const dialog = wrapper.get('dialog[open]')
+    const backdrop = wrapper.get('[data-testid="workspace-dialog-backdrop"]')
     const pointer = { isPrimary: true, button: 0, pointerId: 1 }
-    await dialog.get('img').trigger('pointerdown', pointer); await dialog.trigger('pointerup', pointer)
+    await dialog.get('img').trigger('pointerdown', pointer); await backdrop.trigger('pointerup', pointer)
     expect(wrapper.find('dialog[open]').exists()).toBe(true)
-    await dialog.trigger('pointerdown', pointer); await dialog.trigger('pointerup', pointer)
+    await backdrop.trigger('pointerdown', pointer); await backdrop.trigger('pointerup', pointer)
     await flushPromises()
     expect(wrapper.find('dialog[open]').exists()).toBe(false)
     await wrapper.get('input[aria-label="选择处理图片 common"]').setValue(true)
@@ -233,5 +235,121 @@ describe('草稿图片 V2 工作台', () => {
     expect(retryAll.text()).toContain('重试全部失败项（2）')
     await retryAll.trigger('click')
     expect(controller.generateSet).toHaveBeenCalledWith(undefined, '2026-11-23T00:00:00Z', ['p2', 'p3'])
+  })
+  it('工作台展示缺图 SKU 态势条与卡片筛选，点击仅补画缺图直达缺图模式', async () => {
+    const { wrapper, controller } = fixture()
+    controller.skuInspection.value = {
+      bound_sku_count: 2,
+      candidate_reference_ids: ['common'],
+      missing_with_facts: [{
+        group_key: 'm_mint', sku_ids: ['mint-500', 'mint-750'], names: ['薄荷绿 500ml', '薄荷绿 750ml'],
+        options_summary: '薄荷绿', has_visual_facts: true, auto_description: '目标规格：薄荷绿。',
+        candidate_reference_ids: ['common'],
+      }],
+      missing_needs_visual_fact: [{
+        group_key: 'm_amb', sku_ids: ['style-a'], names: ['尊享A款'],
+        options_summary: '尊享A款', has_visual_facts: false, auto_description: '',
+        candidate_reference_ids: ['common'],
+      }],
+    }
+    await flushPromises()
+    expect(wrapper.get('[data-testid="missing-sku-banner"]').text()).toContain('检测到 3 个已选 SKU 缺少独立原图')
+    expect(wrapper.findAll('[data-testid="missing-sku-card-clear"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="missing-sku-card-ambiguous"]')).toHaveLength(1)
+
+    // 切换到「缺图待补」筛选后只显示缺图卡片
+    await wrapper.findAll('[role="tab"]').find(t => t.text().includes('缺图待补'))!.trigger('click')
+    expect(wrapper.findAll('[data-region="sku"] [data-image-id]')).toHaveLength(0)
+    expect(wrapper.findAll('[data-testid="missing-sku-card-clear"]')).toHaveLength(1)
+
+    // 一键打开「仅补画缺图 SKU」模式
+    await wrapper.get('[data-testid="quick-fill-missing-skus"]').trigger('click')
+    await flushPromises()
+    const missingRadio = wrapper.get('input[name="image-set-scope"][value="missing_only"]').element as HTMLInputElement
+    expect(missingRadio.checked).toBe(true)
+  })
+  it('未加工原图展示确认原图可用按钮；已加工或已确认保留后显示图片已就绪徽章', async () => {
+    const { wrapper, draft, product, controller } = fixture()
+    expect(wrapper.find('[data-testid="draft-images-ready-badge"]').exists()).toBe(false)
+    const confirmBtn = wrapper.get('[data-testid="confirm-keep-images"]')
+    await confirmBtn.trigger('click')
+    expect(controller.confirmKeep).toHaveBeenCalledOnce()
+
+    // 变为已加工图片后自动显示就绪徽章并隐藏原图确认按钮
+    product.imagePool[0].origin = 'ai_generated'
+    await flushPromises()
+    expect(wrapper.get('[data-testid="draft-images-ready-badge"]').text()).toContain('图片已就绪')
+    expect(wrapper.find('[data-testid="confirm-keep-images"]').exists()).toBe(false)
+
+    // 原图确认保留（mode='kept'）同样视为已就绪
+    product.imagePool[0].origin = 'source'
+    draft.raw = { image_preparation: { mode: 'kept', fingerprint: 'fp' } }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="draft-images-ready-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="confirm-keep-images"]').exists()).toBe(false)
+  })
+  it('共用图展示序号角标并支持一键设为首图', async () => {
+    const { wrapper, draft, controller } = fixture()
+    draft.images.push({ assetId: 'pink', role: 'detail', order: 1 })
+    await flushPromises()
+    const badges = wrapper.findAll('[data-region="common"] [data-testid="common-order-badge"]').map(node => node.text())
+    expect(badges).toEqual(['01 主图', '02'])
+    expect(wrapper.find('[data-region="common"] [data-image-id="common"] [data-testid="quick-set-main"]').exists()).toBe(false)
+    await wrapper.get('[data-region="common"] [data-image-id="pink"] [data-testid="quick-set-main"]').trigger('click')
+    expect(controller.reorder).toHaveBeenCalledWith(['pink', 'common'])
+  })
+  it('原始未改草稿隐藏恢复原图按钮；作图或修改后展示并经确认弹窗触发恢复', async () => {
+    const { wrapper, draft, product, controller } = fixture()
+    expect(wrapper.find('[data-testid="reset-original-images"]').exists()).toBe(false)
+
+    // 变为已加工图片后出现「恢复原图」按钮
+    product.imagePool[0].origin = 'ai_generated'
+    await flushPromises()
+    const resetBtn = wrapper.get('[data-testid="reset-original-images"]')
+    await resetBtn.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('dialog[open]')
+    expect(dialog.text()).toContain('恢复为初始原图？')
+    expect(dialog.text()).toContain('保留在商品素材池中')
+
+    // 内部按下、外部松开不关闭弹窗；正常遮罩点击关闭弹窗
+    const backdrop = wrapper.get('[data-testid="workspace-dialog-backdrop"]')
+    const pointer = { isPrimary: true, button: 0, pointerId: 1 }
+    await dialog.get('form').trigger('pointerdown', pointer)
+    await backdrop.trigger('pointerup', pointer)
+    expect(wrapper.find('dialog[open]').exists()).toBe(true)
+    await backdrop.trigger('pointerdown', pointer)
+    await backdrop.trigger('pointerup', pointer)
+    await flushPromises()
+    expect(wrapper.find('dialog[open]').exists()).toBe(false)
+
+    // 重新打开并确认恢复
+    await resetBtn.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-reset-original-images"]').trigger('click')
+    expect(controller.resetOriginal).toHaveBeenCalledOnce()
+
+    // SKU 覆盖图或手工改图时间戳同样触发展示恢复按钮
+    product.imagePool[0].origin = 'source'
+    draft.skuItems[0].overrides.image_asset_id = 'result'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="reset-original-images"]').exists()).toBe(true)
+  })
+  it('取消勾选的 SKU 图片不展示在 SKU 图片区，也不参与全选、计数或恢复原图触发', async () => {
+    const { wrapper, draft } = fixture()
+    expect(wrapper.find('[data-region="sku"] [data-image-id="pink"]').exists()).toBe(true)
+    expect(wrapper.get('footer').text()).toContain('共 3 张图片（已去重）')
+
+    draft.skuItems[1].selected = false
+    draft.skuItems[1].overrides.image_asset_id = 'result'
+    await flushPromises()
+
+    expect(wrapper.find('[data-region="sku"] [data-image-id="pink"]').exists()).toBe(false)
+    expect(wrapper.find('[data-region="sku"] [data-image-id="result"]').exists()).toBe(false)
+    expect(wrapper.get('footer').text()).toContain('共 2 张图片（已去重）')
+    expect(wrapper.find('[data-testid="reset-original-images"]').exists()).toBe(false)
+
+    await button(wrapper.get('[data-region="sku"]'), '全选本区').trigger('click')
+    expect(wrapper.text()).toContain('已选 1 张')
   })
 })

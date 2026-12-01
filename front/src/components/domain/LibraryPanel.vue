@@ -485,7 +485,7 @@ function confirmDeleteAction() {
           <col />
           <col class="w-[184px]" />
           <col class="w-[92px]" />
-          <col class="w-[136px]" />
+          <col class="w-[148px]" />
           <col class="w-[186px]" />
         </template>
         <template #head>
@@ -546,7 +546,7 @@ function confirmDeleteAction() {
               <div class="min-w-0 flex-1">
                 <button
                   type="button"
-                  class="block max-w-full truncate text-left text-xs font-semibold text-accent-950 transition hover:text-primary-700 dark:text-white dark:hover:text-primary-300"
+                  class="block max-w-full truncate text-left text-xs font-semibold text-accent-950 dark:text-white"
                   :title="item.title || item.productId"
                   :disabled="props.loading"
                   @click="emit('edit', item)"
@@ -600,7 +600,7 @@ function confirmDeleteAction() {
                 :href="item.sourceUrl"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[11px] text-accent-500 transition hover:text-primary-700 hover:underline dark:text-accent-400 dark:hover:text-primary-300"
+                class="inline-flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[11px] text-accent-500 transition hover:text-accent-900 hover:underline dark:text-accent-400 dark:hover:text-white"
                 :title="item.sourceUrl"
               >
                 <span class="truncate">{{ item.sourceUrl.replace(/^https?:\/\//i, '') }}</span>
@@ -620,16 +620,16 @@ function confirmDeleteAction() {
             <span v-else class="mt-1 block text-[11px] text-accent-400 dark:text-accent-500">暂无来源链接</span>
           </td>
 
-          <!-- 采集状态（中文化标签 + 彩色圆点） -->
-          <td>
-            <span class="library-status" :data-tone="statusMeta(item.collectStatus).tone" :title="item.collectStatus || '待补全'">
+          <!-- 采集状态（复用全局微圆角状态标签） -->
+          <td class="whitespace-nowrap">
+            <span class="status-badge !text-[11px]" :data-tone="statusMeta(item.collectStatus).tone" :title="item.collectStatus || '待补全'">
               <span class="status-dot" aria-hidden="true" />
               {{ statusMeta(item.collectStatus).label }}
             </span>
           </td>
 
           <!-- 更新时间 -->
-          <td class="text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+          <td class="whitespace-nowrap tabular-nums text-accent-600 dark:text-accent-300">
             {{ formatDateTime(item.updatedAt || item.createdAt) }}
           </td>
 
@@ -750,29 +750,5 @@ function confirmDeleteAction() {
 }
 .filter-tab[aria-pressed='true'] .tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;
-}
-.library-status {
-  @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-0.5 text-[11px] font-medium;
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-}
-.status-dot {
-  @apply size-1.5 shrink-0 rounded-full bg-current;
-}
-.library-status[data-tone='success'] {
-  background: var(--tone-success-bg);
-  color: var(--tone-success-text);
-}
-.library-status[data-tone='danger'] {
-  background: var(--tone-danger-bg);
-  color: var(--tone-danger-text);
-}
-.library-status[data-tone='warning'] {
-  background: var(--tone-warning-bg);
-  color: var(--tone-warning-text);
-}
-.library-status[data-tone='info'] {
-  background: var(--tone-info-bg);
-  color: var(--tone-info-text);
 }
 </style>

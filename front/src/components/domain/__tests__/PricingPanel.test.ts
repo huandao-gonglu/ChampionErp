@@ -430,19 +430,26 @@ describe('PricingPanel 对齐 Penpot 核价原型', () => {
     await wrapper.get('.pricing-results-alert button').trigger('click')
     expect(wrapper.emitted('calculate')).toHaveLength(1)
   })
-  it('明细抽屉内按下、遮罩松开不关闭，完整遮罩点击关闭', async () => {
-    const wrapper = mountPricing([skuRow()])
-    await flushPromises()
-    await wrapper.get('.pricing-detail-button').trigger('click')
-    await flushPromises()
-    const detail = wrapper.findAllComponents(WorkspaceDialog).find(dialog => dialog.props('title') === 'SKU 核价明细')!
-    const pointer = { isPrimary: true, button: 0, pointerId: 1 }
-    await detail.get('input').trigger('pointerdown', pointer)
-    await detail.get('dialog').trigger('pointerup', pointer)
-    expect(detail.props('open')).toBe(true)
-    await detail.get('dialog').trigger('pointerdown', pointer)
-    await detail.get('dialog').trigger('pointerup', pointer)
-    expect(detail.props('open')).toBe(false)
+  it('明细抽屉不进入模态顶层，内按下遮罩松开不关闭，完整遮罩点击关闭', async () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal')
+    try {
+      const wrapper = mountPricing([skuRow()])
+      await flushPromises()
+      await wrapper.get('.pricing-detail-button').trigger('click')
+      await flushPromises()
+      expect(showModal).not.toHaveBeenCalled()
+      const detail = wrapper.findAllComponents(WorkspaceDialog).find(dialog => dialog.props('title') === 'SKU 核价明细')!
+      const backdrop = detail.get('[data-testid="workspace-dialog-backdrop"]')
+      const pointer = { isPrimary: true, button: 0, pointerId: 1 }
+      await detail.get('input').trigger('pointerdown', pointer)
+      await backdrop.trigger('pointerup', pointer)
+      expect(detail.props('open')).toBe(true)
+      await backdrop.trigger('pointerdown', pointer)
+      await backdrop.trigger('pointerup', pointer)
+      expect(detail.props('open')).toBe(false)
+    } finally {
+      showModal.mockRestore()
+    }
   })
 
   it('旧报价及已上架商品佣金回执不能作为上架前有效报价', async () => {

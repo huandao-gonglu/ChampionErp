@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import { PhArrowLeft } from '@phosphor-icons/vue'
 import AlibabaPaymentAgreement from './AlibabaPaymentAgreement.vue'
 import AlibabaPurchasePayment from './AlibabaPurchasePayment.vue'
 import { batchPurchaseOptions, previewBatchPurchase, createSelfPurchase, reconcileSelfPurchase, selfPurchaseCashier, paySelfPurchase } from '@/api/alibabaSelfPurchase'
@@ -115,8 +115,25 @@ onMounted(() => run(load))
 </script>
 
 <template>
-  <WorkspaceDialog :open="true" title="1688 批量采购" width="880px" :close-disabled="busy" @close="emit('close')">
-    <div class="space-y-5">
+  <section class="order-ui space-y-5" aria-label="1688 批量采购" data-testid="batch-purchase-workspace">
+    <header class="page-header-sticky flex flex-wrap items-center justify-between gap-3 border-b border-accent-200/90 !pb-3 dark:border-dark-700">
+      <div class="flex items-center gap-3">
+        <button
+          type="button"
+          class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+          :disabled="busy"
+          @click="emit('close')"
+        >
+          <PhArrowLeft :size="15" aria-hidden="true" />返回订单详情
+        </button>
+        <span class="h-5 w-px shrink-0 bg-accent-200 dark:bg-dark-700" aria-hidden="true" />
+        <h2 class="text-base font-bold text-accent-950 dark:text-white">1688 批量采购</h2>
+      </div>
+      <button type="button" class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm" :disabled="busy" @click="run(load)">
+        刷新采购记录
+      </button>
+    </header>
+    <div class="detail-card space-y-5">
       <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }}</p>
       <p v-if="busy" role="status" class="text-sm">正在处理，请稍候…</p>
       <section v-if="warehouse?.receiving_address" class="rounded-lg bg-accent-50 p-3 text-sm dark:bg-dark-800" aria-label="统一收货仓">
@@ -171,7 +188,6 @@ onMounted(() => run(load))
         <label class="flex gap-2 text-sm"><input v-model="confirmed" type="checkbox" :disabled="busy" aria-label="确认批量采购" />已核对商品、数量、收货仓及金额，确认创建采购订单并按各组所选渠道免密支付。</label>
         <button class="btn btn-primary" :disabled="!canSubmit" @click="submit">确认批量创建并支付</button>
       </section>
-      <button class="text-sm text-primary-700 dark:text-primary-300" :disabled="busy" @click="run(load)">刷新采购记录</button>
     </div>
-  </WorkspaceDialog>
+  </section>
 </template>

@@ -321,6 +321,8 @@ class DesktopConnections:
                 error = DesktopUnavailable(reply.get('error') or '本机操作失败。', outcome_unknown=bool(reply.get('outcome_unknown')))
                 if not error.outcome_unknown:
                     error.code = reply.get('error_code') or error.code
+                if isinstance(reply.get('trace'), dict) and reply['trace']:
+                    error.trace = dict(reply['trace'])
                 raise error
             result = reply.get('result')
             if not isinstance(result, dict):

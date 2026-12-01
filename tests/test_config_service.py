@@ -103,23 +103,26 @@ def test_resolve_ai_model_inherits_default_general_model_without_list_fallback()
     for use_case in ("global.chat", "category.product_match", "copy.generate", "text.translate"):
         assert ai_model_config.resolve_ai_model(config, use_case)["id"] == "main_deepseek"
 
-    # image.plan 需要识图：不静默回落到排在第一位的 legacy_vision，而是明确提示缺少图片理解能力。
-    with pytest.raises(RuntimeError) as missing_vision:
-        ai_model_config.resolve_ai_model(config, "image.plan")
-    assert "套图规划" in str(missing_vision.value)
-    assert "pniccDeepSeek" in str(missing_vision.value)
-    assert "图片理解" in str(missing_vision.value)
-    assert "高级：按功能单独覆盖" in str(missing_vision.value)
-
-    # 仅在显式单独覆写 image.plan 时走独立模型；其余仍继承 global.chat。
-    overridden = {
+    # 历史遗留的 image.plan 绑定在规范化时自动清理，不阻断旧配置读取。
+    with_legacy = {
         **config,
         "ai_use_case_bindings": {
             "global.chat": {"model_id": "main_deepseek"},
             "image.plan": {"model_id": "legacy_vision"},
         },
     }
-    assert ai_model_config.resolve_ai_model(overridden, "image.plan")["id"] == "legacy_vision"
+    normalized_bindings = ai_model_config.normalize_ai_use_case_bindings(with_legacy["ai_use_case_bindings"])
+    assert "image.plan" not in normalized_bindings
+
+    # 仅在显式单独覆写子功能时走独立模型；其余仍继承 global.chat。
+    overridden = {
+        **config,
+        "ai_use_case_bindings": {
+            "global.chat": {"model_id": "main_deepseek"},
+            "copy.generate": {"model_id": "legacy_vision"},
+        },
+    }
+    assert ai_model_config.resolve_ai_model(overridden, "copy.generate")["id"] == "legacy_vision"
     assert ai_model_config.resolve_ai_model(overridden, "category.product_match")["id"] == "main_deepseek"
 
     # 切换默认通用模型后，所有未单独覆盖的子功能同步切换。
@@ -129,7 +132,7 @@ def test_resolve_ai_model_inherits_default_general_model_without_list_fallback()
             "global.chat": {"model_id": "legacy_vision"},
         },
     }
-    for use_case in ("global.chat", "category.product_match", "copy.generate", "text.translate", "image.plan"):
+    for use_case in ("global.chat", "category.product_match", "copy.generate", "text.translate"):
         assert ai_model_config.resolve_ai_model(switched, use_case)["id"] == "legacy_vision"
 
 

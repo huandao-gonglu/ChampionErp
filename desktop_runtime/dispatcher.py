@@ -92,9 +92,14 @@ def _dispatch_browser_ai(config, operation, params, model, timeout):
     if operation == 'canvas.check':
         checked = check_canvas_connection(config.directory, model, timeout, force_login=params['force_login'])
         ready_accounts = int(checked.get('ready_accounts') or 1) if isinstance(checked, dict) else 1
+        max_concurrency = (
+            int(checked.get('max_concurrency') or ready_accounts)
+            if isinstance(checked, dict) and checked.get('max_concurrency') is not None
+            else ready_accounts
+        )
         return {
             'ok': True, 'profile_dir': '', 'browser_url': browser_ai_runtime.browser_ai_url(model),
-            'port': 0, 'ready_accounts': ready_accounts,
+            'port': 0, 'ready_accounts': ready_accounts, 'max_concurrency': max_concurrency,
         }
     if operation == 'canvas.account.login':
         return login_canvas_account(
@@ -115,10 +120,14 @@ def _dispatch_browser_ai(config, operation, params, model, timeout):
                 path = Path(directory) / f'{index}.image'
                 path.write_bytes(base64.b64decode(encoded, validate=True))
                 images.append({'id': str(item.get('id') or ''), 'path': str(path)})
+            raw_modalities = params.get('response_modalities')
             results = GeminiCanvasProvider().edit_images(LocalImageEditRequest(
                 app_dir=config.directory, model=model, prompt=params['prompt'], images=images,
                 mode=params['mode'], count=params['count'], timeout_seconds=timeout,
                 combine_references=params['combine_references'],
+                aspect_ratio=params.get('aspect_ratio', ''),
+                max_output_tokens=params.get('max_output_tokens'),
+                response_modalities=tuple(raw_modalities) if raw_modalities else None,
             ))
             return {'images': [{**{k: v for k, v in item.items() if k != 'bytes'},
                                 'data': base64.b64encode(item['bytes']).decode('ascii')} for item in results]}

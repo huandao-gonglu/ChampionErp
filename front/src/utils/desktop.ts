@@ -33,14 +33,18 @@ export function modelRequiresDesktop(useCase: string): boolean {
   return !(availability.value?.delegated_use_cases || []).includes(useCase)
 }
 
-const localFields = new Set(['command', 'profile', 'sandbox', 'browser_mode', 'browser_profile', 'browser_port', 'browser_url', 'browser_proxy'])
+const browserLocalFields = new Set(['browser_mode', 'browser_profile', 'browser_port', 'browser_url', 'browser_proxy'])
+const cliLocalFields = new Set(['command', 'profile', 'sandbox'])
+const localFields = new Set([...browserLocalFields, ...cliLocalFields])
 
-/** 先通过受限桌面 IPC 保存本机字段，业务 HTTP 只提交连接引用。 */
+/** 先通过受限桌面 IPC 保存本机字段，业务 HTTP 只提交连接引用；按连接类型严格隔离字段避免指纹漂移。 */
 export async function prepareLocalModel(model: Record<string, unknown>): Promise<Record<string, unknown>> {
-  if (!['browser', 'cli'].includes(String(model.connection_type))) return model
+  const connectionType = String(model.connection_type || '')
+  if (!['browser', 'cli'].includes(connectionType)) return model
+  const allowedFields = connectionType === 'browser' ? browserLocalFields : cliLocalFields
   const prepared = { ...model }
   const reference = String(model.local_connection_id || model.id || '')
-  const fields = Object.fromEntries(Object.entries(model).filter(([key]) => localFields.has(key)).map(([key, value]) => [key, String(value ?? '')]))
+  const fields = Object.fromEntries(Object.entries(model).filter(([key]) => allowedFields.has(key)).map(([key, value]) => [key, String(value ?? '')]))
   if (!desktopOperationReason() && window.championDesktop?.configureModels && Object.keys(fields).length) {
     const saved = await window.championDesktop.configureModels({ [reference]: fields })
     prepared.local_connection_id = reference

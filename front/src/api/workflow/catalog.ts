@@ -9,7 +9,6 @@ import type {
   DraftDetail,
   DraftProductContext,
   CollectForm,
-  ImageAsset,
   Marketplace,
   MarketplaceTargetSite,
   Product,
@@ -34,7 +33,6 @@ import {
   normalizeDraftsIndex,
   normalizeProductMutation,
   normalizeProductsIndex,
-  toBackendImageAsset,
   toBackendDraftDetail,
   toBackendProduct,
 } from './normalizers'
@@ -335,14 +333,6 @@ export async function uploadImages(product: Pick<DraftProductContext, 'productId
       selected: true,
       is_main: index === 0 && product.imagePool.length === 0,
     })),
-  })
-  return normalizeProductMutation(response.data)
-}
-
-export async function saveImagePool(product: Product, imagePool: ImageAsset[]): Promise<ProductMutationResponse> {
-  const response = await apiClient.post('/api/image-pool/save', {
-    product_id: requiredProductId(product, '保存图片池'),
-    image_pool: imagePool.map(toBackendImageAsset),
   })
   return normalizeProductMutation(response.data)
 }

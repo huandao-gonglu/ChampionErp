@@ -27,12 +27,15 @@ beforeEach(() => {
   })
 })
 
-it('管理员读取仅展示配置状态，空密钥保存时沿用已有值', async () => {
+it('管理员读取仅展示配置状态，未修改时禁用保存；修改非密钥字段后空密钥沿用已有值', async () => {
   const wrapper = mount(ManagedSettingsPanel); await flushPromises()
   expect(wrapper.findAll('input[type="password"]').every(input => (input.element as HTMLInputElement).value === '')).toBe(true)
+  expect(wrapper.get('header button[type="submit"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('input[max="120"]').setValue('15')
+  expect(wrapper.get('header button[type="submit"]').attributes('disabled')).toBeUndefined()
   await wrapper.get('form').trigger('submit'); await flushPromises()
   const payload = vi.mocked(saveManagedSettings).mock.calls[0][0]
-  expect(payload).toMatchObject({ revision: 'revision-1', exchange_rates: saved.exchange_rates })
+  expect(payload).toMatchObject({ revision: 'revision-1', exchange_rates: { ...saved.exchange_rates, exchange_rate_timeout_seconds: 15 } })
   expect(payload.alibaba_crossborder).not.toHaveProperty('app_secret')
   expect(payload.alibaba_crossborder).not.toHaveProperty('secret_configured')
   expect(payload.alibaba).toEqual({ app_key: saved.alibaba.app_key, redirect_uri: saved.alibaba.redirect_uri })

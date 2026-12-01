@@ -10,25 +10,28 @@ const props = withDefaults(defineProps<{ embedded?: boolean; active?: boolean }>
   active: true,
 })
 const settings = ref<ProductResearchConfig | null>(null)
+const savedSnapshot = ref('')
 const busy = ref(false)
 const message = ref('')
 const error = ref('')
 const provider = computed(() => settings.value?.searchProviders.find(item => item.providerStrategy === 'sorftime'))
 const supportedMarkets = computed(() => settings.value?.targetMarkets.filter(item => item.platform === 'amazon' && item.site === 'amazon.com') || [])
+const dirty = computed(() => Boolean(settings.value) && JSON.stringify(settings.value) !== savedSnapshot.value)
 async function save() {
-  if (!settings.value) return
+  if (!settings.value || !dirty.value) return
   busy.value = true
   error.value = ''
   message.value = ''
   try {
     settings.value = await saveProductResearchSettings(settings.value)
+    savedSnapshot.value = JSON.stringify(settings.value)
     message.value = '选品设置已保存'
   } catch (exc) { error.value = exc instanceof Error ? exc.message : '保存失败' }
   finally { busy.value = false }
 }
 const saveAction = computed<PageSaveAction | null>(() => (
   props.active && provider.value
-    ? { label: busy.value ? '保存中…' : '保存设置', disabled: busy.value, onClick: save }
+    ? { label: busy.value ? '保存中…' : '保存设置', disabled: busy.value || !dirty.value, onClick: save }
     : null
 ))
 const { hasHost } = usePageSaveAction(saveAction)
@@ -53,7 +56,10 @@ function bindMarket(marketId: string, enabled: boolean) {
   else market.searchMethods.push({ methodId: provider.value.id, enabled, prompt: '', configJson: {}, raw: {} })
 }
 onMounted(async () => {
-  try { settings.value = await fetchProductResearchSettings() }
+  try {
+    settings.value = await fetchProductResearchSettings()
+    savedSnapshot.value = JSON.stringify(settings.value)
+  }
   catch (exc) { error.value = exc instanceof Error ? exc.message : '读取设置失败' }
 })
 </script>

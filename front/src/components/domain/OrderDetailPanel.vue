@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
-import { PhX, PhDotsThree, PhCaretDown, PhPackage, PhCheckCircle } from '@phosphor-icons/vue'
+import { PhArrowLeft, PhDotsThree, PhCaretDown, PhPackage, PhCheckCircle } from '@phosphor-icons/vue'
 import { useAiPageContext } from '@/composables/useAiPageContext'
 import { fetchOrderDetail } from '@/api/orders'
 import type { OrderDetail } from '@/types/orders'
@@ -133,313 +133,323 @@ onMounted(() => { void load(); poll = setTimeout(refreshLocal, 5000) })
 onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
 </script>
 <template>
-  <WorkspaceDialog
-    :open="true"
-    title="订单详情"
-    :modal="false"
-    variant="drawer"
-    width="1120px"
-    class="order-ui order-detail"
-    :close-disabled="locked"
-    @close="$emit('back')"
-  >
-    <template #header="{ titleId }">
-      <div class="detail-header">
-        <div class="detail-identity">
-          <span :id="titleId" class="detail-heading-label">
-            订单详情
-          </span>
-          <h2>{{ detail?.order.order_id || orderId }}</h2>
-          <span v-if="detail" class="order-muted">
-            {{ orderPlatformNames[detail.order.platform] }} · {{ detail.order.shop_name || detail.order.account_id }} · {{ detail.order.delivery?.fulfillment_model || detail.order.fulfillment || '履约未提供' }}
-          </span>
-          <span
-            v-if="detail"
-            class="order-badge"
-            :data-tone="stateTone(detail.order.state)"
-            :title="`${detail.order.status} ${detail.order.shipping_status}`"
-          >
-            {{ platformStatusLabel(detail.order) }}
-          </span>
-        </div>
-        <div v-if="detail" class="detail-header-actions">
-          <div class="detail-deadline" :data-urgent="detail.order.state === 'pending_shipment' && shipment.urgent" :title="[shipment.note, shipment.text].filter(Boolean).join(' · ')">
-            <span class="order-muted">
-              发货期限
-            </span><strong>{{ shipment.text }}</strong>
-          </div>
-          <button class="order-link" :disabled="locked" @click="infoOpen = true">
-            订单资料
-          </button>
-          <details v-if="detail.order.platform === 'yandex'" class="order-more">
-            <summary class="order-link" aria-label="订单更多操作">
-              <PhDotsThree :size="22" aria-hidden="true" />
-            </summary><div class="order-menu">
-              <button class="order-link" :disabled="locked" @click="chatOpen = true">
-                联系买家
-              </button>
-            </div>
-          </details>
-        </div>
-      </div>
-    </template>
-    <template #close>
-      <PhX :size="22" aria-hidden="true" />
-    </template>
-    <template #toolbar>
-      <nav
-        class="detail-tabs"
-        aria-label="订单详情内容"
-        role="tablist"
-        @keydown="navigateTabs"
-      >
-        <button
-          id="order-procurement-tab"
-          class="order-tab"
-          :class="{ 'order-primary': activeTab === 'procurement' }"
-          role="tab"
-          :tabindex="activeTab === 'procurement' ? 0 : -1"
-          :aria-selected="activeTab === 'procurement'"
-          aria-controls="order-procurement-content"
-          :disabled="locked"
-          @click="selectTab('procurement')"
-        >
-          商品与采购
-        </button>
-        <button
-          id="order-fulfillment-tab"
-          class="order-tab"
-          :class="{ 'order-primary': activeTab === 'fulfillment' }"
-          role="tab"
-          :tabindex="activeTab === 'fulfillment' ? 0 : -1"
-          :aria-selected="activeTab === 'fulfillment'"
-          aria-controls="order-fulfillment-content"
-          :disabled="locked"
-          @click="selectTab('fulfillment')"
-        >
-          跨境履约
-        </button>
-      </nav>
-      <div
-        v-if="currentTask"
-        class="detail-task"
-        :data-tone="currentTask.tone"
-        aria-live="polite"
-      >
-        <PhPackage :size="26" aria-hidden="true" /><strong>{{ currentTask.title }}</strong><span class="order-muted">
-          {{ currentTask.note }}
-        </span>
-      </div>
-    </template>
-    <p v-if="error" role="alert" class="order-error">
-      {{ error }} <button class="order-link" :disabled="loading" @click="load()">
-        重试
-      </button>
-    </p>
-    <p v-if="loading" role="status" class="order-muted">
-      正在读取订单…
-    </p>
-    <template v-if="detail">
-      <div
-        v-if="activeTab === 'procurement'"
-        id="order-procurement-content"
-        class="procurement-layout"
-        role="tabpanel"
-        aria-labelledby="order-procurement-tab"
-      >
-        <div class="procurement-main">
-          <section ref="productsElement" class="detail-card order-product-list" aria-label="本订单商品">
-            <div class="order-row product-heading">
-              <h3>
-                本订单商品 <span class="order-muted">
-                  {{ productGroups.length }} 商品 · {{ detail.lines.length }} SKU · {{ totals.ordered }} 件
-                </span>
-              </h3><details v-if="detail.order.state === 'pending_shipment'" class="order-more">
-                <summary class="order-button">
-                  {{ task?.action === 'purchase' ? '采购操作' : '补购 / 登记' }}<PhCaretDown :size="14" aria-hidden="true" />
-                </summary><div class="order-menu">
-                  <button
-                    v-if="isYandexFbs"
-                    class="order-link"
-                    :disabled="locked"
-                    @click="batchPurchaseOpen = true"
-                  >
-                    1688 批量采购
-                  </button><button class="order-link" :disabled="locked" @click="purchaseOpen = true">
-                    登记采购单
-                  </button>
-                </div>
-              </details>
-            </div>
-            <details
-              v-for="group in productGroups"
-              :key="group.id"
-              class="procurement-product"
-              open
-              aria-label="订单商品"
+  <section class="order-ui order-detail" aria-label="订单详情">
+    <AlibabaBatchPurchaseDialog
+      v-if="batchPurchaseOpen"
+      :order-id="orderId"
+      @close="batchPurchaseOpen = false"
+      @updated="load(); emit('updated')"
+    />
+    <template v-else>
+      <div class="page-header-sticky order-detail-sticky !pb-0">
+        <header class="detail-header">
+          <div class="detail-identity">
+            <button
+              type="button"
+              data-testid="order-detail-back"
+              class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+              aria-label="返回订单列表"
+              :disabled="locked"
+              @click="$emit('back')"
             >
-              <summary class="product-group-heading">
-                <OrderThumbnail :src="group.lines[0]?.line.image_url" :title="group.title || '商品'" large /><div>
-                  <h4>{{ group.title || '暂无商品标题' }}</h4><p class="order-muted">
-                    {{ group.lines.length }} 个规格<span v-if="group.lines.some(line => line.remaining_quantity > 0)">
-                      · 待采购 {{ group.lines.reduce((sum, line) => sum + line.remaining_quantity, 0) }} 件
-                    </span>
-                  </p>
-                </div><PhCaretDown :size="18" aria-hidden="true" />
-              </summary>
-              <div class="sku-table" role="table" :aria-label="`${group.title} 规格与采购`">
-                <div class="sku-columns" role="row">
-                  <span role="columnheader">
-                    规格
-                  </span><span role="columnheader">
-                    需求
-                  </span><span role="columnheader">
-                    已登记
-                  </span><span role="columnheader">
-                    采购来源
-                  </span><span role="columnheader">
-                    操作
-                  </span>
-                </div>
-                <OrderProcurementLine
-                  v-for="(line, index) in group.lines"
-                  :key="`${line.selection.line_key}:${index}`"
-                  ref="procurementLines"
-                  :item="line"
-                  :order="detail.order"
-                  @updated="update"
-                  @lock="setLock(`${group.id}:${index}`, $event)"
-                />
+              <PhArrowLeft :size="15" aria-hidden="true" />返回订单列表
+            </button>
+            <span class="h-5 w-px shrink-0 bg-accent-200 dark:bg-dark-700" aria-hidden="true" />
+            <span class="detail-heading-label">
+              订单详情
+            </span>
+            <h2>{{ detail?.order.order_id || orderId }}</h2>
+            <span v-if="detail" class="order-muted">
+              {{ orderPlatformNames[detail.order.platform] }} · {{ detail.order.shop_name || detail.order.account_id }} · {{ detail.order.delivery?.fulfillment_model || detail.order.fulfillment || '履约未提供' }}
+            </span>
+            <span
+              v-if="detail"
+              class="order-badge"
+              :data-tone="stateTone(detail.order.state)"
+              :title="`${detail.order.status} ${detail.order.shipping_status}`"
+            >
+              {{ platformStatusLabel(detail.order) }}
+            </span>
+          </div>
+          <div v-if="detail" class="detail-header-actions">
+            <div class="detail-deadline" :data-urgent="detail.order.state === 'pending_shipment' && shipment.urgent" :title="[shipment.note, shipment.text].filter(Boolean).join(' · ')">
+              <span class="order-muted">
+                发货期限
+              </span><strong>{{ shipment.text }}</strong>
+            </div>
+            <button class="order-link" :disabled="locked" @click="infoOpen = true">
+              订单资料
+            </button>
+            <details v-if="detail.order.platform === 'yandex'" class="order-more">
+              <summary class="order-link" aria-label="订单更多操作">
+                <PhDotsThree :size="22" aria-hidden="true" />
+              </summary><div class="order-menu">
+                <button class="order-link" :disabled="locked" @click="chatOpen = true">
+                  联系买家
+                </button>
               </div>
             </details>
-            <p v-if="!detail.lines.length" class="order-muted py-8">
-              平台尚未提供商品明细，请同步订单后重试。
-            </p>
-          </section>
-          <OrderPurchaseRecords
-            ref="purchaseRecords"
-            :order-id="orderId"
-            :records="detail.purchases"
-            :busy="locked"
-            @updated="update"
-            @lock="setLock('purchases', $event)"
-          />
-        </div>
-        <aside class="procurement-sidebar detail-card" aria-label="收货与交货">
-          <h3>收货与交货</h3>
-          <OrderReceivingWarehouse
-            v-if="isYandexFbs"
-            ref="receivingPanel"
-            compact
-            :order-id="detail.order.id"
-            :line-key="detail.lines[0]?.selection.line_key || ''"
-            :purchase-state="JSON.stringify(detail.purchases.map(record => [record.id, record.status]))"
-            @loaded="receiving = $event"
-            @lock="setLock('receiving-warehouse', $event)"
-            @updated="load(); emit('updated')"
-          />
-          <OrderHandoverPanel
-            v-if="isYandexFbs"
-            compact
-            :order="detail.order"
-            @lock="setLock('address-note', $event)"
-          />
-          <section class="sidebar-fact">
-            <h4>采购来源</h4><p>{{ confirmedSources }} / {{ detail.lines.length }} SKU 已确认</p><button class="order-link" @click="showSources">
-              查看来源
+          </div>
+        </header>
+        <div class="order-detail-toolbar">
+          <nav
+            class="detail-tabs"
+            aria-label="订单详情内容"
+            role="tablist"
+            @keydown="navigateTabs"
+          >
+            <button
+              id="order-procurement-tab"
+              class="order-tab"
+              :class="{ 'order-primary': activeTab === 'procurement' }"
+              role="tab"
+              :tabindex="activeTab === 'procurement' ? 0 : -1"
+              :aria-selected="activeTab === 'procurement'"
+              aria-controls="order-procurement-content"
+              :disabled="locked"
+              @click="selectTab('procurement')"
+            >
+              商品与采购
             </button>
-          </section>
-          <section class="sidebar-fact">
-            <h4>订单金额</h4><p>{{ money(detail.order.amount) }} {{ detail.order.currency }}</p><details>
-              <summary class="order-link">
-                金额明细
-              </summary><p class="order-muted">
-                {{ amountLabel(detail.order, detail.order.platform) }}
-              </p><OrderAmountDetails :value="detail.order" :platform="detail.order.platform" />
-            </details>
-          </section>
-        </aside>
-      </div>
-      <OrderFulfillmentPanel
-        v-else
-        id="order-fulfillment-content"
-        role="tabpanel"
-        aria-labelledby="order-fulfillment-tab"
-        :order="detail"
-        :footer-target="`#${fulfillmentFooterId}`"
-        embedded
-        @progress="fulfillmentTask = $event"
-        @purchase-updated="update"
-        @updated="load(); emit('updated')"
-        @lock="fulfillmentLocked = $event"
-      />
-    </template>
-    <template #footer>
-      <div v-if="detail && activeTab === 'procurement'" class="detail-task-footer">
-        <div class="footer-task-copy">
-          <PhCheckCircle
-            v-if="task?.tone === 'green'"
-            :size="32"
-            weight="fill"
-            aria-hidden="true"
-          /><PhPackage v-else :size="28" aria-hidden="true" /><div>
-            <strong>{{ task?.footer }}</strong><p class="order-muted">
-              {{ task?.next }}
-            </p>
+            <button
+              id="order-fulfillment-tab"
+              class="order-tab"
+              :class="{ 'order-primary': activeTab === 'fulfillment' }"
+              role="tab"
+              :tabindex="activeTab === 'fulfillment' ? 0 : -1"
+              :aria-selected="activeTab === 'fulfillment'"
+              aria-controls="order-fulfillment-content"
+              :disabled="locked"
+              @click="selectTab('fulfillment')"
+            >
+              跨境履约
+            </button>
+          </nav>
+          <div
+            v-if="currentTask"
+            class="detail-task"
+            :data-tone="currentTask.tone"
+            aria-live="polite"
+          >
+            <PhPackage :size="26" aria-hidden="true" /><strong>{{ currentTask.title }}</strong><span class="order-muted">
+              {{ currentTask.note }}
+            </span>
           </div>
         </div>
-        <div class="order-actions">
-          <button
-            v-if="canRefreshPurchases && task?.action !== 'refresh'"
-            class="order-button"
-            :disabled="locked"
-            @click="purchaseRecords?.refreshAll()"
-          >
-            刷新采购进度
-          </button>
-          <button
-            v-if="task?.action === 'purchase'"
-            class="order-button"
-            :disabled="locked"
-            @click="purchaseOpen = true"
-          >
-            登记采购单
-          </button>
-          <button
-            v-if="task?.action === 'purchase'"
-            class="order-button order-primary"
-            :disabled="locked"
-            @click="startPurchase"
-          >
-            {{ primaryPurchaseLabel }}
-          </button>
-          <button
-            v-else-if="task?.action === 'refresh'"
-            class="order-button order-primary"
-            :disabled="locked || !canRefreshPurchases"
-            :title="canRefreshPurchases ? '' : '当前采购单不支持在线刷新，请展开采购单核对'"
-            @click="purchaseRecords?.refreshAll()"
-          >
-            刷新采购进度
-          </button>
-          <button
-            v-else
-            class="order-button order-primary"
-            :disabled="locked"
-            @click="selectTab('fulfillment')"
-          >
-            去跨境履约
-          </button>
-        </div>
       </div>
-      <div v-else :id="fulfillmentFooterId" class="fulfillment-footer-target" />
+      <div class="order-detail-body">
+        <p v-if="error" role="alert" class="order-error">
+          {{ error }} <button class="order-link" :disabled="loading" @click="load()">
+            重试
+          </button>
+        </p>
+        <p v-if="loading" role="status" class="order-muted">
+          正在读取订单…
+        </p>
+        <template v-if="detail">
+          <div
+            v-if="activeTab === 'procurement'"
+            id="order-procurement-content"
+            class="procurement-layout"
+            role="tabpanel"
+            aria-labelledby="order-procurement-tab"
+          >
+            <div class="procurement-main">
+              <section ref="productsElement" class="detail-card order-product-list" aria-label="本订单商品">
+                <div class="order-row product-heading">
+                  <h3>
+                    本订单商品 <span class="order-muted">
+                      {{ productGroups.length }} 商品 · {{ detail.lines.length }} SKU · {{ totals.ordered }} 件
+                    </span>
+                  </h3><details v-if="detail.order.state === 'pending_shipment'" class="order-more">
+                    <summary class="order-button">
+                      {{ task?.action === 'purchase' ? '采购操作' : '补购 / 登记' }}<PhCaretDown :size="14" aria-hidden="true" />
+                    </summary><div class="order-menu">
+                      <button
+                        v-if="isYandexFbs"
+                        class="order-link"
+                        :disabled="locked"
+                        @click="batchPurchaseOpen = true"
+                      >
+                        1688 批量采购
+                      </button><button class="order-link" :disabled="locked" @click="purchaseOpen = true">
+                        登记采购单
+                      </button>
+                    </div>
+                  </details>
+                </div>
+                <details
+                  v-for="group in productGroups"
+                  :key="group.id"
+                  class="procurement-product"
+                  open
+                  aria-label="订单商品"
+                >
+                  <summary class="product-group-heading">
+                    <OrderThumbnail :src="group.lines[0]?.line.image_url" :title="group.title || '商品'" large /><div>
+                      <h4>{{ group.title || '暂无商品标题' }}</h4><p class="order-muted">
+                        {{ group.lines.length }} 个规格<span v-if="group.lines.some(line => line.remaining_quantity > 0)">
+                          · 待采购 {{ group.lines.reduce((sum, line) => sum + line.remaining_quantity, 0) }} 件
+                        </span>
+                      </p>
+                    </div><PhCaretDown :size="18" aria-hidden="true" />
+                  </summary>
+                  <div class="sku-table" role="table" :aria-label="`${group.title} 规格与采购`">
+                    <div class="sku-columns" role="row">
+                      <span role="columnheader">
+                        规格
+                      </span><span role="columnheader">
+                        需求
+                      </span><span role="columnheader">
+                        已登记
+                      </span><span role="columnheader">
+                        采购来源
+                      </span><span role="columnheader">
+                        操作
+                      </span>
+                    </div>
+                    <OrderProcurementLine
+                      v-for="(line, index) in group.lines"
+                      :key="`${line.selection.line_key}:${index}`"
+                      ref="procurementLines"
+                      :item="line"
+                      :order="detail.order"
+                      @updated="update"
+                      @lock="setLock(`${group.id}:${index}`, $event)"
+                    />
+                  </div>
+                </details>
+                <p v-if="!detail.lines.length" class="order-muted py-8">
+                  平台尚未提供商品明细，请同步订单后重试。
+                </p>
+              </section>
+              <OrderPurchaseRecords
+                ref="purchaseRecords"
+                :order-id="orderId"
+                :records="detail.purchases"
+                :busy="locked"
+                @updated="update"
+                @lock="setLock('purchases', $event)"
+              />
+            </div>
+            <aside class="procurement-sidebar detail-card" aria-label="收货与交货">
+              <h3>收货与交货</h3>
+              <OrderReceivingWarehouse
+                v-if="isYandexFbs"
+                ref="receivingPanel"
+                compact
+                :order-id="detail.order.id"
+                :line-key="detail.lines[0]?.selection.line_key || ''"
+                :purchase-state="JSON.stringify(detail.purchases.map(record => [record.id, record.status]))"
+                @loaded="receiving = $event"
+                @lock="setLock('receiving-warehouse', $event)"
+                @updated="load(); emit('updated')"
+              />
+              <OrderHandoverPanel
+                v-if="isYandexFbs"
+                compact
+                :order="detail.order"
+                @lock="setLock('address-note', $event)"
+              />
+              <section class="sidebar-fact">
+                <h4>采购来源</h4><p>{{ confirmedSources }} / {{ detail.lines.length }} SKU 已确认</p><button class="order-link" @click="showSources">
+                  查看来源
+                </button>
+              </section>
+              <section class="sidebar-fact">
+                <h4>订单金额</h4><p>{{ money(detail.order.amount) }} {{ detail.order.currency }}</p><details>
+                  <summary class="order-link">
+                    金额明细
+                  </summary><p class="order-muted">
+                    {{ amountLabel(detail.order, detail.order.platform) }}
+                  </p><OrderAmountDetails :value="detail.order" :platform="detail.order.platform" />
+                </details>
+              </section>
+            </aside>
+          </div>
+          <OrderFulfillmentPanel
+            v-else
+            id="order-fulfillment-content"
+            role="tabpanel"
+            aria-labelledby="order-fulfillment-tab"
+            :order="detail"
+            :footer-target="`#${fulfillmentFooterId}`"
+            embedded
+            @progress="fulfillmentTask = $event"
+            @purchase-updated="update"
+            @updated="load(); emit('updated')"
+            @lock="fulfillmentLocked = $event"
+          />
+        </template>
+      </div>
+      <footer class="order-detail-footer">
+        <div v-if="detail && activeTab === 'procurement'" class="detail-task-footer pr-20">
+          <div class="footer-task-copy">
+            <PhCheckCircle
+              v-if="task?.tone === 'green'"
+              :size="32"
+              weight="fill"
+              aria-hidden="true"
+            /><PhPackage v-else :size="28" aria-hidden="true" /><div>
+              <strong>{{ task?.footer }}</strong><p class="order-muted">
+                {{ task?.next }}
+              </p>
+            </div>
+          </div>
+          <div class="order-actions">
+            <button
+              v-if="canRefreshPurchases && task?.action !== 'refresh'"
+              class="order-button"
+              :disabled="locked"
+              @click="purchaseRecords?.refreshAll()"
+            >
+              刷新采购进度
+            </button>
+            <button
+              v-if="task?.action === 'purchase'"
+              class="order-button"
+              :disabled="locked"
+              @click="purchaseOpen = true"
+            >
+              登记采购单
+            </button>
+            <button
+              v-if="task?.action === 'purchase'"
+              class="order-button order-primary"
+              :disabled="locked"
+              @click="startPurchase"
+            >
+              {{ primaryPurchaseLabel }}
+            </button>
+            <button
+              v-else-if="task?.action === 'refresh'"
+              class="order-button order-primary"
+              :disabled="locked || !canRefreshPurchases"
+              :title="canRefreshPurchases ? '' : '当前采购单不支持在线刷新，请展开采购单核对'"
+              @click="purchaseRecords?.refreshAll()"
+            >
+              刷新采购进度
+            </button>
+            <button
+              v-else
+              class="order-button order-primary"
+              :disabled="locked"
+              @click="selectTab('fulfillment')"
+            >
+              去跨境履约
+            </button>
+          </div>
+        </div>
+        <div v-else :id="fulfillmentFooterId" class="fulfillment-footer-target pr-20" />
+      </footer>
     </template>
-  </WorkspaceDialog>
+  </section>
   <WorkspaceDialog
     v-if="infoOpen && detail"
     :open="true"
     title="订单资料"
     width="640px"
+    :modal="false"
     class="order-ui"
     :close-disabled="locks.has('info-address-note')"
     @close="infoOpen = false"
@@ -468,12 +478,6 @@ onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
     :order-id="orderId"
     :order-number="detail.order.order_id"
     @close="chatOpen = false"
-  />
-  <AlibabaBatchPurchaseDialog
-    v-if="batchPurchaseOpen"
-    :order-id="orderId"
-    @close="batchPurchaseOpen = false"
-    @updated="load(); emit('updated')"
   />
   <OrderPurchaseDialog
     v-if="purchaseOpen && detail"

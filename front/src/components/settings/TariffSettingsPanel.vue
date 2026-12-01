@@ -100,7 +100,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="space-y-5" :aria-busy="busy">
+  <div v-show="!viewing" class="space-y-5" :aria-busy="busy" data-testid="tariff-settings-overview">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div><h3 class="font-semibold">国际物流运费表</h3><p class="muted mt-1 text-sm">FBS 运费计算。默认跟随管理员发布的版本，导入个人表后由你确认是否升级覆盖。</p></div>
       <button type="button" class="btn btn-secondary" :disabled="busy" @click="load">重新读取</button>
@@ -132,7 +132,7 @@ onMounted(load)
   </div>
   <TariffRulesDrawer v-if="viewing" :key="`${viewing.platform}-${viewing.scope}`" :platform="viewing.platform" :scope="viewing.scope" @close="viewing = null" />
 
-  <WorkspaceDialog :open="!!importing" :title="`${scope === 'shared' ? '发布默认' : '导入个人'}运费表`" width="640px" :close-disabled="busy" @close="importing = null">
+  <WorkspaceDialog :open="!!importing" :title="`${scope === 'shared' ? '发布默认' : '导入个人'}运费表`" width="640px" :modal="false" :close-disabled="busy" @close="importing = null">
     <div v-if="importing" class="space-y-4 py-5">
       <p class="text-sm">{{ platformName(importing.platform) }} · FBS</p>
       <p class="muted text-sm">{{ importing.platform === 'ozon' ? '请上传包含 CHINA OGL 工作表的完整官方格式 XLSX，并填写核实后的生效日期。自定义费率也须遵循该格式。' : '请上传包含大陆渠道、计费单位、包裹类别及轻小件限额说明的完整中文格式 XLSX。' }}文件最大 8 MiB。</p>
@@ -163,7 +163,7 @@ onMounted(load)
       </div>
     </template>
   </WorkspaceDialog>
-  <WorkspaceDialog :open="!!upgrading" title="确认升级运费表" width="520px" :close-disabled="busy" @close="upgrading = null">
+  <WorkspaceDialog :open="!!upgrading" title="确认升级运费表" width="520px" :modal="false" :close-disabled="busy" @close="upgrading = null">
     <div class="space-y-4 py-5 text-sm">
       <p>使用管理员当前发布的 {{ platformName(upgrading?.platform || '') }} 运费表覆盖个人版本，并恢复自动跟随后续更新。</p>
       <p class="break-all">目标版本 {{ upgrading?.shared.version }}</p>

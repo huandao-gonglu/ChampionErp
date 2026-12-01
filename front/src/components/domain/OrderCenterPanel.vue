@@ -74,68 +74,70 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="order-ui order-center" aria-label="订单中心">
-    <PageHeader title="订单中心">
-      <template #actions>
-        <div class="order-actions">
-          <span v-if="store.lastCheckedAt" class="order-muted">最近刷新
-            {{
-              new Date(store.lastCheckedAt).toLocaleTimeString('zh-CN', {
-                hour: '2-digit',
-                minute: '2-digit',
-                hour12: false,
-              })
-            }}</span>
-          <button class="order-button" @click="openNotifications">
-            通知 {{ store.summary.unread || 0 }}
-          </button>
-          <button
-            class="order-button order-primary"
-            :disabled="store.busy || syncing"
-            @click="store.command('sync', { platform: store.platform })"
-          >
-            {{ syncing ? '同步中…' : store.busy ? '提交中…' : '同步订单' }}
-          </button>
-          <details ref="more" class="order-more" @keydown.esc="closeMore">
-            <summary class="order-button">更多</summary>
-            <div class="order-more-menu">
-              <button
-                @click="refreshList"
-              >
-                刷新列表
-              </button>
-              <button
-                :disabled="store.desktopEnabled"
-                @click="enableDesktop"
-              >
-                {{ store.desktopEnabled ? '桌面提醒已开启' : '开启桌面提醒' }}
-              </button>
-              <button @click="openNotifications">通知与同步记录</button>
-              <RouterLink :to="{ path: '/', query: { tab: 'auth' } }">平台授权与设置</RouterLink>
-            </div>
-          </details>
-        </div>
-      </template>
-    </PageHeader>
-    <p v-if="store.commandError || store.error" role="alert" class="order-error">{{ store.commandError || store.error }}</p>
-    <nav class="order-tabs" aria-label="平台订单状态">
-      <button
-        v-for="tab in tabs"
-        :key="tab.key"
-        :aria-current="store.state === tab.key ? 'page' : undefined"
-        :class="{ active: store.state === tab.key }"
-        @click="store.filter(store.platform, tab.key)"
-      >
-        {{ tab.label }} <span>{{ tab.count }}</span>
-      </button>
-    </nav>
-    <OrderCenterFilters />
-    <OrderListTable
-      :page="store.page"
-      :offset="store.offset"
-      :now="now"
-      :error="store.error"
-      @page="store.filter(store.platform, store.state, $event)"
-    />
+    <div v-show="!route.query.order">
+      <PageHeader title="订单中心">
+        <template #actions>
+          <div class="order-actions">
+            <span v-if="store.lastCheckedAt" class="order-muted">最近刷新
+              {{
+                new Date(store.lastCheckedAt).toLocaleTimeString('zh-CN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                })
+              }}</span>
+            <button class="order-button" @click="openNotifications">
+              通知 {{ store.summary.unread || 0 }}
+            </button>
+            <button
+              class="order-button order-primary"
+              :disabled="store.busy || syncing"
+              @click="store.command('sync', { platform: store.platform })"
+            >
+              {{ syncing ? '同步中…' : store.busy ? '提交中…' : '同步订单' }}
+            </button>
+            <details ref="more" class="order-more" @keydown.esc="closeMore">
+              <summary class="order-button">更多</summary>
+              <div class="order-more-menu">
+                <button
+                  @click="refreshList"
+                >
+                  刷新列表
+                </button>
+                <button
+                  :disabled="store.desktopEnabled"
+                  @click="enableDesktop"
+                >
+                  {{ store.desktopEnabled ? '桌面提醒已开启' : '开启桌面提醒' }}
+                </button>
+                <button @click="openNotifications">通知与同步记录</button>
+                <RouterLink :to="{ path: '/', query: { tab: 'auth' } }">平台授权与设置</RouterLink>
+              </div>
+            </details>
+          </div>
+        </template>
+      </PageHeader>
+      <p v-if="store.commandError || store.error" role="alert" class="order-error">{{ store.commandError || store.error }}</p>
+      <nav class="order-tabs" aria-label="平台订单状态">
+        <button
+          v-for="tab in tabs"
+          :key="tab.key"
+          :aria-current="store.state === tab.key ? 'page' : undefined"
+          :class="{ active: store.state === tab.key }"
+          @click="store.filter(store.platform, tab.key)"
+        >
+          {{ tab.label }} <span>{{ tab.count }}</span>
+        </button>
+      </nav>
+      <OrderCenterFilters />
+      <OrderListTable
+        :page="store.page"
+        :offset="store.offset"
+        :now="now"
+        :error="store.error"
+        @page="store.filter(store.platform, store.state, $event)"
+      />
+    </div>
     <OrderDetailPanel
       v-if="route.query.order"
       :key="String(route.query.order)"

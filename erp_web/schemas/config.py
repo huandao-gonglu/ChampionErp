@@ -38,6 +38,7 @@ class AiModelConfig(TypedDict, total=False):
     capability_profiles: dict[str, AiCapabilityProfile]
     timeout_seconds: int
     thinking_enabled: bool  # 缺省时沿用高级请求配置或服务商默认。
+    thinking_level: str  # Gemini Canvas 思考深度（留空跟随模型默认，支持 minimal / high）。
     canvas_managed: bool
     canvas_url: str
     local_connection_id: str
@@ -69,6 +70,19 @@ class CanvasAccountStatus(TypedDict):
     scope: str
     desktop_online: bool
     accounts: list[CanvasAccountSummary]
+
+
+class CanvasImageModelOption(TypedDict):
+    id: str
+    label: str
+    supports_thinking_level: bool
+    description: str
+
+
+class CanvasThinkingLevelOption(TypedDict):
+    value: str
+    label: str
+    description: str
 
 
 class AiReasoningSettings(TypedDict, total=False):
@@ -148,6 +162,7 @@ class AppConfig(TypedDict, total=False):
     system_settings: SystemSettings
     forbidden_categories: ForbiddenCategories
     image_hosting: dict[str, Any]
+    image_presets: dict[str, Any]
     ai_tool_approval_mode: AiToolApprovalMode
     ai_models: list[AiModelConfig]
     ai_use_case_bindings: dict[str, AiUseCaseBinding]
@@ -174,6 +189,8 @@ __all__ = [
     "AppConfig",
     "CanvasAccountStatus",
     "CanvasAccountSummary",
+    "CanvasImageModelOption",
+    "CanvasThinkingLevelOption",
     "StoreConfig",
     "SystemSettings",
     "SystemSettingsRequest",
