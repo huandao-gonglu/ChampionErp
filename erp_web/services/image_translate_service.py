@@ -49,6 +49,24 @@ def clear_batch_connection_cache() -> None:
         _connection_check_cache.clear()
 
 
+def batch_slot_scope(app_dir: Path, config: dict) -> str:
+    """按实际生效的图片通道（桌面 Canvas 连接或 API 模型）生成并发配额池标识。"""
+    try:
+        model = ai_gateway.resolve_model_for_use_case(app_dir, config, "image.translate")
+    except Exception:
+        return ""
+    if gemini_canvas_runtime.is_canvas_model(model):
+        conn_id = current_desktop_connection()
+        if not conn_id:
+            try:
+                conn_id = delegate_connection_id() or ""
+            except Exception:
+                conn_id = ""
+        return f"desktop:{conn_id}" if conn_id else f"canvas:{Path(app_dir)}"
+    model_id = str(model.get("id") or model.get("model") or "api").strip() or "api"
+    return f"api:{Path(app_dir)}:{model_id}"
+
+
 def service_status() -> dict[str, str]:
     return {"service": "image_translate", "status": "ready"}
 

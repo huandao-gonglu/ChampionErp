@@ -11,6 +11,11 @@ from urllib.parse import urlsplit
 from erp_web.schemas.online_products import OnlineListing, digest
 from erp_web.schemas.ozon_template_export import OzonExportDownload, OzonExportPreview, OzonExportRequest, OzonExportRow
 from erp_web.services.ozon_category_template import OzonCategoryTemplate, decode_template
+from erp_web.services.ozon_export_pricing import (
+    OzonExportPricingEngine,
+    OzonExportPricingSession,
+    empty_yandex_row_pricing,
+)
 from erp_web.stores.online_product_store import OnlineConflict, OnlineProductStore
 
 NUMBERS = {"price": "价格", "weight_g": "毛重", "width_mm": "包装宽度", "height_mm": "包装高度", "length_mm": "包装长度"}
@@ -94,10 +99,18 @@ def _variant_facts(listing: OnlineListing) -> tuple[str, str, str]:
     return variant, width, height
 
 
-def _row(listing: OnlineListing, template: OzonCategoryTemplate, changes: dict[str, str], *, model: str) -> OzonExportRow:
+def _row(
+    listing: OnlineListing,
+    template: OzonCategoryTemplate,
+    changes: dict[str, str],
+    *,
+    model: str,
+    pricing_session: OzonExportPricingSession | None = None,
+) -> OzonExportRow:
     offer = listing.snapshot.get("offer", {})
     package = offer.get("weightDimensions", {})
     base = next((p for p in listing.prices if p.id == "business" and p.kind == "base_price"), None)
+    source_price_cny = _number(base.amount) if base and base.currency == template.currency else ""
     pictures, failed = _pictures(offer, listing)
     variant, width, height = _variant_facts(listing) if template.category == "圣诞装饰品" else ("", "", "")
     title = listing.title
@@ -106,8 +119,9 @@ def _row(listing: OnlineListing, template: OzonCategoryTemplate, changes: dict[s
         if len(re.findall(size_pattern, title)) == 1:
             title = re.sub(size_pattern, lambda m: f"{width}×{height} {m[1]}", title)
     barcodes = offer.get("barcodes") or []
+    field_changes = {key: value for key, value in changes.items() if key != "cost_cny"}
     fields = {"offer_id": listing.seller_sku or listing.remote_id, "title": title,
-              "price": _number(base.amount) if base and base.currency == template.currency else "", "brand": str(offer.get("vendor") or ""),
+              "price": source_price_cny, "brand": str(offer.get("vendor") or ""),
               "model": model,
               "barcode": str(barcodes[0]) if barcodes else "", "weight_g": _number(package.get("weight"), 1000, whole=True),
               "width_mm": _number(package.get("width"), 10, whole=True), "height_mm": _number(package.get("height"), 10, whole=True),
@@ -115,7 +129,7 @@ def _row(listing: OnlineListing, template: OzonCategoryTemplate, changes: dict[s
               "main_image": pictures[0] if pictures else "", "images": "\n".join(pictures[1:]),
               "variant": variant, "size_cm": width if width == height else "", "type": template.product_type, "review_promo": template.promotion_no}
     fields.update({key: "" for key in template.extra_fields if key != "type"})
-    fields.update(changes)
+    fields.update(field_changes)
     fields = {key: value.strip() for key, value in fields.items()}
     errors, warnings = [], []
     brand = fields["brand"]
@@ -132,7 +146,7 @@ def _row(listing: OnlineListing, template: OzonCategoryTemplate, changes: dict[s
         errors.append("型号名称含中文。请在“编辑”中填写同组共用的俄文名称或字母数字型号。")
     if "model" in template.field_columns and len(fields["model"]) > 255:
         errors.append("型号名称不能超过 255 个字符")
-    if "model" in template.field_columns and "model" not in changes and model != _model_source(listing):
+    if "model" in template.field_columns and "model" not in field_changes and model != _model_source(listing):
         warnings.append("中文型号名称已使用同组一致的俄文商品名称，请核对合卡分组")
     if listing.details_state == "pending":
         errors.append("商品基础资料正在同步，请在同步完成后重新检查")
@@ -140,10 +154,28 @@ def _row(listing: OnlineListing, template: OzonCategoryTemplate, changes: dict[s
         errors.append("商品资料读取失败，请重试同步后重新检查")
     if template.category == "圣诞装饰品" and not re.search(r"圣诞|新年|новогод|рождеств|christmas|new year", listing.title + " " + str(offer.get("groupId") or ""), re.I):
         warnings.append("请核对所选商品是否符合圣诞装饰品类目")
-    if "price" in template.field_columns and "price" not in changes and base and base.currency != template.currency:
-        errors.append(f"原价格币种为 {base.currency or '未知'}，请填写 CNY 价格；不会自动换汇")
+
+    pricing_errors: list[str] = []
+    if pricing_session is not None and pricing_session.active:
+        recalculated_price, row_pricing, pricing_errors, pricing_warnings = pricing_session.calculate_row(
+            listing=listing,
+            source_price_cny=source_price_cny,
+            fields=fields,
+            changes=changes,
+        )
+        if recalculated_price is not None:
+            fields["price"] = _number(recalculated_price) if recalculated_price else ""
+        errors.extend(pricing_errors)
+        warnings.extend(pricing_warnings)
+    else:
+        row_pricing = empty_yandex_row_pricing(source_price_cny)
+        if "price" in template.field_columns and "price" not in field_changes and base and base.currency != template.currency:
+            errors.append(f"原价格币种为 {base.currency or '未知'}，请填写 CNY 价格；不会自动换汇")
+
     for key, label in template.required_fields.items():
         if not fields.get(key):
+            if key == "price" and pricing_errors:
+                continue
             errors.append(f"缺少{LABELS.get(key, label)}")
     if fields["type"] and template.type_options and fields["type"] not in template.type_options:
         errors.append("请选择模板字典中的商品类型")
@@ -176,12 +208,19 @@ def _row(listing: OnlineListing, template: OzonCategoryTemplate, changes: dict[s
         warnings.append("DIY 套装请核对圣诞装饰品类目是否准确")
     return {"listing_id": listing.id, "seller_sku": fields["offer_id"], "version": listing.version,
             "title_before": listing.title, "title_changed": fields["title"] != listing.title,
-            "fields": fields, "errors": errors, "warnings": warnings}
+            "fields": fields, "errors": errors, "warnings": warnings, "pricing": row_pricing}
 
 
 class OnlineOzonExportService:
-    def __init__(self, store: OnlineProductStore, current_account: Callable[[], str]):
+    def __init__(
+        self,
+        store: OnlineProductStore,
+        current_account: Callable[[], str],
+        *,
+        pricing_engine: OzonExportPricingEngine | None = None,
+    ):
         self.store, self.current_account = store, current_account
+        self.pricing_engine = pricing_engine
 
     def _prepare(self, request: OzonExportRequest) -> tuple[OzonCategoryTemplate, OzonExportPreview]:
         if request.account_id != self.current_account():
@@ -201,6 +240,8 @@ class OnlineOzonExportService:
             related = {listing.id: listing for listing in self.store.listings("yandex", request.account_id)}
             related.update({listing.id: listing for listing in listings})
             defaults = _model_defaults(list(related.values()))
+        engine = self.pricing_engine or OzonExportPricingEngine()
+        pricing_session = engine.create_session(request.pricing, request.account_id, listings, template)
         rows = []
         for listing in listings:
             changes = request.overrides.get(listing.id)
@@ -210,17 +251,26 @@ class OnlineOzonExportService:
                     raise ValueError("补充字段与当前模板不匹配，请重新检查商品")
                 values.update(changes.template_fields)
             rows.append(_row(listing, template, values,
-                             model=defaults.get(_model_identity(listing), _model_source(listing))))
+                             model=defaults.get(_model_identity(listing), _model_source(listing)),
+                             pricing_session=pricing_session))
         if len({row["seller_sku"] for row in rows}) != len(rows):
             raise ValueError("所选商品货号重复，请核对商品身份")
         if request.account_id != self.current_account():
             raise OnlineConflict("Yandex 店铺已切换，请重新选择商品")
-        fingerprint = digest([request.account_id, request.template_base64, rows])
+        fingerprint = digest([
+            request.account_id,
+            request.template_base64,
+            request.pricing.model_dump(),
+            pricing_session.fingerprint_state(),
+            rows,
+        ])
         result: OzonExportPreview = {"ok": True, "template": template.describe(), "rows": rows,
             "summary": {"total": len(rows), "ready": sum(not row["errors"] for row in rows),
                         "missing": sum(bool(row["errors"]) for row in rows),
                         "barcode_missing": sum(not row["fields"]["barcode"] for row in rows),
-                        "title_changed": sum(row["title_changed"] for row in rows)}, "preview_fingerprint": fingerprint}
+                        "title_changed": sum(row["title_changed"] for row in rows)},
+            "pricing": pricing_session.describe_summary(),
+            "preview_fingerprint": fingerprint}
         return template, result
 
     def preview(self, body: dict) -> OzonExportPreview:

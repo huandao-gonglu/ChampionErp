@@ -957,3 +957,420 @@ def test_automatic_sync_request_contract_and_service_forwarding(store):
     assert validate_request_payload({'automatic': 'false'}, endpoint='/api/orders/sync')['automatic'] is False
     with pytest.raises(ValueError):
         validate_request_payload({'automatic': 'invalid'}, endpoint='/api/orders/sync')
+
+
+def _yandex_window_filter(orders_by_id, body, today):
+    """按 Yandex 官方 getBusinessOrders 规则过滤：缺 dates 时默认近 30 天创建窗口，含头不含尾且跨度 <= 30 天。"""
+    from datetime import date, datetime, timedelta, timezone
+
+    msk = timezone(timedelta(hours=3))
+    dates = body.get("dates") or {}
+    if dates:
+        start = date.fromisoformat(dates["creationDateFrom"])
+        end = date.fromisoformat(dates["creationDateTo"])
+        assert 1 <= (end - start).days <= 30
+    else:
+        start = today - timedelta(days=30)
+        end = today + timedelta(days=1)
+    campaigns = set(body.get("campaignIds") or [])
+    order_ids = set(body.get("orderIds") or [])
+    matched = []
+    for row in orders_by_id.values():
+        if campaigns and row["campaignId"] not in campaigns:
+            continue
+        if order_ids and row["orderId"] not in order_ids:
+            continue
+        created = datetime.fromisoformat(row["creationDate"].replace("Z", "+00:00")).astimezone(msk).date()
+        if start <= created < end:
+            matched.append(deepcopy(row))
+    return {"orders": matched}
+
+
+def _seed_yandex_snapshot(store, snap, *, checked_at="2026-10-29T14:21:33+00:00", drop_created_at=False):
+    from erp_web.schemas.orders import timestamp as to_ts
+
+    raw = snap.model_dump()
+    if drop_created_at:
+        raw.pop("created_at", None)
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO orders VALUES (?,?,?,?,?,?,?)",
+            (
+                snap.identity,
+                "yandex",
+                snap.account_id,
+                snap.state,
+                json.dumps(raw, ensure_ascii=False),
+                to_ts(snap.updated_at),
+                checked_at,
+            ),
+        )
+        conn.commit()
+
+
+def test_yandex_sync_batches_known_old_orders_by_creation_window_and_limit(store, monkeypatch):
+    from datetime import date
+
+    today = date(2026, 12, 2)
+    remote = {
+        9001: {
+            "orderId": 9001, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERY", "substatus": "DELIVERY_CUSTOMS_ARRIVED",
+            "creationDate": "2026-11-29T12:00:00+03:00",
+            "updateDate": "2026-11-30T21:14:36+03:00",
+        },
+        7001: {
+            "orderId": 7001, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-08-10T10:00:00+03:00",
+            "updateDate": "2026-09-05T10:00:00+03:00",
+        },
+    }
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="7001", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            created_at="2026-08-10T10:00:00+03:00",
+            updated_at="2026-08-20T10:00:00+03:00",
+        ),
+    )
+    for idx in range(52):
+        oid = 8000 + idx
+        campaign = 4 if idx % 2 == 0 else 6
+        day = f"2026-10-{(idx % 9) + 4:02d}T09:00:00+03:00"
+        remote[oid] = {
+            "orderId": oid, "campaignId": campaign, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": day, "updateDate": "2026-11-05T10:00:00+03:00",
+        }
+        _seed_yandex_snapshot(
+            store,
+            OrderSnapshot(
+                platform="yandex", account_id=str(campaign), order_id=str(oid), fulfillment="FBS",
+                status="DELIVERY", state="shipped",
+                created_at=day, updated_at="2026-10-28T10:00:00+03:00",
+            ),
+        )
+
+    post_bodies = []
+
+    def request(method, path, token, body=None, **kwargs):
+        if method == "GET":
+            return {"campaigns": [
+                {"id": 4, "business": {"id": 5}, "domain": "经济店"},
+                {"id": 6, "business": {"id": 5}, "domain": "快线店"},
+            ]}
+        post_bodies.append(deepcopy(body))
+        return _yandex_window_filter(remote, body, today)
+
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.request_yandex_json", request)
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.enrich_yandex_handover", lambda rows, **kw: rows)
+
+    svc = OrderNotificationService(
+        store,
+        lambda: deepcopy(CONFIG),
+        config_store=get_context().config,
+        adapters={
+            "yandex": lambda cfg: YandexOrderAdapter(
+                cfg,
+                shops={row.account_id: row.name for row in svc.shops(cfg) if row.platform == "yandex"},
+                on_shops=lambda names: svc.save_yandex_shops(cfg, names),
+                today_provider=lambda: today,
+            )
+        },
+        parser=parse_notification,
+        start_worker=False,
+    )
+    svc.sync("yandex")
+    assert svc.process_one("yandex")
+
+    # 1 次全量默认窗口 + 1 次 8 月单 + 2 次 10 月合批（50 + 2），总共仅 4 次 POST。
+    assert len(post_bodies) == 4
+    assert post_bodies[0] == {"campaignIds": [4, 6]}
+    batch_sizes = sorted(len(body["orderIds"]) for body in post_bodies[1:])
+    assert batch_sizes == [1, 2, 50]
+    assert all(body.get("dates") for body in post_bodies[1:])
+
+    page = store.read(svc.accounts(), limit=100)
+    assert page["counts"] == {"delivered": 53, "shipped": 1}
+    assert page["notifications"][0]["status"] == "done"
+
+
+def test_yandex_sync_legacy_snapshots_without_created_at_backfill_and_reconcile(store, monkeypatch):
+    from datetime import date
+
+    today = date(2026, 12, 2)
+    remote = {
+        64348262851: {
+            "orderId": 64348262851, "campaignId": 6, "programType": "FBS",
+            "status": "DELIVERY", "substatus": "DELIVERY_CUSTOMS_ARRIVED",
+            "creationDate": "2026-11-20T10:00:00+03:00",
+            "updateDate": "2026-11-30T21:14:36+03:00",
+        },
+        62668010304: {
+            "orderId": 62668010304, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-10-04T18:22:50+03:00",
+            "updateDate": "2026-11-08T08:03:01+03:00",
+        },
+        63000379456: {
+            "orderId": 63000379456, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERY", "substatus": "DELIVERY_CUSTOMS_CLEARED",
+            "creationDate": "2026-10-12T09:51:07+03:00",
+            "updateDate": "2026-10-28T23:14:02+03:00",
+        },
+        61000000001: {
+            "orderId": 61000000001, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-09-10T10:00:00+03:00",
+            "updateDate": "2026-11-02T10:00:00+03:00",
+        },
+    }
+    # 模拟升级前缺少 created_at 的旧快照。
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="62668010304", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            updated_at="2026-10-16T04:06:06+03:00", shipment_deadline="2026-10-13",
+        ),
+        drop_created_at=True,
+    )
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="63000379456", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            updated_at="2026-10-28T23:14:02+03:00", shipment_deadline="2026-10-29",
+        ),
+        drop_created_at=True,
+    )
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="61000000001", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            updated_at="2026-10-28T20:00:00+03:00", shipment_deadline="2026-10-28",
+        ),
+        drop_created_at=True,
+    )
+
+    post_bodies = []
+
+    def request(method, path, token, body=None, **kwargs):
+        if method == "GET":
+            return {"campaigns": [
+                {"id": 4, "business": {"id": 5}, "domain": "经济店"},
+                {"id": 6, "business": {"id": 5}, "domain": "快线店"},
+            ]}
+        post_bodies.append(deepcopy(body))
+        return _yandex_window_filter(remote, body, today)
+
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.request_yandex_json", request)
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.enrich_yandex_handover", lambda rows, **kw: rows)
+
+    svc = OrderNotificationService(
+        store,
+        lambda: deepcopy(CONFIG),
+        config_store=get_context().config,
+        adapters={
+            "yandex": lambda cfg: YandexOrderAdapter(
+                cfg,
+                shops={row.account_id: row.name for row in svc.shops(cfg) if row.platform == "yandex"},
+                on_shops=lambda names: svc.save_yandex_shops(cfg, names),
+                today_provider=lambda: today,
+            )
+        },
+        parser=parse_notification,
+        start_worker=False,
+    )
+    svc.sync("yandex")
+    assert svc.process_one("yandex")
+
+    # 1 次默认列表 + 1 次 10 月窗口（一次命中两笔 10 月单）+ 1 次 9 月窗口（命中 9 月单）。
+    assert len(post_bodies) == 3
+    assert set(post_bodies[1]["orderIds"]) == {62668010304, 63000379456, 61000000001}
+    assert post_bodies[2]["orderIds"] == [61000000001]
+
+    page = store.read(svc.accounts())
+    assert page["counts"] == {"delivered": 2, "shipped": 2}
+    assert page["notifications"][0]["status"] == "done"
+    # 状态和 updateDate 均未变的在途老单 63000379456 也已补齐 created_at。
+    still_shipped = store.find_order("yandex", "4", "63000379456")
+    assert still_shipped is not None
+    assert still_shipped.created_at == "2026-10-12T09:51:07+03:00"
+
+    # 第二次同步不再需要旧单回溯，直接按已保存的 created_at 精准窗口 1 次查回。
+    post_bodies.clear()
+    svc.sync("yandex")
+    assert svc.process_one("yandex")
+    assert len(post_bodies) == 2
+    assert post_bodies[1] == {
+        "campaignIds": [4],
+        "orderIds": [63000379456],
+        "dates": {"creationDateFrom": "2026-10-11", "creationDateTo": "2026-10-14"},
+    }
+
+
+def test_yandex_sync_partial_missing_historical_orders_saves_found_and_reports_error(store, monkeypatch):
+    from datetime import date
+
+    today = date(2026, 12, 2)
+    remote = {
+        62668010304: {
+            "orderId": 62668010304, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-10-04T18:22:50+03:00",
+            "updateDate": "2026-11-08T08:03:01+03:00",
+        },
+    }
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="62668010304", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            updated_at="2026-10-16T04:06:06+03:00", shipment_deadline="2026-10-13",
+        ),
+        drop_created_at=True,
+    )
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="50000000001", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            updated_at="2026-10-20T04:06:06+03:00", shipment_deadline="2026-10-20",
+        ),
+        drop_created_at=True,
+    )
+
+    lookback_calls = []
+
+    def request(method, path, token, body=None, **kwargs):
+        if method == "GET":
+            return {"campaigns": [{"id": 4, "business": {"id": 5}, "domain": "经济店"}]}
+        if body.get("orderIds"):
+            lookback_calls.append(deepcopy(body))
+        return _yandex_window_filter(remote, body, today)
+
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.request_yandex_json", request)
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.enrich_yandex_handover", lambda rows, **kw: rows)
+
+    svc = OrderNotificationService(
+        store,
+        lambda: deepcopy(CONFIG),
+        config_store=get_context().config,
+        adapters={"yandex": lambda cfg: YandexOrderAdapter(cfg, today_provider=lambda: today)},
+        parser=parse_notification,
+        start_worker=False,
+    )
+    svc.sync("yandex")
+    assert svc.process_one("yandex")
+
+    # 缺失单达到 6 窗口回溯上限后停止，不无限循环；已查回单已保存，未查回单保持 shipped 不判取消。
+    assert len(lookback_calls) == 6
+    page = store.read({"yandex": "4"})
+    assert page["counts"] == {"delivered": 1, "shipped": 1}
+    assert store.find_order("yandex", "4", "62668010304").state == "delivered"
+    assert store.find_order("yandex", "4", "50000000001").state == "shipped"
+    assert page["notifications"][0]["status"] == "failed"
+    assert "部分历史订单" in page["notifications"][0]["error"]
+
+
+def test_yandex_webhook_reuses_local_created_at_and_legacy_lookback_for_old_orders(store, monkeypatch):
+    from datetime import date
+
+    today = date(2026, 12, 2)
+    remote = {
+        63000379456: {
+            "orderId": 63000379456, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-10-12T09:51:07+03:00",
+            "updateDate": "2026-11-01T13:50:54+03:00",
+        },
+        62668010304: {
+            "orderId": 62668010304, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-10-04T18:22:50+03:00",
+            "updateDate": "2026-11-08T08:03:01+03:00",
+        },
+        62888701827: {
+            "orderId": 62888701827, "campaignId": 4, "programType": "FBS",
+            "status": "DELIVERED", "substatus": "",
+            "creationDate": "2026-10-09T14:00:00+03:00",
+            "updateDate": "2026-11-07T10:00:00+03:00",
+        },
+    }
+    # 1) 已有 created_at 的超 30 天订单。
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="63000379456", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            created_at="2026-10-12T09:51:07+03:00",
+            updated_at="2026-10-28T23:14:02+03:00",
+        ),
+    )
+    # 2) 无 created_at 的旧快照。
+    _seed_yandex_snapshot(
+        store,
+        OrderSnapshot(
+            platform="yandex", account_id="4", order_id="62668010304", fulfillment="FBS",
+            status="DELIVERY", state="shipped",
+            updated_at="2026-10-16T04:06:06+03:00", shipment_deadline="2026-10-13",
+        ),
+        drop_created_at=True,
+    )
+
+    calls = []
+
+    def request(method, path, token, body=None, **kwargs):
+        calls.append(deepcopy(body))
+        return _yandex_window_filter(remote, body, today)
+
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.request_yandex_json", request)
+    monkeypatch.setattr("erp_web.runtime_units.orders_yandex.enrich_yandex_handover", lambda rows, **kw: rows)
+
+    svc = OrderNotificationService(
+        store,
+        lambda: deepcopy(CONFIG),
+        config_store=get_context().config,
+        adapters={"yandex": lambda cfg: YandexOrderAdapter(cfg, today_provider=lambda: today)},
+        parser=parse_notification,
+        start_worker=False,
+    )
+
+    # 场景 1：已有 created_at，1 次精准日期请求直接命中。
+    store.enqueue(OrderEvent(platform="yandex", account_id="4", topic="ORDER_STATUS_UPDATED", resource="63000379456"))
+    assert svc.process_one("yandex")
+    assert calls == [{
+        "campaignIds": [4],
+        "orderIds": [63000379456],
+        "dates": {"creationDateFrom": "2026-10-11", "creationDateTo": "2026-10-14"},
+    }]
+    assert store.find_order("yandex", "4", "63000379456").state == "delivered"
+
+    # 场景 2：无 created_at 旧快照，跳过无效默认 30 天窗口，直接按最早锚点命中并补齐 created_at。
+    calls.clear()
+    store.enqueue(OrderEvent(platform="yandex", account_id="4", topic="ORDER_UPDATED", resource="62668010304"))
+    assert svc.process_one("yandex")
+    assert len(calls) == 1
+    assert calls[0]["dates"] == {"creationDateFrom": "2026-09-15", "creationDateTo": "2026-10-15"}
+    updated = store.find_order("yandex", "4", "62668010304")
+    assert updated.state == "delivered" and updated.created_at == "2026-10-04T18:22:50+03:00"
+
+    # 场景 3：全新 ORDER_CREATED 未就绪时只查 1 次默认窗口，不浪费 6 次历史回溯。
+    calls.clear()
+    store.enqueue(OrderEvent(platform="yandex", account_id="4", topic="ORDER_CREATED", resource="999999999"))
+    assert svc.process_one("yandex")
+    assert calls == [{"campaignIds": [4], "orderIds": [999999999]}]
+    assert store.read({"yandex": "4"})["notifications"][0]["status"] == "retry"
+
+    # 场景 4：本地尚未入库的超 30 天老单收到 ORDER_STATUS_UPDATED，经回溯窗口查回并入库。
+    calls.clear()
+    store.enqueue(OrderEvent(platform="yandex", account_id="4", topic="ORDER_STATUS_UPDATED", resource="62888701827"))
+    assert svc.process_one("yandex")
+    assert len(calls) == 2
+    assert "dates" not in calls[0]
+    assert calls[1]["dates"] == {"creationDateFrom": "2026-10-04", "creationDateTo": "2026-11-03"}
+    assert store.find_order("yandex", "4", "62888701827").state == "delivered"

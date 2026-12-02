@@ -565,4 +565,64 @@ describe('图片工作台操作与恢复', () => {
     expect(work.skuInspection.value?.bound_sku_count).toBe(1)
     expect(work.notice.value).toContain('已恢复为初始原图')
   })
+  it('套图补读素材完成前不提前切到 success 或解除忙态，补读临时失败时可自动重试并补齐', async () => {
+    const { work, draft, productContext, response } = fixture()
+    await flushPromises()
+    const plan: ImageSetPlan = { style: '简洁', pages: [
+      { key: 'main', title: '主图', role: 'main', prompt: '主图', source_image_ids: ['common'] },
+    ] }
+    const running: ImageBatchSnapshot = {
+      ...batch(false),
+      conversation_id: 'set-atomic',
+      total: 1,
+      running: 1,
+      queued: 0,
+      completed: 0,
+      success: 0,
+      failed: 0,
+      image_set: plan,
+      items: [{ index: 0, source_id: 'main', source_url: '', status: 'running', error: '', outcome_unknown: false, result_urls: [], result_asset_ids: [], started_at: '', finished_at: '' }],
+    }
+    const done: ImageBatchSnapshot = {
+      ...running,
+      running: 0,
+      completed: 1,
+      success: 1,
+      terminal: true,
+      items: [{ ...running.items[0], status: 'success', result_asset_ids: ['gen-atomic'], result_urls: ['/gen-atomic.png'] }],
+    }
+    vi.mocked(generateDraftImageSet).mockResolvedValueOnce(response(draft.value, running))
+    await work.generateSet(plan, draft.value.updatedAt)
+    expect(work.busy.value).toBe(true)
+
+    // 第一次补读暂挂：在素材池返回前，批次保持 running 且 busy 保持 true，不会出现 success + 缺素材的中间态。
+    let rejectFull!: (reason?: unknown) => void
+    const deferredFull = new Promise<DraftImageState>((_resolve, reject) => { rejectFull = reject })
+    let fullAttempt = 0
+    vi.mocked(fetchDraftImageState).mockImplementation(async (_id, _request, version) => {
+      if (version) return { unchanged: true, batch: done } as never
+      fullAttempt += 1
+      if (fullAttempt === 1) return deferredFull
+      return { ...response(draft.value, done), imagePool: [{ id: 'gen-atomic' }] as DraftImageState['imagePool'] }
+    })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(fullAttempt).toBe(1)
+    expect(work.batch.value?.items[0].status).toBe('running')
+    expect(work.busy.value).toBe(true)
+
+    // 若第一次补读失败，保持忙态且不锁死重试，下轮轮询自动补读成功并同步落入素材池与终态。
+    rejectFull(new Error('network'))
+    await flushPromises()
+    expect(work.batch.value?.items[0].status).toBe('running')
+    expect(work.busy.value).toBe(true)
+    expect(work.notice.value).toContain('重新连接')
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(fullAttempt).toBe(2)
+    expect(productContext.value.imagePool.map(image => image.id)).toEqual(['gen-atomic'])
+    expect(work.batch.value?.items[0].status).toBe('success')
+    expect(work.batch.value?.terminal).toBe(true)
+    expect(work.busy.value).toBe(false)
+  })
 })

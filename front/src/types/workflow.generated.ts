@@ -1534,6 +1534,31 @@ export interface BackendOzonExportTemplate {
   type_options: Array<string>
 }
 
+export interface BackendOzonExportRowPricing {
+  mode: "yandex" | "recalculate"
+  status: "yandex" | "calculated" | "manual" | "error"
+  source_price_cny: string
+  cost_cny: string
+  cost_source: "local" | "override" | "missing" | ""
+  domestic_freight_cny: string
+  packaging_cost_cny: string
+  other_cost_cny: string
+  shipping_cny: string
+  ogl_group: string
+  electronic_fee_cny: string
+  return_loss_cny: string
+  commission_percent: string
+  commission_cny: string
+  commission_source: "official" | "manual" | "missing" | ""
+  payment_fee_cny: string
+  other_fee_cny: string
+  total_cost_cny: string
+  profit_cny: string
+  margin_percent: string
+  is_loss: boolean
+  error: string
+}
+
 export interface BackendOzonExportRow {
   listing_id: string
   seller_sku: string
@@ -1543,6 +1568,7 @@ export interface BackendOzonExportRow {
   fields: Record<string, string>
   errors: Array<string>
   warnings: Array<string>
+  pricing: BackendOzonExportRowPricing
 }
 
 export interface BackendOzonExportSummary {
@@ -1553,11 +1579,29 @@ export interface BackendOzonExportSummary {
   title_changed: number
 }
 
+export interface BackendOzonExportPricingSummary {
+  mode: "yandex" | "recalculate"
+  target_margin_percent: string
+  commission_mode: "auto" | "manual"
+  commission_percent: string
+  commission_status: "unused" | "official" | "manual" | "manual_required"
+  commission_message: string
+  rub_cny_rate: string
+  ogl_tariff_version: string
+  default_payment_fee_percent: string
+  default_other_fee_percent: string
+  default_return_rate_percent: string
+  matched_local_cost: number
+  missing_local_cost: number
+  loss_count: number
+}
+
 export interface BackendOzonExportPreview {
   ok: boolean
   template: BackendOzonExportTemplate
   rows: Array<BackendOzonExportRow>
   summary: BackendOzonExportSummary
+  pricing: BackendOzonExportPricingSummary
   preview_fingerprint: string
 }
 

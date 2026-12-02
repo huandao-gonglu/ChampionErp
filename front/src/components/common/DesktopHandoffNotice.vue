@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import { useAccountStore } from '@/stores/account'
 import { desktopBackendOrigin, fetchDesktopInstallers, resolveDesktopHandoff } from '@/api/desktopHandoff'
 import { useAiChatStore } from '@/stores/aiChat'
-import { fetchUiMessages } from '@/api/aiWork'
+import { fetchUiMessages, resolveDesktopToolCalls } from '@/api/aiWork'
 import { continueImageOperation } from '@/api/draftImages'
 import { withAiConversation } from '@/services/withAiConversation'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
@@ -80,13 +80,22 @@ watch([receiveAttempt, () => account.user?.id, () => router.currentRoute.value.m
       await withAiConversation('继续 AI 图片处理', conversationId => continueImageOperation(imageOperation, conversationId))
       if (token !== generation) return
     }
+    const desktopTools = state.desktopTools
+    if (desktopTools) {
+      await resolveDesktopToolCalls(desktopTools.conversation_id, 'bind', desktopTools.tool_call_ids)
+      if (token !== generation) return
+      const rootId = desktopTools.conversation_id.split(':reply:')[0] || desktopTools.conversation_id
+      const history = await fetchUiMessages(rootId)
+      if (token !== generation) return
+      chat.openConversation(history)
+    }
     // 工作台负责恢复商品/草稿，会话页负责恢复输入；普通设置页在路由完成后即可确认。
     if (!data.state.workflow && !data.state.chat && !data.state.modelSettings) await acknowledgeDesktopHandoff(id)
   } catch (error) {
     if (token !== generation) return
     const failure = error as { status?: number; code?: string } | null
     const received = receivedDesktopHandoff.value
-    const canResumeImage = received?.requestId === id && Boolean(received.state.imageOperation)
+    const canResumeImage = received?.requestId === id && Boolean(received.state.imageOperation || received.state.desktopTools)
     canRetryReceive.value = (!resolved || canResumeImage)
       && (!failure?.status || failure.status >= 500 || failure.code === 'DESKTOP_UNAVAILABLE')
     receiveError.value = error instanceof Error ? error.message : '页面接收失败，请回网页重试。'

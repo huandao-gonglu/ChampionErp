@@ -130,9 +130,22 @@ class OzonCategoryTemplate:
                     raise ValueError(f"模板中的必填属性“{attr.get('Name') or attr_id}”缺少对应表头")
                 required.add(column)
 
-        self.type_options = list(dict.fromkeys(
-            v["Value"] for v in attributes.get("8229", {}).get("LookupData", {}).get("Values", {}).values()
-            if v.get("Value")))
+        raw_types = attributes.get("8229", {}).get("LookupData", {}).get("Values", {})
+        self.type_ids: dict[str, str] = {}
+        type_options: list[str] = []
+        if isinstance(raw_types, dict):
+            for raw_key, item in raw_types.items():
+                if not isinstance(item, dict):
+                    continue
+                value = str(item.get("Value") or "").strip()
+                if not value:
+                    continue
+                type_options.append(value)
+                raw_id = item.get("ID")
+                type_id = str(raw_id if raw_id not in (None, "") else raw_key).strip()
+                if type_id and value not in self.type_ids:
+                    self.type_ids[value] = type_id
+        self.type_options = list(dict.fromkeys(type_options))
         type_col = self.field_columns.get("type")
         default = cells.get(f"{type_col}{self.first_row}", "").strip()
         self.product_type = default if default and (not self.type_options or default in self.type_options) else ""

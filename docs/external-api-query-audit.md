@@ -45,7 +45,7 @@
 
 | 平台 | 外部接口 | 每轮可能增加的请求 |
 | --- | --- | --- |
-| Yandex | `POST /v1/businesses/{business}/orders` | 每页 50 单；按当前接口默认窗口读取，窗口外未结束订单逐单查 |
+| Yandex | `POST /v1/businesses/{business}/orders` | 每页 50 单；初次列表按默认最近 30 天窗口读取，窗口外未终态订单按 `created_at` 分 30 天窗最多 50 单合批回查（无 `created_at` 旧单最多回溯 6 个 30 天窗口） |
 | Yandex 交货批次 | `PUT /v2/campaigns/{campaign}/first-mile/shipments`（只读搜索） | 订单页中符合条件的 FBS 订单追加批次查询，每页 30 条、最多 10 页 |
 | Ozon | `POST /v4/posting/fbs/list`、`POST /v3/posting/fbo/list` | FBS/FBO 各自遍历最近 30 天，每页 100 条 |
 | Ozon 单单核实 | `POST /v3/posting/fbs/get`、`POST /v2/posting/fbo/get` | 回调及列表未覆盖的在途订单可能逐单调用；部分回调会转全量同步 |

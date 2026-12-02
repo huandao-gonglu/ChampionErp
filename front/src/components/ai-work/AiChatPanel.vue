@@ -6,6 +6,7 @@ import type { AiTurnTiming, AiWorkUiMessagesResponse } from '@/types/aiWork'
 import AiChatComposer from './AiChatComposer.vue'
 import AiMessageList from './AiMessageList.vue'
 import ChatPendingActions from './ChatPendingActions.vue'
+import ChatPendingDesktop from './ChatPendingDesktop.vue'
 import { useAiChatStore } from '@/stores'
 
 const props = withDefaults(defineProps<{
@@ -240,6 +241,10 @@ onBeforeUnmount(() => { disposed = true; resizeObserver?.disconnect() })
           <PhArrowDown :size="20" aria-hidden="true" />
         </button>
       </div>
+
+      <ChatPendingDesktop
+        :class="layout === 'page' ? 'mx-6' : ''"
+      />
 
       <ChatPendingActions
         :key="conversationId"

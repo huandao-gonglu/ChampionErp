@@ -148,6 +148,12 @@ def fork_chat_conversation(conversation_id, message_id):
     return build_ui_service().fork_conversation(conversation_id, message_id)
 
 
+def resolve_desktop_calls(conversation_id, action, *, tool_call_ids=None, reason=""):
+    return build_ui_service().resolve_desktop_calls(
+        conversation_id, action, call_ids=tool_call_ids, reason=reason,
+    )
+
+
 def ui_messages_payload(conversation_id):
     try:
         return build_ui_service().dump_ui_messages(conversation_id), 200

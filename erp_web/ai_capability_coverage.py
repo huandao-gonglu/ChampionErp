@@ -526,6 +526,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     ),
     AiCapabilityCoverageEntry(
         method="POST",
+        path="/api/v1/ai-chat/desktop-resume",
+        business_domain="AI 会话运输",
+        disposition="excluded",
+        reason="桌面端认领或网页端取消/上报等待桌面的原生 Deferred 工具调用，不作为模型业务工具。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST",
         path="/api/v1/ai-chat/runs",
         business_domain="AI 会话运输",
         disposition="excluded",

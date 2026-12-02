@@ -425,7 +425,7 @@ def test_web_image_delegation_only_uses_the_single_online_desktop(monkeypatch):
         broker.close()
 
 
-def test_delegated_desktop_only_accepts_canvas_image_operations(monkeypatch):
+def test_delegated_desktop_only_accepts_canvas_image_and_collect_read_operations(monkeypatch):
     from erp_web.services.desktop_connection_service import delegate_desktop_connection
     broker = DesktopConnections()
     _delegation_context(monkeypatch, broker)
@@ -433,21 +433,28 @@ def test_delegated_desktop_only_accepts_canvas_image_operations(monkeypatch):
     model = {'id': 'canvas', 'connection_type': 'browser', 'browser_provider': 'gemini'}
     try:
         with delegate_desktop_connection():
-            for operation, params in (('browser.status', {}), ('collect.read', {'product_url': URL}),
-                                      ('auth.open', {'url': 'https://example.com'}), ('cli.run', {'model': model, 'prompt': '测试'})):
-                with pytest.raises(DesktopUnavailable):
+            for operation, params in (('browser.status', {}),
+                                      ('auth.open', {'url': 'https://example.com'}),
+                                      ('cli.run', {'model': model, 'prompt': '测试'})):
+                with pytest.raises(DesktopUnavailable, match='桌面端'):
                     broker.call(operation, params, timeout=1)
             assert broker.poll(key, wait_seconds=0)['calls'] == []
 
-            def caller():
-                return broker.call('canvas.check', {'model': model, 'force_login': False, 'timeout_seconds': 5}, timeout=3)
             from contextvars import copy_context
             with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(copy_context().run, caller)
+                future = pool.submit(copy_context().run, lambda: broker.call(
+                    'canvas.check', {'model': model, 'force_login': False, 'timeout_seconds': 5}, timeout=3))
                 call = broker.poll(key, wait_seconds=1)['calls'][0]
                 assert call['operation'] == 'canvas.check'
                 broker.complete(key, {'id': call['id'], 'ok': True, 'result': {'ok': True}})
                 assert future.result(timeout=2) == {'ok': True}
+
+                collect_future = pool.submit(copy_context().run, lambda: broker.call(
+                    'collect.read', {'product_url': URL}, timeout=3))
+                collect_call = broker.poll(key, wait_seconds=1)['calls'][0]
+                assert collect_call['operation'] == 'collect.read'
+                broker.complete(key, {'id': collect_call['id'], 'ok': True, 'result': {'snapshot': {'url': URL}}})
+                assert collect_future.result(timeout=2) == {'snapshot': {'url': URL}, 'uploaded_assets': {}}
         # 离开委派范围后恢复为无连接，不残留到后续请求。
         with pytest.raises(DesktopUnavailable):
             broker.call('canvas.check', {'model': model, 'force_login': False, 'timeout_seconds': 5}, timeout=1)

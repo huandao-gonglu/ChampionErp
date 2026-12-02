@@ -131,7 +131,7 @@ def _display_history(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
     return visible
 
 
-def _pending_tool_calls(pending, history):
+def _pending_tool_calls(pending, history, call_store=None, conversation_id=""):
     if not pending:
         return []
     requests, results, _ = pending
@@ -139,7 +139,7 @@ def _pending_tool_calls(pending, history):
     if not remaining:
         return []
 
-    # 同一模型回复可以同时产生审批、提问和后台操作，保留其原始调用顺序。
+    # 同一模型回复可以同时产生审批、提问、等待桌面和后台操作，保留其原始调用顺序。
     positions = {
         part.tool_call_id: (message.timestamp.isoformat(), index)
         for message in history if isinstance(message, ModelResponse)
@@ -159,6 +159,15 @@ def _pending_tool_calls(pending, history):
             if call.tool_name == "request_user_input":
                 args = call.args_as_dict()
                 row.update(kind="input", title=args["title"], question=args["question"], options=args.get("options") or [])
+            elif kind == "external" and call_meta.get("desktop_launch"):
+                receipt = call_store.receipt(conversation_id, call_id) if call_store and conversation_id else None
+                if receipt is None or receipt.get("status") == "waiting_desktop":
+                    row.update(
+                        kind="desktop",
+                        desktop_reason=str(call_meta.get("desktop_reason") or ""),
+                    )
+                elif receipt.get("status") in {"queued", "executing"}:
+                    row["progress"] = "桌面端已连接，正在执行…"
             rows.append(row)
     return sorted(rows, key=lambda row: positions.get(row["tool_call_id"], ("", 0)))
 
@@ -458,10 +467,10 @@ class VercelAiUiService(ChatConversationService):
             visible.append(message)
         ui = visible
         pending = self.call_store.pending(conversation_id)
-        pending_tools = _pending_tool_calls(pending, native_history)
+        pending_tools = _pending_tool_calls(pending, native_history, self.call_store, conversation_id)
         if self.job_progress_reader:
             for tool in pending_tools:
-                if tool["kind"] == "external":
+                if tool["kind"] == "external" and not tool.get("progress"):
                     progress = self.job_progress_reader(conversation_id, tool["tool_call_id"])
                     if progress:
                         tool["progress"] = progress

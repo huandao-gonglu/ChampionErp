@@ -362,6 +362,7 @@ def _generate(
 
     has_pending = any(page.key not in (retained_items or {}) for page in plan.pages)
     workers = image_translate_service.check_batch_connection(context.paths.app_dir, config) if has_pending else 1
+    slot_scope = image_translate_service.batch_slot_scope(context.paths.app_dir, config)
     check_cancellation()
     run_image_batch(
         store=context.image_batches, app_dir=context.paths.app_dir,
@@ -369,7 +370,7 @@ def _generate(
         prompt=f"为草稿生成共用主图和 SKU 套图：{plan.style}",
         sources=[{"id": page.key} for page in plan.pages], process=process, persist=persist,
         image_set=plan, retained_items=retained_items, preparation_fingerprint=fingerprint,
-        before_create=before_create, max_workers=workers,
+        before_create=before_create, max_workers=workers, slot_scope=slot_scope,
     )
     batch = context.image_batches.get(batch_id)
     if any(item.status != "success" or item.outcome_unknown for item in batch.items):

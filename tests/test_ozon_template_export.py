@@ -406,3 +406,284 @@ def test_unselected_group_title_change_invalidates_preview(exporter):
     service.store.save(row)
     with pytest.raises(OnlineConflict, match="已变化"):
         service.download({**body, "preview_fingerprint": p["preview_fingerprint"]})
+
+
+def _bundled_ogl_snapshot():
+    from pathlib import Path
+    return json.loads((Path(__file__).resolve().parents[1] / "erp_web/international_shipping/ogl_20260824.json").read_text(encoding="utf-8"))
+
+
+def _save_published_yandex_product(context, *, product_id="prod-recalc", offer_id="SELL-0", cost_cny="12.00", domestic_freight_cny="2", packaging_cost_cny="1"):
+    draft_id = f"draft-{product_id}"
+    pub_state = {"offer_id": offer_id, "business_id": "business", "campaign_id": "campaign"}
+    draft = {
+        "draft_id": draft_id,
+        "platform": "yandex",
+        "site": "global",
+        "title": "Новогодняя подвеска",
+        "target_sites": [{"platform": "yandex", "site": "global"}],
+        "pricing": {"common": {"domestic_freight_cny": domestic_freight_cny, "packaging_cost_cny": packaging_cost_cny}},
+        "sku_items": [{
+            "sku_id": "sku-1",
+            "sku": offer_id,
+            "selected": True,
+            "publications": {"yandex:global": {"status": "published", "result": pub_state}},
+        }],
+    }
+    saved = context.products.save_product({
+        "product_id": product_id,
+        "name": "圣诞装饰品",
+        "sku_items": [{"id": "sku-1", "name": "规格 1", "cost_cny": cost_cny, "active": True}],
+        "drafts": {"yandex": draft},
+    })
+    context.products.save_sku_publication(draft_id, "sku-1", "yandex:global", {"status": "published", "result": pub_state})
+    return saved["product_id"]
+
+
+def test_recalculate_zero_negative_and_positive_margins_with_local_cost_and_ogl(exporter):
+    from decimal import Decimal
+    from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
+
+    service, body = exporter
+    context = get_context()
+    _save_published_yandex_product(context, offer_id="SELL-0", cost_cny="12.00", domestic_freight_cny="2", packaging_cost_cny="1")
+    engine = OzonExportPricingEngine(
+        db=context.db,
+        ogl_snapshot_loader=_bundled_ogl_snapshot,
+        rub_cny_rate_loader=lambda _cfg: Decimal("12.5"),
+        ozon_category_lookup=lambda _t, _d: None,
+    )
+    service.pricing_engine = engine
+    single = {
+        **body,
+        "listing_ids": ["listing-0"],
+        "pricing": {
+            "mode": "recalculate",
+            "target_margin_percent": "0",
+            "commission_percent": "19",
+        },
+    }
+    p_zero = service.preview(single)
+    assert p_zero["summary"]["missing"] == 0
+    assert p_zero["pricing"]["mode"] == "recalculate"
+    assert p_zero["pricing"]["matched_local_cost"] == 1
+    assert p_zero["pricing"]["commission_status"] == "manual"
+    row_zero = p_zero["rows"][0]
+    rp_zero = row_zero["pricing"]
+    assert rp_zero["status"] == "calculated"
+    assert rp_zero["cost_cny"] == "12.00"
+    assert rp_zero["cost_source"] == "local"
+    assert rp_zero["source_price_cny"] == "37"
+    assert rp_zero["ogl_group"] == "Extra Small"
+    assert Decimal(rp_zero["shipping_cny"]) > 0
+    assert Decimal(rp_zero["electronic_fee_cny"]) > 0
+    assert Decimal("0") <= Decimal(rp_zero["profit_cny"]) < Decimal("0.05")
+    assert rp_zero["is_loss"] is False
+    price_zero = Decimal(row_zero["fields"]["price"])
+    assert price_zero != Decimal("37")
+
+    # 下载生成的文件写入重算后的 0 利润价，不改动 Yandex 快照。
+    downloaded = service.download({**single, "preview_fingerprint": p_zero["preview_fingerprint"]})
+    cells, _ = read_cells(base64.b64decode(downloaded["file_base64"]))
+    assert Decimal(cells["D5"]) == price_zero
+    assert service.store.get("listing-0").prices[0].amount == "37.00"
+
+    # 负利润（-5% 冲单）：价格更低，提示亏损但不阻断生成。
+    neg = {**single, "pricing": {**single["pricing"], "target_margin_percent": "-5"}}
+    p_neg = service.preview(neg)
+    assert p_neg["summary"]["missing"] == 0
+    assert p_neg["pricing"]["loss_count"] == 1
+    row_neg = p_neg["rows"][0]
+    assert Decimal(row_neg["fields"]["price"]) < price_zero
+    assert row_neg["pricing"]["is_loss"] is True
+    assert Decimal(row_neg["pricing"]["profit_cny"]) < 0
+    assert any("预计亏损" in w for w in row_neg["warnings"])
+    neg_dl = service.download({**neg, "preview_fingerprint": p_neg["preview_fingerprint"]})
+    neg_cells, _ = read_cells(base64.b64decode(neg_dl["file_base64"]))
+    assert Decimal(neg_cells["D5"]) == Decimal(row_neg["fields"]["price"])
+
+    # 正利润（15%）：价格更高且利润率达标。
+    pos = {**single, "pricing": {**single["pricing"], "target_margin_percent": "15"}}
+    p_pos = service.preview(pos)
+    assert Decimal(p_pos["rows"][0]["fields"]["price"]) > price_zero
+    assert Decimal(p_pos["rows"][0]["pricing"]["margin_percent"]) >= Decimal("14.99")
+
+
+def test_recalculate_auto_official_commission_and_manual_fallback(exporter):
+    from decimal import Decimal
+    from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
+
+    service, body = exporter
+    context = get_context()
+    _save_published_yandex_product(context, offer_id="SELL-0", cost_cny="15.00")
+
+    # 场景 1：无本地类目缓存（Ozon API 不可用）→ 不崩溃，提示手填佣金率。
+    service.pricing_engine = OzonExportPricingEngine(
+        db=context.db,
+        ogl_snapshot_loader=_bundled_ogl_snapshot,
+        rub_cny_rate_loader=lambda _cfg: Decimal("12.5"),
+        ozon_category_lookup=lambda _t, _d: None,
+    )
+    req = {**body, "listing_ids": ["listing-0"], "pricing": {"mode": "recalculate", "target_margin_percent": "0"}}
+    p_missing = service.preview(req)
+    assert p_missing["pricing"]["commission_status"] == "manual_required"
+    assert p_missing["summary"]["missing"] == 1
+    assert any("佣金率" in err for err in p_missing["rows"][0]["errors"])
+    assert "缺少价格" not in p_missing["rows"][0]["errors"]
+    with pytest.raises(ValueError, match="必填资料"):
+        service.download({**req, "preview_fingerprint": p_missing["preview_fingerprint"]})
+
+    # 场景 2：命中本地 SQLite 类目缓存 + 官方公开佣金表（零 Ozon Seller API 请求）→ 自动按卢布价格档匹配。
+    class StubTariffs:
+        def __init__(self):
+            self.bands = [
+                ("L", Decimal("0"), Decimal("300")),
+                ("M", Decimal("300.01"), None),
+            ]
+
+        def _load(self):
+            return None
+
+        def quote(self, _cat, _brand, rub_price):
+            rate = Decimal("0.14") if rub_price <= Decimal("300") else Decimal("0.20")
+            return rate, {"source": "official_tariff"}
+
+    service.pricing_engine = OzonExportPricingEngine(
+        db=context.db,
+        ogl_snapshot_loader=_bundled_ogl_snapshot,
+        rub_cny_rate_loader=lambda _cfg: Decimal("12.5"),
+        ozon_category_lookup=lambda type_id, desc_id: (
+            {"type_id": type_id, "description_category_id": desc_id, "name_original": "Елочное украшение", "path_original": ["Дом", "Декор", "Елочное украшение"]}
+            if type_id == "95421" and desc_id == "43429543" else None
+        ),
+        commission_tariffs_factory=StubTariffs,
+    )
+    p_auto = service.preview(req)
+    assert p_auto["summary"]["missing"] == 0
+    assert p_auto["pricing"]["commission_status"] == "official"
+    assert p_auto["rows"][0]["pricing"]["commission_source"] == "official"
+    # 售价约 30+ CNY (> 300 RUB)，应自动命中 20% 档位。
+    assert p_auto["rows"][0]["pricing"]["commission_percent"] == "20.00"
+
+
+def test_recalculate_missing_local_cost_overrides_non_cny_and_fingerprint(exporter):
+    from decimal import Decimal
+    from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
+
+    service, body = exporter
+    context = get_context()
+    # listing-1 没有任何本地草稿关联，且 Yandex 原价为 RUB。
+    row1 = service.store.get("listing-1")
+    row1.prices[0].currency = "RUB"
+    row1.prices[0].amount = "599"
+    service.store.save(row1)
+
+    service.pricing_engine = OzonExportPricingEngine(
+        db=context.db,
+        ogl_snapshot_loader=_bundled_ogl_snapshot,
+        rub_cny_rate_loader=lambda _cfg: Decimal("12.5"),
+        ozon_category_lookup=lambda _t, _d: None,
+    )
+    base_req = {
+        **body,
+        "listing_ids": ["listing-1"],
+        "pricing": {"mode": "recalculate", "target_margin_percent": "0", "commission_percent": "18"},
+    }
+    p_no_cost = service.preview(base_req)
+    assert p_no_cost["pricing"]["missing_local_cost"] == 1
+    assert any("未找到本地采购成本" in err for err in p_no_cost["rows"][0]["errors"])
+    assert not any("币种" in err for err in p_no_cost["rows"][0]["errors"])
+
+    # 手填单品采购成本 → 自动算出 Ozon CNY 价格，并可下载。
+    with_cost = {**base_req, "overrides": {"listing-1": {"cost_cny": "10.00"}}}
+    p_cost = service.preview(with_cost)
+    assert p_cost["summary"]["missing"] == 0
+    assert p_cost["rows"][0]["pricing"]["cost_source"] == "override"
+    assert Decimal(p_cost["rows"][0]["fields"]["price"]) > Decimal("10")
+
+    # 更改目标利润率后再用旧指纹下载 → 触发 OnlineConflict。
+    with pytest.raises(OnlineConflict, match="已变化"):
+        service.download({
+            **with_cost,
+            "pricing": {**with_cost["pricing"], "target_margin_percent": "10"},
+            "preview_fingerprint": p_cost["preview_fingerprint"],
+        })
+
+    # 同时传采购成本和手动售价 → 保留手动售价并核算真实盈亏。
+    with_manual_price = {**base_req, "overrides": {"listing-1": {"cost_cny": "10.00", "price": "40.00"}}}
+    p_manual = service.preview(with_manual_price)
+    assert p_manual["summary"]["missing"] == 0
+    assert p_manual["rows"][0]["fields"]["price"] == "40"
+    assert p_manual["rows"][0]["pricing"]["status"] == "manual"
+    assert Decimal(p_manual["rows"][0]["pricing"]["profit_cny"]) > 0
+
+    # 仅传手动售价（无成本）→ 允许导出，附带提示警告。
+    only_price = {**base_req, "overrides": {"listing-1": {"price": "35.00"}}}
+    p_only = service.preview(only_price)
+    assert p_only["summary"]["missing"] == 0
+    assert p_only["rows"][0]["fields"]["price"] == "35"
+    assert any("手动价格" in w for w in p_only["rows"][0]["warnings"])
+
+
+@pytest.mark.parametrize("pricing", [
+    {"mode": "recalculate", "target_margin_percent": "-99"},
+    {"mode": "recalculate", "target_margin_percent": "100"},
+    {"mode": "recalculate", "commission_percent": "100"},
+    {"mode": "recalculate", "rub_cny_rate": "0"},
+])
+def test_recalculate_rejects_invalid_pricing_parameters(exporter, pricing):
+    service, body = exporter
+    with pytest.raises(ValueError):
+        service.preview({**body, "pricing": pricing})
+
+
+def test_online_product_service_wires_context_recalculate_engine(monkeypatch):
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from erp_web.services.online_product_service import OnlineProductService
+
+    context = get_context()
+    monkeypatch.setattr(context.config, "load_store_config", lambda: {
+        "yandex": {"business_id": "business", "campaign_id": "campaign"},
+    })
+    context.db.save_exchange_rates(
+        {"USD/CNY": 7.2, "USD/MXN": 17.5, "USD/RUB": 90.0},
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        source=context.config.load_app_config()["pricing_defaults"]["exchange_rate_api_url"],
+    )
+    _save_published_yandex_product(context, product_id="prod-ctx", offer_id="SELL-CTX", cost_cny="14.00")
+    service = OnlineProductService(context, adapter_factories={}, start_worker=False)
+    try:
+        listing = OnlineListing(
+            id="listing-ctx",
+            platform="yandex",
+            account_id="business:campaign",
+            remote_id="SELL-CTX",
+            model="business_offer",
+            seller_sku="SELL-CTX",
+            title="Губка для посуды",
+            sale_state="active",
+            prices=[PriceScope(id="business", label="账号基础价", kind="base_price", amount="45.00", currency="CNY")],
+            snapshot={"offer": {
+                "vendor": "诚实",
+                "groupId": "Sponge-CTX",
+                "weightDimensions": {"length": 20, "width": 15, "height": 5, "weight": 0.15},
+                "mediaFiles": {"pictures": [{"url": "https://images.yandex.example/ctx.jpg", "uploadState": "UPLOADED"}]},
+            }},
+        )
+        service.store.save(listing)
+        body = {
+            "account_id": "business:campaign",
+            "listing_ids": ["listing-ctx"],
+            "template_name": "海绵.xlsx",
+            "template_base64": base64.b64encode(template_bytes(category="17030271", category_name="海绵", type_id="96009")).decode(),
+            "pricing": {"mode": "recalculate", "target_margin_percent": "0", "commission_percent": "18"},
+        }
+        preview = service.ozon_export.preview(body)
+        assert preview["summary"]["missing"] == 0
+        assert preview["pricing"]["matched_local_cost"] == 1
+        assert preview["pricing"]["rub_cny_rate"] == "12.5"
+        assert preview["pricing"]["ogl_tariff_version"]
+        assert Decimal("0") <= Decimal(preview["rows"][0]["pricing"]["profit_cny"]) < Decimal("0.05")
+    finally:
+        service.close()

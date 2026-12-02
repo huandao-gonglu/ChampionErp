@@ -537,4 +537,33 @@ describe('预设直出套图与缺图 SKU 合成', () => {
     expect(previewMeta.text()).toContain('固定槽位直出')
     expect(previewMeta.text()).toContain('1:1')
   })
+
+  it('结果素材读取中仅展示正在读取结果，不误报红色素材缺失；仅终态空闲且素材真缺失时才提示', async () => {
+    const partial = snapshot()
+    partial.terminal = false
+    partial.completed = 1
+    partial.success = 1
+    partial.running = 1
+    partial.items[0].status = 'success'
+    partial.items[0].result_asset_ids = ['not-loaded-yet']
+    partial.items[1].status = 'running'
+    partial.items[1].result_asset_ids = []
+
+    const { wrapper, batch, busy } = await fixture(partial)
+    busy.value = true
+    await flushPromises()
+    const firstCard = () => wrapper.get('[data-set-page="main"]')
+    expect(firstCard().text()).toContain('正在读取结果…')
+    expect(firstCard().text()).not.toContain('结果素材缺失')
+
+    // 批次已终态且空闲，但结果素材仍不在素材池中：不再显示正在读取，明确提示缺失并引导重做。
+    const missingTerminal = snapshot()
+    missingTerminal.items[0].result_asset_ids = ['deleted-from-pool']
+    batch.value = missingTerminal
+    busy.value = false
+    await flushPromises()
+    expect(firstCard().text()).toContain('结果素材缺失')
+    expect(firstCard().text()).not.toContain('正在读取结果…')
+    expect(firstCard().text()).toContain('该结果已不在商品素材池中')
+  })
 })

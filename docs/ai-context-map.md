@@ -158,8 +158,8 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 `AiToolBinding.unavailable_reason` 声明依赖；原生工具发现和运行时复核共用该判断。
 混合工具按参数检查，例如链接采集仅在浏览器模式需要桌面。后台长任务在创建前检查，
 按已存在的请求 ID 查询或恢复原结果仍可用。
-图片翻译、修图与自动套图的工具定义按会话权限发现，且通过 `AiToolBinding.direct_only` 排除出 `run_code` 沙箱，强制走顶层直接调用；动态背景指令不提前向模型声明当前无本机执行器，避免模型在网页端跳过图片工具直接拒绝。工具执行时才检查实际模型和设备，
-网页需要桌面时返回 `IMAGE_DESKTOP_REQUIRED`；前端同时兼容历史脚本 `business_write_receipts` 中的嵌套 `IMAGE_DESKTOP_REQUIRED` 回执，在关注区展示「在桌面继续」。AI Work 通过既有桌面交接携带原调用引用，
+图片翻译、修图、自动套图与浏览器采集（`draft_images_prepare` / `image_translate` / `image_edit` / `collect_1688` / `source_collect` / `collect_batch`）的工具定义按会话权限发现，且通过 `AiToolBinding.direct_only` 排除出 `run_code` 沙箱，强制走顶层直接调用；动态背景指令不提前向模型声明当前无本机执行器，避免模型在网页端跳过图片/采集工具直接拒绝。工具执行时经 `AiToolBinding.desktop_policy` 检查实际模型和设备：
+当前请求未携带桌面连接但本账号有唯一在线桌面且属于允许委派的动作（Canvas 图片或 `collect.read`）时直接借用在线桌面静默执行；若网页端无唯一在线桌面，通过 Pydantic AI 原生 `CallDeferred` 将调用落盘为 `waiting_desktop` 并由网页前端 `aiChat` 自动触发 `launchDesktop` 唤起桌面端（`ChatPendingDesktop.vue` 提供重试与取消等待）。桌面端启动连上后经 `POST /api/v1/ai-chat/desktop-resume`（或 `AgentJobService._scan` 检测到唯一在线桌面自动认领）绑定连接并入队执行，正常结果回传 AI；仅当桌面拉起失败、用户取消、等待超时（默认 60 秒）或非网页渠道无在线桌面时，才把失败回执返回 AI（图片工具仍附 `IMAGE_DESKTOP_REQUIRED` 与原调用引用，前端保留「在桌面继续」兜底；兼容历史脚本 `business_write_receipts` 中的嵌套回执）。
 `POST /api/image-processing/continue` 在当前账号内从服务端回执恢复原范围与版本，沿用原批次标识防重，
 以页面操作回执呈现后续结果。手动页面操作与对话复用 `runtime_units/image_processing.py`，
 逐图持久化并按原图 ID 采用，草稿默认仅替换请求中的原图，结果待核对的请求不重发。
@@ -167,8 +167,8 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 网页到桌面的页面交接由 `desktop_routes.py` → `desktop_facade.py` →
 `desktop_handoff_service.py` 管理，POST `/api/desktop-handoff/{create,status,resolve,acknowledge,installers}`
 全部经过账号与请求体验证。短期请求属于来源账号与网页会话，领取和确认绑定实际桌面连接，
-只恢复页面、编辑内容及对话输入。`front/desktop/deep-links.cjs` 验证 `champion-erp://continue`
-所属站点与配置一致，主进程处理冷启动、macOS `open-url` 和 Windows `second-instance`，preload 仅让主页面接收编号。
+恢复页面、编辑内容、对话输入或待续接的桌面 AI 工具（`state.desktopTools`）。`front/desktop/deep-links.cjs` 验证 `champion-erp://continue`
+所属站点与配置一致，主进程处理冷启动、macOS `open-url` 和 Windows `second-instance`，preload 仅让主页面接收编号；`front/desktop/main.cjs` 在转发 `/api/v1/ai-chat/runs`、`/api/v1/ai-chat/desktop-resume`、`/api/image-processing/continue` 等桌面敏感 POST 前先校验/恢复本机连接。
 `DesktopHandoffNotice.vue` 在登录后接收，所有页面内容恢复完成后才确认，未确认时显示重试与安装入口。
 安装包列表复用 `desktop_version_policy.RELEASES` 下发布清单，文件由现有 Nginx 发行目录提供。
 
@@ -176,12 +176,12 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 通过原生消息的输入 ID 恢复来源；同批混合来源不授予本机能力。审批和领域 Job 只用原调用
 的 Deferred metadata，审批窗口、后台扫描和微信连接的启动端都不能换设备。
 
-唯一例外是网页手动图片操作的同账号代执行：`image_facade` 对草稿图片处理、套图生成及商品图片翻译/修改入口
+网页与 AI 工具的同账号代执行：`image_facade` 对草稿图片处理、套图生成及商品图片翻译/修改入口、以及 `ai_tool_bridge` 对声明 `desktop_policy(delegatable=True)` 的 AI 图片/采集工具
 套用 `delegate_desktop_connection`。请求未携带桌面连接、且本账号只有一台会话有效的在线桌面时，
-借用该连接在后台执行；`DesktopConnections.call` 在委派范围内只放行 `canvas.check` / `canvas.edit` / 只读 `canvas.accounts`，
-采集、授权写入、CLI 与本机配置仍须桌面本机发起。可用性在 `delegated_use_cases` 中声明（仅 Canvas 的 `image.translate`），
-前端 `modelRequiresDesktop` 据此直接提交；没有或多台在线桌面时仍走桌面交接。AI 工具、审批恢复与
-`/api/image-processing/continue` 不使用代执行。回归见 `tests/test_desktop_split.py`。
+借用该连接在后台执行；`DesktopConnections.call` 在委派范围内只放行 `canvas.check` / `canvas.edit` / 只读 `canvas.accounts` / `collect.read`，
+授权写入、CLI 与本机配置仍须桌面本机发起。页面可用性在 `delegated_use_cases` 中声明（仅 Canvas 的 `image.translate`），
+前端 `modelRequiresDesktop` 据此直接提交；没有或多台在线桌面时走桌面交接（AI 工具经 `waiting_desktop` 自动唤起桌面等待，失败才返回 AI）。审批恢复与
+`/api/image-processing/continue` 不使用代执行。回归见 `tests/test_desktop_split.py` 与 `tests/test_chat_image_processing.py`。
 
 Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`canvas_managed=True`，自动匹配跳过，需显式绑定到 `image.translate`）展示于「授权配置 → AI 模型」左侧列表；支持在设置卡中直接选择图片模型（默认且当前实测可用 `gemini-3.1-flash-image-preview`，并支持自定义模型名）与思考深度（`thinking_level`：留空默认启用推荐的 `high` 视觉自检，或显式选 `high` / `minimal`），由 `erp_shared/browser_ai.py` 声明能力目录并经 `ai_model_config.public_ai_config` 下发，`LocalConfig.model()` 作为业务字段保留且不影响 `local_config_fingerprint`；桌面端执行 `canvas.edit` 时默认传 `responseModalities=["IMAGE"]` 与 `maxOutputTokens=32768`，按需写入 `imageConfig.aspectRatio` 与 `thinkingConfig.thinkingLevel`，偶发 `MAX_TOKENS` / `STOP` 无图时原地静默兜底重试 1 次，失败态仍经 `DesktopReply.trace` 透传并落盘到批次失败项。其修图项目地址（`canvas_url`）由管理员在「系统设置 → 管理员共享设置」（`/api/admin/settings`）统一维护并经根库 `ConfigStore.gemini_canvas_url()` 下发，桌面端 `LocalConfig.model()` 经 `erp_shared.browser_ai.normalize_canvas_url` 白名单校验后生效（不破坏用户本机代理的 `local_config_fingerprint`）。Electron `embedded-browser.cjs` 按 ERP 账号哈希持久化多 Google 账号分区与元数据（兼容承接旧 `canvas` 分区，空闲保活 5 分钟），桌面端提供 `canvas.accounts` / `canvas.account.login` / `canvas.account.logout` / `canvas.account.toggle` 与后端 `/api/ai-config/canvas/account-{login,logout,toggle}`；登录态校验提取 Google 邮箱与名称，取消登录先核对任务未占用再彻底清空对应分区存储；多启用账号按可用数并行（上限 3 路）并在 429/401 时轮换与冷却；Canvas 请求过滤 `thought` 中间图并在单图模式收敛至最后一张有效终图，同时提取轻量执行追踪（`actual_model_version`、`thought_summary`、`thought_image_count`、`has_thought_signature`、`usage`、`attempts`/`retried_reasons`），兼容中英文共享应用确认弹窗、HTTP 401 非 JSON 自动重登与 `AbortSignal.timeout`。网页端只读展示在线桌面账号摘要，任何配置/账号操作均经 `launchDesktop` 唤起桌面端。
 
@@ -349,14 +349,15 @@ Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model
   修改按属性替换完整值集合，保留未编辑属性；多值回读逐组核对。定义和候选不写回商品或草稿。
   现阶段只扩展 Yandex，其他平台继续按其已实现的编辑契约执行。
 - 离线模板导出：`POST /api/online-products/ozon-export/preview` / `download` →
-  `online_product_facade.export_ozon` → `OnlineOzonExportService`；只读取当前 Yandex 店铺快照，
-  不调用平台 API、不修改在线商品或草稿、不进入发布队列。
-  `ozon_category_template.py` 解析官方 XLSX 的隐藏元数据并替换商品数据区，保留字典、校验和样式；
+  `online_product_facade.export_ozon` → `OnlineOzonExportService`；只读取当前 Yandex 店铺快照（重算模式额外只读反查本地关联草稿/商品采购成本、本地 OGL 运费表、本地类目缓存及汇率），
+  不调用 Ozon/Yandex Seller API、不修改在线商品或草稿、不进入发布队列。
+  `ozon_category_template.py` 解析官方 XLSX 的隐藏元数据（含 `8229` 类型 `ID` 映射）并替换商品数据区，保留字典、校验和样式；
+  `ozon_export_pricing.py` 持有可选的「按 Ozon 成本重算（调利润）」引擎（`OzonExportPricingEngine`），支持 `0%` 保本及负利润率冲单，复用本地 `ogl.quote_ogl` 运费与电子服务费、公开 `OzonCommissionTariffs`（命中本地 SQLite `taxonomy_nodes` 缓存时自动分档匹配，缺失时显式提示手填类目佣金率 %）及 `pricing_return_loss.return_loss`，并支持单品补填采购成本 `cost_cny` 或手动覆盖售价与一键恢复自动重算。
   类目和类型字典取自上传的 CNY 模板，按表头和属性元数据识别必填字段，额外字段由导出编辑逐 SKU 补充。
-  生成时重建预览并检查 `preview_fingerprint`，编辑只作用于本次请求的导出覆盖值。
+  生成时重建预览并检查 `preview_fingerprint`（覆盖商品快照、模板、重算参数、OGL 运费表版本与汇率），编辑只作用于本次请求的导出覆盖值。
   无品牌值取自模板元数据；中文型号只在整个已同步分组的俄文标题一致且无跨组重名时自动复用标题，
   不以选中子集决定型号。中文型号、完整字典中的无效品牌阻止导出；品牌字典不完整时提示到平台核对。
-  前端 `OzonExportDialog.vue` 以原地二级页承载导出向导（行内编辑抽屉与标题修正对比复用 `WorkspaceDialog`）；列表仅增加选择列和筛选栏的“操作”菜单。
+  前端 `OzonExportDialog.vue` 以原地二级页承载导出向导（含定价模式切换、快捷利润率预设、费用与盈亏拆解，行内编辑抽屉与标题修正对比复用 `WorkspaceDialog`）；列表仅增加选择列和筛选栏的“操作”菜单。
   字段与输出契约见 `schemas/ozon_template_export.py`，操作与验证说明见 [Ozon 模板导出](ozon-template-export.md)。
 - `http_route_units/online_product_routes.py` 是列表/详情及同步、单件状态刷新、修改、回读、人工结束、失败重试的唯一 HTTP 入口。
   `facades/online_product_facade.py` 负责请求转换；`facades/online_product_factory.py` 显式装配三个平台适配器。
@@ -693,7 +694,7 @@ CLI / Browser use case
   `replace_selected` 只替换当前草稿原有共用位置与 SKU 引用；SKU 专属结果不能追加到共用图集。显式输入 ID 不再受素材池旧勾选或平台标签二次过滤。
   `image_translate_service.py` 每次生成独立资产 ID 与文件路径，直接来源为实际输入图；旧资产和文件继续读取，曾被历史实现覆盖的文件不能凭关联恢复。发布仍由 `skuPublishImages` / `sku_publish_projection` 按 SKU 专属图在前、共用顺序跟随并去重，不新增平台图片限制。
 - 图片工作台的 `POST /api/image-edit`、`/api/image-translate` 经 `image_facade` →
-  `image_batch_service` 按原图建立批次，进程内所有批次共享三路执行上限；每张仍经
+  `image_batch_service` 按原图建立批次，由 `image_translate_service.batch_slot_scope` 区分桌面 Canvas 连接与 API 模型配额池，同一通道内多草稿跨批次并发受当前有效 `workers` 动态限流并按剩余张数最短优先（SRPT）调度，进程内所有通道共享 `MAX_IMAGE_REQUEST_SLOTS=8` 全局护栏；桌面端 `gemini_canvas_runtime._claim_next_candidate_profile` 在全账号饱和时于条件变量上按任意空闲健康账号领槽并将 `trace.elapsed_ms` 起点置于实际发请求处；每张仍经
   `image_translate_service` → `ai_gateway`；API 进入 `ai_direct_request_service` → Pydantic Direct Model，
   显式选择的 Gemini Canvas 浏览器连接进入独立图片执行器，两者失败均不自动切换。
   `image_batch_store.py` 在独立 `data/image-batches.sqlite3` 保存排队、执行、成功、失败及结果文件引用；
@@ -1698,7 +1699,7 @@ SKU 新草稿默认选品由 `sku_model.new_draft_sku_rows` 定义：全部启�
 - 后台处理：`erp_web/services/order_notification_service.py`，领域任务领取、平台隔离和回调重试；不参与 Agent 生命周期。导航进入订单中心时检查自动同步；`useOrderCenterEntrySync` 只监听实际导航进入，初次挂载、焦点恢复、详情参数变化和本地轮询不触发。后端订单库 `settings` 按平台账号原子保存自动同步尝试时间，间隔由系统设置指定（默认及最低 5 小时），失败也计入且跨窗口/重启生效；手动同步不受该间隔限制。主动同步失败不自动重试，历史重试和过期执行记录转为失败；后台不再创建定期对账任务，旧 `sync_schedule` 表不再读取。
 - 持久化：`erp_web/stores/order_notification_store.py`，独立订单库中的收件箱、快照、租约和未读提醒；`order_notification_migration.py` 仅执行主库历史通知的幂等导入。
 - 共享契约：`erp_web/schemas/orders.py`。AI `platform_orders_query` 与界面读取同一份本地快照，不触发同步远端查询，不获取回调凭据。
-- 店铺范围：`OrderNotificationService.shops/accounts` 从本地订单领域库读取当前授权店铺；`schemas/orders.py::account_pairs/account_in_scope` 展开并校验精确身份。Yandex 后台同步与在线商品共用 `marketplaces/yandex_http.py::fetch_yandex_shop_names`，按企业及凭据指纹保存完整目录、每批最多 50 个 campaign 查询，订单与交货批次保留实际 campaign。平台同步任务沿用既有身份；页面默认全部店铺，`shop` 仅限定读取与计数，不更改发布配置。采购、回调、履约、收货仓、面单和聊天共用该范围；采购来源按实际店铺身份匹配。回归入口为 `tests/test_order_multishop.py`。
+- 店铺范围：`OrderNotificationService.shops/accounts` 从本地订单领域库读取当前授权店铺；`schemas/orders.py::account_pairs/account_in_scope` 展开并校验精确身份。Yandex 后台同步与在线商品共用 `marketplaces/yandex_http.py::fetch_yandex_shop_names`，按企业及凭据指纹保存完整目录、每批最多 50 个 campaign 查询，订单与交货批次保留实际 campaign。Yandex 同步持久化 `OrderSnapshot.created_at`（平台 `creationDate`）；窗口外本地未终态订单由 `orders_yandex.py::YandexOrderAdapter.read_tracked` 按 `created_at` 分 30 天窗最多 50 单合批回查（无 `created_at` 旧单按最早已知时间锚点最多回溯 6 个 30 天窗口），回调由 `read_order` 复用本地已知 `created_at`。平台同步任务沿用既有身份；页面默认全部店铺，`shop` 仅限定读取与计数，不更改发布配置。采购、回调、履约、收货仓、面单和聊天共用该范围；采购来源按实际店铺身份匹配。回归入口为 `tests/test_order_multishop.py`。
 - 金额：`orders_yandex.py::normalize_yandex_amount` 负责订单及 SKU 行的十进制金额归一化，`OrderAmountBreakdown` 保留付款、补贴和积分抵扣。`OrderAmountDetails.vue` 明确商品金额与旧付款快照的口径，不将其标成净到账；明细按平台行小计展示，不再乘数量。
 - 发货日期：Yandex 保留 `delivery.shipment` 的日期/时间精度，Mercado Libre 读取卖家发货 SLA，Ozon 使用 `shipment_date`；`orderPresentation.ts::deadline` 仅对带时区时间计算倒计时。
 - 前端：`front/src/stores/orderNotifications.ts`、`OrderSummaryCard.vue`、`OrderCenterPanel.vue`、`OrderDetailPanel.vue` 和 `OrderAlertBanner.vue`；原发布 store 中的单平台订单状态已移除。

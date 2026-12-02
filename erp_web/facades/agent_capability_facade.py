@@ -36,15 +36,23 @@ from erp_web.runtime_units.category_store import (
     search_categories_live,
 )
 from erp_web.runtime_units.collect_capabilities import CollectCapabilityScope
-from erp_web.runtime_units.collect_helpers import claim_products_to_platforms, claim_products_to_markets
-from erp_web.runtime_units.collect_helpers import collect_platform_reason
+from erp_web.runtime_units.collect_helpers import (
+    claim_products_to_markets,
+    claim_products_to_platforms,
+    normalize_collect_mode,
+    parse_collect_urls,
+)
 from erp_web.runtime_units.content_capabilities import ContentCapabilityScope
 from erp_web.runtime_units.copy_generation import generate_ai_copy_bundle
 from erp_web.runtime_units.draft_capabilities import DraftQueryCapabilityScope
 from erp_web.runtime_units.draft_publish_context import (
     load_required_draft_publish_context,
 )
-from erp_web.runtime_units.image_capabilities import DRAFT_IMAGE_JOB_TYPE, ImageCapabilityScope
+from erp_web.runtime_units.image_capabilities import (
+    DRAFT_IMAGE_JOB_TYPE,
+    ImageCapabilityScope,
+    prepare_image_desktop_handoff,
+)
 from erp_web.runtime_units.market_prepare_capabilities import (
     MarketPrepareCapabilityScope,
 )
@@ -78,11 +86,12 @@ from erp_web.ai_capability_composition import (
     application_capability_permissions,
     bind_global_chat_toolset as bind_chat_capabilities,
 )
-from erp_web.services import product_research_service
+from erp_web.services import ai_model_config, product_research_service
 from erp_web.services.ai_tool_catalog import AiToolBindingScope
 from erp_web.services.ai_tool_registry import AiToolSet
 from erp_web.services.collection_link_resolution import add_collection_links
 from erp_web.services.desktop_connection_service import desktop_unavailable_reason
+from erp_web.services.gemini_canvas_runtime import is_canvas_model
 from erp_web.services.chat_images import chat_image_reason
 from erp_web.services.operation_availability import model_platform_reason
 
@@ -313,17 +322,72 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
             return lambda _: chat_image_reason(chat_config if chat_config is not None else active.config.load_app_config())
         if name in model_dependencies:
             return lambda _: model_platform_reason(active.config.load_app_config(), model_dependencies[name])
-        if name == 'collect_1688':
-            return lambda _: desktop_unavailable_reason()
         if name in {'source_collect', 'collect_batch'}:
-            def collect_reason(args):
+            def collect_mode_reason(args):
                 if args is None:
                     return ''
                 try:
-                    return collect_platform_reason(args.get('mode') or 'browser', args.get('urls') or args.get('url'))
+                    normalize_collect_mode(args.get('mode') or 'browser')
                 except ValueError as exc:
                     return str(exc)
-            return collect_reason
+                return ''
+            return collect_mode_reason
+        return None
+
+    image_desktop_tools = {
+        'draft_images_prepare': '准备草稿套图',
+        'image_translate': '翻译图片',
+        'image_edit': 'AI 修改图片',
+    }
+    collect_desktop_tools = {
+        'collect_1688': '采集 1688 商品',
+        'source_collect': '采集商品链接',
+        'collect_batch': '批量采集商品链接',
+    }
+
+    def desktop_policy(name):
+        if name in image_desktop_tools:
+            def image_policy(args):
+                config = active.config.load_app_config()
+                require_model = name == 'draft_images_prepare'
+                if model_platform_reason(config, 'image.translate', desktop_reason='', require_model=require_model):
+                    return None
+                reason = model_platform_reason(
+                    config, 'image.translate', desktop_reason=desktop_unavailable_reason(''), require_model=require_model,
+                )
+                if not reason:
+                    return None
+                handoff_request = prepare_image_desktop_handoff(active, name, args)
+                if handoff_request is None:
+                    return None
+                model = ai_model_config.resolve_ai_model(config, 'image.translate')
+                draft_id = str(args.get('draft_id') or '').strip()
+                title = image_desktop_tools[name]
+                return {
+                    'delegatable': is_canvas_model(model),
+                    'reason': reason,
+                    'error_code': 'IMAGE_DESKTOP_REQUIRED',
+                    'handoff_request': handoff_request,
+                    'summary': f'{title} · 草稿 {draft_id}' if draft_id else title,
+                }
+            return image_policy
+        if name in collect_desktop_tools:
+            def collect_policy(args):
+                if name != 'collect_1688':
+                    try:
+                        if not parse_collect_urls(args.get('urls') or args.get('url')):
+                            return None
+                        if normalize_collect_mode(args.get('mode') or 'browser') != 'browser':
+                            return None
+                    except ValueError:
+                        return None
+                return {
+                    'delegatable': True,
+                    'reason': desktop_unavailable_reason(''),
+                    'error_code': 'DESKTOP_UNAVAILABLE',
+                    'summary': collect_desktop_tools[name],
+                }
+            return collect_policy
         return None
 
     def guarded(binding):
@@ -440,8 +504,11 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
 
         return replace(binding, executor=execute)
 
-    # 图片处理工具在网页端可能返回桌面交接按钮，必须走顶层直接调用，不放入 run_code 沙箱。
-    direct_only_tools = frozenset({'draft_images_prepare', 'image_translate', 'image_edit'})
+    # 图片处理与浏览器采集工具在网页端可能触发桌面代执行或自动唤起桌面，必须走顶层直接调用，不放入 run_code 沙箱。
+    direct_only_tools = frozenset({
+        'draft_images_prepare', 'image_translate', 'image_edit',
+        'collect_1688', 'source_collect', 'collect_batch',
+    })
 
     return AiToolSet(
         toolset_id=toolset.toolset_id,
@@ -452,6 +519,7 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
                 guarded(binding) if binding.definition.side_effect == "write" else binding,
                 unavailable_reason=availability(name),
                 direct_only=name in direct_only_tools,
+                desktop_policy=desktop_policy(name),
             )
             for name, binding in toolset.bindings.items()
         },

@@ -55,6 +55,8 @@ class AiToolBinding:
     unavailable_reason: Callable[[dict[str, Any] | None], str] | None = None
     # 需要顶层原生工具交互（如桌面交接）的能力仅保留直接调用，不暴露进 Python 沙箱。
     direct_only: bool = False
+    # 判断工具本次调用是否需要桌面执行及是否允许借用同账号唯一在线桌面；由应用装配提供。
+    desktop_policy: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
 
     def __post_init__(self) -> None:
         if not callable(self.executor):

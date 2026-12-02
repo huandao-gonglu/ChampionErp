@@ -48,6 +48,7 @@ export interface DesktopHandoffState extends Record<string, unknown> {
   workflow?: DesktopWorkflowState
   chat?: DesktopChatState
   imageOperation?: { conversation_id: string; tool_call_id: string }
+  desktopTools?: { conversation_id: string; tool_call_ids: string[] }
   modelSettings?: { selectedModelId?: string; model?: UnknownRecord; connectionType?: string | boolean; browserPresetId?: string; bindings?: UnknownRecord }
 }
 export interface ReceivedDesktopHandoff {

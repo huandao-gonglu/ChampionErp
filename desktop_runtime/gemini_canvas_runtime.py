@@ -180,6 +180,7 @@ def _release_profile_claim(profile: str) -> None:
         else:
             _profile_claims.pop(profile, None)
             _inflight_profiles.discard(profile)
+        _profile_condition.notify_all()
 
 
 def _invalidate_warm_profile(profile: str, *, page_id: str = "") -> None:
@@ -614,6 +615,46 @@ def _connection(app_dir, model, timeout, force_login=False, *, allow_interactive
         )
 
 
+def _profile_load_key_unlocked(profile: str, now: float) -> tuple[int, int, int, int]:
+    active_slots = _profile_inflight.get(profile, 0)
+    claimed = _profile_claims.get(profile, 0) if profile in _inflight_profiles else 0
+    load = max(active_slots, claimed, 1 if profile in _inflight_profiles else 0)
+    cooldown_until = _profile_cooldown_until_unlocked(profile, now)
+    limit = max(1, _profile_concurrency_limit_unlocked(profile, now))
+    probe_busy = 1 if _rate_pool.is_probe_inflight(profile, now) else 0
+    half_open = 1 if _rate_pool.is_half_open(profile, now) else 0
+    saturated = 1 if (cooldown_until > now or profile in _exclusive_profiles or probe_busy or load >= limit) else 0
+    return (saturated, probe_busy, load, half_open)
+
+
+def _claim_next_candidate_profile(candidates: list[str], deadline: float) -> str:
+    """按任意空闲健康账号领槽；全员饱和时在条件变量上统一等待，避免提前钉死单个账号引发跨账号队头阻塞。"""
+    if not candidates:
+        raise CanvasPreparationError("未找到可用的 Google 账号。")
+    with _profile_condition:
+        while True:
+            check_cancellation()
+            now = time.monotonic()
+            ordered = sorted(candidates, key=lambda profile: _profile_load_key_unlocked(profile, now))
+            chosen = ordered[0]
+            if _profile_load_key_unlocked(chosen, now)[0] == 0:
+                if chosen not in _inflight_profiles:
+                    _profile_claims[chosen] = 0
+                _profile_claims[chosen] = _profile_claims.get(chosen, 0) + 1
+                _inflight_profiles.add(chosen)
+                return chosen
+            remaining = deadline - now
+            if remaining <= 0:
+                raise gemini_browser_session.CanvasPreparationTimeout("Gemini 浏览器正在处理其他图片，本次尚未发送。")
+            cooldowns = [
+                until - now
+                for profile in candidates
+                if (until := _profile_cooldown_until_unlocked(profile, now)) > now
+            ]
+            wait_cap = min(0.5, min(cooldowns)) if len(cooldowns) == len(candidates) else 0.5
+            _profile_condition.wait(timeout=min(max(0.01, wait_cap), remaining))
+
+
 def _select_candidate_profiles(model: dict[str, Any], *, claim_first: bool = False) -> list[str]:
     global _rr_cursor
     fallback = [str(model.get("browser_profile") or "canvas")]
@@ -648,18 +689,8 @@ def _select_candidate_profiles(model: dict[str, Any], *, claim_first: bool = Fal
         _rr_cursor += 1
         rotated = ready[start:] + ready[:start]
 
-        def _load_key(profile: str) -> tuple[int, int, int, int]:
-            active_slots = _profile_inflight.get(profile, 0)
-            claimed = _profile_claims.get(profile, 0) if profile in _inflight_profiles else 0
-            load = max(active_slots, claimed, 1 if profile in _inflight_profiles else 0)
-            limit = max(1, _profile_concurrency_limit_unlocked(profile, now))
-            probe_busy = 1 if _rate_pool.is_probe_inflight(profile, now) else 0
-            half_open = 1 if _rate_pool.is_half_open(profile, now) else 0
-            saturated = 1 if (profile in _exclusive_profiles or probe_busy or load >= limit) else 0
-            return (saturated, probe_busy, load, half_open)
-
         # 横向优先把并发分散到负载最低的健康账号；半开探针账号在同负载时让位于健康账号。
-        ordered = sorted(rotated, key=_load_key)
+        ordered = sorted(rotated, key=lambda profile: _profile_load_key_unlocked(profile, now))
         if claim_first and ordered:
             chosen = ordered[0]
             if chosen not in _inflight_profiles:
@@ -1083,124 +1114,130 @@ class GeminiCanvasProvider:
         for group in groups:
             payload = {"contents": [{"parts": [{"text": request.prompt}, *[_source_part(request.app_dir, item) for item in group]]}],
                        "generationConfig": generation_config}
-            candidates = _select_candidate_profiles(request.model, claim_first=True)
-            claimed_first = candidates[0] if candidates else ""
+            candidates = _select_candidate_profiles(request.model, claim_first=False)
+            slot_deadline = time.monotonic() + max(1, request.timeout_seconds) + gemini_browser_session.LOGIN_WAIT_SECONDS
+            tried: set[str] = set()
             data: dict[str, Any] = {}
-            started = time.monotonic()
+            exec_started: float | None = None
+            first_sent_at: float | None = None
             attempts = 0
             retried_reasons: list[str] = []
-            try:
-                for idx, profile in enumerate(candidates):
-                    has_next = idx + 1 < len(candidates)
-                    effective_model = request.model if not is_browser_bound() else {**request.model, "browser_profile": profile}
-                    if idx == 0:
-                        claimed_first = ""
-                    else:
-                        _claim_profile(profile)
-                    try:
-                        attempts += 1
-                        data, reused_warm, page_id, req_id, sent_at = self._run_once(request, effective_model, url, payload, False)
-                        if data.get("rateLimited"):
-                            _mark_rate_limited(profile, str(data.get("error") or ""), request_id=req_id, sent_at=sent_at)
-                            if has_next:
-                                retried_reasons.append("rate_limited")
-                                continue
-                            break
-                        if data.get("authenticationRequired"):
-                            _invalidate_warm_profile(profile, page_id=page_id)
-                            if reused_warm:
-                                # 长批次复用热页后可能仅是 iframe 短期转发态失效；先关闭旧页并静默重开新页，避免直接弹窗打断或误判掉线。
-                                _sleep_cancellable(AUTH_RETRY_SETTLE_SECONDS)
-                                retried_reasons.append("auth_warm_reopen")
-                                attempts += 1
-                                try:
-                                    data, _, retry_page_id, retry_req_id, retry_sent_at = self._run_once(
-                                        request,
-                                        effective_model,
-                                        url,
-                                        payload,
-                                        False,
-                                        allow_interactive=not has_next,
-                                    )
-                                except gemini_browser_session.CanvasLoginRequired as exc:
-                                    retry_page_id = ""
-                                    retry_req_id = ""
-                                    retry_sent_at = time.monotonic()
-                                    data = {
-                                        "authenticationRequired": True,
-                                        "error": str(exc) or str(data.get("error") or ""),
-                                    }
-                                if data.get("rateLimited"):
-                                    _mark_rate_limited(profile, str(data.get("error") or ""), request_id=retry_req_id, sent_at=retry_sent_at)
-                                    if has_next:
-                                        retried_reasons.append("rate_limited")
-                                        continue
-                                    break
-                                if not data.get("authenticationRequired"):
-                                    if data.get("images"):
-                                        _record_profile_success(profile, request_id=retry_req_id)
-                                    break
-                                _invalidate_warm_profile(profile, page_id=retry_page_id)
-                            _sync_account_status(profile, status="login_required", last_error=str(data.get("error") or ""), only_if_exists=True, force=True)
-                            if has_next:
-                                retried_reasons.append("auth_switch_account")
-                                continue
-                            # 仅对明确未通过认证且没有其他可用账号的拒绝回执重新登录；超时、断连和额度错误不重发。
-                            retried_reasons.append("auth_relogin")
+            while True:
+                remaining_candidates = [candidate for candidate in candidates if candidate not in tried]
+                if not remaining_candidates:
+                    break
+                profile = _claim_next_candidate_profile(remaining_candidates, slot_deadline)
+                tried.add(profile)
+                has_next = any(candidate not in tried for candidate in candidates)
+                effective_model = request.model if not is_browser_bound() else {**request.model, "browser_profile": profile}
+                if exec_started is None:
+                    exec_started = time.monotonic()
+                try:
+                    attempts += 1
+                    data, reused_warm, page_id, req_id, sent_at = self._run_once(request, effective_model, url, payload, False)
+                    now_after_run = time.monotonic()
+                    if first_sent_at is None and isinstance(sent_at, (int, float)) and 0 < sent_at <= now_after_run:
+                        first_sent_at = float(sent_at)
+                    if data.get("rateLimited"):
+                        _mark_rate_limited(profile, str(data.get("error") or ""), request_id=req_id, sent_at=sent_at)
+                        if has_next:
+                            retried_reasons.append("rate_limited")
+                            continue
+                        break
+                    if data.get("authenticationRequired"):
+                        _invalidate_warm_profile(profile, page_id=page_id)
+                        if reused_warm:
+                            # 长批次复用热页后可能仅是 iframe 短期转发态失效；先关闭旧页并静默重开新页，避免直接弹窗打断或误判掉线。
+                            _sleep_cancellable(AUTH_RETRY_SETTLE_SECONDS)
+                            retried_reasons.append("auth_warm_reopen")
                             attempts += 1
-                            data, _, login_page_id, login_req_id, login_sent_at = self._run_once(request, effective_model, url, payload, True)
-                            if data.get("rateLimited"):
-                                _mark_rate_limited(profile, str(data.get("error") or ""), request_id=login_req_id, sent_at=login_sent_at)
-                            elif data.get("authenticationRequired"):
-                                _invalidate_warm_profile(profile, page_id=login_page_id)
-                                _sync_account_status(
-                                    profile,
-                                    status="login_required",
-                                    last_error=str(data.get("error") or ""),
-                                    only_if_exists=True,
-                                    force=True,
+                            try:
+                                data, _, retry_page_id, retry_req_id, retry_sent_at = self._run_once(
+                                    request,
+                                    effective_model,
+                                    url,
+                                    payload,
+                                    False,
+                                    allow_interactive=not has_next,
                                 )
-                            else:
-                                _clear_rate_limit(profile, clear_throttle=True)
-                                if data.get("images"):
-                                    _record_profile_success(profile, request_id=login_req_id)
-                            break
-                        if data.get("images"):
-                            _record_profile_success(profile, request_id=req_id)
-                            break
-                        empty_reason = str(
-                            (data.get("trace") or {}).get("finish_reason")
-                            if isinstance(data.get("trace"), dict)
-                            else ""
-                        ).strip().upper()
-                        if empty_reason in EMPTY_IMAGE_RETRY_FINISH_REASONS:
-                            # 偶发 MAX_TOKENS / STOP 无图属于明确未出图，原地静默兜底重试 1 次，避免整套里偶发红叉。
-                            _sleep_cancellable(EMPTY_IMAGE_RETRY_SETTLE_SECONDS)
-                            retried_reasons.append(f"empty_image_{empty_reason.lower()}")
-                            attempts += 1
-                            data, _, _, retry_req_id, retry_sent_at = self._run_once(
-                                request, effective_model, url, payload, False, allow_interactive=False,
-                            )
+                            except gemini_browser_session.CanvasLoginRequired as exc:
+                                retry_page_id = ""
+                                retry_req_id = ""
+                                retry_sent_at = time.monotonic()
+                                data = {
+                                    "authenticationRequired": True,
+                                    "error": str(exc) or str(data.get("error") or ""),
+                                }
                             if data.get("rateLimited"):
                                 _mark_rate_limited(profile, str(data.get("error") or ""), request_id=retry_req_id, sent_at=retry_sent_at)
                                 if has_next:
                                     retried_reasons.append("rate_limited")
                                     continue
-                            elif data.get("images"):
-                                _record_profile_success(profile, request_id=retry_req_id)
+                                break
+                            if not data.get("authenticationRequired"):
+                                if data.get("images"):
+                                    _record_profile_success(profile, request_id=retry_req_id)
+                                break
+                            _invalidate_warm_profile(profile, page_id=retry_page_id)
+                        _sync_account_status(profile, status="login_required", last_error=str(data.get("error") or ""), only_if_exists=True, force=True)
+                        if has_next:
+                            retried_reasons.append("auth_switch_account")
+                            continue
+                        # 仅对明确未通过认证且没有其他可用账号的拒绝回执重新登录；超时、断连和额度错误不重发。
+                        retried_reasons.append("auth_relogin")
+                        attempts += 1
+                        data, _, login_page_id, login_req_id, login_sent_at = self._run_once(request, effective_model, url, payload, True)
+                        if data.get("rateLimited"):
+                            _mark_rate_limited(profile, str(data.get("error") or ""), request_id=login_req_id, sent_at=login_sent_at)
+                        elif data.get("authenticationRequired"):
+                            _invalidate_warm_profile(profile, page_id=login_page_id)
+                            _sync_account_status(
+                                profile,
+                                status="login_required",
+                                last_error=str(data.get("error") or ""),
+                                only_if_exists=True,
+                                force=True,
+                            )
+                        else:
+                            _clear_rate_limit(profile, clear_throttle=True)
+                            if data.get("images"):
+                                _record_profile_success(profile, request_id=login_req_id)
                         break
-                    finally:
-                        _release_profile_claim(profile)
-            finally:
-                if claimed_first:
-                    _release_profile_claim(claimed_first)
+                    if data.get("images"):
+                        _record_profile_success(profile, request_id=req_id)
+                        break
+                    empty_reason = str(
+                        (data.get("trace") or {}).get("finish_reason")
+                        if isinstance(data.get("trace"), dict)
+                        else ""
+                    ).strip().upper()
+                    if empty_reason in EMPTY_IMAGE_RETRY_FINISH_REASONS:
+                        # 偶发 MAX_TOKENS / STOP 无图属于明确未出图，原地静默兜底重试 1 次，避免整套里偶发红叉。
+                        _sleep_cancellable(EMPTY_IMAGE_RETRY_SETTLE_SECONDS)
+                        retried_reasons.append(f"empty_image_{empty_reason.lower()}")
+                        attempts += 1
+                        data, _, _, retry_req_id, retry_sent_at = self._run_once(
+                            request, effective_model, url, payload, False, allow_interactive=False,
+                        )
+                        if data.get("rateLimited"):
+                            _mark_rate_limited(profile, str(data.get("error") or ""), request_id=retry_req_id, sent_at=retry_sent_at)
+                            if has_next:
+                                retried_reasons.append("rate_limited")
+                                continue
+                        elif data.get("images"):
+                            _record_profile_success(profile, request_id=retry_req_id)
+                    break
+                finally:
+                    _release_profile_claim(profile)
+            now_done = time.monotonic()
+            elapsed_origin = first_sent_at if first_sent_at is not None else (exec_started if exec_started is not None else now_done)
             raw_trace = dict(data.get("trace")) if isinstance(data.get("trace"), dict) else {}
             merged_trace = normalize_image_trace({
                 **raw_trace,
                 "channel": "gemini_canvas",
                 "provider": "Gemini Canvas",
                 "requested_model": name,
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
+                "elapsed_ms": max(0, int((now_done - elapsed_origin) * 1000)),
                 "attempts": attempts,
                 "retried_reasons": retried_reasons,
                 "request_params": {

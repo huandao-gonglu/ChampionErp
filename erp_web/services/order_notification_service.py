@@ -221,9 +221,9 @@ class OrderNotificationService:
         try:
             adapter = self.adapters[event.platform](config)
             snapshots = (
-                self._sync_snapshots(adapter, event)
+                self._sync_snapshots(adapter, event, checkpoint=checkpoint)
                 if event.topic == "sync"
-                else adapter.read(event)
+                else self._read_event(adapter, event, checkpoint=checkpoint)
             )
             with request_operation("orders", operation_id=f"orders:{job['id']}", trigger="background"):
                 for snapshot in snapshots:
@@ -275,8 +275,24 @@ class OrderNotificationService:
             self.store.finish(job, now=time.time(), error="平台订单已更新，部分采购或仓库状态未更新，请到订单详情查看后手动刷新。" if progress_failed else "")
         return True
 
+    def _read_event(
+        self,
+        adapter: OrderAdapter,
+        event: OrderEvent,
+        *,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> Iterable[OrderSnapshot]:
+        if hasattr(adapter, "read_order"):
+            known = self.store.find_order(event.platform, event.account_id, event.resource)
+            return adapter.read_order(event, known=known, checkpoint=checkpoint)
+        return adapter.read(event)
+
     def _sync_snapshots(
-        self, adapter: OrderAdapter, event: OrderEvent
+        self,
+        adapter: OrderAdapter,
+        event: OrderEvent,
+        *,
+        checkpoint: Callable[[], None] | None = None,
     ) -> Iterable[OrderSnapshot]:
         seen = set()
         for snapshot in adapter.sync():
@@ -284,10 +300,14 @@ class OrderNotificationService:
             yield snapshot
         tracked = [snapshot for platform, account in account_pairs(self.accounts()) if platform == event.platform
                    for snapshot in self.store.tracked(platform, account)]
+        missing = [snapshot for snapshot in tracked if snapshot.identity not in seen]
+        if not missing:
+            return
+        if hasattr(adapter, "read_tracked"):
+            yield from adapter.read_tracked(missing, checkpoint=checkpoint)
+            return
         # 时间窗口外仍未完成的订单逐单核对；列表中未出现不能解释为已取消。
-        for snapshot in tracked:
-            if snapshot.identity in seen:
-                continue
+        for snapshot in missing:
             if snapshot.platform == "mercadolibre":
                 topic, resource = "orders_v2", "/orders/" + snapshot.order_id
             elif snapshot.platform == "ozon":

@@ -145,8 +145,10 @@ export {
   type BackendTaskQueueResponse,
   type BackendTaskQueueDetail,
   type BackendOzonExportTemplate,
+  type BackendOzonExportRowPricing,
   type BackendOzonExportRow,
   type BackendOzonExportSummary,
+  type BackendOzonExportPricingSummary,
   type BackendOzonExportPreview,
   type BackendOzonExportDownload,
 } from './workflow.generated'

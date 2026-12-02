@@ -171,13 +171,14 @@ export interface AiChatCancelResponse {
 export interface PendingToolCall {
   tool_call_id: string
   tool_name: string
-  kind: 'approval' | 'external' | 'input'
+  kind: 'approval' | 'external' | 'input' | 'desktop'
   requested_at?: string
   title?: string
   question?: string
   options?: string[]
   summary: string
   progress?: string
+  desktop_reason?: string
   review?: Record<string, unknown>
 }
 export interface ManualAiAction {

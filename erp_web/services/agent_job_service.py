@@ -6,6 +6,7 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic_ai import DeferredToolResults, RunCancelled
@@ -21,13 +22,34 @@ from erp_web.services.ai_conversation_scope import bind_ai_conversation
 from erp_web.services.ai_approval_policy import automatic_approval_results
 
 _logger = logging.getLogger(__name__)
+DESKTOP_LAUNCH_WAIT_SECONDS = 60.0
+
+
+def _elapsed_seconds(iso_timestamp: str) -> float:
+    text = str(iso_timestamp or "").strip()
+    if not text:
+        return 0.0
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
+    except ValueError:
+        return 0.0
 
 
 class AgentJobService:
-    def __init__(self, *, ui_service, job_readers: dict[str, Any]):
+    def __init__(
+        self,
+        *,
+        ui_service,
+        job_readers: dict[str, Any],
+        desktop_wait_seconds: float = DESKTOP_LAUNCH_WAIT_SECONDS,
+    ):
         self.ui_service = ui_service
         self.store = ui_service.call_store
         self.job_readers = job_readers
+        self.desktop_wait_seconds = float(desktop_wait_seconds)
         self.pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="erp-tool-job")
         self.futures: dict[tuple[str, str], Any] = {}
 
@@ -54,6 +76,34 @@ class AgentJobService:
                     if receipt and receipt["status"] == "executing":
                         self.store.mark_unknown(*key)
                 del self.futures[key]
+        from .desktop_connection_service import delegate_connection_id
+
+        for row in self.store.waiting_desktop():
+            conversation_id, call_id = row["conversation_id"], row["tool_call_id"]
+            if self.store.inbox(conversation_id):
+                self.store.finish(
+                    conversation_id,
+                    call_id,
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "USER_UPDATE_PENDING",
+                            "message": "用户已更新要求；本次尚未执行，请按最新用户消息重新决定。",
+                        },
+                    },
+                )
+                continue
+            meta = json.loads(row.get("execution_json") or "{}")
+            if meta.get("desktop_delegatable") and delegate_connection_id():
+                self.store.bind_desktop_calls(conversation_id, [call_id], delegated=True)
+                continue
+            requested_at = str(meta.get("desktop_requested_at") or row.get("updated_at") or "")
+            if _elapsed_seconds(requested_at) >= self.desktop_wait_seconds:
+                self.store.fail_desktop_calls(
+                    conversation_id,
+                    [call_id],
+                    reason=f"未能自动启动或连接到桌面端（已等待 {int(max(1, round(self.desktop_wait_seconds)))} 秒）。",
+                )
         for row in self.store.work():
             key = (row["conversation_id"], row["tool_call_id"])
             if key not in self.futures and len(self.futures) < 8:
@@ -107,11 +157,19 @@ class AgentJobService:
                 raise
 
     def execute_or_reconcile(self, row, token=None):
-        from .desktop_connection_service import bind_desktop_connection
+        from .desktop_connection_service import bind_desktop_connection, delegate_desktop_connection
         meta = json.loads(row.get("execution_json") or "{}")
         conversation_id = row["conversation_id"]
+        desktop_ctx = (
+            delegate_desktop_connection()
+            if meta.get("desktop_delegated")
+            else bind_desktop_connection(
+                meta.get("desktop_connection", ""),
+                session_hash=meta.get("desktop_session_hash", ""),
+            )
+        )
         with (
-            bind_desktop_connection(meta.get("desktop_connection", "")),
+            desktop_ctx,
             bind_cancellation_token(token or self.ui_service.run_registry.token(conversation_id)),
             bind_ai_conversation(conversation_id),
         ):
@@ -200,6 +258,9 @@ class AgentJobService:
                 "tool_call_id": call_id,
                 "target_draft_ids": json.dumps(
                     self.store.selected_drafts(conversation_id)
+                ),
+                "user_facts": json.dumps(
+                    self.store.user_facts(conversation_id), ensure_ascii=False
                 ),
                 "approver": str(meta.get("approver", "")),
                 "approval_confirmed_at": str(meta.get("approval_confirmed_at", "")),

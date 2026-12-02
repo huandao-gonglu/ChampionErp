@@ -271,6 +271,7 @@ export function aiToolStatus(part: AiUiPart, pendingKind?: PendingToolCall['kind
   }
   if (pendingKind === 'input') return 'input'
   if (pendingKind === 'approval') return 'approval'
+  if (pendingKind === 'desktop') return 'desktop'
   if (pendingKind === 'external') return 'running'
   if (active) return tool.state === 'input-streaming' ? 'preparing' : 'waiting'
   return 'unknown'

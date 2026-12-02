@@ -88,11 +88,11 @@ export function useDraftImageWorkbench(options: {
     if (waiting) {
       if (next?.conversation_id === waiting.requestId) {
         // 桌面端已按固定标识创建任务，此后与本端提交的任务一样按进度和终态处理。
-        awaitingDesktop.value = null; assetsRequested = ''
+        awaitingDesktop.value = null
         pending.value = waiting.requestId
         remember(draft.value.draftId, pending.value)
       } else if (Date.now() >= waiting.deadline) {
-        awaitingDesktop.value = null; assetsRequested = ''
+        awaitingDesktop.value = null; checkedMissingAssets.clear()
         notice.value = '桌面端未开始处理，打开请求已过期，请重新发起。'
         return
       } else {
@@ -132,24 +132,46 @@ export function useDraftImageWorkbench(options: {
     if (unsent.length) summary.push(`${unsent.length} 张尚未执行。${unsent[0].error}`)
     notice.value = summary.length ? `本批已结束，${summary.join('')}` : ''
   }
-  // 套图结果只写入商品素材池，草稿版本不变；版本一致的轮询不带素材，需要在发现缺图时补读一次。
-  let assetsRequested = ''
+  // 套图结果只写入商品素材池，草稿版本不变；版本一致的轮询不带素材。
+  // 需在写入 batch 状态前先补读素材池，避免生成图出现前短暂闪烁「结果素材缺失」或提前解除忙态。
+  const checkedMissingAssets = new Set<string>()
   let inspectionRequested = ''
-  async function refreshResultAssets(result: DraftImagePoll, token: number) {
-    if (!('unchanged' in result) || !result.batch) return
+  function shouldIgnoreStaleBatch(next: ImageBatchSnapshot | null) {
+    const waiting = awaitingDesktop.value
+    return Boolean(waiting && next?.conversation_id !== waiting.requestId)
+  }
+  async function syncResultAssets(result: DraftImagePoll, token: number): Promise<DraftImagePoll> {
+    if (!('unchanged' in result) || !result.batch || shouldIgnoreStaleBatch(result.batch)) return result
+    if (result.batch.conversation_id !== observedBatch) checkedMissingAssets.clear()
     const known = new Set(options.productContext.value.imagePool.map(image => image.id))
     const missing = result.batch.items
-      .filter(item => item.status === 'success').flatMap(item => item.result_asset_ids || [])
-      .filter(id => !known.has(id)).sort()
-    const requested = missing.join(',')
-    if (!requested || requested === assetsRequested) return
-    assetsRequested = requested
-    inspectionRequested = `${draft.value.draftId}:${draft.value.updatedAt}`
+      .filter(item => item.status === 'success')
+      .flatMap(item => item.result_asset_ids || [])
+      .filter(id => !known.has(id))
+    if (!missing.some(id => !checkedMissingAssets.has(id))) return result
     const full = await fetchDraftImageState(draft.value.draftId, result.batch.conversation_id)
-    if (token !== epoch) return
+    if (token !== epoch || saving.value) return result
+    inspectionRequested = `${draft.value.draftId}:${draft.value.updatedAt}`
     // 只合入素材与缺图诊断，不覆盖页面上尚未保存的草稿编辑。
     options.productContext.value.imagePool = full.imagePool
-    if (full.skuInspection !== undefined) skuInspection.value = full.skuInspection ?? null
+    const nextBatch = full.batch === undefined ? result.batch : full.batch
+    const refreshedIds = new Set(full.imagePool.map(image => image.id))
+    for (const id of missing) {
+      if (!refreshedIds.has(id)) checkedMissingAssets.add(id)
+    }
+    if (nextBatch) {
+      for (const item of nextBatch.items) {
+        if (item.status !== 'success') continue
+        for (const id of item.result_asset_ids || []) {
+          if (!refreshedIds.has(id)) checkedMissingAssets.add(id)
+        }
+      }
+    }
+    return {
+      unchanged: true,
+      batch: nextBatch,
+      skuInspection: full.skuInspection,
+    }
   }
   async function refreshMissingSkuInspection(result: DraftImagePoll, token: number) {
     if (!('unchanged' in result) || skuInspection.value !== null) return
@@ -174,10 +196,11 @@ export function useDraftImageWorkbench(options: {
       const result = await fetchDraftImageState(draft.value.draftId, awaitingDesktop.value?.requestId || pending.value, draft.value.updatedAt)
       if (token !== epoch) return
       if (!saving.value) {
-        applyState(result)
+        const synced = await syncResultAssets(result, token)
+        if (token !== epoch || saving.value) return
+        applyState(synced)
         checking.value = false
-        await refreshResultAssets(result, token)
-        await refreshMissingSkuInspection(result, token)
+        await refreshMissingSkuInspection(synced, token)
       }
     } catch {
       if (token !== epoch) return
@@ -190,6 +213,7 @@ export function useDraftImageWorkbench(options: {
   function awaitDesktop(requestId: string) {
     // 交接请求最长保留 10 分钟；等待期间网页保持可操作，只跟随该标识的任务。
     awaitingDesktop.value = { requestId, deadline: Date.now() + 600_000 }
+    checkedMissingAssets.clear()
     notice.value = '已交给桌面端，正在等待桌面端开始处理…'
     clearTimeout(timer)
     timer = setTimeout(() => void poll(), 2000)
@@ -202,7 +226,7 @@ export function useDraftImageWorkbench(options: {
       skuInspection.value = null
       inspectionRequested = ''
     }
-    awaitingDesktop.value = null; assetsRequested = ''
+    awaitingDesktop.value = null; checkedMissingAssets.clear()
     processingBefore = null; observedBatch = ''; saving.value = false; notice.value = ''
     acceptedSignature = signature(snapshotDraftImages(draft.value))
     if (!opened || !id) { checking.value = false; return }
@@ -454,6 +478,7 @@ export function useDraftImageWorkbench(options: {
       }
       batch.value = result.batch ?? null
       observedBatch = ''
+      checkedMissingAssets.clear()
       pending.value = ''
       remember(draft.value.draftId, '')
       past.value = []

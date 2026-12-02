@@ -1022,3 +1022,102 @@ def test_canvas_retries_once_on_empty_max_tokens_and_preserves_failure_trace(tmp
     assert exc_info.value.trace["attempts"] == 2
     assert exc_info.value.trace["retried_reasons"] == ["empty_image_max_tokens"]
     assert exc_info.value.trace["usage"]["invocation_rounds"] == 4
+
+
+def test_saturated_accounts_claim_first_freed_account_without_hol_blocking_and_exclude_wait_from_elapsed_ms(
+    tmp_path, monkeypatch, model, source,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+
+    blue = png("blue")
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "a1", "profile": "a1", "email": "one@gmail.com", "enabled": True, "status": "signed_in"},
+        {"id": "a2", "profile": "a2", "email": "two@gmail.com", "enabled": True, "status": "signed_in"},
+    ])
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: None)
+    monkeypatch.setattr(canvas, "_warm_contexts", {})
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(jitter=lambda: 0.0))
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+
+    a1_release = threading.Event()
+    a2_first_release = threading.Event()
+    a2_second_release = threading.Event()
+    all_four_entered = threading.Event()
+    enter_lock = threading.Lock()
+    entered_profiles: list[str] = []
+    fifth_profile: list[str] = []
+
+    class FakePage:
+        def __init__(self, profile: str):
+            self.id = f"warm-{profile}"
+            self.profile = profile
+            self.reused_warm = False
+            self.reusable = True
+            self.close_on_exit = False
+            self.account_email = f"{profile}@gmail.com"
+            self.account_name = profile
+
+    @contextmanager
+    def fake_connect(app_dir, target_model, timeout=45, *, force_login=False, allow_interactive=True, warm_page_id=""):
+        profile = str(target_model.get("browser_profile") or "a1")
+        yield FakePage(profile)
+
+    def fake_evaluate(cdp, expr, *, session_id="", context_id=None, timeout=20):
+        if expr == "location.href":
+            return model["browser_url"]
+        if "data-bard-client-injected" in expr:
+            return True
+        with enter_lock:
+            idx = len(entered_profiles)
+            entered_profiles.append(cdp.profile)
+            if len(entered_profiles) == 4:
+                all_four_entered.set()
+        if idx < 4:
+            if cdp.profile == "a1":
+                assert a1_release.wait(5)
+            elif entered_profiles[:idx + 1].count("a2") == 1:
+                assert a2_first_release.wait(5)
+            else:
+                assert a2_second_release.wait(5)
+        else:
+            fifth_profile.append(cdp.profile)
+        return {
+            "images": [{"data": base64.b64encode(blue).decode(), "mimeType": "image/png"}],
+            "trace": {"actual_model_version": "gemini-3.1-flash-image", "finish_reason": "STOP"},
+        }
+
+    monkeypatch.setattr(canvas.gemini_browser_session, "connect_gemini_page", fake_connect)
+    monkeypatch.setattr(canvas, "_evaluate", fake_evaluate)
+    monkeypatch.setattr(canvas, "_canvas_context", lambda cdp, *, expected_url="": ("frame-1", 1))
+
+    provider = canvas.GeminiCanvasProvider()
+    req = AiImageEditRequest(tmp_path, model, "改为蓝色", [source])
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        first_four = [pool.submit(provider.edit_images, req) for _ in range(4)]
+        try:
+            assert all_four_entered.wait(5)
+            assert entered_profiles.count("a1") == 2 and entered_profiles.count("a2") == 2
+            # 此时 a1、a2 全部 2/2 饱和，且 _rr_cursor 已轮转回 a1（4 % 2 == 0）。
+            # 提交第 5 路请求并让其等待 180ms，再只释放 a2 的 1 个槽位（a1 仍保持 2/2 满载）：
+            # 第 5 路应立刻领取空闲的 a2 完成，而不是钉死在 a1 上发生跨账号队头阻塞；且 elapsed_ms 不应包含排队耗时。
+            fifth_fut = pool.submit(provider.edit_images, req)
+            time.sleep(0.18)
+            assert not fifth_fut.done()
+            a2_first_release.set()
+            fifth_result = fifth_fut.result(timeout=5)
+            assert fifth_profile == ["a2"]
+            assert fifth_result[0]["trace"]["elapsed_ms"] < 150
+        finally:
+            a2_first_release.set()
+            a2_second_release.set()
+            a1_release.set()
+        for fut in first_four:
+            assert fut.result(timeout=5)[0]["bytes"] == blue

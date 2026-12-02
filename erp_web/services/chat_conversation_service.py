@@ -15,7 +15,12 @@ from erp_web.services.ai_run_cancellation import bind_cancellation_token
 from erp_web.services.global_agent_chat_service import GLOBAL_CHAT_ACTOR_ID, GLOBAL_CHAT_TENANT_ID, GLOBAL_CHAT_PROFILE_ID
 from erp_web.stores.pydantic_message_store import PydanticMessageStoreError
 
-from .desktop_connection_service import current_desktop_connection, bind_desktop_connection
+from .account_request import current_session
+from .desktop_connection_service import (
+    bind_desktop_connection,
+    current_desktop_connection,
+    desktop_unavailable_reason,
+)
 from .operation_availability import model_platform_reason
 
 _logger = logging.getLogger(__name__)
@@ -183,6 +188,43 @@ class ChatConversationService:
                     expected_version=history.history_version if history else 0,
                 )
             return {"ok": True, "conversation_id": conversation_id}
+
+    def resolve_desktop_calls(
+        self,
+        conversation_id: str,
+        action: str,
+        *,
+        call_ids: list[str] | None = None,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        conversation_id = self._validate_conversation_id(conversation_id)
+        if action not in ("bind", "fail"):
+            raise ChatConversationError(400, "AI_CHAT_DESKTOP_ACTION_INVALID", "桌面续接操作必须是 bind 或 fail。")
+        if call_ids is not None:
+            if not isinstance(call_ids, list) or len(call_ids) > 100 or any(not isinstance(item, str) or not item.strip() for item in call_ids):
+                raise ChatConversationError(400, "AI_CHAT_DESKTOP_CALLS_INVALID", "待续接的工具调用 ID 列表无效。")
+        with self.run_registry.input_guard():
+            self._verify_history_ownership(conversation_id)
+            if action == "bind":
+                conn_id = current_desktop_connection()
+                unavailable = desktop_unavailable_reason(conn_id)
+                if unavailable:
+                    raise ChatConversationError(409, "DESKTOP_UNAVAILABLE", unavailable)
+                session = current_session()
+                bound = self.call_store.bind_desktop_calls(
+                    conversation_id,
+                    call_ids,
+                    connection_id=conn_id,
+                    session_hash=session.token_hash if session else "",
+                    delegated=False,
+                )
+                return {"ok": True, "conversation_id": conversation_id, "bound": bound}
+            failed = self.call_store.fail_desktop_calls(
+                conversation_id,
+                call_ids,
+                reason=str(reason or "").strip() or "未能启动或连接到桌面端。",
+            )
+            return {"ok": True, "conversation_id": conversation_id, "failed": failed}
 
     def finish_claims(
         self, conversation_id: str, status: str, error_code: str = ""

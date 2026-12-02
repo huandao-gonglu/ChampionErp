@@ -5,7 +5,7 @@ import { DefaultChatTransport } from 'ai'
 import { accountFetch, businessStorageKey } from '@/utils/accountTransport'
 import { useChatImages } from '@/composables/useChatImages'
 import type { FileUIPart, UIMessage } from 'ai'
-import { AI_CHAT_RUNS_PATH, cancelChatRun, updateQueuedMessage, conversationEventsUrl, fetchConversationTitle, fetchUiMessages, forkChatConversation } from '@/api/aiWork'
+import { AI_CHAT_RUNS_PATH, cancelChatRun, updateQueuedMessage, conversationEventsUrl, fetchConversationTitle, fetchUiMessages, forkChatConversation, resolveDesktopToolCalls } from '@/api/aiWork'
 import { apiClient } from '@/api/client'
 import { matchChatCommand } from '@/services/chatCommands'
 import type { ChatCommandContext } from '@/services/chatCommands'
@@ -13,7 +13,8 @@ import { GLOBAL_CHAT_CONVERSATION_PREFIX } from '@/types/aiWork'
 import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { useAiPageContextStore } from './aiPageContext'
 import { projectChatMessages } from '@/utils/aiChatMessages'
-import { handoffModelOperation, type DesktopChatState } from '@/utils/desktopHandoff'
+import { hasLocalOperations } from '@/utils/desktop'
+import { desktopLaunch, dismissDesktopLaunch, handoffModelOperation, launchDesktop, retryDesktopLaunch, type DesktopChatState } from '@/utils/desktopHandoff'
 
 export const AI_CHAT_TURN_ALREADY_ACCEPTED = 'AI_CHAT_TURN_ALREADY_ACCEPTED'
 export const AI_CHAT_SELECTION_KEY = 'ai-chat-selected-conversation'
@@ -61,8 +62,19 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const parallelReplies = ref<AiWorkUiMessagesResponse[]>([])
   const queueAction = ref('')
   const parallelActive = computed(() => parallelReplies.value.some(reply => reply.run_active || reply.received_messages?.length || reply.pending_tool_calls?.length))
-  const parallelPolling = computed(() => parallelReplies.value.some(reply => reply.run_active || reply.received_messages?.length || reply.pending_tool_calls?.some(call => call.kind === 'external')))
-  const hasExternalPending = computed(() => pendingToolCalls.value.some(call => call.kind === 'external'))
+  const parallelPolling = computed(() => parallelReplies.value.some(reply => reply.run_active || reply.received_messages?.length || reply.pending_tool_calls?.some(call => call.kind === 'external' || call.kind === 'desktop')))
+  const hasExternalPending = computed(() => pendingToolCalls.value.some(call => call.kind === 'external' || call.kind === 'desktop'))
+  const pendingDesktopGroups = computed(() => {
+    const groups: { scope: string; calls: PendingToolCall[] }[] = []
+    const mainId = activeConversationId.value
+    const mainCalls = pendingToolCalls.value.filter(call => call.kind === 'desktop')
+    if (mainId && mainCalls.length) groups.push({ scope: mainId, calls: mainCalls })
+    for (const reply of parallelReplies.value) {
+      const calls = (reply.pending_tool_calls ?? []).filter(call => call.kind === 'desktop')
+      if (calls.length) groups.push({ scope: reply.conversation_id, calls })
+    }
+    return groups
+  })
   const pendingUserActionsCount = computed(() => {
     const count = (calls?: PendingToolCall[]) => (calls ?? []).filter(call => call.kind === 'input' || call.kind === 'approval').length
     return count(pendingToolCalls.value) + parallelReplies.value.reduce((sum, reply) => sum + count(reply.pending_tool_calls), 0)
@@ -82,6 +94,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const inputDrafts = new Map<string, DesktopChatState>()
   const pendingInputIds = new Set<string>()
   const inFlightPendingKeys = new Set<string>()
+  const attemptedDesktopLaunchKeys = new Set<string>()
+  let activeDesktopLaunch: { scope: string; callIds: string[]; requestId: string } | null = null
   const pendingKey = (scope: string, callId: string) => JSON.stringify([scope, callId])
   function filterInFlightPending(scope: string, calls?: PendingToolCall[]): PendingToolCall[] {
     return (calls ?? []).filter(call => !inFlightPendingKeys.has(pendingKey(scope, call.tool_call_id)))
@@ -465,6 +479,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     contextUsage.value = null
     historyVersion.value = 0
     pendingToolCalls.value = []
+    attemptedDesktopLaunchKeys.clear()
+    activeDesktopLaunch = null
     codeProgress.value = {}
     receivedMessages.value = []
     parallelReplies.value = []
@@ -734,6 +750,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     stopping.value = Boolean(runActive.value && detail.run_status === 'cancelled')
     latestMessageId.value = detail.latest_message_id ?? null
     pendingToolCalls.value = detail.pending_tool_calls ?? []
+    attemptedDesktopLaunchKeys.clear()
+    activeDesktopLaunch = null
     codeProgress.value = {}
     localError.value = detail.run_error ? Object.assign(new Error(detail.run_error.message), { code: detail.run_error.code }) : undefined
     targetDraftIds.value = storedInput?.draftIds ?? []
@@ -815,11 +833,90 @@ export const useAiChatStore = defineStore('aiChat', () => {
   async function respondToParallelApproval(reply: AiWorkUiMessagesResponse, id: string, approved: boolean) {
     await submitApproval(reply.conversation_id, reply.messages, id, approved)
   }
+  async function triggerDesktopLaunchForGroup(scope: string, callIds: string[], force = false): Promise<void> {
+    if (!callIds.length) return
+    if (hasLocalOperations()) {
+      try {
+        await resolveDesktopToolCalls(scope, 'bind', callIds)
+      } catch {
+        // 桌面连接暂不可用时保留等待，由用户重试或后端超时结算。
+      }
+      if (activeConversationId.value) void resyncFromServer(activeConversationId.value, 0, true)
+      return
+    }
+    if (!force && isDocumentHidden()) return
+    const rootId = activeConversationId.value || scope
+    activeDesktopLaunch = { scope, callIds: [...callIds], requestId: '' }
+    await launchDesktop({
+      target: `/aiWork?conversation_id=${encodeURIComponent(rootId)}`,
+      state: { desktopTools: { conversation_id: scope, tool_call_ids: [...callIds] } },
+    })
+    const current = desktopLaunch.value
+    if (activeDesktopLaunch?.scope === scope) {
+      activeDesktopLaunch = { ...activeDesktopLaunch, requestId: current?.requestId || '' }
+    }
+    if (current?.status === 'error') {
+      await cancelDesktopWait(scope, callIds, current.error || '未能启动桌面端。')
+    }
+  }
+  async function retryDesktopLaunchForPending(scope: string, callIds: string[]): Promise<void> {
+    if (!hasLocalOperations() && activeDesktopLaunch?.scope === scope && desktopLaunch.value?.url && desktopLaunch.value.status !== 'error') {
+      await retryDesktopLaunch()
+      return
+    }
+    await triggerDesktopLaunchForGroup(scope, callIds, true)
+  }
+  async function cancelDesktopWait(scope: string, callIds: string[], reason = '未能启动桌面端（已取消等待）。'): Promise<void> {
+    const root = activeConversationId.value
+    if (activeDesktopLaunch?.scope === scope) {
+      activeDesktopLaunch = null
+      dismissDesktopLaunch()
+    }
+    try {
+      await resolveDesktopToolCalls(scope, 'fail', callIds, reason)
+    } catch (cause) {
+      if (activeConversationId.value === root) {
+        localError.value = cause instanceof Error ? cause as AiChatError : new Error('取消等待桌面端失败，请重试')
+      }
+      throw cause
+    } finally {
+      if (root && activeConversationId.value === root) {
+        await resyncFromServer(root, 0, true)
+      }
+    }
+  }
+  watch(pendingDesktopGroups, groups => {
+    const liveKeys = new Set<string>()
+    for (const group of groups) {
+      for (const call of group.calls) liveKeys.add(`${group.scope}:${call.tool_call_id}`)
+      if (!hasLocalOperations() && isDocumentHidden()) continue
+      const unattempted = group.calls.filter(call => !attemptedDesktopLaunchKeys.has(`${group.scope}:${call.tool_call_id}`))
+      if (unattempted.length) {
+        for (const call of group.calls) attemptedDesktopLaunchKeys.add(`${group.scope}:${call.tool_call_id}`)
+        void triggerDesktopLaunchForGroup(group.scope, group.calls.map(call => call.tool_call_id))
+      }
+    }
+    for (const key of Array.from(attemptedDesktopLaunchKeys)) {
+      if (!liveKeys.has(key)) attemptedDesktopLaunchKeys.delete(key)
+    }
+    if (activeDesktopLaunch && !groups.some(group => group.scope === activeDesktopLaunch!.scope)) {
+      activeDesktopLaunch = null
+    }
+  }, { immediate: true })
+  watch(() => desktopLaunch.value, current => {
+    if (!activeDesktopLaunch || !current || current.status !== 'error') return
+    if (activeDesktopLaunch.requestId && current.requestId && current.requestId !== activeDesktopLaunch.requestId) return
+    const { scope, callIds } = activeDesktopLaunch
+    activeDesktopLaunch = null
+    if (pendingDesktopGroups.value.some(group => group.scope === scope)) {
+      void cancelDesktopWait(scope, callIds, current.error || '未能启动桌面端。')
+    }
+  })
   function clearError(): void { localError.value = undefined; chat.value?.clearError() }
   return { images, resumeOpen, openResume, activeTitle, conversationListVersion, applyConversationChange, activeConversationId, conversationLinkId, chat, input, floatingOpen, historyVersion, stopping, canStop, status, messages,
-    error, isBusy, isRunning, canSend, pendingToolCalls, pendingUserActionsCount, codeProgress, contextUsage, receivedNotice, receivedMessages, startConversation,
+    error, isBusy, isRunning, canSend, pendingToolCalls, pendingDesktopGroups, pendingUserActionsCount, codeProgress, contextUsage, receivedNotice, receivedMessages, startConversation,
     restoring, restoreError, restoreConversation, actOnQueue, queueAction, queueRows, parallelReplies, stopParallelReply, respondToParallelApproval,
-    sendMessage, stopStreaming, respondToApproval, answerQuestion, clearError, openConversation, connectEvents, disconnectEvents,
+    sendMessage, stopStreaming, respondToApproval, answerQuestion, retryDesktopLaunchForPending, cancelDesktopWait, clearError, openConversation, connectEvents, disconnectEvents,
     prepareDrafts, estimatePackageDimensions, restoreDesktopInput, refreshHistory, startManualAction, finishManualAction, forking, forkConversation,
     openFloating: () => { floatingOpen.value = true; if (!restoreError.value) void restoreConversation() }, closeFloating: () => { floatingOpen.value = false } }
 })

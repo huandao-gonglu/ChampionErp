@@ -15,6 +15,7 @@ from erp_web.schemas.orders import (
     account_in_scope,
     OrderEvent,
     OrderSnapshot,
+    OrderView,
     OrdersPage,
     timestamp,
     utc_iso,
@@ -443,13 +444,35 @@ class OrderNotificationStore:
             "attention_count": attention,
         }
 
-    def tracked(self, platform: str, account: str) -> list[OrderSnapshot]:
+    def tracked(self, platform: str, account: str) -> list[OrderView]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT snapshot FROM orders WHERE platform=? AND account_id=? AND state NOT IN ('delivered','cancelled')",
+                "SELECT id,snapshot,checked_at FROM orders WHERE platform=? AND account_id=? AND state NOT IN ('delivered','cancelled')",
                 (platform, account),
             ).fetchall()
-        return [OrderSnapshot.model_validate_json(row[0]) for row in rows]
+        return [
+            OrderView(
+                **OrderSnapshot.model_validate_json(row["snapshot"]).model_dump(),
+                id=row["id"],
+                checked_at=row["checked_at"],
+            )
+            for row in rows
+        ]
+
+    def find_order(self, platform: str, account: str, order_id: str) -> OrderView | None:
+        prefix = f"{platform}:{account}:"
+        suffix = f":{order_id}"
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id,snapshot,checked_at FROM orders WHERE platform=? AND account_id=? AND substr(id,length(id)-?+1)=?",
+                (platform, account, len(suffix), suffix),
+            ).fetchall()
+        for row in rows:
+            if row["id"].startswith(prefix) and row["id"].endswith(suffix):
+                snap = OrderSnapshot.model_validate_json(row["snapshot"])
+                if snap.order_id == order_id:
+                    return OrderView(**snap.model_dump(), id=row["id"], checked_at=row["checked_at"])
+        return None
 
     def acknowledge(self, through_id: int, accounts: OrderAccounts):
         with self.connect() as conn:

@@ -5,6 +5,7 @@ import type { AiWorkUiMessagesResponse } from '@/types/aiWork'
 import { useAiChatStore } from '../aiChat'
 import { apiClient } from '@/api/client'
 import { useAiPageContextStore } from '../aiPageContext'
+import * as desktopHandoff from '@/utils/desktopHandoff'
 
 beforeEach(() => localStorage.removeItem(AI_CHAT_SELECTION_KEY))
 
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   fetchUiMessages: vi.fn(),
   cancelChatRun: vi.fn(),
   forkChatConversation: vi.fn(),
+  resolveDesktopToolCalls: vi.fn(),
 }))
 
 vi.mock('@/api/aiWork', () => ({
@@ -25,6 +27,7 @@ vi.mock('@/api/aiWork', () => ({
   fetchUiMessages: mocks.fetchUiMessages,
   cancelChatRun: mocks.cancelChatRun,
   forkChatConversation: mocks.forkChatConversation,
+  resolveDesktopToolCalls: mocks.resolveDesktopToolCalls,
 }))
 
 
@@ -687,6 +690,70 @@ describe('原生等待与批量入口', () => {
       store.disconnectEvents()
     } finally {
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
+    }
+  })
+
+  it('网页端收到 waiting_desktop 工具调用时自动合并唤起一次桌面端，唤起失败时立即回报给后端', async () => {
+    const launchSpy = vi.spyOn(desktopHandoff, 'launchDesktop').mockImplementation(async () => {
+      desktopHandoff.desktopLaunch.value = { requestId: 'req-1', url: 'champion-erp://continue', status: 'waiting' }
+    })
+    mocks.resolveDesktopToolCalls.mockResolvedValue({ ok: true, conversation_id: 'conv-desk', failed: 2 })
+    mocks.fetchUiMessages.mockResolvedValue({
+      ok: true, conversation_id: 'conv-desk', created_at: '', updated_at: '',
+      history_version: 2, messages: [], pending_tool_calls: [],
+    })
+    try {
+      const store = useAiChatStore()
+      store.openConversation({
+        ok: true, conversation_id: 'conv-desk', created_at: '', updated_at: '',
+        history_version: 1, messages: [],
+        pending_tool_calls: [
+          { tool_call_id: 'img-1', tool_name: 'draft_images_prepare', kind: 'desktop', summary: '准备草稿套图 · 草稿 a' },
+          { tool_call_id: 'img-2', tool_name: 'draft_images_prepare', kind: 'desktop', summary: '准备草稿套图 · 草稿 b' },
+        ],
+      })
+      await vi.waitFor(() => expect(launchSpy).toHaveBeenCalledTimes(1))
+      expect(launchSpy).toHaveBeenCalledWith({
+        target: '/aiWork?conversation_id=conv-desk',
+        state: { desktopTools: { conversation_id: 'conv-desk', tool_call_ids: ['img-1', 'img-2'] } },
+      })
+      // 模拟桌面端启动失败/超时：前端自动回报失败以便回传 AI。
+      desktopHandoff.desktopLaunch.value = { requestId: 'req-1', url: '', status: 'error', error: '无法打开桌面端' }
+      await vi.waitFor(() => expect(mocks.resolveDesktopToolCalls).toHaveBeenCalledWith(
+        'conv-desk', 'fail', ['img-1', 'img-2'], '无法打开桌面端',
+      ))
+      store.disconnectEvents()
+    } finally {
+      launchSpy.mockRestore()
+      desktopHandoff.dismissDesktopLaunch()
+    }
+  })
+
+  it('桌面端收到 waiting_desktop 调用时直接绑定当前桌面连接而不唤起深链', async () => {
+    vi.stubGlobal('championDesktop', { localOperations: true })
+    const launchSpy = vi.spyOn(desktopHandoff, 'launchDesktop')
+    mocks.resolveDesktopToolCalls.mockResolvedValue({ ok: true, conversation_id: 'conv-local', bound: 1 })
+    mocks.fetchUiMessages.mockResolvedValue({
+      ok: true, conversation_id: 'conv-local', created_at: '', updated_at: '',
+      history_version: 2, messages: [], pending_tool_calls: [],
+    })
+    try {
+      const store = useAiChatStore()
+      store.openConversation({
+        ok: true, conversation_id: 'conv-local', created_at: '', updated_at: '',
+        history_version: 1, messages: [],
+        pending_tool_calls: [
+          { tool_call_id: 'col-1', tool_name: 'collect_1688', kind: 'desktop', summary: '采集 1688 商品' },
+        ],
+      })
+      await vi.waitFor(() => expect(mocks.resolveDesktopToolCalls).toHaveBeenCalledWith(
+        'conv-local', 'bind', ['col-1'],
+      ))
+      expect(launchSpy).not.toHaveBeenCalled()
+      store.disconnectEvents()
+    } finally {
+      launchSpy.mockRestore()
+      vi.unstubAllGlobals()
     }
   })
 })

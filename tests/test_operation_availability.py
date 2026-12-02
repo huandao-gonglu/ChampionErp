@@ -70,14 +70,18 @@ def test_model_and_collection_rules_follow_current_connection_and_actual_binding
     assert {'image.translate', 'text.translate'} <= set(blocked['desktop_use_cases'])
     assert all(catalog.get(name).unavailable_reason is None for name in ('image_translate', 'image_edit', 'draft_images_prepare'))
     batch = catalog.get('collect_batch')
+    assert batch.direct_only is True
     assert not batch.unavailable_reason(None)
     assert '仅支持浏览器采集和 API 采集' in batch.unavailable_reason({'mode': 'http', 'urls': ['https://example.org/1']})
     assert not batch.unavailable_reason({'mode': 'api', 'urls': ['https://detail.1688.com/offer/12345678.html']})
-    assert batch.unavailable_reason({'urls': ['https://example.org/1']}) == blocked['desktop_reason']
+    assert batch.desktop_policy({'mode': 'api', 'urls': ['https://detail.1688.com/offer/12345678.html']}) is None
+    assert batch.desktop_policy({'urls': ['https://example.org/1']})['delegatable'] is True
     mixed = catalog.get('collect_1688')
+    assert mixed.direct_only is True
+    assert mixed.unavailable_reason is None
     assert catalog.get('collect_from_browser_tab') is None
     assert catalog.get('collect_1688_clean') is None
-    assert mixed.unavailable_reason({'url': 'https://detail.1688.com/offer/1'}) == blocked['desktop_reason']
+    assert mixed.desktop_policy({'url': 'https://detail.1688.com/offer/1'})['delegatable'] is True
     with bind_desktop_connection(key):
         assert 'image.translate' not in operation_availability(config)['blocked_use_cases']
         assert not catalog.get('text_translate').unavailable_reason(None)

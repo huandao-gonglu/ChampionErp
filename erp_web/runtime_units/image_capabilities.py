@@ -381,9 +381,7 @@ def _desktop_action(execution, request, exc):
     return BusinessCapabilityError("IMAGE_DESKTOP_REQUIRED", str(exc), details=details)
 
 
-def _generate_selected_images(scope, request, execution):
-    context = scope.context
-    product = _load_product(scope, request.product_id)
+def _build_selected_images_body(context, product, request):
     translate = isinstance(request, ImageTranslateRequest)
     body = request.model_dump(mode="json")
     if request.draft_id:
@@ -406,6 +404,78 @@ def _generate_selected_images(scope, request, execution):
         if request.draft_id:
             raise BusinessCapabilityError("IMAGE_SELECTION_REQUIRED", "请明确草稿中要修改的图片。")
         body["source_image_ids"] = _main_image_ids(product)
+    return body
+
+
+def prepare_image_desktop_handoff(context, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """无副作用预检：若该图片工具本次调用确实需要桌面模型生图，返回供失败回退复用的标准化请求体；否则返回 None。"""
+    from pydantic import ValidationError
+
+    if tool_name == "draft_images_prepare":
+        from erp_web.product_model.image_preparation import image_preparation_status
+        from erp_web.runtime_units.market_capability_support import assert_target_mutable
+
+        try:
+            request = DraftImagesPrepareRequest.model_validate(arguments)
+        except ValidationError:
+            return None
+        draft = context.products.draft_record(request.draft_id)
+        if not draft:
+            return None
+        product = context.products.load_product_from_index(draft["product_id"], "")
+        if not product or product.get("product_id") != draft["product_id"]:
+            return None
+        try:
+            for target in [draft, *draft.get("target_sites", [])]:
+                assert_target_mutable(target)
+        except BusinessCapabilityError:
+            return None
+        state = image_preparation_status(product, draft)
+        fingerprint = state["fingerprint"]
+        if (request.decision != "auto" or request.confirm_large_batch) and request.expected_fingerprint != fingerprint:
+            return None
+        store = context.image_batches
+        previous_job = store.latest_preparation(request.draft_id)
+        if previous_job and previous_job.status == "queued":
+            return None
+        if request.decision == "auto" and state["status"] in {"kept", "generated", "needs_confirmation"}:
+            return None
+        try:
+            store.assert_draft_idle(request.draft_id)
+        except RequestValidationError:
+            return None
+        if request.decision == "keep":
+            return None
+        if (request.decision == "auto" and previous_job and previous_job.fingerprint == fingerprint
+                and previous_job.status == "failed"):
+            return None
+        previous = store.latest_for_draft(request.draft_id)
+        if request.decision == "auto" and previous and previous.preparation_fingerprint == fingerprint:
+            return None
+        return {**request.model_dump(mode="json"), "handoff_fingerprint": fingerprint}
+
+    if tool_name in {IMAGE_TRANSLATE_TOOL, IMAGE_EDIT_TOOL}:
+        model_cls = ImageTranslateRequest if tool_name == IMAGE_TRANSLATE_TOOL else ImageEditRequest
+        try:
+            request = model_cls.model_validate(arguments)
+            product = context.products.load_product_from_index(request.product_id, "")
+            if not product or product.get("product_id") != request.product_id:
+                return None
+            body = _build_selected_images_body(context, product, request)
+        except (ValidationError, BusinessCapabilityError):
+            return None
+        if not body.get("source_image_ids"):
+            return None
+        return body
+
+    return None
+
+
+def _generate_selected_images(scope, request, execution):
+    context = scope.context
+    product = _load_product(scope, request.product_id)
+    translate = isinstance(request, ImageTranslateRequest)
+    body = _build_selected_images_body(context, product, request)
 
     operation_key = execution.idempotency_context.get("operation_key")
     if operation_key:
@@ -580,6 +650,7 @@ __all__ = [
     "draft_images_prepare",
     "draft_images_wait",
     "DRAFT_IMAGE_JOB_TYPE",
+    "prepare_image_desktop_handoff",
     "image_pool_action",
     "image_pool_save",
     "image_pool_sync_generated",

@@ -91,3 +91,21 @@ export async function cancelChatRun(conversationId: string, messageId: string): 
   })
   return response.data
 }
+
+export async function resolveDesktopToolCalls(
+  conversationId: string,
+  action: 'bind' | 'fail',
+  toolCallIds?: string[],
+  reason?: string,
+): Promise<{ ok: boolean; conversation_id: string; bound?: number; failed?: number }> {
+  const response = await apiClient.post<{ ok: boolean; conversation_id: string; bound?: number; failed?: number }>(
+    '/api/v1/ai-chat/desktop-resume',
+    {
+      id: conversationId,
+      action,
+      ...(toolCallIds?.length ? { tool_call_ids: toolCallIds } : {}),
+      ...(reason ? { reason } : {}),
+    },
+  )
+  return response.data
+}

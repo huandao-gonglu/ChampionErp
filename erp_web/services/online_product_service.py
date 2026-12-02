@@ -26,6 +26,7 @@ from erp_web.services.online_product_images import OnlineProductImages
 from erp_web.services.online_product_sales import OnlineProductSalesReader, SALES_MAX_AGE, sales_due
 from erp_web.services.online_product_detail import OnlineProductDetailReader
 from erp_web.services.online_ozon_export import OnlineOzonExportService
+from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
 from erp_web.services.online_product_sync import run_sync
 from erp_web.services.online_product_batch import preview_batch, submit_batch, run_batch
 from erp_web.stores.online_product_store import OnlineConflict, OnlineProductStore
@@ -54,7 +55,11 @@ class OnlineProductService:
         self.images = OnlineProductImages(context)
         self.sales = OnlineProductSalesReader(self.store, self._config, self._adapter, on_adapter_done=self._remember_yandex_warehouses)
         self.details = OnlineProductDetailReader(self.store, self._config, self._adapter)
-        self.ozon_export = OnlineOzonExportService(self.store, lambda: self._config("yandex")[1])
+        self.ozon_export = OnlineOzonExportService(
+            self.store,
+            lambda: self._config("yandex")[1],
+            pricing_engine=OzonExportPricingEngine.from_context(context),
+        )
         self.owner = uuid4().hex
         self._shop_names_lock = threading.Lock()
         self._shop_names_cache: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}

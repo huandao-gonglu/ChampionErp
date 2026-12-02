@@ -16,9 +16,10 @@ from .capability_errors import BusinessCapabilityError
 
 _connection = ContextVar('desktop_connection', default='')
 _connection_session = ContextVar('desktop_connection_session', default='')
-# 网页手动图片操作借用本账号在线桌面时只开放 Canvas 图片动作与只读账号状态；采集、授权写入和本机配置仍须由桌面本机发起。
+# 网页手动图片操作与 AI 图片/采集工具借用本账号唯一在线桌面时只开放 Canvas 图片动作与采集读取；
+# 授权写入、CLI 与本机配置仍须由桌面本机发起。
 _delegated = ContextVar('desktop_delegated', default=False)
-DELEGATED_OPERATIONS = frozenset({'canvas.check', 'canvas.edit', 'canvas.accounts'})
+DELEGATED_OPERATIONS = frozenset({'canvas.check', 'canvas.edit', 'canvas.accounts', 'collect.read'})
 RECONNECTABLE_OPERATIONS = frozenset({'canvas.check', 'canvas.edit', 'canvas.accounts'})
 
 
@@ -31,6 +32,13 @@ class DesktopUnavailable(BusinessCapabilityError):
 
 def current_desktop_connection():
     return _connection.get()
+
+
+def is_desktop_connected(connection_id: str) -> bool:
+    if not connection_id:
+        return False
+    from erp_web.context import get_context
+    return get_context().desktop_connections.is_connected(connection_id)
 
 
 def server_worker_context():

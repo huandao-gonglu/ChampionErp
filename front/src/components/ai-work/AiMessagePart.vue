@@ -38,7 +38,7 @@ import { withAiConversation } from '@/services/withAiConversation'
 
 const props = withDefaults(defineProps<{
   part: AiUiPart
-  pendingKind?: 'approval' | 'external' | 'input'
+  pendingKind?: 'approval' | 'external' | 'input' | 'desktop'
   statusOverride?: ToolDisplayStatus
   progress?: string
   codeProgress?: CodeProgressSnapshot
@@ -311,6 +311,7 @@ const attentionMessages: Record<string, string> = {
   failed: '此次操作未成功，请查看处理结果。',
   partial: '部分操作尚未完成，请查看处理结果。',
   denied: '此次操作未获批准。',
+  desktop: '正在启动桌面端继续执行，完成后会自动返回结果。',
 }
 
 const statusLabels: Record<string, string> = {

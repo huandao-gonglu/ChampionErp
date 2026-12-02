@@ -91,6 +91,7 @@ class OrderSnapshot(BaseModel):
     amount: str = ""
     currency: str = ""
     amount_breakdown: OrderAmountBreakdown | None = None
+    created_at: str = ""
     updated_at: str = ""
     shipment_deadline: str = Field(
         default="",

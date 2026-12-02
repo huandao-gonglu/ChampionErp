@@ -144,6 +144,7 @@ def process_selected_images(context, product, body, *, translate, background=Fal
         request_fingerprint=signature if not existing or existing.request_fingerprint else "",
         prepare_workers=lambda: image_translate_service.check_batch_connection(app_dir, config),
         before_create=before_create,
+        slot_scope=image_translate_service.batch_slot_scope(app_dir, config),
     )
     result.update(prompt=prompt, platform=platform, mode=mode, source_image_ids=[item["id"] for item in sources])
     if translate:

@@ -5,11 +5,17 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import DesktopHandoffNotice from '../DesktopHandoffNotice.vue'
 import { useAccountStore } from '@/stores/account'
 import { resolveDesktopHandoff, confirmDesktopHandoff } from '@/api/desktopHandoff'
+import { fetchUiMessages, resolveDesktopToolCalls } from '@/api/aiWork'
 import { continueImageOperation } from '@/api/draftImages'
 import { desktopLaunch, receivedDesktopHandoff, resetDesktopHandoff, acknowledgeDesktopHandoff } from '@/utils/desktopHandoff'
 
 vi.mock('@/api/desktopHandoff', () => ({ resolveDesktopHandoff: vi.fn(), confirmDesktopHandoff: vi.fn(), fetchDesktopInstallers: vi.fn(), desktopBackendOrigin: () => 'https://erp.example.test' }))
 vi.mock('@/api/draftImages', () => ({ continueImageOperation: vi.fn() }))
+vi.mock('@/api/aiWork', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/aiWork')>(),
+  fetchUiMessages: vi.fn(),
+  resolveDesktopToolCalls: vi.fn(),
+}))
 vi.mock('@/services/withAiConversation', () => ({
   withAiConversation: (_title: string, operation: (conversationId: string) => Promise<unknown>) => operation('receipt-chat'),
 }))
@@ -90,6 +96,24 @@ it('桌面接收图片操作后用原调用引用提交，收到回执后确认�
   expect(router.currentRoute.value.fullPath).toBe('/aiWork')
   expect(continueImageOperation).toHaveBeenCalledTimes(1)
   expect(continueImageOperation).toHaveBeenCalledWith(action, 'receipt-chat')
+  expect(confirmDesktopHandoff).toHaveBeenCalledWith('ticket')
+  wrapper.unmount()
+})
+
+it('桌面接收等待桌面的 AI 工具交接后绑定连接、打开原对话并确认交接', async () => {
+  const desktopTools = { conversation_id: 'conversation_global_chat_1', tool_call_ids: ['prep-1', 'prep-2'] }
+  vi.mocked(resolveDesktopHandoff).mockResolvedValue({ ok: true, target: '/aiWork', state: { desktopTools }, opened: false })
+  vi.mocked(resolveDesktopToolCalls).mockResolvedValue({ ok: true, conversation_id: 'conversation_global_chat_1', bound: 2 })
+  vi.mocked(fetchUiMessages).mockResolvedValue({
+    ok: true, conversation_id: 'conversation_global_chat_1', created_at: '', updated_at: '',
+    history_version: 2, messages: [], pending_tool_calls: [],
+  })
+  const { wrapper, router, account } = await setup('/')
+  account.user = user
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/aiWork')
+  expect(resolveDesktopToolCalls).toHaveBeenCalledWith('conversation_global_chat_1', 'bind', ['prep-1', 'prep-2'])
+  expect(fetchUiMessages).toHaveBeenCalledWith('conversation_global_chat_1')
   expect(confirmDesktopHandoff).toHaveBeenCalledWith('ticket')
   wrapper.unmount()
 })

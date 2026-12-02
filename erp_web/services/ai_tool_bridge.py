@@ -23,7 +23,14 @@ from .ai_agent_dependencies import AiAgentDependencies
 from .ai_tool_registry import AiToolSet
 from .ai_tool_contract_description import parameter_constraints
 from .capability_errors import BusinessCapabilityError
-from .desktop_connection_service import bind_desktop_connection, current_desktop_connection
+from .desktop_connection_service import (
+    bind_desktop_connection,
+    current_desktop_connection,
+    delegate_connection_id,
+    delegate_desktop_connection,
+    is_desktop_connected,
+)
+from erp_web.db import utc_now
 
 
 class AiToolArgumentRetry(ModelRetry):
@@ -261,6 +268,29 @@ class PydanticToolBridge:
             if definition.execution_mode == "persistent_job":
                 # 先由原生 Agent 产生请求，history/request/投递记录同事务提交后才运行。
                 raise CallDeferred(metadata=metadata)
+            desktop_context = bind_desktop_connection(metadata["desktop_connection"])
+            if binding.desktop_policy is not None:
+                with bind_desktop_connection(metadata["desktop_connection"]):
+                    policy = binding.desktop_policy(arguments)
+                if policy is not None:
+                    conn_id = metadata["desktop_connection"]
+                    has_direct = bool(conn_id) and is_desktop_connected(conn_id)
+                    if not has_direct:
+                        if not conn_id and policy.get("delegatable") and delegate_connection_id():
+                            desktop_context = delegate_desktop_connection()
+                        elif not conn_id and support is not None and support.web_input and not ctx.tool_call_approved:
+                            deferred_meta = {
+                                **metadata,
+                                "desktop_launch": True,
+                                "desktop_delegatable": bool(policy.get("delegatable")),
+                                "desktop_reason": str(policy.get("reason") or ""),
+                                "desktop_error_code": str(policy.get("error_code") or "DESKTOP_UNAVAILABLE"),
+                                "summary": str(policy.get("summary") or definition.name),
+                                "desktop_requested_at": utc_now(),
+                            }
+                            if policy.get("handoff_request") is not None:
+                                deferred_meta["desktop_handoff_request"] = policy["handoff_request"]
+                            raise CallDeferred(metadata=deferred_meta)
             if support is not None and writing:
                 if not support.store.begin_write(
                     support.conversation_id,
@@ -274,7 +304,7 @@ class PydanticToolBridge:
                     )
                     return recorded_write(receipt, arguments, str(ctx.tool_call_id))
             try:
-                with bind_desktop_connection(metadata["desktop_connection"]):
+                with desktop_context:
                     output = self.execute(
                         dependencies=ctx.deps,
                         tool_name=definition.name,

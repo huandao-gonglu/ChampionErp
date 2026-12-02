@@ -197,10 +197,12 @@ const results = computed(
       const isOneToOne = page.scope === 'sku'
         ? page.sku_source_mode !== 'synthesized' && refAssets.length === 1
         : commonIsOneToOne.value && refAssets.length === 1
+      const assetMissing = Boolean(item?.status === 'success' && !asset && batch.value?.terminal && !busy.value)
       return {
         page,
         item,
         asset,
+        assetMissing,
         refAsset,
         refAssets: refAssets.length ? refAssets : (refAsset ? [refAsset] : []),
         isOneToOne,
@@ -825,19 +827,22 @@ defineExpose({ restoreAction })
                   class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center"
                 >
                   <PhWarningCircle
-                    v-if="result.item?.status === 'failed' || result.item?.outcome_unknown"
+                    v-if="result.item?.status === 'failed' || result.item?.outcome_unknown || result.assetMissing"
                     :size="22"
                     class="text-danger-500 dark:text-danger-300"
                     aria-hidden="true"
                   />
                   <span
                     class="status-badge"
-                    :data-tone="result.item?.status === 'failed' ? 'danger' : result.item?.outcome_unknown ? 'warning' : 'info'"
+                    :data-tone="result.item?.status === 'failed' || result.assetMissing ? 'danger' : result.item?.outcome_unknown ? 'warning' : 'info'"
                   >
-                    {{ result.item?.outcome_unknown ? '结果待核对' : result.item?.status === 'failed' ? '生成失败' : result.item?.status === 'running' ? '生成中…' : result.item?.status === 'success' ? '正在读取结果…' : '等待生成' }}
+                    {{ result.item?.outcome_unknown ? '结果待核对' : result.item?.status === 'failed' ? '生成失败' : result.item?.status === 'running' ? '生成中…' : result.assetMissing ? '结果素材缺失' : result.item?.status === 'success' ? '正在读取结果…' : '等待生成' }}
                   </span>
                   <p v-if="result.item?.status === 'failed' && result.item.error" class="line-clamp-3 text-xs text-accent-600 dark:text-accent-300">
                     {{ result.item.error }}
+                  </p>
+                  <p v-else-if="result.assetMissing" class="text-xs text-accent-600 dark:text-accent-300">
+                    该结果已不在商品素材池中，可重做此图。
                   </p>
                   <button
                     v-if="result.item?.status === 'failed'"
@@ -916,7 +921,6 @@ defineExpose({ restoreAction })
                 <div class="min-w-0">
                   <p class="truncate text-xs font-semibold text-accent-950 dark:text-white" :title="result.page.title">{{ result.page.title }}</p>
                   <p class="mt-0.5 truncate text-[11px] text-accent-500 dark:text-accent-400" :title="targetLabel(result.page)">{{ targetLabel(result.page) }}</p>
-                  <p v-if="result.item?.status === 'success' && !result.asset" class="mt-1 text-xs text-danger-600">结果素材缺失，请重新读取。</p>
                 </div>
                 <p
                   v-if="result.page.sku_source_mode === 'synthesized' && result.page.visual_description"

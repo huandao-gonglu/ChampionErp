@@ -3568,7 +3568,7 @@ class ErpDatabase:
                 ("ai_chat_turn_claims", "status='claimed'"),
                 ("ai_chat_inbox", "status IN ('received','queued','answer','routing','replacement')"),
                 ("ai_deferred_requests", "1"),
-                ("ai_tool_receipts", "status IN ('queued','executing','waiting_job')"),
+                ("ai_tool_receipts", "status IN ('queued','executing','waiting_job','waiting_desktop')"),
             )
             for table, condition in busy_conditions:
                 if conn.execute(f"SELECT 1 FROM {table} WHERE {scope} AND {condition} LIMIT 1", ids).fetchone():

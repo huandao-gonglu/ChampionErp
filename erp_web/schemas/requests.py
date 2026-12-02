@@ -271,8 +271,8 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/image-hosting/test": _contract(fields={"profile": OBJECT}, required=("profile",)),
     "/api/image-hosting/default": _contract(fields={"id": STRING}),
     "/api/image-hosting/delete": _contract(fields={"id": STRING}, required=("id",)),
-    "/api/online-products/ozon-export/preview": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "preview_fingerprint": STRING}, required=("account_id", "listing_ids", "template_name", "template_base64")),
-    "/api/online-products/ozon-export/download": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "preview_fingerprint": STRING}, required=("account_id", "listing_ids", "template_name", "template_base64", "preview_fingerprint")),
+    "/api/online-products/ozon-export/preview": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "pricing": OBJECT, "preview_fingerprint": STRING}, required=("account_id", "listing_ids", "template_name", "template_base64")),
+    "/api/online-products/ozon-export/download": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "pricing": OBJECT, "preview_fingerprint": STRING}, required=("account_id", "listing_ids", "template_name", "template_base64", "preview_fingerprint")),
     "/api/online-products/sync": _contract(fields={"platform": FieldRule("enum", choices=frozenset({"mercadolibre", "ozon", "yandex"})), "catalog": FieldRule("enum", choices=frozenset({"current", "archived"})), "mode": FieldRule("enum", choices=frozenset({"full", "hot"})), "idempotency_key": STRING}, required=("platform", "idempotency_key")),
     "/api/online-products/refresh-sales": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY}, required=("account_id", "listing_ids")),
     "/api/online-products/refresh-status": _contract(fields={"listing_id": STRING}, required=("listing_id",)),
@@ -520,6 +520,10 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     ),
     "/api/v1/ai-chat/fork": _contract(
         fields={"id": STRING, "message_id": STRING}, required=("id", "message_id"),
+    ),
+    "/api/v1/ai-chat/desktop-resume": _contract(
+        fields={"id": STRING, "action": STRING, "tool_call_ids": ARRAY, "reason": STRING},
+        required=("id", "action"),
     ),
     "/api/v1/product-research/keywords/search": _contract(
         fields={"market_id": STRING, "keyword": STRING, "refresh": BOOLEAN},

@@ -42,6 +42,7 @@ export interface OrderSnapshot extends OrderAmount {
   status: string
   shipping_status: string
   state: OrderState
+  created_at?: string
   updated_at: string
   checked_at: string
   shipment_deadline?: string

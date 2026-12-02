@@ -1990,3 +1990,28 @@ def test_sse_keepalive_disconnect_still_completes_server_side_run(
         for message in history.model_messages()
         for part in message.parts
     )
+
+
+def test_desktop_resume_http_endpoint_validates_action_and_desktop_header(
+    chat_server: dict[str, Any],
+) -> None:
+    port = chat_server["port"]
+    conversation = "conversation_global_chat_" + "f" * 32
+    path = "/api/v1/ai-chat/desktop-resume"
+
+    # 非法 action 返回 400。
+    status, _, raw = _post(port, path, {"id": conversation, "action": "invalid"})
+    assert status == 400
+    assert json.loads(raw)["error_code"] == "AI_CHAT_DESKTOP_ACTION_INVALID"
+
+    # 网页端未带桌面连接头时 bind 返回 409 DESKTOP_UNAVAILABLE。
+    status, _, raw = _post(port, path, {"id": conversation, "action": "bind", "tool_call_ids": ["call-1"]})
+    assert status == 409
+    assert json.loads(raw)["error_code"] == "DESKTOP_UNAVAILABLE"
+
+    # fail 操作幂等返回 200。
+    status, _, raw = _post(
+        port, path, {"id": conversation, "action": "fail", "tool_call_ids": ["call-1"], "reason": "启动失败"},
+    )
+    assert status == 200
+    assert json.loads(raw) == {"ok": True, "conversation_id": conversation, "failed": 0}

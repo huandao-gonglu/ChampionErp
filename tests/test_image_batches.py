@@ -132,6 +132,8 @@ def test_parallel_batches_share_three_slots(monkeypatch):
             assert first_started.wait(5)
             second = pool.submit(run_image_batch, **arguments(process, lambda result: None, count=3))
             assert second_registered.wait(5)
+            import time
+            time.sleep(0.1)
             assert context.image_batches.get(batch_ids[1]).snapshot()["queued"] == 3
         finally:
             release.set()
@@ -308,3 +310,186 @@ def test_canvas_stops_remaining_images_and_preserves_completed_receipts():
     assert snapshot["items"][1]["started_at"]
     assert all(row["status"] == "failed" and not row["outcome_unknown"] for row in snapshot["items"][1:])
     assert all(not row["started_at"] and "尚未发送" in row["error"] for row in snapshot["items"][2:])
+
+
+def test_multi_draft_batches_respect_dynamic_channel_worker_limit_and_short_priority(tmp_path):
+    import time
+
+    store = ImageBatchStore(tmp_path / "batches.sqlite3")
+    lock = Lock()
+    active = peak = 0
+    first_wave_filled = Event()
+    release_first_wave = Event()
+    start_order: list[str] = []
+
+    def make_process(tag: str):
+        def process(source):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                start_order.append(tag)
+                if tag == "d_first_9" and start_order.count("d_first_9") == 6:
+                    first_wave_filled.set()
+            if tag == "d_first_9" and int(source["id"]) < 6:
+                assert release_first_wave.wait(5)
+            else:
+                time.sleep(0.015)
+            with lock:
+                active -= 1
+            return {"ok": True, "imagePoolItems": [{"id": f"{tag}_{source['id']}", "preview_url": "/x.png"}]}
+        return process
+
+    scope = "desktop:conn-3acct"
+    # 模拟 3 个 Google 账号（workers=6）下同时跑 5 份草稿（9/9/11/11/8 张）：
+    # 全局护栏虽为 8，但同一桌面通道跨草稿峰值绝不能超过 6；且首份 9 张占满 6 槽后，最短的 8 张草稿应紧随其后优先启动。
+    specs = [
+        ("d_first_9", 9),
+        ("d_second_9", 9),
+        ("d_big_11a", 11),
+        ("d_big_11b", 11),
+        ("d_short_8", 8),
+    ]
+    with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+        first_fut = pool.submit(
+            run_image_batch,
+            store=store, app_dir=tmp_path, product_id="p0", draft_id="d_first_9", request_id="req_first_9",
+            prompt="set", sources=[{"id": str(i)} for i in range(9)],
+            process=make_process("d_first_9"), persist=lambda _: None,
+            max_workers=6, slot_scope=scope,
+        )
+        assert first_wave_filled.wait(5)
+        other_futs = [
+            pool.submit(
+                run_image_batch,
+                store=store, app_dir=tmp_path, product_id=f"p{idx}", draft_id=tag, request_id=f"req_{tag}",
+                prompt="set", sources=[{"id": str(i)} for i in range(count)],
+                process=make_process(tag), persist=lambda _: None,
+                max_workers=6, slot_scope=scope,
+            )
+            for idx, (tag, count) in enumerate(specs[1:], start=1)
+        ]
+        # 给其余 4 份草稿充足时间注册 waiter，确认期间没有任何一份突破 6 路并发偷跑。
+        time.sleep(0.12)
+        with lock:
+            assert peak == 6
+            assert set(start_order) == {"d_first_9"}
+        release_first_wave.set()
+        for fut in [first_fut, *other_futs]:
+            assert fut.result(timeout=15)["ok"]
+
+    assert peak == 6
+    # 首份 9 张（剩余 3 张 < 8）先收尾，随后最短的 8 张草稿排第 2 启动，领先于另一个 9 张和两份 11 张。
+    first_seen = {tag: start_order.index(tag) for tag, _ in specs}
+    assert first_seen["d_first_9"] == 0
+    assert first_seen["d_short_8"] < first_seen["d_second_9"]
+    assert first_seen["d_second_9"] < first_seen["d_big_11a"]
+    assert first_seen["d_second_9"] < first_seen["d_big_11b"]
+
+    # 单账号场景（workers=2）下 4 份草稿并发同样严守 2 路上限。
+    active = peak = 0
+    def process_two(source):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.02)
+        with lock:
+            active -= 1
+        return {"ok": True, "imagePoolItems": [{"id": source["id"], "preview_url": "/x.png"}]}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [
+            pool.submit(
+                run_image_batch,
+                store=store, app_dir=tmp_path, product_id=f"s{i}", draft_id=f"ds{i}", request_id=f"req_s{i}",
+                prompt="set", sources=[{"id": f"{i}_{j}"} for j in range(3)],
+                process=process_two, persist=lambda _: None,
+                max_workers=2, slot_scope="desktop:conn-1acct",
+            )
+            for i in range(4)
+        ]
+        for fut in futs:
+            assert fut.result(timeout=15)["ok"]
+    assert peak == 2
+
+
+def test_different_slot_scopes_do_not_starve_each_other_when_one_is_saturated(tmp_path):
+    store = ImageBatchStore(tmp_path / "batches.sqlite3")
+    a_entered = Event()
+    a_release = Event()
+    b_both_entered = Event()
+    b_release = Event()
+    lock = Lock()
+    b_active = 0
+    b_peak = 0
+
+    def process_a(source):
+        a_entered.set()
+        if source["id"] == "0":
+            assert a_release.wait(5)
+        return {"ok": True, "imagePoolItems": [{"id": f"a_{source['id']}", "preview_url": "/a.png"}]}
+
+    def process_b(source):
+        nonlocal b_active, b_peak
+        with lock:
+            b_active += 1
+            b_peak = max(b_peak, b_active)
+            if b_active == 2:
+                b_both_entered.set()
+        assert b_release.wait(5)
+        with lock:
+            b_active -= 1
+        return {"ok": True, "imagePoolItems": [{"id": f"b_{source['id']}", "preview_url": "/b.png"}]}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_a = pool.submit(
+            run_image_batch,
+            store=store, app_dir=tmp_path, product_id="pa", draft_id="da", request_id="req_a",
+            prompt="a", sources=[{"id": str(i)} for i in range(3)],
+            process=process_a, persist=lambda _: None,
+            max_workers=1, slot_scope="desktop:conn-a",
+        )
+        assert a_entered.wait(5)
+        fut_b = pool.submit(
+            run_image_batch,
+            store=store, app_dir=tmp_path, product_id="pb", draft_id="db", request_id="req_b",
+            prompt="b", sources=[{"id": str(i)} for i in range(6)],
+            process=process_b, persist=lambda _: None,
+            max_workers=2, slot_scope="desktop:conn-b",
+        )
+        try:
+            # Scope A 的 3 张短批次虽已饱和（remaining=2 < Scope B 的 6），绝不能阻塞独立的 Scope B 并发跑满 2 路。
+            assert b_both_entered.wait(5)
+        finally:
+            b_release.set()
+            a_release.set()
+        assert fut_a.result(timeout=10)["ok"]
+        assert fut_b.result(timeout=10)["ok"]
+    assert b_peak == 2
+
+
+def test_batch_slot_scope_separates_canvas_desktops_and_groups_api_models(monkeypatch, tmp_path):
+    from erp_web.services import image_translate_service
+    from erp_web.services.desktop_connection_service import bind_desktop_connection
+
+    monkeypatch.setattr(
+        image_translate_service.ai_gateway,
+        "resolve_model_for_use_case",
+        lambda *_: {"id": "gemini_canvas_browser", "connection_type": "browser", "browser_provider": "gemini"},
+    )
+    with bind_desktop_connection("conn-A"):
+        scope_a = image_translate_service.batch_slot_scope(tmp_path, {})
+    with bind_desktop_connection("conn-B"):
+        scope_b = image_translate_service.batch_slot_scope(tmp_path, {})
+    assert scope_a == "desktop:conn-A" and scope_b == "desktop:conn-B" and scope_a != scope_b
+
+    monkeypatch.setattr(
+        image_translate_service.ai_gateway,
+        "resolve_model_for_use_case",
+        lambda *_: {"id": "erp_newapi_image", "connection_type": "api", "model": "qwen-image-3.0"},
+    )
+    with bind_desktop_connection("conn-A"):
+        api_from_desktop = image_translate_service.batch_slot_scope(tmp_path, {})
+    api_from_web = image_translate_service.batch_slot_scope(tmp_path, {})
+    assert api_from_desktop == api_from_web == f"api:{tmp_path}:erp_newapi_image"

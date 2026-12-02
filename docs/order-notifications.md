@@ -29,7 +29,7 @@ Yandex 在后台同步时通过 `marketplaces/yandex_http.py::fetch_yandex_shop_
 
 履约设置与后台扫描通过 `FulfillmentStore.snapshots` 读取订单，统一使用 `account_pairs` 展开平台与店铺范围，支持单店铺、多店铺和空范围；不得将整个店铺元组直接传入 SQLite。回归见 `tests/test_fulfillment_multishop.py`，覆盖仓库设置读取及跨平台、跨店铺隔离。
 
-多店铺不会扩大平台订单的历史查询窗口。Yandex 单号查询仍受默认创建日期窗口限制；读取不到历史未完成订单时保留原快照并记录失败，不推断为取消。
+多店铺不会扩大平台订单的初次全量列表窗口（仍为最近 30 天）。Yandex 快照持久化平台 `creationDate`（`OrderSnapshot.created_at`）；同步时对默认 30 天列表未覆盖的本地未终态订单，按创建日期聚合成跨度不超过 30 天的窗口并以最多 50 单合批调用 `POST /v1/businesses/{businessId}/orders`（携带 `dates.creationDateFrom/creationDateTo` 与 `orderIds`）。尚未保存 `created_at` 的历史旧快照以最早已知时间锚点向前回溯有限个 30 天窗口（最多 6 个窗口），查回后补齐 `created_at`；单批缺失不阻断其余批次更新，仍未返回的订单保留原快照并记录同步失败，不推断为取消。回调回读同样优先复用本地已知 `created_at`（或旧快照有限回溯），避免超 30 天在途单的状态回调撞窗失败。
 
 2026-11-12 多店铺验证：覆盖目录分页与企业隔离、50 店铺合批、真实店铺归属、重启读取、回调、跨店铺同 SKU 来源隔离、店铺筛选及分页、非默认店铺面单与聊天。订单及架构专项 224 项、筛选补充回归 29 项、前端订单页面 34 项通过；Python 编译、前端类型契约检查、相关 ESLint 与生产构建通过。后端全量 4346 项及 53 个子测试通过，另有既有的 `test_business_endpoints_are_capability_or_internal_only` 失败（选品 `source-registry` 被标为 `excluded`，相关实现与检查未修改）。此次未部署线上。
 
@@ -46,7 +46,7 @@ Yandex 在后台同步时通过 `marketplaces/yandex_http.py::fetch_yandex_shop_
 5. 可重试故障使用指数退避，普通退避最多 8 次（接口冷却恢复按请求管理器给出的时间重试）；授权、权限、确定性协议错误进入失败记录。用户修复原因后可重新处理；不会绕过外部请求管理器的限流或账号阻断。
 6. 新进入“待发货”的订单生成一条持久提醒，同状态重复通知不重复提醒。离开待发货状态后自动清除对应未读提醒。已读操作只确认用户已读取的提醒游标。
 
-进入订单中心时主动同步一次，之后通过“同步订单”按钮发起；后台不再每 5 分钟主动对账。Ozon 使用 `/v4/posting/fbs/list` 和 `/v3/posting/fbo/list`，按不透明 `cursor` 翻页，要求根级 `postings` 和 `has_next`；不使用已退役的 offset 列表端点。Ozon/Yandex 初次列表为最近 30 天，Mercado Libre 使用平台 recent 查询；本地已知的窗口外未完成订单继续逐单核对。没有声称导入平台全部历史订单。分页失败保留已核实订单，同时将主动同步任务标为失败，等待再次进页或点击同步；回调任务保留原有重试；列表中缺席不等于取消。
+进入订单中心时主动同步一次，之后通过“同步订单”按钮发起；后台不再每 5 分钟主动对账。Ozon 使用 `/v4/posting/fbs/list` 和 `/v3/posting/fbo/list`，按不透明 `cursor` 翻页，要求根级 `postings` 和 `has_next`；不使用已退役的 offset 列表端点。Ozon/Yandex 初次列表为最近 30 天，Mercado Libre 使用平台 recent 查询；本地已知的窗口外未完成订单继续核对（Yandex 按 `created_at` 分窗最多 50 单合批，其余平台逐单回查）。没有声称导入平台全部历史订单。分页失败保留已核实订单，同时将主动同步任务标为失败，等待再次进页或点击同步；回调任务保留原有重试；列表中缺席不等于取消。
 
 待发货依据明确状态：
 

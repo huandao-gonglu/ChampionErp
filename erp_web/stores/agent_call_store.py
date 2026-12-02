@@ -51,6 +51,33 @@ class UserInputNotPending(ValueError):
     """该范围内没有对应的未回答问题。"""
 
 
+def desktop_launch_failure_output(
+    conversation_id: str,
+    call_id: str,
+    meta: dict[str, Any],
+    *,
+    reason: str = "",
+) -> dict[str, Any]:
+    base_reason = str(meta.get("desktop_reason") or "").strip()
+    prefix = str(reason or "").strip()
+    if prefix and base_reason and base_reason not in prefix:
+        message = f"{prefix}{base_reason}" if prefix.endswith(("。", "！", "!", ".", "；", ";")) else f"{prefix} {base_reason}"
+    else:
+        message = prefix or base_reason or "未能启动或连接到桌面端，请从桌面端发起。"
+    code = str(meta.get("desktop_error_code") or "DESKTOP_UNAVAILABLE")
+    error: dict[str, Any] = {"code": code, "message": message}
+    handoff_request = meta.get("desktop_handoff_request")
+    if code == "IMAGE_DESKTOP_REQUIRED" and handoff_request is not None:
+        error["details"] = {
+            "desktop_image_action": {
+                "conversation_id": conversation_id,
+                "tool_call_id": call_id,
+            },
+            "request": handoff_request,
+        }
+    return {"ok": False, "error": error}
+
+
 class AgentCallStore:
     def __init__(self, db: ErpDatabase, *, on_change: Callable[[str], None] | None = None) -> None:
         self.db = db
@@ -179,19 +206,19 @@ class AgentCallStore:
                 for call in requests.calls:
                     if call.tool_name == "request_user_input":
                         continue
+                    call_meta = requests.metadata.get(call.tool_call_id, {})
+                    initial_status = "waiting_desktop" if call_meta.get("desktop_launch") else "queued"
                     conn.execute(
                         """INSERT INTO ai_tool_receipts
                         (conversation_id,tool_call_id,tool_name,arguments_json,execution_json,status,updated_at)
-                        VALUES(?,?,?,?,?,'queued',?) ON CONFLICT(conversation_id,tool_call_id) DO NOTHING""",
+                        VALUES(?,?,?,?,?,?,?) ON CONFLICT(conversation_id,tool_call_id) DO NOTHING""",
                         (
                             conversation_id,
                             call.tool_call_id,
                             call.tool_name,
                             json.dumps(call.args_as_dict(), ensure_ascii=False),
-                            json.dumps(
-                                requests.metadata.get(call.tool_call_id, {}),
-                                ensure_ascii=False,
-                            ),
+                            json.dumps(call_meta, ensure_ascii=False),
+                            initial_status,
                             now,
                         ),
                     )
@@ -425,7 +452,7 @@ class AgentCallStore:
             "code": "OPERATION_CANCELLED", "message": "用户已停止，本次工具未执行。",
         }}, ensure_ascii=False)
         conn.execute(
-            "UPDATE ai_tool_receipts SET status='completed',output_json=?,updated_at=? WHERE conversation_id=? AND status='queued'",
+            "UPDATE ai_tool_receipts SET status='completed',output_json=?,updated_at=? WHERE conversation_id=? AND status IN ('queued','waiting_desktop')",
             (output, utc_now(), conversation_id),
         )
         conn.execute("DELETE FROM ai_deferred_requests WHERE conversation_id=?", (conversation_id,))
@@ -714,6 +741,82 @@ class AgentCallStore:
                 "SELECT * FROM ai_tool_receipts WHERE status IN ('queued','waiting_job') ORDER BY updated_at LIMIT 100"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def waiting_desktop(self) -> list[dict[str, Any]]:
+        with self.db._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ai_tool_receipts WHERE status='waiting_desktop' ORDER BY updated_at LIMIT 100"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def bind_desktop_calls(
+        self,
+        conversation_id: str,
+        call_ids: Sequence[str] | None = None,
+        *,
+        connection_id: str = "",
+        session_hash: str = "",
+        delegated: bool = False,
+    ) -> int:
+        """为等待桌面的 Deferred 调用绑定可用桌面连接并释放进入执行队列。"""
+        now = utc_now()
+        requested = {str(cid) for cid in call_ids if str(cid or "").strip()} if call_ids else None
+        updated = 0
+        with self.db._connect() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT tool_call_id,execution_json FROM ai_tool_receipts WHERE conversation_id=? AND status='waiting_desktop'",
+                (conversation_id,),
+            ).fetchall()
+            for row in rows:
+                call_id = str(row["tool_call_id"])
+                if requested is not None and call_id not in requested:
+                    continue
+                meta = json.loads(row["execution_json"] or "{}")
+                meta["desktop_connection"] = "" if delegated else str(connection_id or "")
+                meta["desktop_session_hash"] = "" if delegated else str(session_hash or "")
+                meta["desktop_delegated"] = bool(delegated)
+                meta["desktop_bound_at"] = now
+                changed = conn.execute(
+                    "UPDATE ai_tool_receipts SET status='queued',execution_json=?,updated_at=? WHERE conversation_id=? AND tool_call_id=? AND status='waiting_desktop'",
+                    (json.dumps(meta, ensure_ascii=False), now, conversation_id, call_id),
+                ).rowcount
+                updated += int(changed or 0)
+        if updated:
+            self.notify_changed(conversation_id)
+        return updated
+
+    def fail_desktop_calls(
+        self,
+        conversation_id: str,
+        call_ids: Sequence[str] | None = None,
+        *,
+        reason: str = "",
+    ) -> int:
+        """启动或连接桌面端失败/超时/取消时，将等待桌面的调用结算为明确失败以回传给 AI。"""
+        now = utc_now()
+        requested = {str(cid) for cid in call_ids if str(cid or "").strip()} if call_ids else None
+        updated = 0
+        with self.db._connect() as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT tool_call_id,execution_json FROM ai_tool_receipts WHERE conversation_id=? AND status='waiting_desktop'",
+                (conversation_id,),
+            ).fetchall()
+            for row in rows:
+                call_id = str(row["tool_call_id"])
+                if requested is not None and call_id not in requested:
+                    continue
+                meta = json.loads(row["execution_json"] or "{}")
+                output = desktop_launch_failure_output(conversation_id, call_id, meta, reason=reason)
+                changed = conn.execute(
+                    "UPDATE ai_tool_receipts SET status='completed',output_json=?,updated_at=? WHERE conversation_id=? AND tool_call_id=? AND status='waiting_desktop'",
+                    (json.dumps(output, ensure_ascii=False), now, conversation_id, call_id),
+                ).rowcount
+                updated += int(changed or 0)
+        if updated:
+            self.notify_changed(conversation_id)
+        return updated
 
     def conversations(self) -> list[str]:
         with self.db._connect() as conn:

@@ -568,6 +568,7 @@ def generate_draft_image_set_payload(body: dict[str, Any]) -> ResponseWithStatus
             background=True, image_set=plan, retained_items=retained,
             prepare_workers=lambda: image_translate_service.check_batch_connection(context.paths.app_dir, config),
             before_create=lambda: require_model_platform(config, "image.translate"),
+            slot_scope=image_translate_service.batch_slot_scope(context.paths.app_dir, config),
         )
         return draft_image_state_payload(body)
 

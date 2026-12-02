@@ -264,6 +264,7 @@ async function proxyToBackend(req, res, backendBaseUrl) {
   if (link && accountSession.cookie && req.method === 'POST' && [
     '/api/desktop-handoff/resolve', '/api/collect-batch', '/api/collect-source',
     '/api/draft-images/generate-set', '/api/draft-images/process',
+    '/api/v1/ai-chat/runs', '/api/v1/ai-chat/desktop-resume', '/api/image-processing/continue',
     '/api/ai-config/canvas/account-login', '/api/ai-config/canvas/account-logout', '/api/ai-config/canvas/account-toggle',
   ].includes(path)) {
     try {
