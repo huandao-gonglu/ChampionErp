@@ -34,11 +34,11 @@ class _Adapter:
         self.errors = errors or []
         self.prepare_calls = 0
 
-    def prepare_product(self, product: dict, config: dict, *, on_progress=None) -> dict:
+    def prepare_product(self, product: dict, config: dict) -> dict:
         self.prepare_calls += 1
         return deepcopy(product)
 
-    def validate_draft(self, context, config: dict, *, image_stage: str = "final") -> dict:
+    def validate_draft(self, context, config: dict) -> dict:
         return {
             "platform": "mercadolibre",
             "ok": not self.errors,
@@ -249,7 +249,7 @@ def test_validation_preserves_grouped_sku_issue_details(publish_boundary):
     assert evaluation.approved_payload is None
 
 
-def test_explicit_payload_preparation_is_the_only_validation_path_that_prepares_assets(
+def test_publish_validation_stays_readonly_without_calling_prepare_product(
     publish_boundary,
 ) -> None:
     adapter, _store_config = publish_boundary
@@ -259,60 +259,10 @@ def test_explicit_payload_preparation_is_the_only_validation_path_that_prepares_
         site="MLM",
     )
 
-    evaluation = publish_capabilities.prepare_and_evaluate_publish_validation(request)
+    evaluation = publish_capabilities.evaluate_publish_validation(request)
 
     assert evaluation.result.passed is True
-    assert adapter.prepare_calls == 1
-
-
-def test_explicit_payload_preparation_does_not_prepare_assets_when_precheck_blocks(
-    publish_boundary,
-) -> None:
-    adapter, _store_config = publish_boundary
-    adapter.errors = [
-        {
-            "code": "TITLE_MISSING",
-            "field": "title",
-            "message": "缺少标题",
-            "severity": "error",
-        }
-    ]
-
-    evaluation = publish_capabilities.prepare_and_evaluate_publish_validation(
-        ProductPublishValidateRequest(
-            draft_id="draft-1",
-            platform="mercadolibre",
-            site="MLM",
-        )
-    )
-
-    assert evaluation.result.passed is False
-    assert evaluation.result.errors[0].code == "TITLE_MISSING"
-    assert adapter.prepare_calls == 0
-
-
-def test_explicit_payload_preparation_fails_closed_when_adapter_does_not_confirm_ok(
-    publish_boundary,
-    monkeypatch,
-) -> None:
-    adapter, _store_config = publish_boundary
-    monkeypatch.setattr(
-        adapter,
-        "validate_draft",
-        lambda _context, _config, **_kwargs: {
-            "platform": "mercadolibre",
-            "ok": False,
-            "errors": [],
-            "warnings": [],
-        },
-    )
-
-    evaluation = publish_capabilities.prepare_and_evaluate_publish_validation(
-        ProductPublishValidateRequest(draft_id="draft-1")
-    )
-
-    assert evaluation.result.passed is False
-    assert evaluation.result.errors[0].code == "PUBLISH_VALIDATION_FAILED"
+    assert evaluation.result.validation_digest
     assert adapter.prepare_calls == 0
 
 

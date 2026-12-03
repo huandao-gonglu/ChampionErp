@@ -12,6 +12,7 @@ from erp_web.product_model import (
     draft_has_remote_listing,
     mercadolibre_publication_has_failures,
 )
+from erp_web.product_model.precheck_model import PrecheckIssues
 from erp_web.stores.product_store import normalize_product_fields
 
 from erp_web import listing_planner as generator
@@ -34,7 +35,7 @@ from .publish_logs_runtime import (
     _write_publish_artifacts,
 )
 from .publish_validation import apply_precheck_to_product
-from .image_pool_core import source_image_refs
+from .image_pool_core import materialize_payload_images, source_image_refs
 
 
 def _remote_publish_succeeded(result: Any) -> bool:
@@ -120,22 +121,42 @@ def publish_product(product: dict[str, Any], platform: str, config: dict[str, An
 
     product = apply_precheck_to_product(product, platform, precheck, status="local_precheck_passed")
     publish_context = publish_context.with_product(product)
-    payload = adapter.build_payload(publish_context, config)
+    payload = materialize_payload_images(
+        platform,
+        adapter.build_payload(publish_context, config),
+        product,
+    )
     errors = adapter.validate_payload(payload, config)
     if errors:
+        grouped_errors = PrecheckIssues()
+        for item in errors:
+            if isinstance(item, dict):
+                grouped_errors.add({
+                    "code": str(item.get("code") or "PAYLOAD_INVALID").strip(),
+                    "field": str(item.get("field") or "payload").strip(),
+                    "message": str(item.get("message") or "").strip(),
+                    "severity": str(item.get("severity") or "error").strip() or "error",
+                    "next_action": str(item.get("next_action") or "前往对应页面补齐字段").strip(),
+                    **{k: v for k, v in item.items() if k not in {"code", "field", "message", "severity", "next_action"}},
+                })
+            else:
+                grouped_errors.add(precheck_item("PAYLOAD_INVALID", "payload", str(item), "error", "前往对应页面补齐字段"))
+        merged_errors = grouped_errors.values()
+        error_messages = [str(item.get("message") or "").strip() for item in merged_errors if str(item.get("message") or "").strip()]
+        joined_error = "，".join(error_messages)
         updated = apply_precheck_to_product(
             product,
             platform,
             {
                 "platform": platform,
                 "ok": False,
-                "errors": [precheck_item("PAYLOAD_INVALID", "payload", message, "error", "前往对应页面补齐字段") for message in errors],
+                "errors": merged_errors,
                 "warnings": [],
                 "checked_at": collect_time_iso(),
             },
             status="not_ready",
         )
-        payload_path, response_path = _write_publish_artifacts(platform, payload, {"ok": False, "errors": errors})
+        payload_path, response_path = _write_publish_artifacts(platform, payload, {"ok": False, "errors": merged_errors})
         append_publish_log(
             {
                 "product_id": _product_id_for_log(updated, platform),
@@ -147,18 +168,18 @@ def publish_product(product: dict[str, Any], platform: str, config: dict[str, An
                 "request_payload_path": payload_path,
                 "response_body_path": response_path,
                 "error_code": "PAYLOAD_INVALID",
-                "error_message": "，".join(errors),
-                "field_errors": {"payload": errors},
+                "error_message": joined_error,
+                "field_errors": {"payload": error_messages},
                 "next_action": "前往对应页面补齐字段",
                 "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "shop": platform,
                 "sku": config.get("listing", {}).get("sku", ""),
-                "error": "，".join(errors),
+                "error": joined_error,
                 "image": source_image_refs(updated)[:1],
             }
         )
         saved = get_context().products.save_product(updated)
-        return {"ok": False, "status": "not_ready", "error": "，".join(errors), "payload": payload, "product": saved}
+        return {"ok": False, "status": "not_ready", "error": joined_error, "payload": payload, "product": saved}
 
     draft = _draft_for_platform(product, platform)
     had_remote_listing = draft_has_remote_listing(draft)

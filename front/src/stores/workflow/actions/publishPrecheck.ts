@@ -1,7 +1,6 @@
-import { enqueuePublish as enqueuePublishApi, previewPublishPayload, publishPrecheck } from '@/api/workflow/publishing'
-import { normalizePublishPrecheck } from '@/api/workflow/normalizers'
+import { enqueuePublish as enqueuePublishApi, publishPrecheck } from '@/api/workflow/publishing'
 import { fetchDraftsIndex } from '@/api/workflow/catalog'
-import type { PublishPayloadSummary, PublishPreparationState, UnknownRecord } from '@/types/workflow'
+import type { PublishPayloadSummary, UnknownRecord } from '@/types/workflow'
 import {
   isMercadoLibreCbtTarget, MERCADOLIBRE_FULLY_MANAGED_UNSUPPORTED_MESSAGE,
   mercadoLibreHasFullyManagedBinding, mercadoLibreListingModel, mercadoLibreListingModelError,
@@ -14,7 +13,7 @@ export type WorkflowPublishPrecheckActionsPort = Pick<WorkflowRuntime,
   | 'draftsIndex' | 'storeConfig' | 'loading' | 'setError' | 'addLog'
   | 'persistCurrentDraftForPublish' | 'syncActivePublishTarget' | 'applyMutationIndexes'
   | 'pricingTargetKey' | 'currentStage'
-> & { isCurrent?: () => boolean; onPreparationProgress?: (progress: PublishPreparationState | null) => void }
+> & { isCurrent?: () => boolean }
 
 function normalizePayloadPreviewSummary(value: UnknownRecord): PublishPayloadSummary | null {
   if (!Object.keys(value).length) return null
@@ -75,8 +74,7 @@ export function createWorkflowPublishPrecheckActions(runtime: WorkflowPublishPre
     loading.value = true
     setError('')
     precheck.value = null
-    runtime.onPreparationProgress?.(null)
-    // 新一轮预检会重新保存和归一化草稿，之前的 Payload 指纹不再代表本轮数据。
+    // 新一轮预检会重新保存和归一化草稿，之前的确认指纹不再代表本轮数据。
     payloadPreview.value = null
     try {
       if (options.saveDraft !== false) await persistCurrentDraftForPublish()
@@ -90,71 +88,25 @@ export function createWorkflowPublishPrecheckActions(runtime: WorkflowPublishPre
       precheck.value = result.precheck
       precheckResults.value = result.platformResults
       applyMutationIndexes(result)
-      if (result.precheck.ok) currentStage.value = 7
-      addLog(result.precheck.ok ? '预检通过，商品可进入任务队列。' : `预检未通过：${result.precheck.errors.join('、')}`)
+      if (result.precheck.ok && result.preview?.validationDigest) {
+        payloadPreview.value = {
+          platform: result.preview.platform,
+          site: result.preview.site,
+          targetKey: pricingTargetKey(result.preview.platform, result.preview.site),
+          status: result.preview.status,
+          path: result.preview.path,
+          payload: result.preview.payload,
+          warning: result.preview.warning,
+          validationDigest: result.preview.validationDigest,
+          summary: normalizePayloadPreviewSummary(result.preview.summary),
+          warnings: result.preview.warnings,
+        }
+        currentStage.value = 7
+      }
+      addLog(result.precheck.ok ? '预检通过，可核对发布摘要后确认发布。' : `预检未通过：${result.precheck.errors.join('、')}`)
       return result.precheck
     } catch (exc) {
       if (isCurrent()) setError(exc instanceof Error ? exc.message : '上架预检失败')
-    } finally {
-      loading.value = false
-    }
-  }
-
-  async function previewPayload(options: { saveDraft?: boolean } = {}) {
-    if (!currentDraft.value.draftId) {
-      setError('请先从草稿箱选择要预检的草稿。')
-      return
-    }
-    if (mercadoLibreCbtPublishBlocked()) return
-    loading.value = true
-    setError('')
-    // 先撤销旧确认；如果本次准备或预览失败，不能继续提交上一次的指纹。
-    payloadPreview.value = null
-    runtime.onPreparationProgress?.(null)
-    runtime.onPreparationProgress?.({ stage: options.saveDraft === false ? 'validating_source' : 'saving_draft' })
-    try {
-      if (options.saveDraft !== false) await persistCurrentDraftForPublish()
-      if (!isCurrent()) return
-      const target = selectedPublishTarget.value
-      const result = await previewPublishPayload(currentDraft.value, target, (progress) => {
-        if (isCurrent()) runtime.onPreparationProgress?.(progress)
-      })
-      if (!isCurrent()) return
-      if (result.draft) {
-        currentDraft.value = result.draft
-        // 素材准备可能改变草稿；使用后端对最终 Payload 保存的新预检结果。
-        const savedTarget = result.draft.targetSites.find((item) => (
-          pricingTargetKey(item.platform, item.site) === pricingTargetKey(target.platform, target.site)
-        ))
-        const savedPrecheck = savedTarget?.lastPrecheck
-        precheck.value = savedPrecheck && Object.keys(savedPrecheck).length
-          ? normalizePublishPrecheck(savedPrecheck, {
-            requireLayeredScopes: target.platform === 'mercadolibre',
-            expectedMarkets: savedTarget?.sitesToSell,
-          })
-          : null
-      }
-      if (result.productContext) currentDraftProductContext.value = result.productContext
-      syncActivePublishTarget(target)
-      applyMutationIndexes(result)
-      payloadPreview.value = {
-        platform: result.platform,
-        site: result.site,
-        targetKey: pricingTargetKey(result.platform, result.site),
-        status: result.status,
-        path: result.path,
-        payload: result.payload,
-        warning: result.warning,
-        validationDigest: result.validationDigest,
-        summary: normalizePayloadPreviewSummary(result.summary),
-        warnings: result.warnings,
-      }
-      runtime.onPreparationProgress?.({ stage: 'completed' })
-      addLog(`Payload 已生成：${result.path || result.status}`)
-      return payloadPreview.value
-    } catch (exc) {
-      if (isCurrent()) runtime.onPreparationProgress?.({ stage: 'failed' })
-      if (isCurrent()) setError(exc instanceof Error ? exc.message : '生成 Payload 失败')
     } finally {
       loading.value = false
     }
@@ -169,14 +121,13 @@ export function createWorkflowPublishPrecheckActions(runtime: WorkflowPublishPre
     const preview = payloadPreview.value
     const target = selectedPublishTarget.value
     if (!preview?.validationDigest || preview.targetKey !== pricingTargetKey(target.platform, target.site)) {
-      setError('请先生成当前目标站点的 Payload 预览并确认摘要后，再加入任务队列。')
+      setError('请先执行当前目标站点的发布预检并确认摘要后，再加入任务队列。')
       return
     }
-    runtime.onPreparationProgress?.(null)
     loading.value = true
     setError('')
     try {
-      // Payload 预览已经保存了草稿并生成确认指纹。确认之后不能再执行写入，
+      // 预检已经保存了草稿并生成确认指纹。确认之后不能再执行写入，
       // 否则保存归一化可能改变发布事实，却仍提交旧 validationDigest。
       const job = await enqueuePublishApi(currentDraft.value, target, preview.validationDigest)
       if (!isCurrent()) return
@@ -195,7 +146,7 @@ export function createWorkflowPublishPrecheckActions(runtime: WorkflowPublishPre
       }
       return job
     } catch (exc) {
-      // 入队失败后强制重新预览，避免重复提交已经被后端判定失效的确认指纹。
+      // 入队失败后强制重新预检，避免重复提交已经被后端判定失效的确认指纹。
       payloadPreview.value = null
       if (isCurrent()) setError(exc instanceof Error ? exc.message : '发布入队失败')
     } finally {
@@ -203,5 +154,5 @@ export function createWorkflowPublishPrecheckActions(runtime: WorkflowPublishPre
     }
   }
 
-  return { runPrecheck, previewPayload, enqueuePublish }
+  return { runPrecheck, enqueuePublish }
 }

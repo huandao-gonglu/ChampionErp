@@ -315,3 +315,159 @@ def test_multi_sku_validation_reuses_definition_projections_and_isolates_sku_con
     proj_a.draft["images"].append({"asset_id": "img-extra", "role": "detail", "order": 99})
     assert proj_b.draft["attributes"]["10096"] == "Color-2"
     assert context.draft["images"] == [{"asset_id": "img-0", "role": "main", "order": 0}]
+
+
+def test_mercado_sku_group_preserves_and_merges_parent_and_markets(monkeypatch):
+    product = product_fixture()
+    draft = product["drafts"].pop("ozon")
+    product["drafts"]["mercadolibre"] = draft
+    draft["site"] = "CBT"
+    draft["grouping"]["mode"] = "combined"
+    draft["target_sites"] = [{
+        "platform": "mercadolibre",
+        "site": "CBT",
+        "sites_to_sell": [
+            {"site_id": "MLM", "logistic_type": "remote"},
+            {"site_id": "MLB", "logistic_type": "remote"},
+        ],
+    }]
+    for row in draft["sku_items"]:
+        quote = row["pricing"]["targets"].pop("ozon:global")
+        quote["sites_to_sell"] = [
+            {"site_id": "MLM", "logistic_type": "remote", "price": "20"},
+            {"site_id": "MLB", "logistic_type": "remote", "price": "22"},
+        ]
+        row["pricing"]["targets"]["mercadolibre:cbt"] = quote
+    definition = CategoryDefinition(
+        platform="mercadolibre",
+        site="CBT",
+        category_id="CBT123",
+        required=(CategoryAttributeDefinition(id="COLOR", name="颜色", required=True, variation_role="variant"),),
+    )
+    context = PreparedPublishContext(
+        product=product,
+        draft=draft,
+        target=draft["target_sites"][0],
+        platform="mercadolibre",
+        category_definition=definition,
+    )
+    leaf = ItemBoundary()
+    leaf.platform = "mercadolibre"
+
+    def validate(projected, _config):
+        sku = projected.draft["sku_items"][0]["sku"]
+        parent_err = issue(field="attributes.COLOR", message="缺少必填属性：COLOR", next_action="前往类目属性页补齐必填属性")
+        mlb_errors = (
+            [{"code": "MARKET_PRICE_INVALID", "field": "sites_to_sell[1].price", "message": "巴西售价无效", "severity": "error", "next_action": "重新核价"}]
+            if sku == "SELL-1"
+            else []
+        )
+        return {
+            "platform": "mercadolibre",
+            "ok": False,
+            "errors": [parent_err, *mlb_errors],
+            "warnings": [],
+            "parent": {"ok": False, "status": "blocked", "errors": [parent_err], "warnings": []},
+            "markets": [
+                {"site_id": "MLM", "logistic_type": "remote", "ok": True, "status": "passed", "errors": [], "warnings": []},
+                {"site_id": "MLB", "logistic_type": "remote", "ok": not mlb_errors, "status": "blocked" if mlb_errors else "passed", "errors": mlb_errors, "warnings": []},
+            ],
+        }
+
+    monkeypatch.setattr(leaf, "validate_draft", validate)
+    result = sku_publish_adapter.SkuGroupPublishingAdapter(leaf).validate_draft(
+        context, {"mercadolibre": {"listing_model": "user_products"}}
+    )
+
+    assert result["ok"] is False
+    assert result["parent"]["ok"] is False
+    assert result["parent"]["status"] == "blocked"
+    assert len(result["parent"]["errors"]) == 1
+    assert result["parent"]["errors"][0]["affected_sku_ids"] == ["fact-0", "fact-1"]
+    assert "颜色" in result["parent"]["errors"][0]["message"]
+    assert "SKU → 属性 / 详情" in result["parent"]["errors"][0]["next_action"]
+    assert result["parent"]["errors"][0]["related_issues"][0]["code"] == "SKU_VARIATION_ATTRIBUTES_EMPTY"
+    assert [m["site_id"] for m in result["markets"]] == ["MLM", "MLB"]
+    assert result["markets"][0]["ok"] is True and result["markets"][0]["status"] == "passed"
+    assert result["markets"][1]["ok"] is False and result["markets"][1]["status"] == "blocked"
+    assert result["markets"][1]["errors"][0]["affected_sku_ids"] == ["fact-1"]
+
+    # 未核价的 Mercado 草稿投影仍保留目标 sites_to_sell，避免市场列表丢失。
+    from erp_web.runtime_units.sku_publish_projection import grouping_contract, sku_context
+    draft["sku_items"][0]["pricing"] = {}
+    unpriced = sku_context(context, product["sku_items"][0], draft["sku_items"][0], grouping_contract(context))
+    assert [item["site_id"] for item in unpriced.target["sites_to_sell"]] == ["MLM", "MLB"]
+
+
+def test_sku_publish_adapter_splits_pricing_stock_image_and_duplicate_codes():
+    # 1. 未选 SKU
+    product = product_fixture()
+    for row in product["drafts"]["ozon"]["sku_items"]:
+        row["selected"] = False
+    adapter = sku_publish_adapter.SkuGroupPublishingAdapter(ItemBoundary())
+    empty = adapter.validate_draft(context_for(product), {})
+    assert [e["code"] for e in empty["errors"]] == ["SKU_SELECTION_MISSING"]
+    assert empty["errors"][0]["field"] == "sku_items"
+
+    # 2. 重复编码 + 缺核价 + 缺库存 + 缺关联图片 各自独立错误码与建议
+    product = product_fixture()
+    product["sku_items"][1]["image_asset_id"] = "deleted-asset"
+    draft = product["drafts"]["ozon"]
+    draft["sku_items"][1]["sku"] = draft["sku_items"][0]["sku"]
+    draft["sku_items"][0]["pricing"] = {"applied": False, "targets": {}}
+    draft["sku_items"][0]["stock"] = ""
+    result = adapter.validate_draft(context_for(product), {})
+    by_code = {e["code"]: e for e in result["errors"]}
+    assert "SKU_PUBLISH_INVALID" not in by_code
+    assert by_code["SKU_CODE_DUPLICATE"]["field"] == "sku"
+    assert by_code["SKU_CODE_DUPLICATE"]["affected_sku_ids"] == ["fact-0", "fact-1"]
+    assert by_code["PRICING_STALE"]["field"] == "pricing"
+    assert by_code["PRICING_STALE"]["affected_sku_ids"] == ["fact-0"]
+    assert "核价页" in by_code["PRICING_STALE"]["next_action"]
+    assert by_code["STOCK_MISSING"]["field"] == "stock"
+    assert by_code["STOCK_MISSING"]["affected_sku_ids"] == ["fact-0"]
+    assert by_code["SKU_IMAGE_MISSING"]["field"] == "image_asset_id"
+    assert by_code["SKU_IMAGE_MISSING"]["affected_sku_ids"] == ["fact-1"]
+
+    # 3. Mercado 传统模型不支持组合展示
+    ml_product = product_fixture()
+    ml_draft = ml_product["drafts"].pop("ozon")
+    ml_product["drafts"]["mercadolibre"] = ml_draft
+    ml_draft["grouping"]["mode"] = "combined"
+    ml_draft["target_sites"] = [{"platform": "mercadolibre", "site": "CBT"}]
+    for row in ml_draft["sku_items"]:
+        row["pricing"]["targets"]["mercadolibre:cbt"] = row["pricing"]["targets"].pop("ozon:global")
+    ml_leaf = ItemBoundary()
+    ml_leaf.platform = "mercadolibre"
+    ml_ctx = PreparedPublishContext(product=ml_product, draft=ml_draft, target=ml_draft["target_sites"][0], platform="mercadolibre")
+    ml_res = sku_publish_adapter.SkuGroupPublishingAdapter(ml_leaf).validate_draft(
+        ml_ctx, {"mercadolibre": {"listing_model": "traditional_global_items"}}
+    )
+    assert any(e["code"] == "MERCADOLIBRE_COMBINED_UNSUPPORTED" and e["field"] == "grouping" for e in ml_res["errors"])
+
+
+def test_validate_payload_merges_per_sku_errors_with_affected_sku_ids(monkeypatch):
+    from erp_web.runtime_units.publishing_bus_core import PublishingBus
+
+    product = product_fixture()
+    leaf = ItemBoundary()
+    monkeypatch.setattr(
+        leaf,
+        "validate_payload",
+        lambda payload, _config: (
+            ["店铺身份已变化，请重新预检", "缺少包装尺寸"]
+            if payload.get("offer_id") == "SELL-1"
+            else ["店铺身份已变化，请重新预检"]
+        ),
+    )
+    adapter = sku_publish_adapter.SkuGroupPublishingAdapter(leaf)
+    envelope = adapter.build_payload(context_for(product), {})
+
+    errors = adapter.validate_payload(envelope, {})
+    assert len(errors) == 2
+    assert all(isinstance(item, dict) for item in errors)
+    assert all("SELL-" not in item["message"] for item in errors)
+    by_msg = {item["message"]: item for item in errors}
+    assert by_msg["店铺身份已变化，请重新预检"]["affected_sku_ids"] == ["fact-0", "fact-1"]
+    assert by_msg["缺少包装尺寸"]["affected_sku_ids"] == ["fact-1"]
+    assert PublishingBus._format_payload_errors(errors) == "店铺身份已变化，请重新预检，缺少包装尺寸"

@@ -124,7 +124,7 @@ const statusLabels: Record<string, string> = {
         <button v-if="state.qr_image" type="button" class="btn btn-secondary" @click="qrOpen = true">显示二维码</button>
         <button v-if="state.bound || state.qr_image || state.status === 'logging_in'" type="button" class="btn btn-secondary" :disabled="busy" data-testid="wechat-unbind" @click="perform(unbindWechat)">解绑微信</button>
       </div>
-      <p class="text-sm">在微信发送 /new，即可新建对话并自动切换；原对话记录保留在 AI Work 中。</p>
+      <p class="text-sm">在微信发送 /new（或直接发 /new 加问题内容），即可新建对话并自动切换；原对话记录保留在 AI Work 中。</p>
       <p v-if="state.pending_deliveries" class="muted text-sm">{{ `待发送消息：${state.pending_deliveries}` }}</p>
       <p class="muted text-sm">沿用 ERP 当前的操作权限与审批设置。需要审批时，请在 ERP 网页确认。</p>
       <form :id="formId" ref="forwardingForm" class="space-y-3 border-t border-accent-200 pt-4 dark:border-dark-700" data-testid="wechat-forwarding" @submit.prevent="perform(() => saveWechatForwardTypes([...selectedForwardTypes]))">

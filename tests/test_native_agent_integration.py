@@ -129,6 +129,7 @@ def test_task_opening_streams_before_business_tool_executes(tmp_path):
     opening = "我会核对所选草稿的库存，列出缺货的 SKU。"
     outcome = "所选草稿没有缺货的 SKU。"
     events = []
+    opening_seen = threading.Event()
 
     async def model(messages, info):
         if business_returns(messages):
@@ -140,6 +141,7 @@ def test_task_opening_streams_before_business_tool_executes(tmp_path):
                                 tool_call_id="read-once")}
 
     def read_stock(args, ctx):
+        assert opening_seen.wait(3), "工具执行前应已流式收到开场说明"
         events.append("执行库存查询")
         return {"out_of_stock": []}
 
@@ -149,6 +151,8 @@ def test_task_opening_streams_before_business_tool_executes(tmp_path):
                 frame = json.loads(line.removeprefix("data: "))
                 if frame["type"] == "text-delta":
                     events.append(frame["delta"])
+                    if opening in "".join(events):
+                        opening_seen.set()
 
     ui = service(tmp_path, FunctionModel(stream_function=model), tools(binding("read_stock", read_stock)))
     asyncio.run(ui.prepare_run(body("帮我看看这个草稿哪些 SKU 缺货")).stream(observe))

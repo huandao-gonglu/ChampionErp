@@ -21,8 +21,11 @@ from tests.yandex_logistics_support import PLAN, install_logistics
 from tests.test_sku_pricing_batch import batch_setup, rules  # noqa: F401
 
 
-@pytest.fixture
-def pricing_draft(monkeypatch):
+_SMALL_COSTS = ["8.80", "15.00", "9.50", "12.00", "6.00", "11.00"]
+_LARGE_COSTS = ["8.80"] * 58 + ["15.00"] * 66 + ["9.50"] * 7 + ["12.00"] * 65 + ["6.00", "11.00"]
+
+
+def _build_pricing_draft(monkeypatch, costs):
     monkeypatch.setattr("erp_web.runtime_units.pricing_runtime.PricingCommissions", lambda _config, **_kwargs: official_commission)
     app = get_context()
     install_logistics(monkeypatch)
@@ -40,7 +43,7 @@ def pricing_draft(monkeypatch):
     product = default_product_model()
     # 每个规格独立持有成本；历史商品级采购成本只留作待确认参考。
     product["source"]["legacy_product_cost_cny"] = "6.00"
-    costs = ["8.80"] * 58 + ["15.00"] * 66 + ["9.50"] * 7 + ["12.00"] * 65 + ["6.00", "11.00"]
+    costs = list(costs)
     product.update(product_id="pricing-product", name="核价回归商品", sku_items=[{
         "id": f"sku-{index}", "name": f"规格 {index}", "active": True, "cost_cny": cost,
         "package_dimensions": {"length_cm": "20", "width_cm": "15", "height_cm": "10", "weight_kg": "0.3"},
@@ -56,6 +59,16 @@ def pricing_draft(monkeypatch):
     }}
     app.products.save_product(product)
     return app.products, app.db.load_draft_model("pricing-draft"), costs
+
+
+@pytest.fixture
+def pricing_draft(monkeypatch):
+    return _build_pricing_draft(monkeypatch, _SMALL_COSTS)
+
+
+@pytest.fixture
+def pricing_draft_198(monkeypatch):
+    return _build_pricing_draft(monkeypatch, _LARGE_COSTS)
 
 
 def request(**values):
@@ -149,8 +162,8 @@ def test_changed_shipping_choice_blocks_publishing_old_applied_quote(pricing_dra
     assert sku_quote_errors(fact, row, saved, "yandex:global") == ["物流选择已变化，请重新核价并应用此 SKU 的售价"]
 
 
-def test_198_skus_http_ai_and_apply_share_costs_and_parameters(pricing_draft, monkeypatch):
-    store, before, costs = pricing_draft
+def test_198_skus_http_ai_and_apply_share_costs_and_parameters(pricing_draft_198, monkeypatch):
+    store, before, costs = pricing_draft_198
     captured = []
     def calculate(body):
         captured.append(deepcopy(body))
@@ -324,7 +337,7 @@ def test_explicit_sku_read_exposes_cost_and_source(pricing_draft):
     _, error, status = store.save_draft_content(before)
     assert status == 400 and error["error_code"] == "PRODUCT_FACTS_READ_ONLY"
     result = draft_attributes_read(DraftAttributesReadRequest(draft_id="pricing-draft", platform="ozon", site="global", scope="sku"), ProductCapabilityScope(store))
-    assert result.sku_count == 198
+    assert result.sku_count == len(costs)
     assert result.skus[0]["cost_cny"] == costs[0] and result.skus[0]["cost_source"] == "product_sku"
     assert result.skus[1]["cost_cny"] == costs[1] and result.skus[1]["cost_source"] == "product_sku"
 

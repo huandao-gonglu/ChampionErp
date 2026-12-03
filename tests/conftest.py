@@ -3,15 +3,155 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import socketserver
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Iterator
 from urllib.parse import urlsplit
 
+import argon2
 import pytest
 import requests
+
+_REAL_SERVE_FOREVER = socketserver.BaseServer.serve_forever
+_REAL_PASSWORD_HASHER = argon2.PasswordHasher
+_REAL_SQLITE_CONNECT = sqlite3.connect
+_MAIN_SQLITE_POOL: dict[str, list["_PooledTestConnection"]] = {}
+
+
+def _fast_test_serve_forever(self, poll_interval: float = 0.01):
+    """缩短测试内临时 HTTPServer shutdown 轮询间隔（默认 0.5s -> 0.01s），不改变请求处理语义。"""
+    return _REAL_SERVE_FOREVER(self, poll_interval=poll_interval)
+
+
+def _fast_test_password_hasher(*args, **kwargs):
+    """测试内沿用真实 Argon2id 算法但使用轻量参数，避免大量并发哈希反复分配 64 MiB 内存。"""
+    if not args and not kwargs:
+        return _REAL_PASSWORD_HASHER(time_cost=1, memory_cost=8192, parallelism=1)
+    return _REAL_PASSWORD_HASHER(*args, **kwargs)
+
+
+def _drain_pool_for_path(path: str) -> None:
+    stack = _MAIN_SQLITE_POOL.pop(path, None)
+    if stack:
+        for conn in stack:
+            conn._real_close()
+
+
+class _PooledTestConnection(sqlite3.Connection):
+    """单测主线程内按路径与 inode 复用空闲 SQLite 连接，避免高频短连接反复重解析 schema 与映射 WAL。"""
+
+    _pool_path: str | None = None
+    _pool_ino: tuple[int, int] | None = None
+    _default_isolation_level: str | None = ""
+    _checked_out: bool = True
+
+    def execute(self, sql, *args, **kwargs):
+        if isinstance(sql, str) and "journal_mode" in sql.lower() and self._pool_path:
+            _drain_pool_for_path(self._pool_path)
+        return super().execute(sql, *args, **kwargs)
+
+    def close(self) -> None:
+        if not self._checked_out:
+            return
+        path = self._pool_path
+        if path is None or threading.current_thread() is not threading.main_thread():
+            self._checked_out = False
+            self._pool_path = None
+            super().close()
+            return
+        try:
+            if self.in_transaction:
+                self.rollback()
+            self.row_factory = None
+            self.text_factory = str
+            self.set_trace_callback(None)
+            self.isolation_level = self._default_isolation_level
+            self.execute("PRAGMA foreign_keys = OFF")
+        except sqlite3.Error:
+            self._checked_out = False
+            self._pool_path = None
+            super().close()
+            return
+        self._checked_out = False
+        _MAIN_SQLITE_POOL.setdefault(path, []).append(self)
+
+    def _real_close(self) -> None:
+        self._pool_path = None
+        self._checked_out = False
+        try:
+            super().close()
+        except sqlite3.Error:
+            pass
+
+
+def _drain_test_sqlite_pool() -> None:
+    while _MAIN_SQLITE_POOL:
+        _, stack = _MAIN_SQLITE_POOL.popitem()
+        for conn in stack:
+            conn._real_close()
+
+
+def _fast_test_sqlite_connect(database, *args, **kwargs):
+    try:
+        raw_path = os.fspath(database)
+    except TypeError:
+        raw_path = str(database)
+    is_uri = bool(kwargs.get("uri"))
+    if (
+        sys.platform == "win32"
+        or threading.current_thread() is not threading.main_thread()
+        or kwargs.get("factory") is not None
+        or is_uri
+        or raw_path == ":memory:"
+        or args
+        or not set(kwargs).issubset({"timeout"})
+    ):
+        # 特殊连接（如只读 URI、自定义 factory、跨线程连接）前先关闭同路径空闲池连接，避免锁冲突。
+        if not is_uri and raw_path != ":memory:" and threading.current_thread() is threading.main_thread():
+            try:
+                _drain_pool_for_path(os.path.abspath(raw_path))
+            except (TypeError, OSError):
+                pass
+        return _REAL_SQLITE_CONNECT(database, *args, **kwargs)
+    path = os.path.abspath(raw_path)
+    timeout_ms = int(float(kwargs.get("timeout", 5.0)) * 1000)
+    try:
+        st = os.stat(path)
+        current_ino: tuple[int, int] | None = (st.st_dev, st.st_ino)
+    except OSError:
+        current_ino = None
+    stack = _MAIN_SQLITE_POOL.get(path)
+    while stack:
+        conn = stack.pop()
+        if current_ino is not None and conn._pool_ino == current_ino:
+            conn._checked_out = True
+            try:
+                conn.execute(f"PRAGMA busy_timeout = {timeout_ms}")
+                return conn
+            except sqlite3.Error:
+                conn._real_close()
+                continue
+        conn._real_close()
+    conn = _REAL_SQLITE_CONNECT(database, factory=_PooledTestConnection, **kwargs)
+    try:
+        st = os.stat(path)
+        conn._pool_ino = (st.st_dev, st.st_ino)
+    except OSError:
+        conn._pool_ino = None
+    conn._default_isolation_level = conn.isolation_level
+    conn._pool_path = path
+    conn._checked_out = True
+    return conn
+
+
+socketserver.BaseServer.serve_forever = _fast_test_serve_forever
+argon2.PasswordHasher = _fast_test_password_hasher
+sqlite3.connect = _fast_test_sqlite_connect
 
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -19,6 +159,14 @@ EXTERNAL_BASE_URL = os.environ.get("ERP_TEST_BASE_URL", "").rstrip("/")
 
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """将共用 session 级 backend_server 的用例归入同一 xdist 组，避免多 worker 重复拉起服务进程。"""
+    group = pytest.mark.xdist_group("backend_server")
+    for item in items:
+        if "backend_server" in getattr(item, "fixturenames", ()):
+            item.add_marker(group)
 
 
 @pytest.fixture(autouse=True)
@@ -31,8 +179,11 @@ def _isolated_app_context(tmp_path: Path) -> Iterator[None]:
     """
     from tests.runtime_test_utils import temp_app_context
 
-    with temp_app_context(tmp_path / "__ctx__"):
-        yield
+    try:
+        with temp_app_context(tmp_path / "__ctx__", lazy_db=True):
+            yield
+    finally:
+        _drain_test_sqlite_pool()
 
 
 @pytest.fixture()

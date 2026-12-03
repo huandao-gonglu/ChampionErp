@@ -18,15 +18,14 @@ def service(tmp_path, config):
     return ImageDeliveryService(AppPaths.from_app_dir(tmp_path), lambda: config)
 
 
-def test_source_stage_accepts_local_and_readonly_inspection_never_uploads(tmp_path, monkeypatch):
+def test_readonly_inspection_accepts_local_and_never_uploads(tmp_path, monkeypatch):
     remote = FakeS3(monkeypatch)
     path = tmp_path / "wrong-extension.jpg"
     path.write_bytes(image_bytes())
     config = {"image_hosting": {"default_profile_id": "images-main", "profiles": [profile()]}}
     delivery = service(tmp_path, config)
     product = _product(path)
-    assert delivery.inspect_product(product, "ozon", stage="source") == []
-    assert [issue.code for issue in delivery.inspect_product(product, "ozon")] == ["IMAGE_NOT_PREPARED"]
+    assert delivery.inspect_product(product, "ozon") == []
     assert not remote.calls
     prepared = delivery.prepare_product(product, "ozon")
     asset = prepared["source"]["image_pool"][0]
@@ -37,18 +36,20 @@ def test_source_stage_accepts_local_and_readonly_inspection_never_uploads(tmp_pa
     assert len(remote.uploads) == 1
 
 
-def test_target_change_requires_upload_and_cannot_use_missing_source(tmp_path, monkeypatch):
+def test_target_change_reuploads_at_publish_time_and_cannot_use_missing_source(tmp_path, monkeypatch):
     remote = FakeS3(monkeypatch)
     path = tmp_path / "main.png"; path.write_bytes(image_bytes())
     config = {"image_hosting": {"default_profile_id": "images-main", "profiles": [profile()]}}
     delivery = service(tmp_path, config)
     prepared = delivery.prepare_product(_product(path), "ozon")
     config["image_hosting"]["profiles"][0]["bucket"] = "another-bucket"
-    assert delivery.inspect_product(prepared, "ozon")[0].code == "IMAGE_DELIVERY_STALE"
+    # 本地原图仍在且新托管配置就绪：预检不因历史目标变化卡住，发布期自动按新目标上传。
+    assert delivery.inspect_product(prepared, "ozon") == []
     changed = delivery.prepare_product(prepared, "ozon")
     assert len(remote.uploads) == 2
     path.unlink()
     config["image_hosting"]["profiles"][0]["public_base_url"] = "https://another.example.test"
+    assert delivery.inspect_product(changed, "ozon")[0].code == "IMAGE_SOURCE_MISSING"
     with pytest.raises(ImageHostingError) as error:
         delivery.prepare_product(changed, "ozon")
     assert error.value.code == "IMAGE_SOURCE_MISSING"
@@ -84,35 +85,17 @@ def test_source_and_config_mutation_during_upload_are_stale(tmp_path, monkeypatc
     assert error.value.code == "IMAGE_DELIVERY_STALE"
 
 
-@pytest.mark.parametrize("field,value", [("storage_key", "products/assets/forged.png"), ("content_sha256", "invalid-hash")])
-def test_readonly_validation_rejects_forged_delivery_identity_without_network(tmp_path, monkeypatch, field, value):
-    remote = FakeS3(monkeypatch)
-    path = tmp_path / "main.png"
-    path.write_bytes(image_bytes())
-    config = {"image_hosting": {"default_profile_id": "images-main", "profiles": [profile()]}}
-    delivery = service(tmp_path, config)
-    prepared = delivery.prepare_product(_product(path), "ozon")
-    path.unlink()
-    asset = prepared["source"]["image_pool"][0]
-    asset[field] = value
-    from erp_web.services.image_hosting_config import public_url
-    asset["url"] = public_url(profile(), asset["storage_key"])
-    calls = len(remote.calls)
-    assert delivery.inspect_product(prepared, "ozon")[0].code == "IMAGE_DELIVERY_STALE"
-    assert len(remote.calls) == calls
-
-
 def test_source_checks_readability_and_defers_decoding_to_prepare(tmp_path, monkeypatch):
     remote = FakeS3(monkeypatch)
     path = tmp_path / "broken.png"
     path.write_bytes(b"readable but not an image")
     delivery = service(tmp_path, {"image_hosting": {"default_profile_id": "images-main", "profiles": [profile()]}})
-    assert delivery.inspect_product(_product(path), "ozon", stage="source") == []
+    assert delivery.inspect_product(_product(path), "ozon") == []
     with pytest.raises(ImageHostingError, match="内容损坏"):
         delivery.prepare_product(_product(path), "ozon")
     assert not remote.uploads
     path.write_bytes(b"")
-    assert delivery.inspect_product(_product(path), "ozon", stage="source")[0].code == "IMAGE_SOURCE_MISSING"
+    assert delivery.inspect_product(_product(path), "ozon")[0].code == "IMAGE_SOURCE_MISSING"
 
 
 def test_inspection_reuses_shared_assets_only_within_one_validation(tmp_path, monkeypatch):
@@ -125,26 +108,26 @@ def test_inspection_reuses_shared_assets_only_within_one_validation(tmp_path, mo
     path.write_bytes(image_bytes())
     config = {"image_hosting": {"default_profile_id": "images-main", "profiles": [profile()]}}
     delivery = service(tmp_path, config)
-    prepared = delivery.prepare_product(_product(path), "ozon")
+    product = _product(path)
     inspect = Mock(wraps=delivery._inspect_image)
     monkeypatch.setattr(delivery, "_inspect_image", inspect)
     cache = ImageInspectionCache()
     for _ in range(10):
-        assert delivery.inspect_product(prepared, "ozon", cache=cache) == []
+        assert delivery.inspect_product(product, "ozon", cache=cache) == []
     assert inspect.call_count == 1
 
-    # 同一 ID 的交付资料被改写时，不能使用原资产的成功结果。
-    changed = deepcopy(prepared)
-    changed["source"]["image_pool"][0]["url"] = "https://wrong.example.test/image.png"
-    assert delivery.inspect_product(changed, "ozon", cache=cache)[0].code == "IMAGE_DELIVERY_STALE"
+    # 同一 ID 的图片条目被改写时，不能使用原资产的成功结果。
+    changed = deepcopy(product)
+    changed["source"]["image_pool"][0]["path"] = str(tmp_path / "missing.png")
+    assert delivery.inspect_product(changed, "ozon", cache=cache)[0].code == "IMAGE_SOURCE_MISSING"
     assert inspect.call_count == 2
 
     # 下一次校验重读文件及配置，不能沿用上一次成功结果。
-    path.write_bytes(image_bytes(color="blue"))
-    assert delivery.inspect_product(prepared, "ozon")[0].code == "IMAGE_DELIVERY_STALE"
+    path.write_bytes(b"")
+    assert delivery.inspect_product(product, "ozon")[0].code == "IMAGE_SOURCE_MISSING"
     path.write_bytes(image_bytes())
-    config["image_hosting"]["profiles"][0]["bucket"] = "changed"
-    assert delivery.inspect_product(prepared, "ozon")[0].code == "IMAGE_DELIVERY_STALE"
+    config["image_hosting"]["default_profile_id"] = ""
+    assert delivery.inspect_product(product, "ozon")[0].code == "IMAGE_HOSTING_NOT_CONFIGURED"
 
 
 def test_prepare_uses_bounded_parallelism_and_keeps_request_context(tmp_path):
@@ -190,18 +173,10 @@ def test_prepare_uses_bounded_parallelism_and_keeps_request_context(tmp_path):
         product["source"]["image_pool"].append({"id": str(index), "path": str(path)})
         product["drafts"]["ozon"]["images"].append({"asset_id": str(index)})
     delivery = ImageDeliveryService(AppPaths.from_app_dir(tmp_path), lambda: config, Provider)
-    progress, reporting_threads = [], []
-    caller_thread = get_ident()
-    def report(event):
-        progress.append(event)
-        reporting_threads.append(get_ident())
     try:
-        result = delivery.prepare_product(product, "ozon", on_progress=report)
+        result = delivery.prepare_product(product, "ozon")
     finally:
         request.reset(token)
-    assert [event["completed"] for event in progress] == list(range(9))
-    assert {event["total"] for event in progress} == {8}
-    assert set(reporting_threads) == {caller_thread}
     assert peak == IMAGE_DELIVERY_WORKERS
     assert len(set(owners)) == IMAGE_DELIVERY_WORKERS
     assert len(seen) == 8
@@ -257,7 +232,7 @@ def test_parallel_storage_delivery_keeps_objects_reusable(tmp_path, monkeypatch)
     assert len(remote.uploads) == 5
 
 
-def test_progress_counts_unique_images_including_reuse_and_external(tmp_path, monkeypatch):
+def test_prepare_reuses_uploaded_objects_and_preserves_external_links(tmp_path, monkeypatch):
     remote = FakeS3(monkeypatch)
     path = tmp_path / "main.png"
     path.write_bytes(image_bytes())
@@ -266,8 +241,6 @@ def test_progress_counts_unique_images_including_reuse_and_external(tmp_path, mo
     product["source"]["image_pool"].append({"id": "external", "url": "https://supplier.example/image.png"})
     product["drafts"]["ozon"]["images"].extend([{"asset_id": "main"}, {"asset_id": "external"}])
     for _ in range(2):
-        events = []
-        product = delivery.prepare_product(product, "ozon", on_progress=events.append)
-        assert [event["completed"] for event in events] == [0, 1, 2]
-        assert {event["total"] for event in events} == {2}
+        product = delivery.prepare_product(product, "ozon")
     assert len(remote.uploads) == 1
+    assert product["source"]["image_pool"][1]["url"] == "https://supplier.example/image.png"

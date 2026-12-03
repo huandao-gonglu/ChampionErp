@@ -245,11 +245,12 @@ def test_source_import_is_not_a_manual_edit_and_historical_processed_images_are_
 
 
 def test_three_drafts_queue_and_preserve_other_edits(app_dir, monkeypatch):
+    from datetime import datetime, timezone
     from erp_web.facades.agent_capability_facade import build_job_status_readers
     from erp_web.runtime_units.image_capabilities import DRAFT_IMAGE_JOB_TYPE, ImageCapabilityScope, draft_images_wait
-    from erp_web.runtime_units.publish_capabilities import prepare_product_publish
+    from erp_web.runtime_units.publish_capabilities import request_product_publish
     from erp_web.schemas.image_capabilities import DraftImagesWaitRequest
-    from erp_web.schemas.publish_capabilities import ProductPublishPrepareRequest
+    from erp_web.schemas.publish_capabilities import ProductPublishRequest, PublishRequestConfirmation
 
     _, first, raw = setup_sources(app_dir)
     context = get_context()
@@ -282,7 +283,20 @@ def test_three_drafts_queue_and_preserve_other_edits(app_dir, monkeypatch):
             _, error, _ = context.products.save_draft_content({"draft_id": job.draft_id, "description": "生图期间完成的文案"})
             assert error is None
             with pytest.raises(BusinessCapabilityError, match="套图仍在准备"):
-                prepare_product_publish(ProductPublishPrepareRequest(draft_id=job.draft_id, platform="ozon"))
+                request_product_publish(
+                    ProductPublishRequest(
+                        draft_id=job.draft_id,
+                        platform="ozon",
+                        idempotency_key=f"op-{job.draft_id}",
+                        confirmation=PublishRequestConfirmation(
+                            conversation_id="conv-1",
+                            tool_call_id="call-1",
+                            validation_digest="a" * 64,
+                            confirmed_at=datetime.now(timezone.utc),
+                        ),
+                    ),
+                    context=context,
+                )
     finally:
         release.set()
         results = [wait_result(job) for job in jobs]

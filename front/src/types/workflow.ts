@@ -1,4 +1,4 @@
-import type { BackendConfirmedEdgeEstimate, BackendPublishPreparationProgress } from './workflow.generated'
+import type { BackendConfirmedEdgeEstimate } from './workflow.generated'
 
 // <schema-generated-types>
 export {
@@ -131,8 +131,6 @@ export {
   type BackendProductResearchSearchRequest,
   type BackendProductResearchSourceStatus,
   type BackendProductResearchRun,
-  type BackendPublishPreparationCounts,
-  type BackendPublishPreparationProgress,
   type BackendPublishConfirmation,
   type BackendPublishPlatformState,
   type BackendPublishJob,
@@ -275,10 +273,6 @@ export interface MarketplaceSiteToSell {
 }
 
 /** 发布预览确认态：payload、digest 与摘要同生命周期，预览被清空即失效。 */
-export type PublishPreparationState = Omit<BackendPublishPreparationProgress, 'stage'> & {
-  stage: BackendPublishPreparationProgress['stage'] | 'saving_draft' | 'completed' | 'failed'
-}
-
 export interface PayloadPreviewState {
   platform: Marketplace
   site: string
@@ -746,7 +740,7 @@ export interface PublishPrecheckMarketCheck extends PublishPrecheckScope {
   logisticType: string
 }
 
-export type DraftPublishOperation = 'precheck' | 'preview' | 'publish'
+export type DraftPublishOperation = 'precheck' | 'publish'
 
 export interface PublishPrecheck {
   ok: boolean

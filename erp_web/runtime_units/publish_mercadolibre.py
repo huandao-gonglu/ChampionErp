@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import nullcontext
 import urllib.parse
@@ -9,9 +10,8 @@ from typing import Any, Callable
 
 from erp_web import marketplaces as publisher
 from erp_web.product_model.precheck_model import PrecheckIssues
-from erp_web.schemas.publish import PublishPreparationObserver
 from erp_web.context import get_context
-from erp_web.services.image_content import image_content, read_image_file
+from erp_web.services.image_content import read_image_file
 from erp_web.services.watermark_assets import publication_image
 from erp_web.services.watermark_service import watermark_settings, watermark_fingerprint
 from erp_web.stores.config_store import auth_next_action
@@ -144,7 +144,11 @@ def _07d_payload_generate(ctx: dict[str, Any]) -> dict[str, Any]:
     write_json(path, _sanitize_for_log(payload))
     # 诊断预览与正式入队共用同一份 payload 校验，避免传统 Global Items
     # 被 User Products 专用的 family_name/title_absent 检查误报。
-    missing_keys = validate_mercadolibre_publish_payload(payload, ctx["config"])
+    missing_keys = validate_mercadolibre_publish_payload(
+        payload,
+        ctx["config"],
+        allow_pending_images=True,
+    )
     result.update({"ok": not missing_keys, "status": "success" if not missing_keys else "failed", "payload": _sanitize_for_log(payload), "path": str(path), "missing_keys": missing_keys})
     append_ml_auth_test_log("payload_generate", "success" if not missing_keys else "failed", {"platform": "mercadolibre"}, {"path": str(path), "missing_keys": missing_keys, "payload": _sanitize_for_log(payload)}, error_code="PAYLOAD_FIELD_MISSING" if missing_keys else "", error_message=", ".join(missing_keys), next_action="补齐 payload 缺失字段" if missing_keys else "payload 已生成，仍未真实发布。")
     return result
@@ -330,7 +334,41 @@ def _mercadolibre_image_candidates(product: dict[str, Any]) -> list[dict[str, An
     return sorted(candidates, key=lambda item: (0 if item.get("is_main") else 1, int(item.get("order") or 0)))
 
 
-def ensure_mercadolibre_pictures_uploaded(product: dict[str, Any], token: str, *, on_progress: PublishPreparationObserver | None = None) -> dict[str, Any]:
+def _persist_mercadolibre_image_uploads(product_id: str, uploaded_by_id: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """只把本次服务端上传得到的 Mercado picture_id 事实合并回持久化商品，不覆盖并发编辑。"""
+    product_id = str(product_id or "").strip()
+    if not product_id or not uploaded_by_id:
+        return None
+    store = get_context().products
+    with store.mutation_scope(product_id):
+        existing = store._db.load_product_model(product_id)
+        if not isinstance(existing, dict) or not existing:
+            return None
+        current = normalize_product_fields(existing)
+        pool = _source_pool_items(current)
+        changed = False
+        for item in pool:
+            asset_id = str(item.get("id") or "").strip()
+            patch = uploaded_by_id.get(asset_id)
+            if not patch:
+                continue
+            for key in ("platform_picture_id", "mercadolibre_picture_id", "upload_status", "uploaded_at", "upload_error"):
+                if key in patch:
+                    item[key] = patch[key]
+                elif key == "upload_error":
+                    item.pop("upload_error", None)
+            if isinstance(patch.get("mercadolibre_upload"), dict):
+                uploads = dict(item.get("platform_uploads")) if isinstance(item.get("platform_uploads"), dict) else {}
+                uploads["mercadolibre"] = dict(patch["mercadolibre_upload"])
+                item["platform_uploads"] = uploads
+            changed = True
+        if not changed:
+            return current
+        current.setdefault("source", {})["image_pool"] = pool
+        return store.save_product({**current, "drafts": {}}, preserve_platform_facts=False)
+
+
+def ensure_mercadolibre_pictures_uploaded(product: dict[str, Any], token: str) -> dict[str, Any]:
     watermark = watermark_settings(get_context().config.load_app_config())
     fingerprint = watermark_fingerprint(watermark)
     normalized = normalize_product_fields(product)
@@ -339,15 +377,15 @@ def ensure_mercadolibre_pictures_uploaded(product: dict[str, Any], token: str, *
     selected_ids = get_context().image_delivery._target_asset_ids(normalized, pool, "mercadolibre")
     errors = PrecheckIssues()
     picture_refs: list[str] = []
+    uploaded_by_id: dict[str, dict[str, Any]] = {}
     if not selected_ids:
         errors.add(precheck_item("IMAGE_NOT_FOUND", "images", "Mercado Libre 没有可用图片", "error", "前往图片池选择主图或勾选 Mercado Libre 图片"))
         return {"ok": False, "product": normalized, "picture_refs": [], "errors": errors.values()}
-    if on_progress:
-        on_progress({"stage": "uploading", "completed": 0, "total": len(selected_ids)})
     updated_pool: list[dict[str, Any]] = []
     for item in pool:
         item = dict(item)
-        if str(item.get("id") or "") not in selected_ids:
+        asset_id = str(item.get("id") or "")
+        if asset_id not in selected_ids:
             updated_pool.append(item)
             continue
         picture_id = _mercadolibre_picture_id(item)
@@ -355,30 +393,47 @@ def ensure_mercadolibre_pictures_uploaded(product: dict[str, Any], token: str, *
             picture_id = str(item.get("url") or "").split(":", 1)[1].strip()
         prior = item.get("platform_uploads", {}).get("mercadolibre", {})
         local_path = _local_path_from_image_item(item)
+        current_sha = ""
+        if local_path is not None:
+            try:
+                current_sha = hashlib.sha256(read_image_file(local_path)).hexdigest()
+            except Exception as exc:
+                item["upload_status"] = "failed"
+                item["upload_error"] = str(exc)
+                errors.add({**precheck_item(getattr(exc, "code", "IMAGE_SOURCE_MISSING"), "images", str(exc), "error", getattr(exc, "next_action", "重新导入有效图片")), "affected_asset_ids": [asset_id]})
+                updated_pool.append(item)
+                continue
         if prior.get("watermark_fingerprint", "") != fingerprint:
             picture_id = ""
-        if picture_id and fingerprint and local_path and image_content(read_image_file(local_path))[0] != prior.get("source_sha256"):
+        if picture_id and local_path and (prior.get("source_sha256") or fingerprint) and current_sha != prior.get("source_sha256"):
             picture_id = ""
         if picture_id:
             item["platform_picture_id"] = picture_id
             item["mercadolibre_picture_id"] = picture_id
             item["upload_status"] = "uploaded"
             item.setdefault("uploaded_at", collect_time_iso())
-            item["platform_uploads"] = {**(item.get("platform_uploads") if isinstance(item.get("platform_uploads"), dict) else {}), "mercadolibre": {**prior, "picture_id": picture_id, "upload_status": "uploaded", "uploaded_at": item.get("uploaded_at")}}
+            ml_meta = {**prior, "picture_id": picture_id, "upload_status": "uploaded", "uploaded_at": item.get("uploaded_at")}
+            if current_sha and not ml_meta.get("source_sha256"):
+                ml_meta["source_sha256"] = current_sha
+            item["platform_uploads"] = {**(item.get("platform_uploads") if isinstance(item.get("platform_uploads"), dict) else {}), "mercadolibre": ml_meta}
+            uploaded_by_id[asset_id] = {
+                "platform_picture_id": picture_id,
+                "mercadolibre_picture_id": picture_id,
+                "upload_status": "uploaded",
+                "uploaded_at": item.get("uploaded_at"),
+                "mercadolibre_upload": ml_meta,
+            }
             picture_refs.append(f"ml-id:{picture_id}")
-            if on_progress:
-                on_progress({"stage": "uploading", "completed": len(picture_refs), "total": len(selected_ids)})
             updated_pool.append(item)
             continue
-        local_path = _local_path_from_image_item(item)
         if not local_path:
             item["upload_status"] = "failed"
             item["upload_error"] = "图片不是本地文件，无法在真实发布前上传 Mercado Libre。"
-            errors.add({**precheck_item("IMAGE_UNAVAILABLE", "images", "图片不可上传或不可访问", "error", "前往图片池替换为本地可上传图片"), "affected_asset_ids": [str(item.get("id") or "")]})
+            errors.add({**precheck_item("IMAGE_UNAVAILABLE", "images", "图片不可上传或不可访问", "error", "前往图片池替换为本地可上传图片"), "affected_asset_ids": [asset_id]})
             updated_pool.append(item)
             continue
         try:
-            materialized = publication_image(local_path, "", watermark) if fingerprint or prior.get("watermark_fingerprint") else nullcontext((local_path, ""))
+            materialized = publication_image(local_path, "", watermark) if fingerprint or prior.get("watermark_fingerprint") else nullcontext((local_path, current_sha))
             with materialized as (target, source_sha):
                 upload = publisher.upload_mercadolibre_picture(target, token)
             picture_id = str(upload.get("id") or upload.get("secure_url") or upload.get("url") or "").strip()
@@ -388,28 +443,35 @@ def ensure_mercadolibre_pictures_uploaded(product: dict[str, Any], token: str, *
             item["mercadolibre_picture_id"] = picture_id
             item["upload_status"] = "uploaded"
             item["uploaded_at"] = collect_time_iso()
-            item["platform_uploads"] = {**(item.get("platform_uploads") if isinstance(item.get("platform_uploads"), dict) else {}), "mercadolibre": {"picture_id": picture_id, "upload_status": "uploaded", "uploaded_at": item["uploaded_at"], "watermark_fingerprint": fingerprint, "source_sha256": source_sha}}
+            item.pop("upload_error", None)
+            ml_meta = {
+                "picture_id": picture_id,
+                "upload_status": "uploaded",
+                "uploaded_at": item["uploaded_at"],
+                "watermark_fingerprint": fingerprint,
+                "source_sha256": source_sha or current_sha,
+            }
+            item["platform_uploads"] = {**(item.get("platform_uploads") if isinstance(item.get("platform_uploads"), dict) else {}), "mercadolibre": ml_meta}
+            uploaded_by_id[asset_id] = {
+                "platform_picture_id": picture_id,
+                "mercadolibre_picture_id": picture_id,
+                "upload_status": "uploaded",
+                "uploaded_at": item["uploaded_at"],
+                "mercadolibre_upload": ml_meta,
+            }
             picture_refs.append(f"ml-id:{picture_id}")
-            if on_progress:
-                on_progress({"stage": "uploading", "completed": len(picture_refs), "total": len(selected_ids)})
         except Exception as exc:
             item["upload_status"] = "failed"
             item["upload_error"] = str(exc)
-            errors.add({**precheck_item("IMAGE_UPLOAD_FAILED", "images", mercadolibre_picture_upload_error_message(exc), "error", "检查图片文件格式/尺寸后重试"), "affected_asset_ids": [str(item.get("id") or "")]})
+            errors.add({**precheck_item("IMAGE_UPLOAD_FAILED", "images", mercadolibre_picture_upload_error_message(exc), "error", "检查图片文件格式/尺寸后重试"), "affected_asset_ids": [asset_id]})
         updated_pool.append(item)
     source["image_pool"] = updated_pool
     if watermark_fingerprint(watermark_settings(get_context().config.load_app_config())) != fingerprint:
-        errors.add(precheck_item("IMAGE_DELIVERY_STALE", "images", "上传期间水印设置已变化，请重新准备", "error", "重新准备发布图片"))
+        errors.add(precheck_item("IMAGE_DELIVERY_STALE", "images", "上传期间水印设置已变化，请重新发布", "error", "重新触发发布"))
     normalized["source"] = source
-    # 此处是 Mercado 上传服务写入 picture ID 的唯一可信路径；通用保存入口
-    # 会保护已有平台事实，故明确允许本次服务端结果替换上传状态。
-    if on_progress:
-        on_progress({"stage": "saving_images"})
-    saved = get_context().products.save_product(
-        {**normalized, "drafts": {}},
-        preserve_platform_facts=False,
-    )
-    normalized["source"] = saved["source"]
+    saved = _persist_mercadolibre_image_uploads(str(normalized.get("product_id") or ""), uploaded_by_id)
+    if saved is not None and not errors.values():
+        normalized["source"] = saved["source"]
     return {"ok": not errors.values(), "product": normalized, "picture_refs": picture_refs, "errors": errors.values()}
 
 

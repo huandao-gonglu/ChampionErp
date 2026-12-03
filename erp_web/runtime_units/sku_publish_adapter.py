@@ -6,7 +6,6 @@ import time
 from typing import Any
 
 from erp_web.product_model.task_queue_model import sku_can_check, sku_can_retry, sku_submission_status
-from erp_web.schemas.publish import PublishPreparationObserver
 from erp_web.context import get_context
 from erp_web.stores.product_store import normalize_product_fields
 from erp_web.marketplaces.publisher import PlatformPublisher, PublishAdapterError
@@ -61,9 +60,9 @@ class SkuGroupPublishingAdapter:
         self.item_adapter = item_adapter
         self.platform = item_adapter.platform
 
-    def prepare_product(self, product: dict[str, Any], config: dict[str, Any], *, on_progress: PublishPreparationObserver | None = None) -> dict[str, Any]:
+    def prepare_product(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         if self.platform in {"yandex", "ozon"}:
-            return self.item_adapter.prepare_product(product, config, on_progress=on_progress)
+            return self.item_adapter.prepare_product(product, config)
         prepared = deepcopy(product)
         draft = record(record(prepared.get("drafts")).get(self.platform))
         images = deepcopy(draft.get("images", []))
@@ -73,7 +72,7 @@ class SkuGroupPublishingAdapter:
             if asset and asset["id"] not in refs:
                 draft.setdefault("images", []).append({"asset_id": asset["id"], "role": "gallery", "order": len(refs)})
                 refs.add(asset["id"])
-        prepared = self.item_adapter.prepare_product(prepared, config, on_progress=on_progress)
+        prepared = self.item_adapter.prepare_product(prepared, config)
         prepared["drafts"][self.platform]["images"] = images
         return prepared
 
@@ -85,7 +84,7 @@ class SkuGroupPublishingAdapter:
         return list(dict.fromkeys(f"{row['sku']}：{field}" for fact, row in selected_skus(context.product, context.draft)
             for field in self.item_adapter.required_attributes_missing(sku_context(context, fact, row, grouping), config)))
 
-    def validate_draft(self, context: PreparedPublishContext, config: dict[str, Any], *, image_stage: str = "final") -> dict[str, Any]:
+    def validate_draft(self, context: PreparedPublishContext, config: dict[str, Any]) -> dict[str, Any]:
         # 每次单草稿校验新建作用域；批量只读预检显式传入共享 session 时复用其只读查找缓存。
         session = (
             context.validation_session.for_sku_group()
@@ -96,6 +95,10 @@ class SkuGroupPublishingAdapter:
         if self.platform == "yandex":
             context = context.with_product(normalize_product_fields(context.product))
         errors, warnings = PrecheckIssues(), PrecheckIssues()
+        parent_errors, parent_warnings = PrecheckIssues(), PrecheckIssues()
+        has_parent, parent_blocked = False, False
+        has_markets = False
+        markets_by_key: dict[tuple[str, str], dict[str, Any]] = {}
         members: list[SkuGroupingMember] = []
         grouping_issues = []
         selected_sku_ids: set[str] = set()
@@ -103,43 +106,205 @@ class SkuGroupPublishingAdapter:
         try:
             selected = selected_skus(context.product, context.draft)
             if not selected:
-                raise ValueError("请先在 SKU 页选择需要发布的规格")
-            selected_sku_ids = {row["sku_id"] for _, row in selected}
-            codes = [row["sku"] for _, row in selected]
-            if len(codes) != len(set(codes)):
-                raise ValueError("平台卖家编码重复，请为各 SKU 设置不同的编码")
-            for fact, row in selected:
-                own_errors = [self._issue(message, "pricing") for message in sku_quote_errors(fact, row, context.draft, target_key(context))]
-                if not text(row.get("stock")).isdigit():
-                    own_errors.append(self._issue("请填写此 SKU 的可售库存", "stock"))
-                try:
-                    projected = sku_context(context, fact, row, grouping)
-                except ValueError as exc:
-                    own_errors.append({**self._issue(str(exc), "image_asset_id"), "next_action": "在 SKU 页从图片池重新选择图片"})
-                    errors.extend(own_errors, sku_id=row["sku_id"])
-                    continue
-                members.append(SkuGroupingMember.from_projection(projected))
-                check = (self.item_adapter.validate_draft(projected, config) if image_stage == "final"
-                         else self.item_adapter.validate_draft(projected, config, image_stage=image_stage))
-                errors.extend(check.get("errors", []), sku_id=row["sku_id"])
-                errors.extend(own_errors, sku_id=row["sku_id"])
-                warnings.extend(check.get("warnings", []), sku_id=row["sku_id"], severity="warning")
-            grouping_issues = validate_grouping(context, grouping, members)
-            if len(selected) > 1 and grouping["mode"] == "combined" and self.platform == "mercadolibre":
-                # User Products 每个变体可独立定价；传统模型要求同价，不能悄悄拆成多个商品。
-                if record(config.get("mercadolibre")).get("listing_model") != "user_products":
-                    errors.add(self._issue("当前 Mercado 店铺未启用 User Products，组合内独立定价不可用；请选择独立刊登"))
+                errors.add(self._issue(
+                    "SKU_SELECTION_MISSING",
+                    "sku_items",
+                    "请先在 SKU 页选择需要发布的规格",
+                    "前往 SKU 页勾选需要发布的规格",
+                ))
+            else:
+                selected_sku_ids = {row["sku_id"] for _, row in selected}
+                code_to_sku_ids: dict[str, list[str]] = {}
+                for _, row in selected:
+                    seller_code = text(row.get("sku"))
+                    if seller_code:
+                        code_to_sku_ids.setdefault(seller_code, []).append(row["sku_id"])
+                duplicate_sku_ids = [
+                    sku_id
+                    for sku_ids in code_to_sku_ids.values()
+                    if len(sku_ids) > 1
+                    for sku_id in sku_ids
+                ]
+                if duplicate_sku_ids:
+                    errors.add({
+                        **self._issue(
+                            "SKU_CODE_DUPLICATE",
+                            "sku",
+                            "平台卖家编码重复，请为各 SKU 设置不同的编码",
+                            "前往 SKU 页为重复的规格设置不同的卖家编码",
+                        ),
+                        "affected_sku_ids": duplicate_sku_ids,
+                    })
+                for fact, row in selected:
+                    sku_id = row["sku_id"]
+                    own_errors = [
+                        self._issue("PRICING_STALE", "pricing", message, self._pricing_next_action(message))
+                        for message in sku_quote_errors(fact, row, context.draft, target_key(context))
+                    ]
+                    if not text(row.get("stock")).isdigit():
+                        own_errors.append(self._issue(
+                            "STOCK_MISSING",
+                            "stock",
+                            "请填写此 SKU 的可售库存",
+                            "前往 SKU 页填写该 SKU 的可售库存",
+                        ))
+                    try:
+                        projected = sku_context(context, fact, row, grouping)
+                    except ValueError as exc:
+                        own_errors.append(self._issue(
+                            "SKU_IMAGE_MISSING",
+                            "image_asset_id",
+                            str(exc),
+                            "前往 SKU 页从图片池重新选择图片",
+                        ))
+                        errors.extend(own_errors, sku_id=sku_id)
+                        continue
+                    members.append(SkuGroupingMember.from_projection(projected))
+                    check = self.item_adapter.validate_draft(projected, config)
+                    errors.extend(check.get("errors", []), sku_id=sku_id)
+                    errors.extend(own_errors, sku_id=sku_id)
+                    warnings.extend(check.get("warnings", []), sku_id=sku_id, severity="warning")
+                    raw_parent = check.get("parent")
+                    if isinstance(raw_parent, dict):
+                        has_parent = True
+                        p_errors = raw_parent.get("errors") or []
+                        parent_errors.extend(p_errors, sku_id=sku_id)
+                        parent_warnings.extend(raw_parent.get("warnings") or [], sku_id=sku_id, severity="warning")
+                        if (raw_parent.get("ok") is False or text(raw_parent.get("status")).lower() == "blocked") and not p_errors:
+                            parent_blocked = True
+                    raw_markets = check.get("markets")
+                    if isinstance(raw_markets, list):
+                        has_markets = True
+                        for market in raw_markets:
+                            if not isinstance(market, dict):
+                                continue
+                            site_id = text(market.get("site_id")).upper()
+                            logistic_type = text(market.get("logistic_type")).lower()
+                            market_key = (site_id, logistic_type)
+                            bucket = markets_by_key.get(market_key)
+                            if bucket is None:
+                                bucket = {
+                                    "site_id": site_id,
+                                    "logistic_type": logistic_type,
+                                    "errors": PrecheckIssues(),
+                                    "warnings": PrecheckIssues(),
+                                    "blocked": False,
+                                }
+                                markets_by_key[market_key] = bucket
+                            m_errors = market.get("errors") or []
+                            bucket["errors"].extend(m_errors, sku_id=sku_id)
+                            bucket["warnings"].extend(market.get("warnings") or [], sku_id=sku_id, severity="warning")
+                            if (market.get("ok") is False or text(market.get("status")).lower() == "blocked") and not m_errors:
+                                bucket["blocked"] = True
+                grouping_issues = validate_grouping(context, grouping, members)
+                if len(selected) > 1 and grouping["mode"] == "combined" and self.platform == "mercadolibre":
+                    # User Products 每个变体可独立定价；传统模型要求同价，不能悄悄拆成多个商品。
+                    if record(config.get("mercadolibre")).get("listing_model") != "user_products":
+                        errors.add(self._issue(
+                            "MERCADOLIBRE_COMBINED_UNSUPPORTED",
+                            "grouping",
+                            "当前 Mercado 店铺未启用 User Products，组合内独立定价不可用；请选择独立刊登",
+                            "前往 SKU 页切换为独立刊登，或开通 User Products 后重新测试授权",
+                        ))
         except ValueError as exc:
-            errors.add(self._issue(str(exc)))
-        errors, warnings = summarize_sku_precheck(
+            errors.add(self._issue("SKU_PUBLISH_INVALID", "sku_items", str(exc), "检查 SKU 选品、平台属性与核价"))
+        grouped_errors, grouped_warnings = summarize_sku_precheck(
             errors.values(), warnings.values(), grouping_issues,
             definition=context.category_definition, selected_sku_ids=selected_sku_ids,
         )
-        return {"ok": not errors, "platform": self.platform, "errors": errors, "warnings": warnings, "grouping": grouping}
+        summarized_parent: dict[str, Any] | None = None
+        if has_parent:
+            p_errors, p_warnings = summarize_sku_precheck(
+                parent_errors.values(), parent_warnings.values(), [],
+                definition=context.category_definition, selected_sku_ids=selected_sku_ids,
+            )
+            self._sync_related_issues(p_errors, grouped_errors)
+            p_ok = not p_errors and not parent_blocked
+            summarized_parent = {
+                "ok": p_ok,
+                "status": "passed" if p_ok else "blocked",
+                "errors": p_errors,
+                "warnings": p_warnings,
+            }
+        summarized_markets: list[dict[str, Any]] = []
+        if has_markets:
+            for bucket in markets_by_key.values():
+                m_errors, m_warnings = summarize_sku_precheck(
+                    bucket["errors"].values(), bucket["warnings"].values(), [],
+                    definition=context.category_definition, selected_sku_ids=selected_sku_ids,
+                )
+                m_ok = not m_errors and not bucket["blocked"]
+                summarized_markets.append({
+                    "site_id": bucket["site_id"],
+                    "logistic_type": bucket["logistic_type"],
+                    "ok": m_ok,
+                    "status": "passed" if m_ok else "blocked",
+                    "errors": m_errors,
+                    "warnings": m_warnings,
+                })
+        overall_ok = (
+            not grouped_errors
+            and (summarized_parent is None or summarized_parent["ok"])
+            and all(market["ok"] for market in summarized_markets)
+        )
+        result: dict[str, Any] = {
+            "ok": overall_ok,
+            "platform": self.platform,
+            "errors": grouped_errors,
+            "warnings": grouped_warnings,
+            "grouping": grouping,
+        }
+        if summarized_parent is not None:
+            result["parent"] = summarized_parent
+        if has_markets:
+            result["markets"] = summarized_markets
+        return result
 
     @staticmethod
-    def _issue(message: str, field: str = "sku_items") -> dict[str, Any]:
-        return {"code": "SKU_PUBLISH_INVALID", "field": field, "message": message, "severity": "error", "next_action": "检查 SKU 选品、平台属性与核价"}
+    def _issue(code: str, field: str, message: str, next_action: str) -> dict[str, Any]:
+        return {
+            "code": code,
+            "field": field,
+            "message": message,
+            "severity": "error",
+            "next_action": next_action,
+        }
+
+    @staticmethod
+    def _pricing_next_action(message: str) -> str:
+        if "仓库物流方案" in message:
+            return "前往核价页配置仓库物流方案后重新核价并应用售价"
+        if "官方佣金" in message:
+            return "前往核价页重新查询官方佣金并应用售价"
+        return "前往核价页重新计算并应用该 SKU 的售价"
+
+    @staticmethod
+    def _issue_identity(issue: dict[str, Any]) -> tuple[str, str, str, str, str]:
+        return (
+            text(issue.get("code")),
+            text(issue.get("field")),
+            text(issue.get("message")),
+            text(issue.get("severity")) or "error",
+            text(issue.get("next_action")),
+        )
+
+    @classmethod
+    def _sync_related_issues(
+        cls,
+        scoped_errors: list[dict[str, Any]],
+        top_errors: list[dict[str, Any]],
+    ) -> None:
+        related_by_key = {
+            cls._issue_identity(item): item["related_issues"]
+            for item in top_errors
+            if isinstance(item.get("related_issues"), list) and item["related_issues"]
+        }
+        if not related_by_key:
+            return
+        for item in scoped_errors:
+            related = related_by_key.get(cls._issue_identity(item))
+            if related:
+                item["related_issues"] = deepcopy(related)
 
     def build_payload(self, context: PreparedPublishContext, config: dict[str, Any]) -> dict[str, Any]:
         grouping = grouping_contract(context)
@@ -162,23 +327,81 @@ class SkuGroupPublishingAdapter:
             raise ValueError("；".join(issue.message for issue in errors))
         return {"kind": "sku_group", "platform": self.platform, "product_id": context.product.get("product_id"), "draft_id": context.draft.get("draft_id"), "target_key": target_key(context), "grouping": grouping, "items": items}
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[dict[str, Any]]:
         payload = record(payload)
+        issues = PrecheckIssues()
         if payload.get("kind") != "sku_group" or not payload.get("items") or not payload.get("draft_id"):
-            return ["发布清单缺少草稿身份或 SKU"]
-        errors = []
-        ids, codes = set(), set()
+            issues.add(self._issue("PUBLISH_PAYLOAD_INVALID", "payload", "发布清单缺少草稿身份或 SKU", "重新执行发布预检后重试"))
+            return issues.values()
+        ids: set[str] = set()
+        code_owner: dict[str, str] = {}
         for row in payload["items"]:
-            if not row.get("sku_id") or row["sku_id"] in ids or not row.get("sku") or row["sku"] in codes:
-                errors.append("发布 SKU 身份或编码为空、重复")
-            ids.add(row.get("sku_id")); codes.add(row.get("sku"))
-            errors.extend(f"{row.get('sku')}：{error}" for error in self.item_adapter.validate_payload(row.get("payload"), config))
-        if self.platform == 'yandex':
-            warehouses = {tuple(str(value) for value in record(row.get('payload')).get('stock', {}).get('warehouse_ids', []))
-                          for row in payload['items']}
+            sku_id = text(row.get("sku_id"))
+            sku_code = text(row.get("sku"))
+            if not sku_id or sku_id in ids or not sku_code:
+                issues.add(
+                    self._issue("PUBLISH_PAYLOAD_INVALID", "sku", "发布 SKU 身份或编码为空、重复", "前往 SKU 页检查各规格的卖家编码是否唯一"),
+                    sku_id=sku_id,
+                )
+            elif sku_code in code_owner:
+                issues.add({
+                    **self._issue("SKU_CODE_DUPLICATE", "sku", "发布 SKU 身份或编码为空、重复", "前往 SKU 页为重复的规格设置不同的卖家编码"),
+                    "affected_sku_ids": [code_owner[sku_code], sku_id],
+                })
+            if sku_id:
+                ids.add(sku_id)
+            if sku_code and sku_code not in code_owner:
+                code_owner[sku_code] = sku_id
+            item_errors = (
+                self.item_adapter.validate_payload(
+                    row.get("payload"),
+                    config,
+                    allow_pending_images=allow_pending_images,
+                )
+                if allow_pending_images
+                else self.item_adapter.validate_payload(row.get("payload"), config)
+            )
+            for error in item_errors:
+                if isinstance(error, dict):
+                    issues.add(
+                        {
+                            "code": text(error.get("code")) or "PUBLISH_PAYLOAD_INVALID",
+                            "field": text(error.get("field")) or "payload",
+                            "message": text(error.get("message")),
+                            "severity": text(error.get("severity")) or "error",
+                            "next_action": text(error.get("next_action")) or "检查对应字段后重新预检",
+                            **{
+                                key: value
+                                for key, value in error.items()
+                                if key not in {"code", "field", "message", "severity", "next_action"}
+                            },
+                        },
+                        sku_id=sku_id,
+                    )
+                else:
+                    issues.add(
+                        self._issue("PUBLISH_PAYLOAD_INVALID", "payload", text(error), "检查对应字段后重新预检"),
+                        sku_id=sku_id,
+                    )
+        if self.platform == "yandex":
+            warehouses = {
+                tuple(str(value) for value in record(row.get("payload")).get("stock", {}).get("warehouse_ids", []))
+                for row in payload["items"]
+            }
             if len(warehouses) > 1:
-                errors.append('同一商品的所选 SKU 必须使用同一个发布仓库，请统一重新核价')
-        return errors
+                issues.add(self._issue(
+                    "YANDEX_WAREHOUSE_MISMATCH",
+                    "pricing",
+                    "同一商品的所选 SKU 必须使用同一个发布仓库，请统一重新核价",
+                    "前往核价页为所有所选 SKU 选择同一个发布仓库并重新应用售价",
+                ))
+        return issues.values()
 
     def _save(self, envelope: dict[str, Any], item: dict[str, Any], result: dict[str, Any], status: str | None = None, *, confirming=False) -> dict[str, Any]:
         state = {"sku_id": item["sku_id"], "sku": item["sku"], "fingerprint": item["fingerprint"], "status": status or remote_status(result),

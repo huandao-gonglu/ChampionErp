@@ -35,12 +35,16 @@ from erp_web.stores.product_store import normalize_product_fields
 from erp_web.product_model.precheck_model import merge_precheck_issues, normalize_precheck
 from erp_web.product_model.sku_model import single_sku_publish_draft
 
+from erp_web.schemas.publish import is_pending_asset_ref
+
 from .copy_generation import apply_product_drafts_to_plan, build_plan_for_platform
 from .draft_publish_context import draft_for_publish_target
 from .image_pool_core import (
     _source_pool_items,
+    canonical_publish_image_ref,
     current_image_pool,
     image_pool_refs_for_platform,
+    watermark_enabled_for_publish,
 )
 
 def build_mercadolibre_publish_payload(
@@ -100,7 +104,7 @@ def build_mercadolibre_publish_payload(
         else []
     )
     refs = (
-        image_pool_refs_for_platform(product, "mercadolibre")
+        _draft_images(product, "mercadolibre", draft)
         if picture_refs is None
         else list(picture_refs)
     )
@@ -320,7 +324,12 @@ def mercadolibre_publication_from_result(result: Any) -> dict[str, Any]:
     return {}
 
 
-def validate_mercadolibre_publish_payload(payload: Any, config: dict[str, Any]) -> list[str]:
+def validate_mercadolibre_publish_payload(
+    payload: Any,
+    config: dict[str, Any],
+    *,
+    allow_pending_images: bool = False,
+) -> list[str]:
     missing: list[str] = []
     payload = payload if isinstance(payload, dict) else {}
     store = config.get("mercadolibre") if isinstance(config.get("mercadolibre"), dict) else {}
@@ -506,6 +515,7 @@ def validate_mercadolibre_publish_payload(payload: Any, config: dict[str, Any]) 
         not isinstance(picture, dict)
         or not str(picture.get("id") or "").strip()
         or picture.get("source")
+        or (not allow_pending_images and is_pending_asset_ref(picture.get("id")))
         for picture in pictures
     ):
         missing.append("Mercado 图片必须先上传并只使用 picture ID")
@@ -544,10 +554,20 @@ def validate_mercadolibre_publish_payload(payload: Any, config: dict[str, Any]) 
     return missing
 
 
-def validate_publish_payload(platform: str, payload: Any, config: dict[str, Any]) -> list[str]:
+def validate_publish_payload(
+    platform: str,
+    payload: Any,
+    config: dict[str, Any],
+    *,
+    allow_pending_images: bool = False,
+) -> list[Any]:
     from .publish_adapter import require_publishing_adapter
 
-    return require_publishing_adapter(platform).validate_payload(payload, config)
+    return require_publishing_adapter(platform).validate_payload(
+        payload,
+        config,
+        allow_pending_images=allow_pending_images,
+    )
 
 
 def precheck_item(code: str, field: str, message: str, severity: str = "error", next_action: str = "") -> dict[str, str]:
@@ -684,8 +704,13 @@ def _draft_images(product: dict[str, Any], platform: str, draft: dict[str, Any])
     # 发布必须读取 canonical 图片池。展示图片池会为了本地预览把 URL 转成
     # /file?...，不能作为平台 payload 的来源。
     pool = _source_pool_items(product)
+    watermark_enabled = watermark_enabled_for_publish()
     asset_ref_map = {
-        str(item.get("id") or item.get("asset_id") or "").strip(): str(item.get("url") or item.get("path") or item.get("preview_url") or "").strip()
+        str(item.get("id") or item.get("asset_id") or "").strip(): canonical_publish_image_ref(
+            item,
+            platform,
+            watermark_enabled=watermark_enabled,
+        )
         for item in pool
         if isinstance(item, dict)
     }

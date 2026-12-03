@@ -30,6 +30,9 @@ ADAPTIVE_DECREASE_FACTOR = 0.5
 ADAPTIVE_MIN_SCALE = 0.25
 ADAPTIVE_INCREASE_STEP = 0.125
 ADAPTIVE_INCREASE_INTERVAL = 10.0
+# 自有图床 S3 上传与公开原图读取与第三方平台 API 预算隔离，避免图片上传挤占单轮 AI 平台调用额度。
+IMAGE_HOSTING_PLATFORMS = frozenset({"image_hosting:s3", "image_hosting:public"})
+IMAGE_HOSTING_OPERATION_REQUEST_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,17 @@ class ExternalRequestLimiter:
         else:
             self._adaptive[key] = next_state
 
+    @staticmethod
+    def _operation_budget(ctx: RequestContext) -> tuple[str, int] | None:
+        if ctx.max_operation_requests is None:
+            return None
+        if ctx.platform in IMAGE_HOSTING_PLATFORMS:
+            return (
+                f"{ctx.operation_id}:image_hosting",
+                max(ctx.max_operation_requests, IMAGE_HOSTING_OPERATION_REQUEST_LIMIT),
+            )
+        return (ctx.operation_id, ctx.max_operation_requests)
+
     def _matching_scopes(self, ctx: RequestContext) -> tuple[tuple[str, str, str, str], ...]:
         return (
             (ctx.platform, ctx.account_id, "account", ""),
@@ -293,14 +307,16 @@ class ExternalRequestLimiter:
                             self._auth_blocks[(ctx.platform, ctx.account_id, "account", "")] = persisted
                             raise ExternalRequestBlocked(persisted)
 
-                # 3. 单轮外部请求硬上限（防止 AI 循环意外打爆平台）。
-                if ctx.max_operation_requests is not None:
-                    used = self._operation_counts.get(ctx.operation_id, 0)
-                    if used >= ctx.max_operation_requests:
+                # 3. 单轮外部请求硬上限（防止 AI 循环意外打爆平台；自有图床使用独立高上限桶）。
+                budget = self._operation_budget(ctx)
+                if budget is not None:
+                    budget_key, budget_limit = budget
+                    used = self._operation_counts.get(budget_key, 0)
+                    if used >= budget_limit:
                         raise ExternalRequestBlocked(
                             RequestFailure(
                                 "AI_EXTERNAL_REQUEST_BUDGET",
-                                f"单轮 AI 外部请求次数已达上限（{ctx.max_operation_requests} 次），已停止继续调用",
+                                f"单轮 AI 外部请求次数已达上限（{budget_limit} 次），已停止继续调用",
                                 "operation",
                             )
                         )
@@ -367,9 +383,10 @@ class ExternalRequestLimiter:
                     cd = self._cooldowns[probe_key]
                     cd.probe_id = request_id
                     cd.probe_until = deadline
-                if ctx.max_operation_requests is not None:
-                    self._operation_counts[ctx.operation_id] = self._operation_counts.get(ctx.operation_id, 0) + 1
-                    self._operation_counts.move_to_end(ctx.operation_id)
+                if budget is not None:
+                    budget_key, _ = budget
+                    self._operation_counts[budget_key] = self._operation_counts.get(budget_key, 0) + 1
+                    self._operation_counts.move_to_end(budget_key)
                     while len(self._operation_counts) > 2000:
                         self._operation_counts.popitem(last=False)
                 return LimiterLease(request_id=request_id, concurrency_key=conc_key, probe_key=probe_key, sent_at=now)
@@ -392,14 +409,16 @@ class ExternalRequestLimiter:
 
     def refund_operation_budget(self, ctx: RequestContext) -> None:
         """before_send/传输层确认未发送时退回单轮计数。"""
-        if ctx.max_operation_requests is None:
+        budget = self._operation_budget(ctx)
+        if budget is None:
             return
+        budget_key, _ = budget
         with self._cond:
-            used = self._operation_counts.get(ctx.operation_id, 0)
+            used = self._operation_counts.get(budget_key, 0)
             if used <= 1:
-                self._operation_counts.pop(ctx.operation_id, None)
+                self._operation_counts.pop(budget_key, None)
             else:
-                self._operation_counts[ctx.operation_id] = used - 1
+                self._operation_counts[budget_key] = used - 1
 
     def record_success(
         self,

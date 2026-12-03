@@ -28,8 +28,9 @@ def request_operation(
     bypass_auth_block=False,
     max_operation_requests=None,
     read_max_attempts=None,
+    detach=False,
 ):
-    parent = _operation.get()
+    parent = None if detach else _operation.get()
     if parent:
         # 领域子操作可以收紧期限与请求上限，不能覆盖上层 AI/HTTP 的期限或停止检查。
         deadlines = [value for value in (deadline_at, parent["deadline_at"]) if value is not None]

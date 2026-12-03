@@ -51,7 +51,7 @@ const groups: [Component, string[]][] = [
   [PhImage, ['product_image_read', 'product_images_prepare', 'image_prompts_generate', 'image_pool_save', 'image_pool_action', 'image_edit']],
   [PhUploadSimple, ['chat_images_save_to_product', 'image_pool_upload', 'upc_import']],
   [PhBarcode, ['upc_assign']],
-  [PhPackage, ['draft_prepare_for_market', 'product_publish_prepare', 'claim_products']],
+  [PhPackage, ['draft_prepare_for_market', 'claim_products']],
   [PhGlobe, ['source_collect', 'collect_batch', 'collect_from_browser_tab', 'collect_1688', 'collect_1688_clean']],
 ]
 

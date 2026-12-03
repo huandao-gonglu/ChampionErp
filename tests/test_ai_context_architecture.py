@@ -1044,19 +1044,20 @@ def test_external_api_sends_have_one_managed_boundary():
     assert "fetch_ozon_shop_name" not in (ROOT / "erp_web/marketplaces/category_services.py").read_text()
 
 
-def test_publish_preparation_is_an_explicit_write_tool():
-    """图片准备使用现有原生工具边界，查询场景只暴露只读发布校验。"""
+def test_publish_validation_is_readonly_and_prepare_tool_is_retired():
+    """发布预检只读不上传；水印合成与图片上传统一下沉至发布提交执行期，旧 prepare 工具与预览路由已退役。"""
     from erp_web.ai_capability_composition import APPLICATION_CAPABILITY_CATALOG, GLOBAL_CHAT_CAPABILITIES, _WRITE_CAPABILITIES
+    from erp_web.http_routes import POST_API_ROUTES
 
-    prepare = APPLICATION_CAPABILITY_CATALOG.tools["product_publish_prepare"].definition
+    assert "product_publish_prepare" not in APPLICATION_CAPABILITY_CATALOG.tools
+    assert "product_publish_prepare" not in _WRITE_CAPABILITIES
+    assert "product_publish_prepare" not in GLOBAL_CHAT_CAPABILITIES
+    assert "/api/publish-payload-preview" not in POST_API_ROUTES
+    assert not (ROOT / "erp_web/runtime_units/image_delivery_persistence.py").exists()
     validate = APPLICATION_CAPABILITY_CATALOG.tools["product_publish_validate"].definition
     request = APPLICATION_CAPABILITY_CATALOG.tools["product_publish_request"].definition
-    assert prepare.side_effect == "write"
-    assert not prepare.approval_required
     assert validate.side_effect == "none"
     assert request.approval_required
-    assert "product_publish_prepare" in _WRITE_CAPABILITIES
-    assert "product_publish_prepare" not in GLOBAL_CHAT_CAPABILITIES
 
 
 def test_publish_submission_ends_ai_operation_without_terminal_job_wait():

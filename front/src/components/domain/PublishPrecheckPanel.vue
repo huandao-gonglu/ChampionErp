@@ -4,7 +4,7 @@ import { publishPrecheckPassed } from '@/utils/publishReadiness'
 import { groupPrecheckIssues, precheckIssueIdentity as issueIdentity } from '@/utils/precheckIssues'
 import PublishPrecheckAffectedCount from './PublishPrecheckAffectedCount.vue'
 import PublishPrecheckRelatedIssues from './PublishPrecheckRelatedIssues.vue'
-import type { MarketplaceOption, MarketplaceTargetSite, PayloadPreviewState, PrecheckIssue, PublishPrecheck, PublishPrecheckScope, UnknownRecord } from '@/types/workflow'
+import type { DraftSku, MarketplaceOption, MarketplaceTargetSite, PayloadPreviewState, PrecheckIssue, PublishPrecheck, PublishPrecheckScope, UnknownRecord } from '@/types/workflow'
 
 const props = defineProps<{
   target: MarketplaceTargetSite
@@ -12,6 +12,7 @@ const props = defineProps<{
   platformOptions: MarketplaceOption[]
   precheck: PublishPrecheck | null
   payloadPreview: PayloadPreviewState | null
+  skuItems?: DraftSku[]
 }>()
 
 type PublishPrecheckScopeCard = PublishPrecheckScope & {
@@ -95,20 +96,33 @@ const warningIssueCount = computed(() => {
   }
   return warningIssues.value.length
 })
-const payloadWarnings = computed(() => groupPrecheckIssues(props.payloadPreview?.warnings || []))
+const skuCodeById = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {}
+  for (const row of props.skuItems || []) {
+    const id = String(row.sku_id || '').trim()
+    const code = String(row.sku || '').trim()
+    if (id && code) map[id] = code
+  }
+  for (const row of props.payloadPreview?.summary?.skuItems || []) {
+    const id = String(row.sku_id || '').trim()
+    const code = String(row.sku || '').trim()
+    if (id && code && !map[id]) map[id] = code
+  }
+  return map
+})
 const hasPayloadConfirmation = computed(() => Boolean(
   props.payloadPreview?.validationDigest && props.payloadPreview.targetKey === targetKey(props.target),
 ))
 const publishReadiness = computed(() => {
-  if (!props.precheck) return '执行基础资料预检后，这里会显示该市场的问题清单。'
+  if (!props.precheck) return '执行发布预检后，这里会显示该市场的问题清单与发布摘要。'
   if (!effectivePrecheckPassed.value) return `还有 ${blockingIssueCount.value} 项未通过，请按处理建议修正后重新预检。`
-  if (!hasPayloadConfirmation.value) return '基础资料预检通过，请准备素材与发布预览；完成后自动执行最终发布校验。'
-  return '最终发布校验通过，请核对预览后确认发布。'
+  if (!hasPayloadConfirmation.value) return '已有历史预检记录，请重新执行发布预检以生成本次确认摘要。'
+  return '预检通过，请核对右侧发布摘要后确认发布；确认后系统将自动合成水印并上传图片。'
 })
 const precheckResultSummary = computed(() => {
   if (!props.precheck) return '尚未执行预检。'
   if (!effectivePrecheckPassed.value) return '预检未通过。'
-  return hasPayloadConfirmation.value ? '最终发布校验通过，等待确认发布。' : '基础资料预检通过，待准备素材。'
+  return hasPayloadConfirmation.value ? '预检通过，等待确认发布。' : '预检通过，需重新预检以刷新确认摘要。'
 })
 function issueMessage(issue: PrecheckIssue) {
   if (
@@ -232,7 +246,7 @@ function targetLabel(target: MarketplaceTargetSite) {
                   <p><span class="font-semibold">原因：</span>{{ issueMessage(issue) }}</p>
                   <p v-if="issueNextAction(issue)" class="text-rose-600 dark:text-rose-300"><span class="font-semibold">处理建议：</span>{{ issueNextAction(issue) }}</p>
                   <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
-                  <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" />
+                  <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" :sku-code-by-id="skuCodeById" />
                 </li>
               </ul>
               <ul v-if="scope.warnings.length" class="mt-3 space-y-1.5 text-xs text-amber-700 dark:text-amber-200">
@@ -240,7 +254,7 @@ function targetLabel(target: MarketplaceTargetSite) {
                   <p><span class="font-semibold">提醒：</span>{{ issueMessage(issue) }}</p>
                   <p v-if="issueNextAction(issue)" class="text-amber-600 dark:text-amber-300"><span class="font-semibold">处理建议：</span>{{ issueNextAction(issue) }}</p>
                   <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
-                  <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" />
+                  <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" :sku-code-by-id="skuCodeById" />
                 </li>
               </ul>
               <p v-if="!scope.errors.length && !scope.warnings.length" class="mt-3 text-xs text-accent-500 dark:text-accent-400">
@@ -260,7 +274,7 @@ function targetLabel(target: MarketplaceTargetSite) {
               <div class="font-semibold">原因：{{ issueMessage(issue) }}</div>
               <div v-if="issueNextAction(issue)" class="mt-1 text-rose-600 dark:text-rose-300">处理建议：{{ issueNextAction(issue) }}</div>
               <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
-              <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" />
+              <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" :sku-code-by-id="skuCodeById" />
             </li>
           </ul>
         </section>
@@ -275,7 +289,7 @@ function targetLabel(target: MarketplaceTargetSite) {
               <div class="font-semibold">提醒：{{ issueMessage(issue) }}</div>
               <div v-if="issueNextAction(issue)" class="mt-1 text-amber-600 dark:text-amber-300">处理建议：{{ issueNextAction(issue) }}</div>
               <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
-              <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" />
+              <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" :sku-code-by-id="skuCodeById" />
             </li>
           </ul>
         </section>
@@ -288,7 +302,7 @@ function targetLabel(target: MarketplaceTargetSite) {
             <p v-if="props.payloadPreview?.validationDigest" class="mt-1 text-xs text-accent-500 dark:text-accent-400">
               确认指纹 <span class="font-mono">{{ props.payloadPreview.validationDigest.slice(0, 16) }}…</span>，入队时将校验该指纹与当前草稿一致。
             </p>
-            <p v-else class="mt-1 text-xs text-accent-500 dark:text-accent-400">尚未生成预览。入队发布前必须先预览并确认以下摘要。</p>
+            <p v-else class="mt-1 text-xs text-accent-500 dark:text-accent-400">尚未生成预览。执行发布预检通过后将在此展示确认摘要。</p>
           </div>
           <span v-if="hasPayloadConfirmation" class="badge-info">预览已就绪</span>
         </div>
@@ -319,15 +333,16 @@ function targetLabel(target: MarketplaceTargetSite) {
           <table class="mt-2 w-full text-left"><thead><tr><th>卖家编码</th><th>库存</th><th>售价</th></tr></thead><tbody><tr v-for="row in props.payloadPreview.summary.skuItems" :key="String(row.sku_id)"><td class="py-2">{{ row.sku }}</td><td>{{ row.stock }}</td><td>{{ row.price }} {{ row.currency }}<p v-for="(destination, index) in (row.destinations as UnknownRecord[] || [])" :key="index" class="text-xs">{{ destination.site_id }} / {{ destination.logistic_type }}：{{ destination.net_proceeds != null ? '净收入 ' + destination.net_proceeds : destination.price }}</p></td></tr></tbody></table>
         </div>
         <p v-if="props.payloadPreview?.warning" class="mt-3 text-sm text-amber-700">{{ props.payloadPreview.warning }}</p>
-        <ul v-if="payloadWarnings.length" class="mt-3 space-y-1 text-sm text-amber-700 dark:text-amber-200">
-          <li v-for="issue in payloadWarnings" :key="issueIdentity(issue)" class="space-y-1">
-            <p>提醒：{{ issueMessage(issue) }}</p>
-            <p v-if="issueNextAction(issue)">处理建议：{{ issueNextAction(issue) }}</p>
-            <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
-            <PublishPrecheckAffectedCount :sku-ids="issue.affectedSkuIds" :asset-ids="issue.affectedAssetIds" />
-          </li>
-        </ul>
-        <pre class="mt-3 max-h-80 w-full max-w-full overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-100">{{ props.payloadPreview ? JSON.stringify(props.payloadPreview.payload, null, 2) : '尚未生成 payload。' }}</pre>
+        <details
+          v-if="props.payloadPreview"
+          class="mt-3 rounded-lg border border-accent-200 bg-white/80 p-3 dark:border-dark-700 dark:bg-dark-900/70"
+          data-testid="payload-raw-json-details"
+        >
+          <summary class="cursor-pointer select-none text-xs font-medium text-accent-600 hover:text-accent-900 dark:text-accent-300 dark:hover:text-white">
+            查看原始请求 JSON
+          </summary>
+          <pre class="mt-2 max-h-80 w-full max-w-full overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-100">{{ JSON.stringify(props.payloadPreview.payload, null, 2) }}</pre>
+        </details>
       </article>
     </div>
   </section>

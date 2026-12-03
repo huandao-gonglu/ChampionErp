@@ -563,26 +563,28 @@ export const useAiChatStore = defineStore('aiChat', () => {
     await response.body?.cancel()
     if (requestVersion === stopRequestVersion) await resyncFromServer(currentId, 0, true)
   }
-  function commandContext(): ChatCommandContext {
-    return { isBusy: canStop.value, openResume, startConversation, stopStreaming, refreshHistory }
-  }
-  function sendMessage(): void {
-    if (stopping.value || forking.value) return
-    const command = !images.attachments.value.length && matchChatCommand(input.value)
-    if (command && command.command.available(commandContext())) {
-      if (command.command.execute(commandContext(), command.arg)) input.value = ''
-      return
+  function submitMessage(rawText: string, options: { startNew?: boolean } = {}): boolean {
+    const startNew = options.startNew === true
+    if (stopping.value || forking.value) return false
+    if (!startNew) {
+      if (!restored && !chat.value) void restoreConversation()
+      if (restoring.value || restoreError.value || !canSend.value) return false
+    } else {
+      const hasContent = Boolean(rawText.trim() || images.attachments.value.length)
+      if (!hasContent || images.reading.value || (images.attachments.value.length && images.blocked.value)) {
+        return false
+      }
     }
-    if (!restored && !chat.value) void restoreConversation()
-    if (restoring.value || restoreError.value || !canSend.value) return
-    const attachments = images.attachments.value
+    const attachments = [...images.attachments.value]
     const files = attachments.map(item => item.part)
-    const text = input.value.trim() || '请读取图片上的内容。'
+    const text = rawText.trim() || '请读取图片上的内容。'
+    const handoffConversationId = startNew ? null : conversationLinkId.value
+    const handoffDraftIds = startNew ? [] : targetDraftIds.value
     if (handoffModelOperation('global.chat', {
-      target: floatingOpen.value ? undefined : '/aiWork' + (conversationLinkId.value ? `?conversation_id=${encodeURIComponent(conversationLinkId.value)}` : ''),
-      state: { chat: { text: input.value, attachments, conversationId: conversationLinkId.value, floating: floatingOpen.value, draftIds: targetDraftIds.value } },
-    })) return
-    if (!chat.value) startConversation()
+      target: floatingOpen.value ? undefined : '/aiWork' + (handoffConversationId ? `?conversation_id=${encodeURIComponent(handoffConversationId)}` : ''),
+      state: { chat: { text: rawText, attachments, conversationId: handoffConversationId, floating: floatingOpen.value, draftIds: handoffDraftIds } },
+    })) return false
+    if (startNew || !chat.value) startConversation()
     rememberConversation(activeConversationId.value)
     images.clear()
     input.value = ''
@@ -616,6 +618,27 @@ export const useAiChatStore = defineStore('aiChat', () => {
         if (files.length && status && status >= 400 && status < 500) restoreInput()
       })
     }
+    return true
+  }
+  function commandContext(): ChatCommandContext {
+    return {
+      isBusy: canStop.value,
+      hasAttachments: images.attachments.value.length > 0,
+      openResume,
+      startConversation,
+      sendInNewConversation: (text: string) => submitMessage(text, { startNew: true }),
+      stopStreaming,
+      refreshHistory,
+    }
+  }
+  function sendMessage(): void {
+    if (stopping.value || forking.value) return
+    const command = matchChatCommand(input.value)
+    if (command && command.command.available(commandContext())) {
+      if (command.command.execute(commandContext(), command.arg)) input.value = ''
+      return
+    }
+    submitMessage(input.value)
   }
   function stopStreaming(): void {
     const id = activeConversationId.value

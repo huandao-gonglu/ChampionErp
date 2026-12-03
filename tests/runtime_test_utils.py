@@ -3,6 +3,7 @@ from __future__ import annotations
 
 """测试用临时 AppContext，隔离路径、数据库和有状态服务。"""
 
+import os
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,6 +18,37 @@ from erp_web.context import (
     set_context,
 )
 from erp_web.db import ErpDatabase
+
+_BUNDLED_PRESETS = Path(__file__).resolve().parents[1] / "config" / "presets"
+
+
+class _LazyTestAppContext(AppContext):
+    """测试隔离上下文：仅在用例实际访问 context.db 时初始化临时 SQLite，避免纯单测重复建库。"""
+
+    def __init__(self, paths: AppPaths) -> None:
+        self._db: ErpDatabase | None = None
+        super().__init__(paths=paths, db=None)  # type: ignore[arg-type]
+
+    @property
+    def db(self) -> ErpDatabase:
+        with self._lazy_lock:
+            if self._db is None:
+                self._db = ErpDatabase(self.paths.db_path)
+            return self._db
+
+    @db.setter
+    def db(self, value: ErpDatabase | None) -> None:
+        self._db = value
+
+
+def _link_or_copy_presets(target: Path) -> None:
+    if not _BUNDLED_PRESETS.exists() or target.exists() or target.is_symlink():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(_BUNDLED_PRESETS, target)
+    except OSError:
+        shutil.copytree(_BUNDLED_PRESETS, target, dirs_exist_ok=True)
 
 
 def seed_store_currency(
@@ -91,7 +123,7 @@ def seed_store_currency(
 
 
 @contextmanager
-def temp_app_context(app_dir: Path) -> Iterator[AppContext]:
+def temp_app_context(app_dir: Path, *, lazy_db: bool = False) -> Iterator[AppContext]:
     """Install a process context (paths + ErpDatabase) rooted at ``app_dir``.
 
     ``ErpDatabase`` runs its schema initialization in the constructor, so the
@@ -103,14 +135,8 @@ def temp_app_context(app_dir: Path) -> Iterator[AppContext]:
     # 数据库，既破坏测试隔离，也会让 schema 升级被本地旧库阻断。
     previous = peek_context()
     paths = AppPaths.from_app_dir(Path(app_dir))
-    bundled_presets = Path(__file__).resolve().parents[1] / "config" / "presets"
-    if bundled_presets.exists():
-        shutil.copytree(
-            bundled_presets,
-            paths.config_dir / "presets",
-            dirs_exist_ok=True,
-        )
-    context = AppContext(paths=paths, db=ErpDatabase(paths.db_path))
+    _link_or_copy_presets(paths.config_dir / "presets")
+    context = _LazyTestAppContext(paths=paths) if lazy_db else AppContext(paths=paths, db=ErpDatabase(paths.db_path))
     set_context(context)
     try:
         yield context

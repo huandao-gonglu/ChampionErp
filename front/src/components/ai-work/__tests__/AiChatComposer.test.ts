@@ -129,6 +129,40 @@ describe('AiChatComposer 斜杠命令面板', () => {
     expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(false)
   })
 
+  it('Tab 对 /new 预填命令前缀并收起面板，继续输入正文后 Enter 正常发送', async () => {
+    const { store, wrapper } = mountComposer()
+    await typeInput(wrapper, '/n')
+    expect(wrapper.find('[data-testid="ai-chat-command-new"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Tab' })
+    expect(store.input).toBe('/new ')
+    expect(store.activeConversationId).toBeNull()
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(false)
+
+    await typeInput(wrapper, '/new 帮我查今天订单')
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('send')).toHaveLength(1)
+  })
+
+  it('附带图片时面板仅启用 /new 且选中先预填前缀，避免未写正文误发出图片', async () => {
+    const { store, wrapper } = mountComposer()
+    await store.images.add([new File(['image'], '商品.png', { type: 'image/png' })])
+    await typeInput(wrapper, '/')
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="ai-chat-command-new"]').attributes('aria-disabled')).toBeUndefined()
+    expect(wrapper.get('[data-testid="ai-chat-command-resume"]').attributes('aria-disabled')).toBe('true')
+
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Enter' })
+    expect(store.input).toBe('/new ')
+    expect(store.activeConversationId).toBeNull()
+    expect(wrapper.emitted('send')).toBeUndefined()
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(false)
+
+    await typeInput(wrapper, '/r')
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(false)
+  })
+
   it('Escape 关闭面板并保留输入', async () => {
     const { store, wrapper } = mountComposer()
     await typeInput(wrapper, '/')

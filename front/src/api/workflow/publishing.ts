@@ -1,5 +1,3 @@
-import { preparePublishWithProgress } from './publishPreparationStream'
-import type { BackendPublishPreparationProgress } from '@/types/workflow'
 import { apiClient } from '@/api/client'
 import { selectedPricingTargets } from '@/types/pricing'
 import type {
@@ -300,19 +298,35 @@ function normalizeDraftPricingBatch(data: UnknownRecord, draft: DraftDetail, inp
   }
 }
 
-export async function publishPrecheck(draft: DraftDetail, target: MarketplaceTargetSite): Promise<{ draft: DraftDetail; precheck: PublishPrecheck; platformResults: UnknownRecord; productsIndex?: ProductIndexItem[]; draftsIndex?: DraftIndexItem[]; productContext?: DraftMutationResponse['productContext'] }> {
+export async function publishPrecheck(draft: DraftDetail, target: MarketplaceTargetSite): Promise<{ draft: DraftDetail; precheck: PublishPrecheck; preview?: PayloadPreviewResult; platformResults: UnknownRecord; productsIndex?: ProductIndexItem[]; draftsIndex?: DraftIndexItem[]; productContext?: DraftMutationResponse['productContext'] }> {
   const response = await apiClient.post('/api/publish-precheck', requiredDraftTarget(draft, target, '发布预检'))
   const data = asRecord(response.data)
   ensureOk(data, '预检失败')
   const platform = getString(data, ['platform'], target.platform)
   const result = asRecord(asRecord(data.platforms)[platform])
   const mutation = normalizeDraftMutation(data)
+  const validationDigest = getString(data, ['validation_digest', 'validationDigest'])
+  const preview: PayloadPreviewResult | undefined = validationDigest
+    ? {
+      platform: platform as Marketplace,
+      site: getString(data, ['site'], target.site),
+      target: asRecord(data.target),
+      status: getString(data, ['status'], 'ready'),
+      path: getString(data, ['path']),
+      payload: asRecord(data.payload),
+      warning: getString(data, ['warning']),
+      validationDigest,
+      summary: asRecord(data.summary),
+      warnings: precheckIssues(data.warnings, 'warning'),
+    }
+    : undefined
   return {
     draft: mutation.draft,
     precheck: normalizePublishPrecheck(result, {
       requireLayeredScopes: platform === 'mercadolibre',
       expectedMarkets: platform === 'mercadolibre' ? target.sitesToSell || [] : undefined,
     }),
+    preview,
     platformResults: asRecord(data.platforms),
     productsIndex: normalizeProductsIndex(data.productsIndex),
     draftsIndex: normalizeDraftsIndex(data.draftsIndex),
@@ -337,32 +351,6 @@ export async function runCategoryPrecheck(draft: DraftDetail, target: Marketplac
       category_path: data.category_path, missing_fields: stringList(data.missing_fields),
       errors: stringList(data.errors),
     },
-  }
-}
-
-export async function previewPublishPayload(draft: DraftDetail, target: MarketplaceTargetSite, onProgress?: (progress: BackendPublishPreparationProgress) => void): Promise<PayloadPreviewResult & { draft?: DraftDetail; productContext?: DraftMutationResponse['productContext']; productsIndex?: ProductIndexItem[]; draftsIndex?: DraftIndexItem[] }> {
-  // 素材数量决定总耗时；传输逐项超时由后端控制，页面等待实际准备结果。
-  const body = requiredDraftTarget(draft, target, '预览发布 payload')
-  const data = onProgress
-    ? await preparePublishWithProgress(body, onProgress)
-    : asRecord((await apiClient.post('/api/publish-payload-preview', body, { timeout: 0 })).data)
-  ensureOk(data, '生成 payload 失败')
-  const mutation = isRecord(data.draft) ? normalizeDraftMutation(data) : null
-  return {
-    platform: getString(data, ['platform'], target.platform),
-    site: getString(data, ['site'], target.site),
-    target: asRecord(data.target),
-    status: getString(data, ['status']),
-    path: getString(data, ['path']),
-    payload: asRecord(data.payload),
-    warning: getString(data, ['warning']),
-    validationDigest: getString(data, ['validation_digest', 'validationDigest']),
-    summary: asRecord(data.summary),
-    warnings: precheckIssues(data.warnings, 'warning'),
-    draft: mutation?.draft,
-    productContext: mutation?.productContext,
-    productsIndex: mutation?.productsIndex,
-    draftsIndex: mutation?.draftsIndex,
   }
 }
 

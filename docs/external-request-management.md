@@ -5,8 +5,8 @@
 ## 入口与职责
 
 - `schemas/external_requests.py`：定义 `RequestContext`、`RequestFailure`、`ExternalRequestBlocked`、`ExternalRequestNotSent`、`ExternalRequestOutcomeUnknown`；平台错误公共类型在 `schemas/platform_errors.py`。
-- `services/external_request_context.py`：关联 HTTP、后台 Job、AI Tool 的来源、取消、期限、单轮请求上限与授权穿透标记。仅读取本地身份，不做远端预检查；凭据只存 SHA-256 指纹。
-- `services/external_request_limiter.py`：进程内纯内存并发闸门、速率令牌桶、AIMD 自适应有效上限、配额余量均匀节奏、共享背压退避、短熔断、单轮 AI 预算与鉴权熔断。使用 `threading.Condition` 精确等待，零 SQLite 轮询写锁。
+- `services/external_request_context.py`：关联 HTTP、后台 Job、AI Tool 的来源、取消、期限、单轮请求上限与授权穿透标记。仅读取本地身份，不做远端预检查；凭据只存 SHA-256 指纹。后台异步任务（如 `PublishingBus._run_platform`）可通过 `detach=True` 独立于前台请求/AI 对话回合运行。
+- `services/external_request_limiter.py`：进程内纯内存并发闸门、速率令牌桶、AIMD 自适应有效上限、配额余量均匀节奏、共享背压退避、短熔断、单轮 AI 预算与鉴权熔断。使用 `threading.Condition` 精确等待，零 SQLite 轮询写锁。自有图床请求（`image_hosting:s3`、`image_hosting:public`）与第三方平台 API 预算隔离，使用独立的高上限桶（500 次），不挤占 AI 单轮 40 次第三方平台调用额度。
 - `services/platform_request_policy.py`：纯函数，优先按 HTTP 状态码和平台结构化业务 `code` 识别拒绝、限流与响应配额头（Ozon `Ratelimit-Remaining`、Yandex `X-RateLimit-Resource-Remaining/Until`）。
 - `services/external_request_manager.py`：业务 urllib 外发唯一入口。本机 Chrome CDP（`services/browser_debug_http.py`）、New API 内部桥接、Turnstile 与原生 AI Provider/SDK 推理保持独立边界。AI 发起的业务工具经本管理器约束，单轮默认最多 **40 次**真实外发。
 - `stores/external_request_store.py`：独立观测审计库 `external-requests.sqlite3`（schema v3、WAL、`0600`），仅保留脱敏后的 `external_attempts` 单表，供事后查账、24 小时写入 `outcome_unknown` 防重放及同凭据只读历史核验。保留期清理（30 天 / 100,000 条）节流执行，不拖慢每次请求。

@@ -18,17 +18,16 @@ class _Adapter:
     def __init__(self) -> None:
         self.prepare_calls = 0
 
-    def prepare_product(self, product: dict, config: dict, *, on_progress=None) -> dict:
+    def prepare_product(self, product: dict, config: dict) -> dict:
         self.prepare_calls += 1
         prepared = deepcopy(product)
-        # 模拟显式上传的交付结果。
         pool = prepared.get("source", {}).get("image_pool", [])
         for item in pool:
             if isinstance(item, dict) and not str(item.get("url") or "").startswith("https://"):
                 item["url"] = f"https://images.example.test/{item.get('id')}.jpg"
         return prepared
 
-    def validate_draft(self, context, config: dict, *, image_stage="final") -> dict:
+    def validate_draft(self, context, config: dict) -> dict:
         return {
             "platform": "yandex",
             "ok": True,
@@ -118,7 +117,7 @@ def workflow_boundary(monkeypatch):
         }
     }
     context = SimpleNamespace(
-        config=SimpleNamespace(load_store_config=lambda: deepcopy(store_config), image_hosting_commit_scope=nullcontext),
+        config=SimpleNamespace(load_store_config=lambda: deepcopy(store_config)),
         image_delivery=SimpleNamespace(inspect_product=lambda product, platform: [], _target_asset_ids=lambda *args: set()),
         products=_Products(),
         publishing_bus=bus,
@@ -171,13 +170,13 @@ def workflow_boundary(monkeypatch):
     return adapter, store_config, bus
 
 
-def test_preview_returns_digest_summary_and_sanitized_payload(workflow_boundary) -> None:
+def test_precheck_returns_digest_summary_and_sanitized_payload_without_uploading(workflow_boundary) -> None:
     adapter, _store_config, _bus = workflow_boundary
-    response, status = publish_workflows.preview_publish_payload({"draft_id": "draft-y1"})
+    response, status = publish_workflows.precheck_publish_payload({"draft_id": "draft-y1"})
 
     assert status == 200
     assert response["ok"] is True
-    assert response["status"] == "preview_only"
+    assert response["status"] == "ready"
     assert response["validation_digest"]
     assert len(response["validation_digest"]) == 64
     assert response["summary"]["sku_items"][0]["price"] == "1299"
@@ -185,10 +184,10 @@ def test_preview_returns_digest_summary_and_sanitized_payload(workflow_boundary)
     # 店铺身份不能泄露明文 business_id/campaign_id
     assert "222" not in response["summary"]["store_identity"]
     assert response["payload"]["offer_id"] == "SKU-001"
-    assert adapter.prepare_calls == 1
+    assert adapter.prepare_calls == 0
 
-    # digest 稳定：同一事实重复预览结果一致
-    second, _ = publish_workflows.preview_publish_payload({"draft_id": "draft-y1"})
+    # digest 稳定：同一事实重复预检结果一致
+    second, _ = publish_workflows.precheck_publish_payload({"draft_id": "draft-y1"})
     assert second["validation_digest"] == response["validation_digest"]
 
 
@@ -204,60 +203,31 @@ def test_precheck_does_not_prepare_or_upload_assets(workflow_boundary) -> None:
     assert adapter.prepare_calls == 0
 
 
-def test_precheck_reports_unprepared_local_images_without_uploading(
+def test_precheck_reports_source_issues_without_uploading(
     workflow_boundary,
 ) -> None:
-    """普通预检保留尚未准备状态，显式准备入口负责上传。"""
-
     adapter, _store_config, _bus = workflow_boundary
-    adapter.validate_draft = lambda context, config, **kwargs: (
-        {
-            "platform": "yandex",
-            "ok": False,
-            "errors": [
-                {
-                    "code": "IMAGE_NOT_PUBLIC",
-                    "field": "images",
-                    "message": "Yandex 发布图片必须是平台可访问的 HTTPS 公网 URL",
-                    "severity": "error",
-                }
-            ],
-            "warnings": [],
-            "checked_at": "2026-08-16T00:00:00Z",
-        }
-        if any(
-            not str(item.get("url") or "").startswith("https://")
-            for item in context.product.get("source", {}).get("image_pool", [])
-        )
-        else {
-            "platform": "yandex",
-            "ok": True,
-            "errors": [],
-            "warnings": [],
-            "checked_at": "2026-08-16T00:00:00Z",
-        }
-    )
+    adapter.validate_draft = lambda context, config, **kwargs: {
+        "platform": "yandex",
+        "ok": False,
+        "errors": [
+            {
+                "code": "IMAGE_SOURCE_MISSING",
+                "field": "images",
+                "message": "原图文件不存在",
+                "severity": "error",
+            }
+        ],
+        "warnings": [],
+        "checked_at": "2026-08-16T00:00:00Z",
+    }
 
-    def local_image_loader(body, **_kwargs):
-        context = deepcopy(_yandex_context())
-        context["product"]["source"] = {
-            "image_pool": [
-                {"id": "image-1", "path": "/tmp/images/local-main.jpg", "selected": True, "platforms": ["yandex"], "is_main": True}
-            ]
-        }
-        return context, None, 200
-
-    from erp_web.runtime_units import publish_workflows as workflows
-
-    original_loader = workflows.load_required_draft_publish_context
-    workflows.load_required_draft_publish_context = local_image_loader
-    try:
-        response, status = workflows.precheck_publish_payload({"draft_id": "draft-y1"})
-    finally:
-        workflows.load_required_draft_publish_context = original_loader
+    response, status = publish_workflows.precheck_publish_payload({"draft_id": "draft-y1"})
 
     assert status == 200
     assert response["platforms"]["yandex"]["ok"] is False
+    assert "payload" not in response
+    assert "validation_digest" not in response
     assert adapter.prepare_calls == 0
 
 
@@ -277,13 +247,13 @@ def test_enqueue_with_valid_digest_creates_job_with_server_generated_key(
     workflow_boundary,
 ) -> None:
     _adapter, _store, bus = workflow_boundary
-    preview, _ = publish_workflows.preview_publish_payload({"draft_id": "draft-y1"})
+    precheck, _ = publish_workflows.precheck_publish_payload({"draft_id": "draft-y1"})
 
     response, status = publish_workflows.enqueue_publish_job(
         {
             "draft_id": "draft-y1",
             "confirm": True,
-            "validation_digest": preview["validation_digest"].upper(),
+            "validation_digest": precheck["validation_digest"].upper(),
             # 客户端伪造的幂等键/确认时间必须被忽略
             "idempotency_key": "client-forged-key",
             "confirmed_at": "1970-01-01T00:00:00Z",
@@ -297,7 +267,7 @@ def test_enqueue_with_valid_digest_creates_job_with_server_generated_key(
     assert enqueue_call["idempotency_key"].startswith("manual:")
     assert enqueue_call["idempotency_key"] != "client-forged-key"
     approval = enqueue_call["approved_publications"]["yandex"]
-    assert approval["validation_digest"] == preview["validation_digest"].lower()
+    assert approval["validation_digest"] == precheck["validation_digest"].lower()
     assert approval["payload"]["offer_id"] == "SKU-001"
 
 
@@ -313,7 +283,7 @@ def test_enqueue_with_stale_digest_is_conflict(workflow_boundary) -> None:
     assert response["error_code"] == "PUBLISH_CONFIRMATION_STALE"
 
 
-def test_preview_precheck_failure_returns_structured_errors(
+def test_precheck_failure_returns_structured_errors_without_payload(
     workflow_boundary,
 ) -> None:
     adapter, _store, _bus = workflow_boundary
@@ -332,17 +302,18 @@ def test_preview_precheck_failure_returns_structured_errors(
         "checked_at": "2026-08-16T00:00:00Z",
     }
 
-    response, status = publish_workflows.preview_publish_payload({"draft_id": "draft-y1"})
+    response, status = publish_workflows.precheck_publish_payload({"draft_id": "draft-y1"})
 
-    assert status == 400
-    assert response["ok"] is False
-    assert response["status"] == "precheck_failed"
-    assert response["precheck"]["errors"][0]["code"] == "CATEGORY_INVALID"
+    assert status == 200
+    assert response["ok"] is True
+    assert response["platforms"]["yandex"]["ok"] is False
+    assert response["platforms"]["yandex"]["errors"][0]["code"] == "CATEGORY_INVALID"
     assert "payload" not in response
+    assert "validation_digest" not in response
 
 
-def test_unsupported_platform_preview_fails_closed() -> None:
-    response, status = publish_workflows.preview_publish_payload(
+def test_unsupported_platform_precheck_fails_closed() -> None:
+    response, status = publish_workflows.precheck_publish_payload(
         {"draft_id": "draft-x", "platform": "wildberries"}
     )
     assert status == 501

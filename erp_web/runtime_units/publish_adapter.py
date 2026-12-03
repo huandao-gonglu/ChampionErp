@@ -5,7 +5,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from erp_web import marketplaces as marketplace_api
-from erp_web.schemas.publish import PublishPreparationObserver
 from erp_web.context import AppContext, get_context
 from erp_web.marketplace_registry import CAP_PUBLISH, platform_has_capability, platform_label
 from erp_web.marketplaces.publisher import PlatformPublisher, PublishAdapterError
@@ -15,7 +14,6 @@ from erp_web.runtime_units.publishing_bus_core import PublishingBus
 from erp_web.stores.product_store import normalize_product_fields
 
 from .sku_publish_adapter import SkuGroupPublishingAdapter
-from .image_delivery_persistence import persist_delivered_image_pool
 from .publish_helpers import (
     _required_attribute_summary,
     build_mercadolibre_publish_payload,
@@ -125,11 +123,10 @@ class MercadoLibrePublishingAdapter:
             and error.details.get("outcome_unknown") is not True
         )
 
-    def prepare_product(self, product: dict[str, Any], config: dict[str, Any], *, on_progress: PublishPreparationObserver | None = None) -> dict[str, Any]:
-        # User Products 只接受 Mercado picture ID。统一发布队列必须在编译
-        # payload 前完成上传，不能依赖已删除的特殊“真实发布”入口。
+    def prepare_product(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+        # User Products 只接受 Mercado picture ID。统一发布队列在正式提交前完成水印合成与上传。
         token = self._require_auth_token(config)
-        uploaded = ensure_mercadolibre_pictures_uploaded(product, token, on_progress=on_progress)
+        uploaded = ensure_mercadolibre_pictures_uploaded(product, token)
         if not uploaded.get("ok"):
             errors = [
                 str(item.get("message") or "")
@@ -174,7 +171,6 @@ class MercadoLibrePublishingAdapter:
         self,
         context: "PreparedPublishContext",
         config: dict[str, Any],
-        *, image_stage: str = "final",
     ) -> dict[str, Any]:
         result = validate_mercadolibre_draft(
             context.product,
@@ -182,7 +178,6 @@ class MercadoLibrePublishingAdapter:
             context.category_record,
             category_definition=context.category_definition,
             category_currency_cache=context.category_currency_cache,
-            image_stage=image_stage,
             session=context.validation_session,
         )
         return _flag_definition_unavailable(context, result)
@@ -198,8 +193,18 @@ class MercadoLibrePublishingAdapter:
             category_definition=context.category_definition,
         )
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
-        return validate_mercadolibre_publish_payload(payload, config)
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[str]:
+        return validate_mercadolibre_publish_payload(
+            payload,
+            config,
+            allow_pending_images=allow_pending_images,
+        )
 
     def publish_payload(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         token = self._require_auth_token(config)
@@ -262,11 +267,8 @@ class OzonPublishingAdapter:
 
     platform = "ozon"
 
-    def prepare_product(self, product: dict[str, Any], config: dict[str, Any], *, on_progress: PublishPreparationObserver | None = None) -> dict[str, Any]:
-        prepared = get_context().image_delivery.prepare_product(product, self.platform, on_progress=on_progress)
-        if on_progress:
-            on_progress({"stage": "saving_images"})
-        return persist_delivered_image_pool(prepared, product, self.platform)
+    def prepare_product(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+        return get_context().image_delivery.prepare_product(product, self.platform)
 
     def resolve_category(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         product = normalize_product_fields(product)
@@ -290,10 +292,9 @@ class OzonPublishingAdapter:
         self,
         context: "PreparedPublishContext",
         config: dict[str, Any],
-        *, image_stage: str = "final",
     ) -> dict[str, Any]:
         result = validate_ozon_draft(
-            context.product, config, context.category_record, image_stage=image_stage,
+            context.product, config, context.category_record,
             session=context.validation_session
         )
         return _flag_definition_unavailable(context, result)
@@ -307,8 +308,18 @@ class OzonPublishingAdapter:
             context.product, config, context.category_record
         )
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
-        return validate_ozon_publish_payload(payload, config)
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[str]:
+        return validate_ozon_publish_payload(
+            payload,
+            config,
+            allow_pending_images=allow_pending_images,
+        )
 
     def publish_payload(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         store = config.get(self.platform) if isinstance(config.get(self.platform), dict) else {}
@@ -391,13 +402,10 @@ class YandexPublishingAdapter:
         from .yandex_publish_batch import confirm_many
         return confirm_many(results, config)
 
-    def prepare_product(self, product: dict[str, Any], config: dict[str, Any], *, on_progress: PublishPreparationObserver | None = None) -> dict[str, Any]:
+    def prepare_product(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         if str(config.get('yandex', {}).get('placement_type') or '').upper() == 'FBS':
-            get_context().yandex_logistics.pricing_plans(force_refresh=True)
-        prepared = get_context().image_delivery.prepare_product(product, self.platform, on_progress=on_progress)
-        if on_progress:
-            on_progress({"stage": "saving_images"})
-        return persist_delivered_image_pool(prepared, product, self.platform)
+            get_context().yandex_logistics.pricing_plans()
+        return get_context().image_delivery.prepare_product(product, self.platform)
 
     def resolve_category(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         # 类目身份只来自平台草稿；不再回落到商品级规则副本。
@@ -427,11 +435,10 @@ class YandexPublishingAdapter:
         self,
         context: "PreparedPublishContext",
         config: dict[str, Any],
-        *, image_stage: str = "final",
     ) -> dict[str, Any]:
         validate = validate_prepared_yandex_draft if context.validation_session is not None else validate_yandex_draft
         result = validate(
-            context.product, config, context.category_record, image_stage=image_stage,
+            context.product, config, context.category_record,
             session=context.validation_session
         )
         return _flag_definition_unavailable(context, result)
@@ -445,8 +452,18 @@ class YandexPublishingAdapter:
             context.product, config, context.category_record
         )
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
-        return validate_yandex_publish_payload(payload, config)
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[str]:
+        return validate_yandex_publish_payload(
+            payload,
+            config,
+            allow_pending_images=allow_pending_images,
+        )
 
     def publish_payload(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         return publish_yandex_payload(payload, config)

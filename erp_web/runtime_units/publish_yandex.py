@@ -620,10 +620,14 @@ def build_yandex_publish_payload(
     }
 
 
-def _public_picture_invalid(url: Any) -> bool:
+def _public_picture_invalid(url: Any, *, allow_pending_images: bool = False) -> bool:
+    from erp_web.schemas.publish import is_pending_asset_ref
+
     text = str(url or "").strip()
     if not text:
         return True
+    if is_pending_asset_ref(text):
+        return not allow_pending_images
     lowered = text.lower()
     if lowered.startswith("data:") or lowered.startswith("file:"):
         return True
@@ -637,6 +641,8 @@ def _public_picture_invalid(url: Any) -> bool:
 def validate_yandex_publish_payload(
     payload: Any,
     config: dict[str, Any],
+    *,
+    allow_pending_images: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     store = _yandex_store(config)
@@ -676,7 +682,7 @@ def validate_yandex_publish_payload(
     pictures = offer.get("pictures") if isinstance(offer.get("pictures"), list) else []
     if not pictures:
         errors.append("图片")
-    elif any(_public_picture_invalid(url) for url in pictures):
+    elif any(_public_picture_invalid(url, allow_pending_images=allow_pending_images) for url in pictures):
         errors.append("图片必须是平台可访问的 HTTPS 公网 URL")
     parameter_values = (
         offer.get("parameterValues")

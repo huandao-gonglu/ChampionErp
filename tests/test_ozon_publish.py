@@ -228,7 +228,9 @@ def test_build_ozon_publish_payload_accepts_dictionary_id_zero_as_free_text() ->
     assert model_attribute["values"] == [{"value": "F30"}]
 
 
-def test_ozon_payload_prefers_delivery_url_over_local_preview(tmp_path) -> None:
+def test_ozon_payload_never_leaks_local_preview_url(tmp_path) -> None:
+    from erp_web.schemas.publish import parse_pending_asset_ref
+
     product = _product()
     local_image = tmp_path / "main.jpg"
     local_image.write_bytes(b"local-preview")
@@ -238,9 +240,13 @@ def test_ozon_payload_prefers_delivery_url_over_local_preview(tmp_path) -> None:
 
     payload = build_ozon_publish_payload(product, _config(), _record())
 
-    assert payload["items"][0]["images"] == [
-        "https://cdn.example.com/ozon-main.jpg"
-    ]
+    assert len(payload["items"][0]["images"]) == 1
+    ref = payload["items"][0]["images"][0]
+    assert not ref.startswith("/file?")
+    parsed = parse_pending_asset_ref(ref)
+    assert parsed is not None and parsed[0] == pool_item["id"]
+    assert validate_ozon_publish_payload(payload, _config(), allow_pending_images=True) == []
+    assert validate_ozon_publish_payload(payload, _config(), allow_pending_images=False) != []
 
 
 def test_ozon_category_pair_does_not_fall_back_to_product_category_record() -> None:

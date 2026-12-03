@@ -13,7 +13,6 @@ import type {
   DraftPublishOperation,
   MarketplaceTargetSite,
   PayloadPreviewState,
-  PublishPreparationState,
   PublishPrecheck,
   UnknownRecord,
 } from '@/types/workflow'
@@ -56,7 +55,6 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
       precheck: null as PublishPrecheck | null,
       precheckResults: {} as UnknownRecord,
       payloadPreview: null as PayloadPreviewState | null,
-      preparationProgress: null as PublishPreparationState | null,
       publishFailure: null as { operation: DraftPublishOperation; message: string } | null,
       queuedPublishJobId: '',
       loading: false,
@@ -133,10 +131,6 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
       ...runtime,
       ...toRefs(state),
       isCurrent: attached,
-      onPreparationProgress: (progress) => {
-        if (!attached()) return
-        state.preparationProgress = progress ? { ...state.preparationProgress, ...progress } : null
-      },
       currentDraft: draft,
       currentDraftProductContext: computed({
         get: () => runtime.currentDraftProductContext.value,
@@ -207,7 +201,6 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
     }, () => {
       state.precheck = null
       state.payloadPreview = null
-      if (!state.busy) state.preparationProgress = null
     }, { flush: 'sync' })
 
     async function execute<T>(operation: () => T | Promise<T>) {

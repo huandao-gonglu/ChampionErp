@@ -1,22 +1,33 @@
 from __future__ import annotations
 
-from typing import Any, Callable, Literal, TypedDict
+from typing import Any, TypedDict
 
 from .product import Product
 
-
-class PublishPreparationCounts(TypedDict, total=False):
-    completed: int
-    total: int
+PENDING_ASSET_PREFIX = "pending-asset:"
 
 
-class PublishPreparationProgress(PublishPreparationCounts):
-    """一次素材准备请求的实时进度；数量按唯一图片计，包含已上传素材的复用。"""
+def format_pending_asset_ref(asset_id: str, source_sha256: str) -> str:
+    normalized_id = str(asset_id or "").strip()
+    normalized_sha = str(source_sha256 or "").strip().lower()
+    if not normalized_id or len(normalized_sha) != 64 or any(c not in "0123456789abcdef" for c in normalized_sha):
+        raise ValueError("待发布图片引用缺少有效 asset_id 或 SHA-256 摘要")
+    return f"{PENDING_ASSET_PREFIX}{normalized_id}:{normalized_sha}"
 
-    stage: Literal["validating_source", "uploading", "saving_images", "validating_final", "building_preview", "saving_preview"]
+
+def parse_pending_asset_ref(value: Any) -> tuple[str, str] | None:
+    text = str(value or "").strip()
+    if not text.startswith(PENDING_ASSET_PREFIX):
+        return None
+    body = text[len(PENDING_ASSET_PREFIX):]
+    asset_id, sep, digest = body.rpartition(":")
+    if not sep or not asset_id or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    return asset_id, digest
 
 
-PublishPreparationObserver = Callable[[PublishPreparationProgress], None]
+def is_pending_asset_ref(value: Any) -> bool:
+    return parse_pending_asset_ref(value) is not None
 
 
 class PublishConfirmation(TypedDict, total=False):
@@ -113,10 +124,11 @@ class PublishJobSummary(TypedDict):
 
 
 __all__ = [
+    "PENDING_ASSET_PREFIX",
+    "format_pending_asset_ref",
+    "is_pending_asset_ref",
+    "parse_pending_asset_ref",
     "PublishConfirmation",
-    "PublishPreparationCounts",
-    "PublishPreparationProgress",
-    "PublishPreparationObserver",
     "PublishJob",
     "PublishJobMarketResultSummary",
     "PublishJobPlatformSummary",

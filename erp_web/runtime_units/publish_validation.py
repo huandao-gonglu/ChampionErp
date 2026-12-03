@@ -375,7 +375,6 @@ def validate_mercadolibre_draft(
     *,
     category_definition: CategoryDefinition | None = None,
     category_currency_cache: dict[tuple[str, str], tuple[str, ...]] | None = None,
-    image_stage: str = "final",
     session: PublishValidationSession | None = None,
 ) -> dict[str, Any]:
     session = session if session is not None else PublishValidationSession()
@@ -400,7 +399,7 @@ def validate_mercadolibre_draft(
     attrs = draft.get("attributes") if isinstance(draft.get("attributes"), dict) else {}
     pkg = draft.get("package_dimensions") if isinstance(draft.get("package_dimensions"), dict) else {}
     images = _draft_images(product, "mercadolibre", draft)
-    for problem in get_context().image_delivery.inspect_mercado_watermarks(product, stage=image_stage):
+    for problem in get_context().image_delivery.inspect_mercado_sources(product):
         errors.append({**precheck_item(problem.code, "images", problem.message, "error", problem.next_action),
                        "affected_asset_ids": [problem.asset_id]})
     listing_model = str(store.get("listing_model") or "").strip()
@@ -642,11 +641,13 @@ def validate_mercadolibre_draft(
                     "前往类目属性页重新选择类目，或在授权页调整店铺发布币种后重新核价",
                 )
             )
-    try:
-        if int(float(str(draft.get("stock") or "0").strip() or "0")) <= 0:
-            raise ValueError
-    except Exception:
-        errors.append(precheck_item("STOCK_MISSING", "stock", "库存缺失或无效", "error", "前往商品编辑页填写库存"))
+    raw_stock = str(draft.get("stock") or "").strip()
+    if not (session.sku_inputs_checked and not raw_stock.isdigit()):
+        try:
+            if int(float(raw_stock or "0")) <= 0:
+                raise ValueError
+        except Exception:
+            errors.append(precheck_item("STOCK_MISSING", "stock", "库存缺失或无效", "error", "前往商品编辑页填写库存"))
     if not images:
         errors.append(precheck_item("IMAGE_MISSING", "images", "缺少商品图片", "error", "前往图片池导入并勾选图片"))
     if images and not _has_main_image(product, "mercadolibre", draft):
@@ -734,18 +735,18 @@ def validate_mercadolibre_draft(
 
 def validate_yandex_draft(
     product: dict[str, Any], config: dict[str, Any], category_record: dict[str, Any] | None = None,
-    *, image_stage: str = "final", session: PublishValidationSession | None = None,
+    *, session: PublishValidationSession | None = None,
 ) -> dict[str, Any]:
     """原始商品入口；规范化一次后交给无重复规范化的校验主体。"""
     return validate_prepared_yandex_draft(
         normalize_product_fields(product), config, category_record,
-        image_stage=image_stage, session=session,
+        session=session,
     )
 
 
 def validate_prepared_yandex_draft(
     product: dict[str, Any], config: dict[str, Any], category_record: dict[str, Any] | None = None,
-    *, image_stage: str = "final", session: PublishValidationSession | None = None,
+    *, session: PublishValidationSession | None = None,
 ) -> dict[str, Any]:
     """检查规范化后的单 SKU 投影；组入口只需规范化一次整组商品。"""
     session = session if session is not None else PublishValidationSession()
@@ -863,14 +864,12 @@ def validate_prepared_yandex_draft(
     if not images:
         errors.append(precheck_item("IMAGE_MISSING", "images", "缺少图片", "error", "前往图片池导入图片"))
     else:
-        problems = get_context().image_delivery.inspect_product(product, "yandex", stage=image_stage, cache=session.images)
+        problems = get_context().image_delivery.inspect_product(product, "yandex", cache=session.images)
         image_issues = PrecheckIssues()
         for problem in problems:
             image_issues.add({**precheck_item(problem.code, "images", problem.message, "error", problem.next_action),
                               "affected_asset_ids": [problem.asset_id]})
         errors.extend(image_issues.values())
-        if image_stage == "final" and not problems and any(not str(image).startswith(("https://", "http://")) for image in images):
-            errors.append(precheck_item("IMAGE_NOT_PUBLIC", "images", "发布图片需要 HTTP(S) 公网地址", "error", "调用 product_publish_prepare 准备发布图片后重新校验"))
     pkg = draft.get("package_dimensions") if isinstance(draft.get("package_dimensions"), dict) else {}
     for field in ("length_cm", "width_cm", "height_cm"):
         try:
@@ -895,7 +894,7 @@ def validate_ozon_draft(
     product: dict[str, Any],
     config: dict[str, Any],
     category_record: dict[str, Any] | None = None,
-    *, image_stage: str = "final",
+    *,
     session: PublishValidationSession | None = None,
 ) -> dict[str, Any]:
     session = session if session is not None else PublishValidationSession()
@@ -948,14 +947,12 @@ def validate_ozon_draft(
     if not images:
         errors.append(precheck_item("IMAGE_MISSING", "images", "缺少图片", "error", "前往图片池导入图片"))
     else:
-        problems = get_context().image_delivery.inspect_product(product, "ozon", stage=image_stage, cache=session.images)
+        problems = get_context().image_delivery.inspect_product(product, "ozon", cache=session.images)
         image_issues = PrecheckIssues()
         for problem in problems:
             image_issues.add({**precheck_item(problem.code, "images", problem.message, "error", problem.next_action),
                               "affected_asset_ids": [problem.asset_id]})
         errors.extend(image_issues.values())
-        if image_stage == "final" and not problems and any(not str(image).startswith(("https://", "http://")) for image in images):
-            errors.append(precheck_item("IMAGE_NOT_PUBLIC", "images", "发布图片需要 HTTP(S) 公网地址", "error", "调用 product_publish_prepare 准备发布图片后重新校验"))
     pkg = draft.get("package_dimensions") if isinstance(draft.get("package_dimensions"), dict) else {}
     for field in ("length_cm", "width_cm", "height_cm"):
         try:

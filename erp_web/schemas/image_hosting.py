@@ -66,6 +66,16 @@ class ImageHostingError(ValueError):
         self.next_action = next_action
 
 
+class ImagePublicAccessCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    url: str
+    status: Literal["reachable", "failed", "inconclusive"]
+    http_status: int | None = None
+    content_type: str = ""
+    message: str
+
+
 class ImageHostingTestResult(BaseModel):
     profile_id: str = ""
     config_version: str
@@ -83,4 +93,4 @@ class ImageHostingTestResult(BaseModel):
 
 
 __all__ = ["ImageHostingProfile", "ImageHostingConfig", "ImageDeliveryFields", "DELIVERY_FIELDS",
-           "DeliveredImage", "ImageHostingError", "ImageHostingTestResult"]
+           "DeliveredImage", "ImageHostingError", "ImagePublicAccessCheck", "ImageHostingTestResult"]

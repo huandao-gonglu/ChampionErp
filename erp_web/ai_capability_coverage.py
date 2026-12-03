@@ -839,18 +839,9 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         business_domain="发布",
         disposition="internal_only",
         reason=(
-            "受信发布页面工作流：复用只读发布校验并持久化当前目标的预检状态；"
-            "模型可见 product_publish_validate 本身保持无副作用。"
-        ),
-    ),
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/publish-payload-preview",
-        business_domain="发布",
-        disposition="internal_only",
-        reason=(
-            "受信发布页面的显式素材准备与确认入口；可能上传平台图片、写回 picture ID、"
-            "保存预检并记录预览日志，不伪装成只读 Capability。"
+            "受信发布页面工作流：复用只读发布校验并持久化当前目标的预检状态，"
+            "校验通过时直接返回摘要、payload 预览与 validation_digest；"
+            "不上传图片，水印合成与图片上传在提交发布时自动完成。"
         ),
     ),
     AiCapabilityCoverageEntry(

@@ -3,7 +3,6 @@ import type { PrecheckIssue } from '@/types/workflow'
 export function precheckIssueIdentity(issue: PrecheckIssue): string {
   return JSON.stringify([
     issue.code, issue.field, issue.message, issue.severity, issue.nextAction,
-    Boolean(issue.affectedSkuIds?.length),
   ])
 }
 

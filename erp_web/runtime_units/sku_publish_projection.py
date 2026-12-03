@@ -174,17 +174,34 @@ def sku_context(context: PreparedPublishContext, fact: dict[str, Any], row: dict
     draft.update({"pricing": pricing,
                   "sku_custom_attributes": deepcopy(record(row.get("custom_attributes_by_target")).get(key, [])),
                   "attributes": attrs, "validation_errors": reviews})
+    def _mercado_destinations(items: Any) -> set[tuple[str, str]]:
+        return {
+            (text(item.get("site_id")).upper(), text(item.get("logistic_type")).lower())
+            for item in items
+            if isinstance(item, dict)
+        } if isinstance(items, list) else set()
+
+    quote_sites = quote.get("sites_to_sell") if isinstance(quote.get("sites_to_sell"), list) else []
+
+    def _projected_mercado_sites(configured_sites: Any) -> list[Any]:
+        configured = configured_sites if isinstance(configured_sites, list) else []
+        if quote_sites and (not configured or _mercado_destinations(quote_sites) == _mercado_destinations(configured)):
+            return deepcopy(quote_sites)
+        return deepcopy(configured)
+
     # 普通字段修改不能携带整组远端身份；每次投影只关联这一 SKU。
     for target in draft.get("target_sites", []):
         target.update({"attributes": dict(attrs), "validation_errors": list(reviews)})
         target["listing_currency"] = quote.get("listing_currency", "")
         target["currency_fingerprint"] = quote.get("currency_fingerprint", "")
         if context.platform == "mercadolibre":
-            target["sites_to_sell"] = deepcopy(quote.get("sites_to_sell", []))
+            target["sites_to_sell"] = _projected_mercado_sites(target.get("sites_to_sell"))
     draft["listing_currency"] = quote.get("listing_currency", "")
     draft["currency_fingerprint"] = quote.get("currency_fingerprint", "")
     if context.platform == "mercadolibre":
-        draft["sites_to_sell"] = deepcopy(quote.get("sites_to_sell", []))
+        draft["sites_to_sell"] = _projected_mercado_sites(
+            context.target.get("sites_to_sell") or context.draft.get("sites_to_sell")
+        )
     product["cost"] = fact.get("cost_cny", "")
     product["stock"] = row.get("stock", "")
     asset = sku_image_asset(product, fact)

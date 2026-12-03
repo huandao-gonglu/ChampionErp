@@ -106,3 +106,28 @@ def test_different_image_failures_and_markets_remain_separate():
     assert result["errors"][1]["affected_asset_ids"] == ["missing"]
     assert [market["site_id"] for market in result["markets"]] == ["MLM", "MLB"]
     assert all(len(market["errors"]) == 1 for market in result["markets"])
+
+
+def test_draft_and_sku_level_identical_issues_merge_without_duplication():
+    issue = {"code": "TITLE_MISSING", "field": "title", "message": "缺少标题", "severity": "error", "next_action": "补齐标题"}
+    raw = {
+        "ok": False,
+        "errors": [issue],
+        "warnings": [],
+        "sku_results": [
+            {"sku_id": "fact-0", "sku": "SELL-0", "precheck": {"ok": False, "errors": [issue], "warnings": []}},
+            {"sku_id": "fact-1", "sku": "SELL-1", "precheck": {"ok": False, "errors": [issue], "warnings": []}},
+        ],
+    }
+    normalized = normalize_precheck(raw)
+    assert len(normalized["errors"]) == 1
+    assert normalized["errors"][0]["affected_sku_ids"] == ["fact-0", "fact-1"]
+
+    reversed_raw = {
+        "ok": False,
+        "errors": [{**issue, "affected_sku_ids": ["fact-0"]}, issue],
+        "warnings": [],
+    }
+    reversed_normalized = normalize_precheck(reversed_raw)
+    assert len(reversed_normalized["errors"]) == 1
+    assert reversed_normalized["errors"][0]["affected_sku_ids"] == ["fact-0"]

@@ -1,6 +1,6 @@
 import { computed, reactive, watch } from 'vue'
 import type { DraftPublishOperation } from '@/types/workflow'
-import { publishPrecheckPassed, publishPreparationAllowed } from '@/utils/publishReadiness'
+import { publishPrecheckPassed } from '@/utils/publishReadiness'
 import type { createDraftTargetEditors } from './targetEditors'
 import type { WorkflowRuntime } from './runtime'
 
@@ -12,12 +12,11 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
   const progress = reactive({ operation: '' as DraftPublishOperation | '', completed: 0, total: 0, message: '', error: '' })
   const pending = computed(() => editors.value.filter((editor) => !editor.state.queuedPublishJobId))
   const passed = computed(() => pending.value.filter((editor) => publishPrecheckPassed(editor.state.precheck)))
-  const preparable = computed(() => pending.value.filter((editor) => publishPreparationAllowed(editor.state.precheck)))
   const ready = computed(() => passed.value.filter((editor) => (
     !editor.state.publishFailure && editor.state.payloadPreview?.validationDigest && editor.state.payloadPreview.targetKey === editor.key
   )))
   const queuedCount = computed(() => editors.value.filter((editor) => editor.state.queuedPublishJobId).length)
-  const labels: Record<DraftPublishOperation, string> = { precheck: '预检', preview: '准备预览', publish: '加入队列' }
+  const labels: Record<DraftPublishOperation, string> = { precheck: '发布预检', publish: '加入队列' }
   let generation = 0
   watch(() => runtime.currentDraft.value.draftId, () => {
     generation += 1
@@ -29,8 +28,6 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
     editor.state.error = ''
     if (operation === 'precheck') {
       await editor.execute(() => editor.actions.runPrecheck({ saveDraft: false }))
-    } else if (operation === 'preview') {
-      await editor.execute(() => editor.actions.previewPayload({ saveDraft: false }))
     } else {
       const job = await editor.execute(editor.actions.enqueuePublish)
       if (job && editor.attached()) editor.state.queuedPublishJobId = job.jobId
@@ -38,7 +35,7 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
     if (!editor.attached()) return
     const success = !editor.state.error && (operation === 'publish'
       ? Boolean(editor.state.queuedPublishJobId)
-      : publishPrecheckPassed(editor.state.precheck) && (operation !== 'preview' || Boolean(editor.state.payloadPreview?.validationDigest && editor.state.payloadPreview.targetKey === editor.key)))
+      : publishPrecheckPassed(editor.state.precheck) && Boolean(editor.state.payloadPreview?.validationDigest && editor.state.payloadPreview.targetKey === editor.key))
     if (!success) {
       editor.state.publishFailure = {
         operation,
@@ -57,13 +54,9 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
     runtime.loading.value = true
     Object.assign(progress, { operation, completed: 0, total: targets.length, error: '', message: '' })
     try {
-      if (operation !== 'publish') {
+      if (operation === 'precheck') {
         // 每轮只保存一次；确认入队阶段不保存、不重新生成已确认的 Payload。
-        if (operation === 'precheck') for (const { editor } of targets) editor.actions.invalidatePublishValidation()
-        if (operation === 'preview') for (const { editor } of targets) {
-          editor.state.payloadPreview = null
-          editor.state.preparationProgress = null
-        }
+        for (const { editor } of targets) editor.actions.invalidatePublishValidation()
         await runtime.persistCurrentDraftForPublish()
       }
       for (const { editor, digest } of targets) {
@@ -74,7 +67,7 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
         if (operation === 'publish' && (
           !publishPrecheckPassed(editor.state.precheck) || !digest || editor.state.payloadPreview?.validationDigest !== digest
         )) {
-          editor.state.publishFailure = { operation, message: '发布资料已变化，请重新准备预览后再确认。' }
+          editor.state.publishFailure = { operation, message: '发布资料已变化，请重新预检后再确认。' }
         } else {
           await process(editor, operation)
         }
@@ -82,7 +75,7 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
         progress.completed += 1
       }
     } catch (error) {
-      if (currentGeneration === generation) progress.error = error instanceof Error ? error.message : '批量发布准备失败。'
+      if (currentGeneration === generation) progress.error = error instanceof Error ? error.message : '批量发布预检失败。'
     } finally {
       if (currentGeneration === generation) {
         progress.operation = ''
@@ -94,15 +87,13 @@ export function createDraftPublishBatch(runtime: WorkflowRuntime, editors: Targe
 
   function retry(editor: TargetEditor) {
     if (!editor.state.publishFailure || editor.state.queuedPublishJobId) return
-    const operation = publishPreparationAllowed(editor.state.precheck) ? 'preview' : 'precheck'
-    // 发布失败也先重新预览，继续通过统一确认按钮提交。
-    return run(operation, [editor])
+    // 发布失败也先重新预检以刷新确认摘要，继续通过统一确认按钮提交。
+    return run('precheck', [editor])
   }
 
   return reactive({
-    progress, pending, passed, preparable, ready, queuedCount,
+    progress, pending, passed, ready, queuedCount,
     precheckAll: () => run('precheck', pending.value),
-    previewAll: () => run('preview', preparable.value),
     enqueueAll: () => run('publish', ready.value),
     retry,
   })

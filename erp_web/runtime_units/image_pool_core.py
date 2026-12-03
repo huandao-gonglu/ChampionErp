@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import copy
+import hashlib
 import time
 import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.product_model import (
     SOURCE_IMAGE_ORIGINS,
     image_pool_refs,
@@ -13,6 +16,11 @@ from erp_web.product_model import (
 )
 from erp_web.product_model.common import normalize_list
 from erp_web.marketplace_registry import marketplace_spec
+from erp_web.schemas.publish import (
+    format_pending_asset_ref,
+    is_pending_asset_ref,
+    parse_pending_asset_ref,
+)
 from erp_web.services.local_urls import file_url
 
 
@@ -296,6 +304,125 @@ def current_source_images(
     return pool or image_files(active_paths.source_dir)
 
 
+def _is_external_source_item(item: dict[str, Any]) -> bool:
+    return bool(
+        str(item.get("url") or "").startswith(("http://", "https://"))
+        and not any(
+            item.get(field)
+            for field in (
+                "path",
+                "storage_key",
+                "delivery_provider",
+                "hosting_profile_id",
+                "delivery_fingerprint",
+            )
+        )
+    )
+
+
+def _mercadolibre_picture_id_from_item(item: dict[str, Any]) -> str:
+    uploads = (
+        item.get("platform_uploads")
+        if isinstance(item.get("platform_uploads"), dict)
+        else {}
+    )
+    mercado_upload = (
+        uploads.get("mercadolibre")
+        if isinstance(uploads.get("mercadolibre"), dict)
+        else {}
+    )
+    return str(
+        item.get("platform_picture_id")
+        or item.get("mercadolibre_picture_id")
+        or mercado_upload.get("picture_id")
+        or mercado_upload.get("id")
+        or ""
+    ).strip()
+
+
+def watermark_enabled_for_publish() -> bool:
+    from erp_web.context import peek_context
+    from erp_web.services.watermark_service import has_watermark_content, watermark_settings
+
+    ctx = peek_context()
+    if ctx is None:
+        return False
+    try:
+        return has_watermark_content(watermark_settings(ctx.config.load_app_config()))
+    except Exception:
+        return False
+
+
+def _active_app_dir(app_dir: Path | None = None) -> Path:
+    if app_dir is not None:
+        return app_dir
+    from erp_web.context import peek_context
+
+    ctx = peek_context()
+    return ctx.paths.app_dir if ctx is not None else Path.cwd()
+
+
+def canonical_publish_image_ref(
+    item: dict[str, Any],
+    platform: str,
+    *,
+    app_dir: Path | None = None,
+    watermark_enabled: bool | None = None,
+) -> str:
+    """为平台 payload 解析规范图片引用。
+
+    本地源图（以及 Yandex/Ozon 启用水印或曾打水印的外链源图）输出确定性的
+    ``pending-asset:<asset_id>:<source_sha256>``，由发布执行期自动完成水印合成与上传；
+    无水印的纯外链与无本地原图的已上传 Mercado picture_id 保持原值。
+    """
+    platform_key = str(platform or "").strip().lower()
+    asset_id = str(item.get("id") or item.get("asset_id") or "").strip()
+    active_app_dir = _active_app_dir(app_dir)
+    from erp_web.services.image_content import MAX_IMAGE_BYTES, read_image_file
+    from erp_web.services.image_source import source_image_path
+
+    local_path: Path | None = None
+    try:
+        local_path = source_image_path(active_app_dir, item)
+    except Exception:
+        local_path = None
+    if local_path is not None and asset_id:
+        try:
+            data = read_image_file(local_path)
+        except OSError:
+            data = b""
+        if data and len(data) <= MAX_IMAGE_BYTES:
+            return format_pending_asset_ref(asset_id, hashlib.sha256(data).hexdigest())
+
+    if platform_key in {"yandex", "ozon"} and asset_id:
+        remote_source = str(
+            item.get("watermark_source_url")
+            or (item.get("url") if _is_external_source_item(item) else "")
+            or ""
+        ).strip()
+        if remote_source:
+            enabled = (
+                watermark_enabled_for_publish()
+                if watermark_enabled is None
+                else bool(watermark_enabled)
+            )
+            if enabled or str(item.get("watermark_fingerprint") or "").strip():
+                remote_sha = hashlib.sha256(f"url:{remote_source}".encode("utf-8")).hexdigest()
+                return format_pending_asset_ref(asset_id, remote_sha)
+            return remote_source
+
+    if platform_key == "mercadolibre":
+        picture_id = _mercadolibre_picture_id_from_item(item)
+        if picture_id:
+            return f"ml-id:{picture_id}"
+    return str(
+        item.get("url")
+        or item.get("path")
+        or item.get("preview_url")
+        or ""
+    ).strip()
+
+
 def image_pool_refs_for_platform(prod: dict[str, Any], platform: str) -> list[str]:
     platform = str(platform or "").strip().lower()
     pool = _source_pool_items(prod)
@@ -319,38 +446,247 @@ def image_pool_refs_for_platform(prod: dict[str, Any], platform: str) -> list[st
     selected_items = [item for item in platform_items if bool(item.get("selected"))]
     items = selected_items or platform_items
     items = sorted(items, key=lambda item: (0 if item.get("is_main") else 1, int(item.get("order") or 0)))
-    refs: list[str] = []
-    for item in items:
-        if platform == "mercadolibre":
-            uploads = (
-                item.get("platform_uploads")
-                if isinstance(item.get("platform_uploads"), dict)
-                else {}
-            )
-            mercado_upload = (
-                uploads.get("mercadolibre")
-                if isinstance(uploads.get("mercadolibre"), dict)
-                else {}
-            )
-            picture_id = str(
-                item.get("platform_picture_id")
-                or item.get("mercadolibre_picture_id")
-                or mercado_upload.get("picture_id")
-                or mercado_upload.get("id")
-                or ""
-            ).strip()
-            if picture_id:
-                refs.append(f"ml-id:{picture_id}")
-                continue
-        refs.append(
-            str(
-                item.get("url")
-                or item.get("path")
-                or item.get("preview_url")
-                or ""
-            ).strip()
-        )
+    watermark_enabled = watermark_enabled_for_publish()
+    refs = [
+        canonical_publish_image_ref(item, platform, watermark_enabled=watermark_enabled)
+        for item in items
+    ]
     return [ref for ref in refs if ref]
+
+
+def _iter_leaf_payloads(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+    if payload.get("kind") == "sku_group" and isinstance(payload.get("items"), list):
+        return [
+            row["payload"]
+            for row in payload["items"]
+            if isinstance(row, dict) and isinstance(row.get("payload"), dict)
+        ]
+    return [payload]
+
+
+def payload_image_refs(platform: str, payload: Any) -> list[str]:
+    platform_key = str(platform or "").strip().lower()
+    refs: list[str] = []
+    for leaf in _iter_leaf_payloads(payload):
+        if platform_key == "yandex":
+            catalog = leaf.get("catalog") if isinstance(leaf.get("catalog"), dict) else {}
+            offer = catalog.get("offer") if isinstance(catalog.get("offer"), dict) else {}
+            pics = offer.get("pictures") if isinstance(offer.get("pictures"), list) else leaf.get("pictures")
+            if isinstance(pics, list):
+                refs.extend(str(item or "").strip() for item in pics if str(item or "").strip())
+        elif platform_key == "ozon":
+            items = leaf.get("items") if isinstance(leaf.get("items"), list) else []
+            first = items[0] if items and isinstance(items[0], dict) else {}
+            pics = first.get("images") if isinstance(first.get("images"), list) else leaf.get("images")
+            if isinstance(pics, list):
+                refs.extend(str(item or "").strip() for item in pics if str(item or "").strip())
+        elif platform_key == "mercadolibre":
+            pics = leaf.get("pictures") if isinstance(leaf.get("pictures"), list) else []
+            for pic in pics:
+                if isinstance(pic, dict):
+                    pic_id = str(pic.get("id") or "").strip()
+                    if pic_id:
+                        refs.append(pic_id)
+                elif isinstance(pic, str) and pic.strip():
+                    refs.append(pic.strip())
+    return refs
+
+
+def payload_needs_image_materialization(
+    platform: str,
+    payload: Any,
+    product: dict[str, Any] | None = None,
+    *,
+    watermark_enabled: bool | None = None,
+) -> bool:
+    refs = payload_image_refs(platform, payload)
+    if any(is_pending_asset_ref(ref) for ref in refs):
+        return True
+    platform_key = str(platform or "").strip().lower()
+    if platform_key in {"yandex", "ozon"} and product:
+        enabled = (
+            watermark_enabled_for_publish()
+            if watermark_enabled is None
+            else bool(watermark_enabled)
+        )
+        if enabled:
+            ref_set = set(refs)
+            for item in _source_pool_items(product):
+                candidate = str(
+                    item.get("watermark_source_url")
+                    or (item.get("url") if _is_external_source_item(item) else "")
+                    or ""
+                ).strip()
+                if candidate and candidate in ref_set:
+                    return True
+    return False
+
+
+def verify_pending_payload_sources(
+    platform: str,
+    payload: Any,
+    product: dict[str, Any],
+    *,
+    app_dir: Path | None = None,
+) -> None:
+    """发布物化前核验 pending-asset 引用的源图未缺失且内容哈希未变。"""
+    platform_key = str(platform or "").strip().lower()
+    pending_refs: list[tuple[str, str]] = []
+    for ref in payload_image_refs(platform_key, payload):
+        parsed = parse_pending_asset_ref(ref)
+        if parsed is not None:
+            pending_refs.append(parsed)
+    if not pending_refs:
+        return
+    pool_map = {
+        str(item.get("id") or item.get("asset_id") or "").strip(): item
+        for item in _source_pool_items(product)
+        if isinstance(item, dict)
+    }
+    active_app_dir = _active_app_dir(app_dir)
+    from erp_web.services.image_content import MAX_IMAGE_BYTES, read_image_file
+    from erp_web.services.image_source import source_image_path
+
+    seen: set[tuple[str, str]] = set()
+    for asset_id, expected_sha in pending_refs:
+        if (asset_id, expected_sha) in seen:
+            continue
+        seen.add((asset_id, expected_sha))
+        item = pool_map.get(asset_id)
+        if item is None:
+            raise PublishAdapterError(
+                "IMAGE_SOURCE_MISSING",
+                f"原图资产 {asset_id} 已不存在，请重新预检后再发布",
+                retryable=False,
+            )
+        local_path = source_image_path(active_app_dir, item)
+        if local_path is not None:
+            try:
+                data = read_image_file(local_path)
+            except OSError as exc:
+                raise PublishAdapterError(
+                    "IMAGE_SOURCE_MISSING",
+                    f"原图文件 {asset_id} 无法读取，请重新导入图片并预检",
+                    retryable=False,
+                ) from exc
+            if not data or len(data) > MAX_IMAGE_BYTES:
+                raise PublishAdapterError(
+                    "IMAGE_SOURCE_MISSING",
+                    f"原图文件 {asset_id} 为空或超过 20 MiB 上限，请重新导入图片并预检",
+                    retryable=False,
+                )
+            actual_sha = hashlib.sha256(data).hexdigest()
+            if actual_sha != expected_sha:
+                raise PublishAdapterError(
+                    "IMAGE_SOURCE_CHANGED",
+                    f"原图 {asset_id} 在预检后内容已变化，请重新预检并确认后再发布",
+                    retryable=False,
+                )
+            continue
+        if platform_key in {"yandex", "ozon"}:
+            remote_source = str(
+                item.get("watermark_source_url")
+                or (item.get("url") if _is_external_source_item(item) else "")
+                or ""
+            ).strip()
+            if remote_source:
+                actual_sha = hashlib.sha256(f"url:{remote_source}".encode("utf-8")).hexdigest()
+                if actual_sha != expected_sha:
+                    raise PublishAdapterError(
+                        "IMAGE_SOURCE_CHANGED",
+                        f"图片外链 {asset_id} 在预检后已变化，请重新预检并确认后再发布",
+                        retryable=False,
+                    )
+                continue
+        raise PublishAdapterError(
+            "IMAGE_SOURCE_MISSING",
+            f"原图文件 {asset_id} 已丢失，请重新导入图片并预检后再发布",
+            retryable=False,
+        )
+
+
+def materialize_payload_images(
+    platform: str,
+    payload: dict[str, Any],
+    prepared_product: dict[str, Any],
+) -> dict[str, Any]:
+    """把已批准 payload 中的 pending-asset（及需加水印外链）替换为本次上传的真实图片地址或 picture ID。
+
+    返回深拷贝，不修改原 approved_payload，也不改动逐 SKU fingerprint。
+    """
+    platform_key = str(platform or "").strip().lower()
+    outgoing = copy.deepcopy(payload)
+    pool = _source_pool_items(prepared_product)
+    by_asset_id: dict[str, str] = {}
+    by_remote_source: dict[str, str] = {}
+    for item in pool:
+        if not isinstance(item, dict):
+            continue
+        asset_id = str(item.get("id") or item.get("asset_id") or "").strip()
+        if platform_key == "mercadolibre":
+            pic_id = _mercadolibre_picture_id_from_item(item)
+            if asset_id and pic_id and not is_pending_asset_ref(pic_id):
+                by_asset_id[asset_id] = pic_id
+        else:
+            delivered_url = str(item.get("url") or "").strip()
+            if asset_id and delivered_url.startswith(("http://", "https://")):
+                by_asset_id[asset_id] = delivered_url
+                remote_source = str(item.get("watermark_source_url") or "").strip()
+                if remote_source:
+                    by_remote_source[remote_source] = delivered_url
+
+    def resolve_ref(ref: str) -> str:
+        parsed = parse_pending_asset_ref(ref)
+        if parsed is not None:
+            asset_id, _ = parsed
+            resolved = by_asset_id.get(asset_id, "")
+            if not resolved:
+                raise PublishAdapterError(
+                    "IMAGE_MATERIALIZATION_FAILED",
+                    f"图片资产 {asset_id} 未生成可用的平台发布地址",
+                    retryable=True,
+                )
+            return resolved
+        if platform_key in {"yandex", "ozon"} and ref in by_remote_source:
+            return by_remote_source[ref]
+        return ref
+
+    for leaf in _iter_leaf_payloads(outgoing):
+        if platform_key == "yandex":
+            catalog = leaf.get("catalog") if isinstance(leaf.get("catalog"), dict) else {}
+            offer = catalog.get("offer") if isinstance(catalog.get("offer"), dict) else {}
+            if isinstance(offer.get("pictures"), list):
+                resolved_list = [resolve_ref(str(item or "").strip()) for item in offer["pictures"] if str(item or "").strip()]
+                offer["pictures"] = list(dict.fromkeys(resolved_list))[:30]
+            elif isinstance(leaf.get("pictures"), list):
+                resolved_list = [resolve_ref(str(item or "").strip()) for item in leaf["pictures"] if str(item or "").strip()]
+                leaf["pictures"] = list(dict.fromkeys(resolved_list))[:30]
+        elif platform_key == "ozon":
+            items = leaf.get("items") if isinstance(leaf.get("items"), list) else []
+            first = items[0] if items and isinstance(items[0], dict) else {}
+            if isinstance(first.get("images"), list):
+                resolved_list = [resolve_ref(str(item or "").strip()) for item in first["images"] if str(item or "").strip()]
+                first["images"] = list(dict.fromkeys(resolved_list))[:15]
+            elif isinstance(leaf.get("images"), list):
+                resolved_list = [resolve_ref(str(item or "").strip()) for item in leaf["images"] if str(item or "").strip()]
+                leaf["images"] = list(dict.fromkeys(resolved_list))[:15]
+        elif platform_key == "mercadolibre":
+            if isinstance(leaf.get("pictures"), list):
+                resolved_pics: list[dict[str, str]] = []
+                seen_ids: set[str] = set()
+                for pic in leaf["pictures"]:
+                    if isinstance(pic, dict):
+                        pic_id = str(pic.get("id") or "").strip()
+                        if not pic_id:
+                            continue
+                        resolved_id = resolve_ref(pic_id)
+                        if resolved_id not in seen_ids:
+                            seen_ids.add(resolved_id)
+                            resolved_pics.append({"id": resolved_id})
+                leaf["pictures"] = resolved_pics
+    return outgoing
 
 
 def current_generated_images(paths: AppPaths | None = None) -> list[dict[str, str]]:
@@ -371,6 +707,7 @@ __all__ = [
     "_resolve_local_image_ref",
     "_source_only_pool_items",
     "_source_pool_items",
+    "canonical_publish_image_ref",
     "current_collect_debug_files",
     "current_generated_images",
     "current_image_pool",
@@ -380,5 +717,10 @@ __all__ = [
     "image_files",
     "image_items_from_paths",
     "image_pool_refs_for_platform",
+    "materialize_payload_images",
+    "payload_image_refs",
+    "payload_needs_image_materialization",
     "source_image_refs",
+    "verify_pending_payload_sources",
+    "watermark_enabled_for_publish",
 ]

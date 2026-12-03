@@ -1107,7 +1107,7 @@ def release(args):
                     print('已按 --skip-tests 跳过后端、前端和桌面全量测试', flush=True)
                 else:
                     print('运行后端、前端及桌面回归检查', flush=True)
-                    run([sys.executable, '-m', 'pytest', 'tests', '-q'], cwd=source, log=log, env=environment)
+                    run([sys.executable, '-m', 'pytest', 'tests', '-n', 'auto', '--dist', 'loadgroup', '-q'], cwd=source, log=log, env=environment)
                     run(['pnpm', 'test:run'], cwd=source / 'front', log=log, env=environment)
                     run(['pnpm', 'test:desktop'], cwd=source / 'front', log=log, env=environment)
                 if args.desktop_update:

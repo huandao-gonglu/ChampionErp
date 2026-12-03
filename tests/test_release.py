@@ -111,7 +111,7 @@ def test_release_cli_runs_selected_checks_before_web_build(tmp_path, monkeypatch
     expected.extend([(release.sys.executable, 'scripts/generate_third_party_notices.py', '--check'),
                      ('pnpm', 'types:check')])
     if not skip:
-        expected.extend([(release.sys.executable, '-m', 'pytest', 'tests', '-q'),
+        expected.extend([(release.sys.executable, '-m', 'pytest', 'tests', '-n', 'auto', '--dist', 'loadgroup', '-q'),
                          ('pnpm', 'test:run'), ('pnpm', 'test:desktop')])
     assert calls == [*expected, ('pnpm', 'build')]
     expected_parallel = [[(release.sys.executable, 'scripts/generate_third_party_notices.py', '--check'),

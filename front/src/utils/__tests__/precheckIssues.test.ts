@@ -15,8 +15,15 @@ describe('groupPrecheckIssues', () => {
     expect(JSON.stringify(input)).toBe(original)
   })
 
-  it('不同字段、原因、级别、建议和整组范围不合并', () => {
-    const issues = [issue, { ...issue, field: 'attributes.SIZE' }, { ...issue, message: '颜色值无效' }, { ...issue, severity: 'warning' }, { ...issue, nextAction: '刷新类目' }, { ...issue, affectedSkuIds: ['first'] }]
+  it('草稿级与 SKU 级同类问题合并为一条并保留受影响 SKU', () => {
+    const input = [issue, { ...issue, affectedSkuIds: ['first'] }, { ...issue, affectedSkuIds: ['second'] }]
+    expect(groupPrecheckIssues(input)).toEqual([
+      { ...issue, affectedSkuIds: ['first', 'second'], affectedAssetIds: [] },
+    ])
+  })
+
+  it('不同字段、原因、级别、建议不合并', () => {
+    const issues = [issue, { ...issue, field: 'attributes.SIZE' }, { ...issue, message: '颜色值无效' }, { ...issue, severity: 'warning' }, { ...issue, nextAction: '刷新类目' }]
     expect(groupPrecheckIssues(issues)).toHaveLength(issues.length)
   })
 

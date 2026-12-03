@@ -215,7 +215,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
     invalidateCategoryPrecheck: combined.invalidateCategoryPrecheck,
     runCategoryOnlyPrecheck: combined.runCategoryOnlyPrecheck,
     runPrecheck: combined.runPrecheck,
-    previewPayload: combined.previewPayload,
     enqueuePublish: combined.enqueuePublish,
     loadAiConfig: combined.loadAiConfig,
     saveAiSettings: combined.saveAiSettings,

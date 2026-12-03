@@ -15,6 +15,7 @@ from typing import Any, Callable, Protocol
 from erp_web.release_guard import release_guard
 from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.product_model.task_queue_model import project_publish_submission, publish_can_retry
+from erp_web.schemas.image_hosting import ImageHostingError
 from erp_web.schemas.publish import (
     PublishJobPlatformSummary,
     PublishJobMarketResultSummary,
@@ -22,6 +23,11 @@ from erp_web.schemas.publish import (
     PublishJobSummary,
 )
 
+from .image_pool_core import (
+    materialize_payload_images,
+    payload_needs_image_materialization,
+    verify_pending_payload_sources,
+)
 from .publish_confirmation import (
     canonical_publish_digest,
     resolve_publish_store_binding,
@@ -44,7 +50,13 @@ class PublishingAdapter(Protocol):
     def publish(self, product: dict[str, Any], platform: str, config: dict[str, Any]) -> dict[str, Any]:
         ...
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[Any]:
         ...
 
     def publish_payload(
@@ -950,8 +962,8 @@ class PublishingBus:
         }
 
     def _run_platform(self, job_id: str, product: dict[str, Any], platform: str) -> None:
-        with request_operation("publishing_bus",operation_id=job_id,trigger="background"):
-            self._run_platform_once(job_id,product,platform)
+        with request_operation("publishing_bus", operation_id=job_id, trigger="background", detach=True):
+            self._run_platform_once(job_id, product, platform)
 
     def _run_platform_once(self, job_id: str, product: dict[str, Any], platform: str) -> None:
         adapter = self.adapters[platform]
@@ -1190,6 +1202,194 @@ class PublishingBus:
             )
             return
 
+    @staticmethod
+    def _validate_adapter_payload(
+        adapter: PublishingAdapter,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[Any]:
+        if allow_pending_images:
+            try:
+                return list(
+                    adapter.validate_payload(
+                        payload,
+                        config,
+                        allow_pending_images=True,
+                    )
+                    or []
+                )
+            except TypeError:
+                pass
+        return list(adapter.validate_payload(payload, config) or [])
+
+    @staticmethod
+    def _format_payload_errors(errors: list[Any]) -> str:
+        messages: list[str] = []
+        for item in errors:
+            text_value = (
+                str(item.get("message") or "").strip()
+                if isinstance(item, dict)
+                else str(item or "").strip()
+            )
+            if text_value and text_value not in messages:
+                messages.append(text_value)
+        return "，".join(messages)
+
+    @staticmethod
+    def _merge_persisted_mercado_uploads(product: dict[str, Any]) -> dict[str, Any]:
+        """重试 Mercado 发布时复用数据库里已保存的 picture_id，避免重复上传。"""
+        merged = copy.deepcopy(product)
+        product_id = str(merged.get("product_id") or "").strip()
+        if not product_id:
+            return merged
+        try:
+            from erp_web.context import peek_context
+
+            ctx = peek_context()
+            if ctx is None:
+                return merged
+            latest = ctx.products._db.load_product_model(product_id)
+        except Exception:
+            return merged
+        if not isinstance(latest, dict):
+            return merged
+        latest_pool = (
+            (latest.get("source") or {}).get("image_pool")
+            if isinstance(latest.get("source"), dict)
+            else []
+        )
+        if not isinstance(latest_pool, list) or not latest_pool:
+            return merged
+        latest_by_id = {
+            str(item.get("id") or "").strip(): item
+            for item in latest_pool
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        }
+        pool = (
+            (merged.get("source") or {}).get("image_pool")
+            if isinstance(merged.get("source"), dict)
+            else []
+        )
+        if not isinstance(pool, list):
+            return merged
+        for item in pool:
+            if not isinstance(item, dict):
+                continue
+            latest_item = latest_by_id.get(str(item.get("id") or "").strip())
+            if not isinstance(latest_item, dict):
+                continue
+            latest_uploads = (
+                latest_item.get("platform_uploads")
+                if isinstance(latest_item.get("platform_uploads"), dict)
+                else {}
+            )
+            ml_upload = latest_uploads.get("mercadolibre")
+            if isinstance(ml_upload, dict) and ml_upload.get("picture_id"):
+                uploads = (
+                    dict(item.get("platform_uploads"))
+                    if isinstance(item.get("platform_uploads"), dict)
+                    else {}
+                )
+                uploads["mercadolibre"] = copy.deepcopy(ml_upload)
+                item["platform_uploads"] = uploads
+                item["platform_picture_id"] = str(ml_upload["picture_id"])
+                item["mercadolibre_picture_id"] = str(ml_upload["picture_id"])
+        return merged
+
+    def _materialize_approved_payload(
+        self,
+        *,
+        job_id: str,
+        platform: str,
+        state: dict[str, Any],
+        payload: dict[str, Any],
+        adapter: PublishingAdapter,
+        config: dict[str, Any],
+        attempts: int,
+    ) -> dict[str, Any]:
+        product = (
+            state.get("product")
+            if isinstance(state.get("product"), dict)
+            else {}
+        )
+        if not payload_needs_image_materialization(platform, payload, product):
+            strict_errors = self._validate_adapter_payload(
+                adapter,
+                copy.deepcopy(payload),
+                copy.deepcopy(config),
+                allow_pending_images=False,
+            )
+            if strict_errors:
+                raise PublishApprovalBindingError(
+                    "已批准 payload 在当前店铺配置下无效："
+                    + self._format_payload_errors(strict_errors)
+                )
+            return payload
+
+        self._set_platform(
+            job_id,
+            platform,
+            status="running",
+            stage="preparing_images",
+            error="",
+            attempts=attempts,
+        )
+        verify_pending_payload_sources(platform, payload, product)
+        prepare_product = getattr(adapter, "prepare_product", None)
+        if not callable(prepare_product):
+            raise PublishAdapterError(
+                "IMAGE_MATERIALIZATION_UNSUPPORTED",
+                f"{platform} 发布适配器不支持在提交前处理图片",
+                retryable=False,
+            )
+        product_for_prepare = (
+            self._merge_persisted_mercado_uploads(product)
+            if platform == "mercadolibre"
+            else copy.deepcopy(product)
+        )
+        try:
+            prepared_product = prepare_product(
+                product_for_prepare,
+                copy.deepcopy(config),
+            )
+        except PublishAdapterError:
+            raise
+        except ImageHostingError as exc:
+            raise PublishAdapterError(
+                exc.code,
+                str(exc),
+                retryable=exc.code
+                not in {
+                    "IMAGE_SOURCE_MISSING",
+                    "IMAGE_HOSTING_NOT_CONFIGURED",
+                    "IMAGE_NOT_PUBLIC",
+                },
+            ) from exc
+        except Exception as exc:
+            raise PublishAdapterError(
+                "IMAGE_MATERIALIZATION_FAILED",
+                str(exc) or "发布前图片水印处理或上传失败",
+                retryable=True,
+            ) from exc
+
+        outgoing = materialize_payload_images(platform, payload, prepared_product)
+        strict_errors = self._validate_adapter_payload(
+            adapter,
+            copy.deepcopy(outgoing),
+            copy.deepcopy(config),
+            allow_pending_images=False,
+        )
+        if strict_errors:
+            raise PublishAdapterError(
+                "IMAGE_MATERIALIZATION_INVALID",
+                "发布前图片上传后校验未通过："
+                + self._format_payload_errors(strict_errors),
+                retryable=False,
+            )
+        return outgoing
+
     def _publish_approved_payload(
         self,
         *,
@@ -1208,6 +1408,15 @@ class PublishingBus:
             adapter=adapter,
             config=config,
         )
+        outgoing_payload = self._materialize_approved_payload(
+            job_id=job_id,
+            platform=platform,
+            state=state,
+            payload=payload,
+            adapter=adapter,
+            config=config,
+            attempts=attempts,
+        )
         self._set_platform(
             job_id,
             platform,
@@ -1217,12 +1426,13 @@ class PublishingBus:
             attempts=attempts,
         )
         previous = state["platforms"][platform].get("result") or {}
-        if attempts > 1 and payload.get("kind") == "sku_group" and previous.get("sku_results"):
-            return adapter.retry_submission(payload, previous, config)
-        return adapter.publish_payload(copy.deepcopy(payload), config)
+        if attempts > 1 and outgoing_payload.get("kind") == "sku_group" and previous.get("sku_results"):
+            return adapter.retry_submission(outgoing_payload, previous, config)
+        return adapter.publish_payload(copy.deepcopy(outgoing_payload), config)
 
-    @staticmethod
+    @classmethod
     def _approved_payload_for_worker(
+        cls,
         *,
         platform: str,
         state: dict[str, Any],
@@ -1274,14 +1484,16 @@ class PublishingBus:
             raise PublishApprovalBindingError(
                 "已批准 payload、目标或店铺身份与确认 digest 不一致，已阻止外发。"
             )
-        payload_errors = adapter.validate_payload(
+        payload_errors = cls._validate_adapter_payload(
+            adapter,
             copy.deepcopy(payload),
             copy.deepcopy(config),
-        ) or []
+            allow_pending_images=True,
+        )
         if payload_errors:
             raise PublishApprovalBindingError(
                 "已批准 payload 在当前店铺配置下无效："
-                + "，".join(str(item) for item in payload_errors)
+                + cls._format_payload_errors(payload_errors)
             )
         return copy.deepcopy(payload)
 

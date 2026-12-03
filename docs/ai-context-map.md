@@ -108,7 +108,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 
 - `AccountRuntime.context_for` 将每个空间的 `ConfigStore.shared_config` 和 `AppContext.shared_paths` 绑定到根配置与路径，客户端不能选择共享 owner。汇率 API 配置、禁售名单、企业应用、共享 Gemini Canvas 地址与图片托管（S3）使用此共享来源。个人核价模板、手动汇率、店铺授权与 Mercado 应用配置仍由个人持有。
 - GET/POST `/api/admin/settings` 经 `managed_settings_facade`、`schemas/managed_settings.py` 和 `ConfigStore.managed_settings/save_managed_settings` 管理企业应用、汇率 API 与共享 Gemini Canvas 修图项目地址（`gemini_canvas_url`）；请求带配置 revision，冲突拒绝整次更新。企业密钥只返回是否配置。通用设置和 AI 设置不能改写汇率 API、共享 Canvas 地址或图片托管，普通配置视图不下发汇率地址与图片托管；汇率缓存记录来源，切换 API 不复用旧来源缓存。
-- 管理员共享图片托管（S3）由 `ConfigStore.shared_config` 统一持久化于根配置及根库 `runtime_secrets`；`POST /api/image-hosting/{save,default,delete,test}` 校验管理员角色并写入根配置，普通账号的 `save_app_config` 不落盘共享 S3 配置或凭据，交付写回与队列准入经 `image_hosting_commit_scope` 同时串行化当前账号与共享配置锁。普通账号调用 `GET /api/image-hosting` / `settings.image_hosting` 仅返回当前默认目标的脱敏公开状态，不暴露上传端点、桶名、前缀或备选配置。前端入口位于「系统设置 → 管理员共享设置」（`SystemSettingsPanel.vue` 挂载 `ImageHostingSettingsPanel.vue`），已移除「授权配置 → 图片托管」旧页签。
+- 管理员共享图片托管（S3）由 `ConfigStore.shared_config` 统一持久化于根配置及根库 `runtime_secrets`；`POST /api/image-hosting/{save,default,delete,test}` 校验管理员角色并写入根配置，普通账号的 `save_app_config` 不落盘共享 S3 配置或凭据。普通账号调用 `GET /api/image-hosting` / `settings.image_hosting` 仅返回当前默认目标的脱敏公开状态，不暴露上传端点、桶名、前缀或备选配置。前端入口位于「系统设置 → 管理员共享设置」（`SystemSettingsPanel.vue` 挂载 `ImageHostingSettingsPanel.vue`），已移除「授权配置 → 图片托管」旧页签。
 - `AppContext.tariffs` 装配 `TariffSettingsService`。共享费率位于根 `data/tariffs`，普通用户覆盖位于其空间 `data/tariffs`，根管理员的个人覆盖位于 `data/personal-tariffs`。按平台选择来源，未自定义者自动跟随；自定义表记录 `customized_from`，管理员版本改变时提示更新，用户显式确认覆盖后恢复跟随，原版本文件保留。
 - GET `/api/shipping/tariffs`、POST `/import` 与 `/upgrade` 位于 `pricing_workspace_routes`。仅管理员可写 shared scope，所有用户可写 personal scope。导入复用模块 XLSX 解析和差异比较，限制文件/解压大小，校验表头、单位、明确数值和完整规则，失败保留生效版本。预览后显式发布，写入与升级均核对预期版本，尚未生效日期拒绝发布。
 - 核价 `ShippingModule`、Yandex 发布仓运输模式和 `draft_pricing._pricing_environment` 使用同一份有效费率来源；单次核价固定快照，更新后旧预览须重算。发布校验会比较已保存报价的运费版本与当前有效版本，单次 SKU 批次由 `PublishValidationSession` 固定版本读取，历史报价保留展示。当前导入支持 Yandex FBS 与 Ozon OGL，Mercado 按个人店铺授权调用远端试算。
@@ -680,7 +680,7 @@ CLI / Browser use case
   缺少历史操作者证据时仅保护已加工素材，不推断由谁完成。
   全批成功后一次采用（含合成 SKU 图覆盖），原图留在素材池；部分失败或结果未知保留原引用，按原批次核对，
   不自动重放计费。当前已生成或已保留版本重复准备直接复用；新图片使旧决定失效。
-  内容状态与上传、水印、托管链接独立，发布资源仍经 `product_publish_prepare` 检查和准备。
+  内容状态与上传、水印、托管链接独立，预检经 `product_publish_validate(_batch)` 检查源图与图床配置，水印合成与上传在提交发布时由 `PublishingBus` 自动完成。
   `draft_prepare_for_market` 的图片步骤只整理现有引用，不能替代套图内容准备。
   回归见 `tests/test_draft_image_prepare.py`。
 - 套图视觉风格预设与三层提示词体系：内置系统提示词 `erp_web/assets/prompts/image_generation_system.json`（`ai_prompt_templates` 以 `image.generate` 加载）与 `platforms.json`（含 MercadoLibre / Yandex / Ozon 图片规范）构成不可违背的商品事实与平台红线；`schemas/image_presets.py` 与 `services/image_preset_service.py` 提供 4 套开箱内置预设及用户自定义预设（持久化于 `app_config.image_presets`，受保护不被通用客户端保存覆盖），经 `BusinessQuery` `settings.image_presets`（`GET /api/image-presets`）由页面与 AI 共用只读查询，`POST /api/image-presets/save` 保存；`ImagePresetsSettingsPanel.vue` 挂载于「系统设置 → 套图风格预设」。`compose_generation_prompt` 按实际 `aspect_ratio` 对齐平台参考画幅与版式描述（消除方图与竖版文案冲突），对 `no_text_page=True`（首图与已绑图 SKU 主图）采用极简直达提示词（锁定纯白 `#FFFFFF` 背景并去除多余中文属性 JSON 与多层重复红线），固定槽位参考图上限收敛至 2 张且无数字尺寸时 `size` 槽位自动切换为「核心结构与收纳」展示；`image_set_service.generate_page` 显式透传 `aspect_ratio` 至 `image_translate_service` → `ai_gateway`，且仅在 Gemini Canvas 单图无文字近似方图重构 `1:1`（无自定义 `user_prompt`）时自动走 `3:4` 生成 + `image_input_optimizer.expand_clean_studio_image_to_square` 边缘平滑无缝扩方以破除 `1:1→1:1` 复制锁定（不影响场景/卖点等副图）。用户补充要求（`user_prompt`）优先覆写预设默认视觉风格，但不可突破系统事实红线。
@@ -1406,12 +1406,10 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
 - `runtime_units/publish_validation_session.py` 只承载单次校验的共享读取：店铺配置、相同仓库方案的验证结果和图片检查缓存。`SkuGroupPublishingAdapter.validate_draft` 每次创建新作用域，经 `PreparedPublishContext.with_product` 传给叶子；基础与最终校验不共用缓存，不持久化、不跨请求保留。
   Yandex 在组入口规范化一次，叶子检查已准备的 SKU 投影；直接调用 `validate_yandex_draft` 仍在入口规范化。`yandex_attribute_checks` 合并属性检查，必填判断复用 `product_model/category_model.py::unresolved_required_attributes_in_draft`。
   组入口检查成本、尺寸及库存，叶子继续检查核价指纹与店铺币种身份，避免重复报告同一变化。
-- 图片基础预检只检查引用、可读取性及大小，完整解码在素材准备时执行；最终校验继续检查文件内容摘要与交付记录一致。同一次校验内相同资产只检查一次，资产资料不同不得复用；下一次校验重新读取文件和托管配置。
-  素材准备通过 `ImageDeliveryService.prepare_product` 最多四路并发传输，全进程共享上限；每个线程独立创建存储客户端并继承请求审计上下文，失败后停止派发新图片，等待在途请求结束。保留按内容对象先检查再上传、源文件及配置变化校验，网络完成后仍经原短锁持久化交付记录。
-  `schemas/publish.py::PublishPreparationProgress` 是实时进度契约，observer 从 HTTP facade 经预览用例、SKU/平台适配器显式传入图片交付服务；图片按唯一资产计数，完成包含直链确认、已上传素材复用和本次上传，不能解释为已发送字节或新增上传数。
-  `/api/publish-payload-preview` 在请求 `Accept: application/x-ndjson` 时逐条推送进度，最后返回带业务状态的 `result` 回执；普通 JSON 调用不变。HTTP 路由只编码与刷新响应，不编排上传；客户端断开后停止推送，服务继续完成原持久化边界。前端 `publishPreparationStream.ts` 使用公共 Axios 客户端读取增量回执，各目标编辑器独立保存进度，上传 100% 之后仍显示最终校验/预览阶段，仅最终成功回执可产生确认指纹。
-  前端 `previewPublishPayload` 仅对该长请求设置 `timeout: 0`，等待真实结果；普通 API 超时不变，S3 单次请求仍受后端 30 秒超时控制。浏览器关闭或断网不表示后台操作已撤销。
-  Yandex 数值约束在定义转换时保留零值，兼容读取空上下限；预检复用属性编译规则，在上传前报告越界、非有限数字或无效规则，不能等到预览构造时才暴露 `Decimal` 异常。
+- 图片预检只检查引用、源图可读取性/大小、外链合法性与默认 S3 托管配置就绪状态，不提前打水印、不上传、不因历史水印或目标指纹变化阻断预检；完整解码、水印合成与上传统一下沉到发布提交执行期。同一次校验内相同资产只检查一次，资产资料不同不得复用；下一次校验重新读取文件和托管配置。
+  发布提交执行期通过 `ImageDeliveryService.prepare_product` 最多四路并发传输，全进程共享上限；每个线程独立创建存储客户端并继承请求审计上下文，失败后停止派发新图片，等待在途请求结束，并按内容对象先 `HEAD` 再 `PUT` 自动复用 S3 对象。
+  前端发布预检工作台精简为「发布预检 → 确认发布」两步：`/api/publish-precheck` 单步校验并在通过时直接返回摘要、`validation_digest` 与 payload 预览，不再经过已退役的 `/api/publish-payload-preview` 进度流与 `product_publish_prepare` 工具。
+  Yandex 数值约束在定义转换时保留零值，兼容读取空上下限；预检复用属性编译规则，在发布前报告越界、非有限数字或无效规则，不能等到外发构造时才暴露 `Decimal` 异常。
 - Yandex 型号按具体类目要求判断，不设通用“型号必填”阻断。无类目参数时省略 `parameterValues`，显式提供时必须为非空数组；类目必填、枚举、单位、文本格式校验仍保留。依据：[官方商品写入接口](https://www.yandex.ru/dev/market/partner-api/doc/en/reference/business-offer-mappings/updateOfferMappings)、[官方类目参数规则](https://yandex.ru/dev/market/partner-api/doc/en/reference/content/getCategoryContentParameters)。
 - `erp_web/runtime_units/sku_publish_adapter.py`：注册表唯一发布入口，委托 `sku_precheck.py` 汇总 SKU 预检错误和提醒；编译带每项身份的冻结 SKU 清单；平台叶子适配器保留原生单品 I/O。每项写前落盘、写后保存响应，成功项按内容指纹跳过，未知结果禁止再次创建，异步确认仅推进原任务。
   Yandex 经 `runtime_units/yandex_publish_batch.py` 按同一实际 Business / Campaign 及接口上限合批
@@ -1424,9 +1422,9 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
 - `erp_web/product_model/sku_image_model.py`：SKU 图片资产引用与原图地址迁移的纯函数 owner。采集统一下载规格图并按来源去重；内部 `image_asset_id` 是唯一关联，草稿以同名覆盖字段单独选图。旧持久化 `image` 只在读取边界迁移，发布不再按 URL/路径匹配。
 - 前端 `SkuImagePicker.vue` 从素材池选图；商品素材池“关联 SKU”复用商品保存入口；草稿 V2 不提供配图入口。`replace_selected` 处理结果只替换当前草稿的相应 SKU 引用，换图不使核价失效。无调用方的 `set_sku` 素材标记 action 已删除。
 - 商品 schema 当前为 4；保留本地商品及草稿的 SKU 图片地址迁移能力，不恢复旧的按下标选品格式。详见 `docs/sku-workflow.md`。
-- `erp_web/http_route_units/publish_routes.py`：发布预检、payload 预览、非 Mercado 平台同步发布、
-  发布队列及 `POST /api/publish-bus/reconcile`。reconcile 只查询已持久化任务，不重放发布修改。
-  Mercado Libre 只允许预览、确认与 PublishingBus 持久队列。
+- `erp_web/http_route_units/publish_routes.py`：发布预检（`/api/publish-precheck`）、发布队列入队（`/api/publish-bus/enqueue`）、
+  重试（`/api/publish-bus/retry`）及 `POST /api/publish-bus/reconcile`。reconcile 只查询已持久化任务，不重放发布修改。
+  原 `/api/publish-payload-preview` 路由已退役。
 - `erp_web/http_route_units/get_routes.py`：发布任务列表与指定 Job 详情。
   店铺商品发现、查询和销售状态管理由在线商品模块负责。
 - `erp_web/facades/publish_facade.py`：HTTP 层唯一发布 facade；业务编排进入
@@ -1522,22 +1520,19 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   两个读取接口都不返回 worker 恢复专用的完整商品快照、approved payload、digest、店铺 identity 或
   幂等事实。
 - `erp_web/runtime_units/publish_capabilities.py`：发布摘要包含当前已授权店铺的脱敏稳定
-  `store_identity`；validation digest 同时绑定商品、草稿、平台、站点、店铺身份和最终 payload。
-  `product_publish_validate` 是严格只读边界，不调用平台 `prepare_product`，因此普通上架预检
-  不会上传图片或改写商品。写工具 `product_publish_prepare` 与受信的
-  `publish-payload-preview` 共用 `prepare_and_evaluate_publish_validation`：Yandex/Ozon
-  先校验草稿与源素材，再将本地图片上传到当前默认 S3 托管目标，短锁写回并回读后
-  做最终校验；Mercado 先预检，通过后才上传图片并写回 picture ID。
-  准备工具从数据库回读校验并保存结果，返回类型化 validation；只进入写场景 allowlist，
-  继续使用现有 Pydantic AI 工具注入、回执与范围约束，不新增 Agent 生命周期。
-  `check_public_access=true` 可按需探测 Yandex/Ozon 所选图片的实际 URL，结果独立返回，
-  不作为发布审批或平台抓取成功的证据。
-  确认后提交会重新执行确定性校验并常量时间比较 digest，在短锁内复核当前图片交付、
-  选择和草稿输入，随后把已批准 payload/digest/identity 写入
-  PublishingBus job。worker 现取凭据，但外发前复核店铺身份与完整 digest，并直接发送冻结 payload；
-  不会重新构造已确认内容。Capability 还会在重校验与队列准入前按完整确认事实恢复既有 job，封闭
-  “job 已落库、工具回执尚未保存 job_id”的崩溃窗口。店铺切换、payload 篡改或事实冲突都会在网络
-  调用前安全失败。
+  `store_identity`；validation digest 同时绑定商品、草稿、平台、站点、店铺身份和规范 payload
+  （本地原图及需水印外链以 `pending-asset:<asset_id>:<source_sha256>` 编码，源图变化立即使旧确认失效）。
+  `product_publish_validate` / `product_publish_validate_batch` 是严格只读边界，不调用平台 `prepare_product`，
+  只校验业务字段、源图可读性/外链合法性与默认 S3 托管配置就绪状态，不上传图片或改写商品。原 `product_publish_prepare` 工具与
+  `image_delivery_persistence.py` 已退役。
+  确认后提交会重新执行确定性校验并常量时间比较 digest，检查套图批次未处于 `queued`，随后把已批准
+  payload/digest/identity 写入 PublishingBus job。worker 现取凭据并独立运行（`request_operation(..., detach=True)`），
+  外发前复核店铺身份与完整 digest：若 payload 含 `pending-asset` 引用（或开启水印的外部原链），
+  先进入 `preparing_images` 阶段核对原图内容哈希、调用 `adapter.prepare_product`（Yandex 复用 300s 仓库缓存）按最新水印合成并上传至 S3 / Mercado，
+  在深拷贝的 `outgoing_payload` 中替换为真实 HTTPS URL / `picture_id`（保留逐 SKU `fingerprint` 以保持重试幂等）并执行
+  `allow_pending_images=False` 严格校验后再进入 `publishing_approved_payload` 外发。
+  Capability 还会在重校验与队列准入前按完整确认事实恢复既有 job，封闭
+  “job 已落库、工具回执尚未保存 job_id”的崩溃窗口。店铺切换、payload 篡改、原图篡改或事实冲突都会在网络调用前安全失败。
 - 发布错误类型化契约：PublishingBus 不自动重放失败的业务提交；写入结果未知进入
   `outcome_unknown` 并保留待核实状态。HTTP 420/429 不返回可立即重试标志，认证及限流
   类型化错误经工具边界继续保留。只有统一请求管理器可以按显式只读预算重试。
@@ -1558,22 +1553,15 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   `<key_prefix>/assets/<sha256前两位>/<sha256>.<扩展名>`，检查 SHA-256 元数据和长度。
   只有明确 404 才上传，冲突、403、限流与未知结果均停止，下一次显式准备先查对象。
 - `erp_web/services/image_delivery_service.py`：发布图片 HTTPS delivery 唯一边界。
-  外部 HTTPS 直链是素材来源；本地图片与已管理交付使用当前默认 S3 目标，记录
-  `hosting_profile_id/delivery_fingerprint/delivery_provider/storage_key/content_sha256/url`。
-  `inspect_product(stage="source")` 只读检查源素材，最终阶段要求交付与当前目标一致；
-  普通 HTTP 预检和 `product_publish_validate` 均不上传。显式准备覆盖草稿及所选 SKU 图片。
-  无默认配置、源丢失、尚未准备及目标变化分别返回类型化错误和下一步提示。
+  外部 HTTPS 直链（未启用水印时）直接透传；本地图片与启用水印的外链在发布提交执行期使用当前默认 S3 目标，
+  按内容哈希 `HEAD`/`PUT` 自动去重，不在预检阶段触发上传或写回商品池。
+  `inspect_product` / `inspect_mercado_sources` 严格只读无网络，检查源图可读性、外链合法性与默认托管配置就绪状态。
 - `services/watermark_service.py` 使用 Pillow 和随应用分发的 Noto CJK 字体合成斜向平铺的文字／自定义图片水印（两者可同时使用），
   预览与发布调用同一实现。`watermark_assets.publication_image` 在仓库外临时目录生成副本，
-  远程原图复用受管安全下载；不覆盖原图，不处理物流报单图片。
-  水印在显式发布准备时覆盖共用图和已选 SKU 图，有文字或图片内容即生效，全部清空则不添加；原始内容哈希与交付内容哈希分别保存，
-  水印配置指纹变化使旧交付失效。远程素材保留原 URL，重新准备不得下载已加水印的副本再叠加。
-  Mercado 独立图片上传也使用同一合成服务，在 `platform_uploads.mercadolibre` 保存水印指纹与原图哈希；
-  配置变化必须重新上传。在线商品新选入的源图片同样处理，已有远端图集仅排序／移除不重加水印。
-  队列沿用已确认的冻结图片，不追改已发布或已入队任务。回归见 `tests/test_watermark.py`。
-- `erp_web/runtime_units/image_delivery_persistence.py`：网络完成后在商品与配置短锁内
-  检查源内容、图片选择和目标快照，只合并交付字段，保留其他用户编辑。
-  队列准入再次复核，已经入队的 worker 发送冻结 URL，不因默认托管切换重新上传。
+  远程原图复用受管安全下载；不覆盖本地原图，不处理物流报单图片。
+  水印在发布提交执行期（`PublishingBus._publish_approved_payload`）覆盖共用图和已选 SKU 图，有文字或图片内容即生效，全部清空则不添加；
+  修改水印配置不会阻断预检。Mercado 独立图片上传也使用同一合成服务，在 `platform_uploads.mercadolibre` 保存水印指纹与原图哈希以支持重试复用。
+  在线商品新选入的源图片同样处理，已有远端图集仅排序／移除不重加水印。回归见 `tests/test_watermark.py`。
 - `erp_web/services/image_hosting_transport.py`：S3 和匿名图片请求共用的 HTTPS 安全传输。
   拒绝私网、云元数据和重定向，连接固定已验证的公网 IP，保留原主机的 TLS 校验；
   下载受时间、字节数与图片尺寸限制。DNS、建连及 TLS 握手的发送前失败返回

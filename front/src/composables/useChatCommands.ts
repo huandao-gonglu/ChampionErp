@@ -22,6 +22,7 @@ export function useChatCommands() {
 
   const context = computed<ChatCommandContext>(() => ({
     isBusy: chatStore.isBusy,
+    hasAttachments: chatStore.images.attachments.length > 0,
     openResume: chatStore.openResume,
     startConversation: chatStore.startConversation,
     stopStreaming: chatStore.stopStreaming,
@@ -37,20 +38,24 @@ export function useChatCommands() {
   }
 
   /**
-   * 面板选中命令：
+   * 面板选中命令，返回是否已直接触发执行（false 表示仅预填命令前缀等待继续输入参数）：
    * - 当前不可用的命令直接忽略（面板以灰色禁用态展示，不附原因）；
-   * - 需要尾随参数的命令（如 `/reject 原因`）只把输入预填为 `/name `，
-   *   由用户继续补充参数后发送；
-   * - 其他命令直接复用 store 的发送分发路径执行（等价于输入 `/name` 并发送）。
+   * - `required` 参数命令，或对 `optional` 参数命令按 Tab 补全 / 当前已附带图片时，
+   *   把输入预填为 `/name `，由用户继续补充正文或再次回车发送；
+   * - 其他情况直接复用 store 的发送分发路径执行（等价于输入 `/name` 并发送）。
    */
-  function selectCommand(command: ChatCommand): void {
-    if (!command.available(context.value)) return
-    if (command.takesArg) {
+  function selectCommand(command: ChatCommand, mode: 'execute' | 'complete' = 'execute'): boolean {
+    if (!command.available(context.value)) return false
+    if (
+      command.argMode === 'required'
+      || (command.argMode === 'optional' && (mode === 'complete' || context.value.hasAttachments))
+    ) {
       chatStore.input = `/${command.name} `
-      return
+      return false
     }
     chatStore.input = `/${command.name}`
     chatStore.sendMessage()
+    return true
   }
 
   return { commandsFor, selectCommand }

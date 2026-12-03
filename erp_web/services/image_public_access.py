@@ -6,8 +6,7 @@ from urllib.error import HTTPError
 from urllib.request import Request
 
 from erp_web.schemas.external_requests import ExternalRequestBlocked
-from erp_web.schemas.image_hosting import ImageHostingError
-from erp_web.schemas.publish_capabilities import ImagePublicAccessCheck
+from erp_web.schemas.image_hosting import ImageHostingError, ImagePublicAccessCheck
 from erp_web.services.external_request_context import request_context
 from erp_web.services.external_request_manager import managed_urlopen
 from erp_web.services.image_hosting_config import validate_public_url

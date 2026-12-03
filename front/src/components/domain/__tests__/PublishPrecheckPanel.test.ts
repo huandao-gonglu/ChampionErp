@@ -158,14 +158,56 @@ describe('PublishPrecheckPanel', () => {
     expect(errors.text()).not.toContain('asset-')
   })
 
-  it('同一缺失问题在预览中仍保留关联校验说明', () => {
-    const preview = payloadPreview()
-    preview.warnings = [{
+  it('右栏不再重复渲染 payloadWarnings，警告仅在左栏展示且保留关联说明', () => {
+    const warning = {
       code: 'ATTRIBUTE_REVIEW', field: 'attributes.color', message: '核对颜色', severity: 'warning', nextAction: '核对规格',
       relatedIssues: [{ code: 'RELATED_CHECK', field: 'sku_items', message: '相关规格仍需核对', severity: 'warning', nextAction: '确认后重新预检' }],
-    }]
-    const wrapper = mount(PublishPrecheckPanel, { props: { ...panelProps(), payloadPreview: preview } })
+    }
+    const preview = payloadPreview()
+    preview.warnings = [warning]
+    const precheck = { ...passedPrecheck(), warnings: [warning.message], warningItems: [warning] }
+    const wrapper = mount(PublishPrecheckPanel, { props: { ...panelProps(), precheck, payloadPreview: preview } })
+    expect(wrapper.text().match(/核对颜色/g)).toHaveLength(1)
     expect(wrapper.get('[aria-label="关联说明"]').text()).toContain('相关规格仍需核对')
+  })
+
+  it('提供 skuItems 时受影响 SKU 映射展示具体卖家编码，且草稿级与 SKU 级同类错误不重复展示', () => {
+    const skuItems = Array.from({ length: 5 }, (_, index) => ({
+      sku_id: `sku-${index}`,
+      selected: true,
+      sku: `SELL-${index}`,
+      stock: '10',
+      overrides: {},
+      attributes_by_target: {},
+      pricing: {},
+      publications: {},
+    }))
+    const precheck = layeredPrecheck(false)
+    precheck.parent!.ok = false
+    precheck.parent!.status = 'blocked'
+    precheck.parent!.errors = [{
+      code: 'TITLE_MISSING',
+      field: 'title',
+      message: '缺少标题',
+      severity: 'error',
+      nextAction: '补齐标题',
+      affectedSkuIds: ['sku-0', 'sku-1', 'sku-2', 'sku-3', 'sku-4'],
+    }]
+    precheck.marketChecks![0].errors[0].affectedSkuIds = ['sku-2']
+    precheck.errorItems = [
+      { code: 'TITLE_MISSING', field: 'title', message: '缺少标题', severity: 'error', nextAction: '补齐标题' },
+      { ...precheck.marketChecks![0].errors[0] },
+    ]
+    const wrapper = mount(PublishPrecheckPanel, {
+      props: { ...panelProps(), precheck, skuItems },
+    })
+
+    const parentCard = wrapper.get('[data-testid="publish-precheck-scope-parent"]')
+    expect(parentCard.get('[data-testid="precheck-affected-count"]').text()).toBe('受影响 SKU：SELL-0、SELL-1、SELL-2 等共 5 个')
+    const marketCard = wrapper.get('[data-testid="publish-precheck-scope-market:0:MLA:remote"]')
+    expect(marketCard.get('[data-testid="precheck-affected-count"]').text()).toBe('受影响 SKU：SELL-2')
+    expect(wrapper.find('[data-testid="publish-precheck-top-level-errors"]').exists()).toBe(false)
+    expect(wrapper.text().match(/缺少标题/g)).toHaveLength(1)
   })
 
   it('重复提醒只渲染一次，数量与列表一致', () => {
@@ -235,7 +277,7 @@ describe('PublishPrecheckPanel', () => {
     expect(wrapper.get('[data-testid="publish-precheck-scopes"]').text()).not.toContain('remote')
     expect(wrapper.get('[data-testid="publish-precheck-scopes"]').text()).toContain('通过')
     expect(wrapper.get('[data-testid="publish-precheck-scopes"]').text()).toContain('请复核智利市场运费报价')
-    expect(wrapper.text()).toContain('基础资料预检通过，请准备素材与发布预览')
+    expect(wrapper.text()).toContain('已有历史预检记录，请重新执行发布预检以生成本次确认摘要。')
   })
 
   it('主界面隐藏技术field与错误码，并按市场分别统计相同问题', () => {
@@ -399,7 +441,7 @@ describe('PublishPrecheckPanel', () => {
     })
 
     expect(wrapper.find('[data-testid="publish-precheck-scopes"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('基础资料预检通过，待准备素材。')
+    expect(wrapper.text()).toContain('预检通过，需重新预检以刷新确认摘要。')
   })
 
   it('预览就绪后展示摘要与指纹，发布统一确认', async () => {
@@ -421,7 +463,10 @@ describe('PublishPrecheckPanel', () => {
     expect(text).toContain('1599 RUB')
     expect(text).toContain('2 个 SKU · 3 张共用图片')
     expect(text).toContain(`${preview.validationDigest.slice(0, 16)}…`)
-    expect(text).toContain('"offerId": "YDX-001"')
+    const jsonDetails = wrapper.get('[data-testid="payload-raw-json-details"]')
+    expect(jsonDetails.attributes('open')).toBeUndefined()
+    expect(jsonDetails.text()).toContain('查看原始请求 JSON')
+    expect(jsonDetails.get('pre').text()).toContain('"offerId": "YDX-001"')
 
     expect(wrapper.findAll('button')).toHaveLength(0)
   })

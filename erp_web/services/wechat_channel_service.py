@@ -52,6 +52,15 @@ def trusted_base_url(value: str) -> str:
 DELIVERY_BACKOFF_STEPS = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0)
 
 
+def _parse_new_command(text: str) -> tuple[bool, str]:
+    stripped = text.strip()
+    if stripped == "/new":
+        return True, ""
+    if stripped.startswith("/new") and len(stripped) > 4 and stripped[4].isspace():
+        return True, stripped[4:].strip()
+    return False, ""
+
+
 class WechatChannelService:
     def __init__(self, *, store, conversations, api=None, conversation_factory=None,
                  forward_types_reader=None, forward_types_writer=None,
@@ -302,15 +311,25 @@ class WechatChannelService:
                 if current["generation"] != state["generation"]:
                     return
                 state = current
-                if message["text"].strip() == "/new":
+                is_new, prompt = _parse_new_command(message["text"])
+                if is_new:
                     # 同一命令重放使用相同会话 ID，崩溃恢复时不重复创建或覆盖历史。
                     identity = f"wechat-new:{state['credentials']['account_id']}:{message['message_id']}"
                     conversation_id = "conversation_global_chat_" + hashlib.sha256(identity.encode()).hexdigest()[:32]
                     conversations.create_conversation(conversation_id)
-                    self.store.new_conversation(state["generation"], conversation_id, message["message_id"],
-                                                forward_command="command" in self.forward_types())
-                    continue
-                if not message["text"].strip():
+                    if not self.store.new_conversation(state["generation"], conversation_id, message["message_id"],
+                                                       forward_command="command" in self.forward_types(),
+                                                       has_message=bool(prompt)):
+                        return
+                    if not prompt:
+                        continue
+                    state = self.store.state()
+                    if state["generation"] != current["generation"]:
+                        return
+                    text = prompt
+                else:
+                    text = message["text"]
+                if not text.strip():
                     self.store.observe(state["generation"], state["history_position"], [
                         ("error", "unsupported:" + message["message_id"], "目前只支持文字消息，请输入文字。")],
                         enabled_types=self.forward_types())
@@ -318,7 +337,7 @@ class WechatChannelService:
                     key = "wechat_" + hashlib.sha256((state["credentials"]["account_id"] + ":" + message["message_id"]).encode()).hexdigest()
                     try:
                         self.validate_conversation(state["conversation_id"])
-                        run = conversations.accept_text(state["conversation_id"], key, message["text"])
+                        run = conversations.accept_text(state["conversation_id"], key, text)
                     except AiChatTurnAlreadyAcceptedError:
                         run = None
                     except ChatConversationError as exc:

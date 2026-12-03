@@ -40,6 +40,7 @@ const { commandsFor, selectCommand } = useChatCommands()
 const pageContext = useAiPageContextStore()
 const chatStore = useAiChatStore()
 const picker = ref<HTMLInputElement>()
+const inputRef = ref<HTMLTextAreaElement>()
 function onPick(event: Event) {
   const element = event.target as HTMLInputElement
   void chatStore.images.add(Array.from(element.files ?? []))
@@ -105,10 +106,12 @@ const canSend = computed(() => (
   (props.modelValue.trim().length > 0 || chatStore.images.attachments.length > 0) && !chatStore.images.reading && !blockedReason.value && !props.stopping && !composing.value
 ))
 
-/** 输入以 `/` 开头时返回其后的查询串，否则返回 null。 */
-const commandQuery = computed(() => (
-  !chatStore.images.attachments.length && props.modelValue.startsWith('/') ? props.modelValue.slice(1) : null
-))
+/** 输入以 `/` 开头且尚未进入参数段时返回命令名查询串，否则返回 null。 */
+const commandQuery = computed(() => {
+  if (!props.modelValue.startsWith('/')) return null
+  const query = props.modelValue.slice(1)
+  return /\s/.test(query) ? null : query
+})
 const matchedCommandEntries = computed(() => (
   commandQuery.value === null ? [] : commandsFor(commandQuery.value)
 ))
@@ -121,6 +124,7 @@ const commandPanelDismissed = ref(false)
 const commandPanelVisible = computed(() => (
   commandQuery.value !== null
   && matchedCommandEntries.value.length > 0
+  && (!chatStore.images.attachments.length || enabledCommandIndexes.value.length > 0)
   && !commandPanelDismissed.value
   && (!props.busy || matchedCommandEntries.value.some(entry => entry.command.name === 'resume'))
 ))
@@ -129,6 +133,11 @@ const commandPanelVisible = computed(() => (
 watch(commandQuery, () => {
   activeCommandIndex.value = enabledCommandIndexes.value[0] ?? 0
   commandPanelDismissed.value = false
+})
+watch(enabledCommandIndexes, (indexes) => {
+  if (indexes.length > 0 && !indexes.includes(activeCommandIndex.value)) {
+    activeCommandIndex.value = indexes[0]
+  }
 })
 
 function moveActiveCommand(delta: number): void {
@@ -146,9 +155,14 @@ function hoverCommand(index: number): void {
   if (entry?.enabled) activeCommandIndex.value = index
 }
 
-function selectCommandByIndex(index: number): void {
+function selectCommandByIndex(index: number, mode: 'execute' | 'complete' = 'execute'): void {
   const entry = matchedCommandEntries.value[index]
-  if (entry?.enabled) selectCommand(entry.command)
+  if (!entry?.enabled) return
+  const executed = selectCommand(entry.command, mode)
+  if (!executed) {
+    emit('update:modelValue', chatStore.input)
+    inputRef.value?.focus()
+  }
 }
 
 function onInput(event: Event) {
@@ -179,9 +193,14 @@ function onKeydown(event: KeyboardEvent) {
       commandPanelDismissed.value = true
       return
     }
-    if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+    if (event.key === 'Tab' && !event.shiftKey) {
       event.preventDefault()
-      selectCommandByIndex(activeCommandIndex.value)
+      selectCommandByIndex(activeCommandIndex.value, 'complete')
+      return
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      selectCommandByIndex(activeCommandIndex.value, 'execute')
       return
     }
   }
@@ -248,6 +267,7 @@ function onKeydown(event: KeyboardEvent) {
         <label class="sr-only" for="ai-chat-input">发送消息</label>
         <textarea
           id="ai-chat-input"
+          ref="inputRef"
           :value="modelValue"
           rows="2"
           class="min-h-11 max-h-48 w-full resize-y bg-transparent px-1 py-1 text-sm leading-5 text-slate-900 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed disabled:opacity-60 dark:text-white dark:placeholder:text-accent-400"

@@ -385,6 +385,71 @@ def test_new_command_routes_following_messages_in_same_batch_to_new_history(chan
     assert channel.store.inbox(state["generation"]) == []
 
 
+def test_new_command_with_message_opens_new_conversation_and_sends_prompt(channel):
+    old = channel.context.pydantic_messages.get(CONVERSATION)
+    ingest(channel, [incoming("new-with-msg", "/new 帮我查今天订单")])
+    channel.service.transfer_inputs(channel.store.state())
+    state = channel.store.state()
+    assert state["conversation_id"] != CONVERSATION
+    assert channel.context.pydantic_messages.get(CONVERSATION) == old
+    assert len(channel.calls) == 1
+    user_text = [p.content for m in channel.calls[0] for p in m.parts if isinstance(p, UserPromptPart)]
+    assert user_text == ["帮我查今天订单"]
+    channel.service.collect_replies(state)
+    texts = [r["text"] for r in channel.store.pending(state["generation"])]
+    assert texts == ["已新建对话，正在处理你的消息。", "ERP 已处理"]
+    assert channel.store.inbox(state["generation"]) == []
+
+    # 换行分隔的多行正文同样有效，非空白拼接如 /news 按普通文本发到当前新会话。
+    switched = state["conversation_id"]
+    ingest(channel, [incoming("new-multiline", "/new\n第一行\n第二行"), incoming("not-command", "/news 普通词")])
+    channel.service.transfer_inputs(channel.store.state())
+    after = channel.store.state()
+    assert after["conversation_id"] != switched
+    assert len(channel.calls) == 3
+    multiline_text = [p.content for m in channel.calls[1] for p in m.parts if isinstance(p, UserPromptPart)]
+    not_cmd_text = [p.content for m in channel.calls[2] for p in m.parts if isinstance(p, UserPromptPart)]
+    assert multiline_text == ["第一行\n第二行"]
+    assert not_cmd_text == ["第一行\n第二行", "/news 普通词"]
+
+
+def test_new_command_with_message_crash_recovery_is_idempotent(channel, monkeypatch):
+    ingest(channel, [incoming("crash-1", "/new 崩溃恢复测试")])
+    real_accept = channel.service.conversations.accept_text
+    monkeypatch.setattr(channel.service.conversations, "accept_text",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("接收前中断")))
+    with pytest.raises(RuntimeError):
+        channel.service.transfer_inputs(channel.store.state())
+    first_state = channel.store.state()
+    assert first_state["conversation_id"] != CONVERSATION
+    assert len(channel.store.inbox(first_state["generation"])) == 1
+    assert [r["text"] for r in channel.store.pending(first_state["generation"])] == ["已新建对话，正在处理你的消息。"]
+
+    # 崩溃发生在切换会话后、提交正文前：重试复用新会话且不重复写入确认提示。
+    monkeypatch.setattr(channel.service.conversations, "accept_text", real_accept)
+    real_received = channel.store.received
+    monkeypatch.setattr(channel.store, "received",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("提交后中断")))
+    with pytest.raises(RuntimeError):
+        channel.service.transfer_inputs(channel.store.state())
+    assert len(channel.calls) == 1
+    channel.service.collect_replies(channel.store.state())
+    pos_after_reply = channel.store.state()["history_position"]
+    assert pos_after_reply > 0
+
+    # 崩溃发生在提交正文后、删除收件前：重试不再重跑模型，也不回退历史游标或清空待发回复。
+    monkeypatch.setattr(channel.store, "received", real_received)
+    channel.service.transfer_inputs(channel.store.state())
+    assert channel.store.state()["conversation_id"] == first_state["conversation_id"]
+    assert channel.store.state()["history_position"] == pos_after_reply
+    assert len(channel.calls) == 1
+    assert channel.store.inbox(first_state["generation"]) == []
+    assert [r["text"] for r in channel.store.pending(first_state["generation"])] == [
+        "已新建对话，正在处理你的消息。",
+        "ERP 已处理",
+    ]
+
+
 def test_new_command_replay_after_crash_reuses_reservation_and_does_not_overwrite_history(channel, monkeypatch):
     ingest(channel, [incoming(text="/new")])
     switch = channel.store.new_conversation

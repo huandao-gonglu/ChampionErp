@@ -1364,24 +1364,22 @@ def test_validate_yandex_draft_passes_for_complete_draft() -> None:
     assert result["errors"] == []
 
 
-@pytest.mark.parametrize("image_stage", ["source", "final"])
-def test_forbidden_category_blocks_precheck_and_final_validation(image_stage) -> None:
+def test_forbidden_category_blocks_precheck_and_final_validation() -> None:
     from erp_web.runtime_units.publish_validation import validate_yandex_draft
     from tests.test_forbidden_categories import save_list
 
     product = _validatable_product()
-    assert validate_yandex_draft(product, _config(), _record(), image_stage=image_stage)["ok"] is True
+    assert validate_yandex_draft(product, _config(), _record())["ok"] is True
     save_list()
-    result = validate_yandex_draft(product, _config(), _record(), image_stage=image_stage)
+    result = validate_yandex_draft(product, _config(), _record())
     assert result["ok"] is False
     issue = next(item for item in result["errors"] if item["code"] == "CATEGORY_FORBIDDEN")
     assert issue["field"] == "category_id" and "91596" in issue["message"] and "禁售" in issue["message"]
     save_list("123", "另一个类目")
-    assert validate_yandex_draft(product, _config(), _record(), image_stage=image_stage)["ok"] is True
+    assert validate_yandex_draft(product, _config(), _record())["ok"] is True
 
 
-@pytest.mark.parametrize("image_stage", ["source", "final"])
-def test_forbidden_category_blocks_all_selected_skus_with_one_list_read(image_stage, monkeypatch) -> None:
+def test_forbidden_category_blocks_all_selected_skus_with_one_list_read(monkeypatch) -> None:
     from erp_web.context import get_context
     from erp_web.runtime_units.publish_adapter import publishing_adapter_for
     from erp_web.runtime_units.publish_context import PreparedPublishContext
@@ -1401,7 +1399,7 @@ def test_forbidden_category_blocks_all_selected_skus_with_one_list_read(image_st
     monkeypatch.setattr(get_context().config, "forbidden_categories", load)
     context = PreparedPublishContext(product=product, draft=draft, target=draft["target_sites"][0], platform="yandex",
                                      category_definition=CategoryDefinition(platform="yandex", category_id="91596"))
-    result = publishing_adapter_for("yandex").validate_draft(context, _config(), image_stage=image_stage)
+    result = publishing_adapter_for("yandex").validate_draft(context, _config())
     assert result["ok"] is False
     errors = [item for item in result["errors"] if item["code"] == "CATEGORY_FORBIDDEN"]
     assert len(errors) == 1
@@ -1722,14 +1720,14 @@ def test_group_validation_shares_reads_and_refreshes_on_next_call(monkeypatch):
     inspect = Mock(wraps=app.image_delivery._inspect_image)
     monkeypatch.setattr(app.image_delivery, "_inspect_image", inspect)
     adapter = sku_publish_adapter.SkuGroupPublishingAdapter(YandexPublishingAdapter())
-    result = adapter.validate_draft(context, _config(), image_stage="source")
+    result = adapter.validate_draft(context, _config())
     assert result["ok"] is True, result["errors"]
     assert "sku_results" not in result
     assert normalize.call_count == config_read.call_count == logistics.call_count == inspect.call_count == 1
     assert context.product == original
 
     app.yandex_logistics.current = []
-    result = adapter.validate_draft(context, _config(), image_stage="source")
+    result = adapter.validate_draft(context, _config())
     assert "YANDEX_LOGISTICS_INVALID" in _error_codes(result)
     assert normalize.call_count == config_read.call_count == logistics.call_count == inspect.call_count == 2
     assert len(next(item for item in result["errors"] if item["code"] == "YANDEX_LOGISTICS_INVALID")["affected_sku_ids"]) == 10
@@ -1752,7 +1750,7 @@ def test_group_validation_retains_per_sku_blockers(change):
         row["stock"] = "-1"
     else:
         row["attributes_by_target"] = {"yandex:global": {"85": {"values": []}}}
-    result = SkuGroupPublishingAdapter(YandexPublishingAdapter()).validate_draft(context, _config(), image_stage="source")
+    result = SkuGroupPublishingAdapter(YandexPublishingAdapter()).validate_draft(context, _config())
     assert result["ok"] is False
     assert {sku_id for issue in result["errors"] for sku_id in issue["affected_sku_ids"]} == {"fact-1"}
     if change in {"cost", "dimensions", "stock"}:
@@ -1840,7 +1838,7 @@ def test_unset_guarantee_is_not_invented():
 def test_invalid_guarantee_blocks_precheck_and_payload(period):
     from erp_web.runtime_units.publish_validation import validate_yandex_draft
     product = _product(guarantee_period=period)
-    precheck = validate_yandex_draft(product, _config(), _record(), image_stage="source")
+    precheck = validate_yandex_draft(product, _config(), _record())
     assert any(issue["code"] == "YANDEX_GUARANTEE_PERIOD_INVALID" for issue in precheck["errors"])
     with pytest.raises(ValueError, match="保修"):
         build_yandex_publish_payload(product, _config(), _record())

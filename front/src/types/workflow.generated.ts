@@ -1384,17 +1384,6 @@ export interface BackendProductResearchRun {
   source_status?: Array<BackendProductResearchSourceStatus>
 }
 
-export interface BackendPublishPreparationCounts {
-  completed?: number
-  total?: number
-}
-
-export interface BackendPublishPreparationProgress {
-  completed?: number
-  total?: number
-  stage: "validating_source" | "uploading" | "saving_images" | "validating_final" | "building_preview" | "saving_preview"
-}
-
 export interface BackendPublishConfirmation {
   submitted_at?: string
   next_check_at?: string

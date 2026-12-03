@@ -1,8 +1,8 @@
 """发布用例编排。
 
-HTTP facade 只负责传入请求字典；本模块拥有预检、payload 预览、真实发布与
-队列准入。所有入口都先解析平台注册的发布适配器，未实现平台不会写日志、
-生成 artifact 或创建发布任务。
+HTTP facade 只负责传入请求字典；本模块拥有发布预检、真实发布与队列准入。
+所有入口都先解析平台注册的发布适配器，未实现平台不会写日志、生成 artifact
+或创建发布任务。
 """
 
 from __future__ import annotations
@@ -13,12 +13,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from erp_web.schemas.publish import PublishPreparationObserver
 from erp_web.context import get_context
 from erp_web.schemas.api import ApiResponse
 from erp_web.schemas.publish_capabilities import (
     ProductPublishRequest,
-    ProductPublishValidateRequest,
     PublishRequestConfirmation,
 )
 from erp_web.services.capability_errors import BusinessCapabilityError
@@ -35,7 +33,7 @@ from .publish_adapter import (
     unsupported_publish_response,
 )
 from .publish_capabilities import (
-    prepare_and_evaluate_publish_validation,
+    evaluate_prepared_publish_context,
     request_product_publish,
 )
 from .publish_context import prepare_publish_context
@@ -70,6 +68,8 @@ def _unsupported_context_response(context: dict[str, Any]) -> ResponseWithStatus
 
 
 def precheck_publish_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    """统一发布预检：检查业务字段、源图与图床配置，通过时直接返回摘要、payload 预览与 digest。"""
+
     unsupported = _unsupported_if_explicit(body)
     if unsupported:
         return unsupported
@@ -81,129 +81,100 @@ def precheck_publish_payload(body: dict[str, Any]) -> ResponseWithStatus:
         return unsupported
     config = get_context().config.load_store_config()
     platform = str(context["platform"])
+    site = str(context["site"])
     adapter = publishing_adapter_for(platform)
     if adapter is None:
         return unsupported_publish_response(platform), 501
     prepared_context = prepare_publish_context(context["product"], platform)
-    # 基础预检只检查源素材；交付状态由显式准备后的最终校验负责。
-    result = (adapter.validate_draft(prepared_context, config, image_stage="source")
-              if platform in {"yandex", "ozon", "mercadolibre"} else adapter.validate_draft(prepared_context, config))
-    saved = save_draft_precheck_result(context, result)
-    return {
-        "ok": True,
-        "platform": platform,
-        "site": context["site"],
-        "target": context["target"],
-        "targets": context["targets"],
-        "platforms": {platform: result},
-        "draft": saved["draft"],
-        "productContext": saved["productContext"],
-        "productsIndex": saved["productsIndex"],
-        "draftsIndex": saved["draftsIndex"],
-    }, 200
-
-
-def preview_publish_payload(body: dict[str, Any], *, on_progress: PublishPreparationObserver | None = None) -> ResponseWithStatus:
-    """人工 payload 预览：与发布确认共用同一次评估/digest 算法。"""
-
-    unsupported = _unsupported_if_explicit(body)
-    if unsupported:
-        return unsupported
-    context, error_response, status = load_required_draft_publish_context(body)
-    if error_response:
-        return error_response, status
-    unsupported = _unsupported_context_response(context)
-    if unsupported:
-        return unsupported
-    try:
-        evaluation = prepare_and_evaluate_publish_validation(
-            ProductPublishValidateRequest(
-                draft_id=str(body.get("draft_id") or body.get("draftId") or ""),
-                platform=str(context["platform"]),
-                site=str(context["site"]),
-            ),
-            on_progress=on_progress,
-        )
-    except BusinessCapabilityError as exc:
-        return {"ok": False, "error": str(exc), "error_code": exc.code}, 400
-    result = evaluation.result
-    if on_progress:
-        on_progress({"stage": "saving_preview"})
-    # 该受信写入口显式准备平台素材，再把最终 payload 对应的预检结果落盘。
-    try:
-        saved = save_draft_precheck_result(
-            evaluation.context,
-            evaluation.precheck,
-        )
-    except Exception as exc:
-        return {
-            "ok": False,
-            "error": f"发布校验结果保存失败：{exc}",
-            "error_code": "PUBLISH_PRECHECK_PERSIST_FAILED",
-        }, 500
-    if not isinstance(saved, dict):
-        saved = {}
-    platform = evaluation.platform
-    site = evaluation.site
-    if not result.passed:
-        return {
-            "ok": False,
-            "platform": platform,
-            "site": site,
-            "target": context["target"],
-            "status": "precheck_failed",
-            "error": "发布前预检未通过，已停止生成 payload。",
-            "precheck": {
-                "errors": [item.model_dump() for item in result.errors],
-                "warnings": [item.model_dump() for item in result.warnings],
-            },
-            "draft": saved.get("draft") or context.get("draft") or {},
-            "productContext": saved.get("productContext")
-            or context.get("productContext")
-            or {},
-            "productsIndex": saved.get("productsIndex"),
-            "draftsIndex": saved.get("draftsIndex"),
-        }, 400
-    try:
-        payload = publish_logs_runtime._sanitize_for_log(
-            dict(evaluation.approved_payload or {})
-        )
-        payload_path, _ = publish_logs_runtime.append_platform_publish_log(
-            context["product"],
-            platform,
-            "payload_preview",
-            collect_time_iso(),
-            payload,
-            {"ok": True, "status": "payload_preview"},
-            next_action="仅预览 payload，未调用真实发布",
-        )
-    except Exception as exc:
-        return {
-            "ok": False,
-            "platform": platform,
-            "site": site,
-            "target": context["target"],
-            "error": str(exc),
-        }, 400
-    return {
+    precheck = adapter.validate_draft(prepared_context, config)
+    response: dict[str, Any] = {
         "ok": True,
         "platform": platform,
         "site": site,
         "target": context["target"],
-        "status": "preview_only",
-        "payload": payload,
-        # sanitized payload、摘要与 digest 一并返回，供页面展示与人工确认。
-        "summary": result.summary.model_dump(mode="json", exclude_none=True),
-        "validation_digest": result.validation_digest,
-        "warnings": [item.model_dump() for item in result.warnings],
-        "path": payload_path,
-        "draft": saved.get("draft") or context.get("draft") or {},
-        "productContext": saved.get("productContext")
-        or context.get("productContext")
-        or {},
-        "productsIndex": saved.get("productsIndex"),
-        "draftsIndex": saved.get("draftsIndex"),
-    }, 200
+        "targets": context["targets"],
+    }
+    if precheck.get("ok") is True and not precheck.get("errors"):
+        try:
+            evaluation = evaluate_prepared_publish_context(
+                context,
+                platform=platform,
+                adapter=adapter,
+                config=config,
+                prepared_context=prepared_context,
+                precheck=precheck,
+            )
+        except BusinessCapabilityError as exc:
+            precheck = {
+                **precheck,
+                "ok": False,
+                "errors": [
+                    {
+                        "code": exc.code,
+                        "field": "auth" if exc.code == "PUBLISH_STORE_IDENTITY_MISSING" else "payload",
+                        "message": str(exc),
+                        "severity": "error",
+                        "next_action": "请先完成店铺授权测试或修复草稿字段后重新预检",
+                    }
+                ],
+            }
+            saved = save_draft_precheck_result(context, precheck)
+            response.update(
+                {
+                    "platforms": {platform: precheck},
+                    "draft": saved["draft"],
+                    "productContext": saved["productContext"],
+                    "productsIndex": saved["productsIndex"],
+                    "draftsIndex": saved["draftsIndex"],
+                }
+            )
+            return response, 200
+        saved = save_draft_precheck_result(evaluation.context, evaluation.precheck)
+        response.update(
+            {
+                "platforms": {platform: evaluation.precheck},
+                "draft": saved["draft"],
+                "productContext": saved["productContext"],
+                "productsIndex": saved["productsIndex"],
+                "draftsIndex": saved["draftsIndex"],
+            }
+        )
+        if evaluation.result.passed and evaluation.approved_payload is not None:
+            payload = publish_logs_runtime._sanitize_for_log(
+                dict(evaluation.approved_payload)
+            )
+            payload_path, _ = publish_logs_runtime.append_platform_publish_log(
+                evaluation.prepared_product,
+                platform,
+                "payload_preview",
+                collect_time_iso(),
+                payload,
+                {"ok": True, "status": "payload_preview"},
+                next_action="预检通过，确认发布后将自动完成水印处理与图片上传",
+            )
+            response.update(
+                {
+                    "status": "ready",
+                    "payload": payload,
+                    "summary": evaluation.result.summary.model_dump(mode="json", exclude_none=True),
+                    "validation_digest": evaluation.result.validation_digest,
+                    "warnings": [item.model_dump() for item in evaluation.result.warnings],
+                    "path": payload_path,
+                }
+            )
+        return response, 200
+
+    saved = save_draft_precheck_result(context, precheck)
+    response.update(
+        {
+            "platforms": {platform: precheck},
+            "draft": saved["draft"],
+            "productContext": saved["productContext"],
+            "productsIndex": saved["productsIndex"],
+            "draftsIndex": saved["draftsIndex"],
+        }
+    )
+    return response, 200
 
 
 def reconcile_publish_job(body: dict[str, Any]) -> ResponseWithStatus:
@@ -284,7 +255,7 @@ def enqueue_publish_job(body: dict[str, Any]) -> ResponseWithStatus:
     if not confirmed or not validation_digest:
         return {
             "ok": False,
-            "error": "发布任务需要显式确认（confirm）与预览返回的 validation_digest。",
+            "error": "发布任务需要显式确认（confirm）与预检返回的 validation_digest。",
             "error_code": "PUBLISH_CONFIRMATION_REQUIRED",
             "draft_id": draft_id,
             "target": context["target"],
@@ -351,5 +322,5 @@ __all__ = [
     "retry_publish_job",
     "enqueue_publish_job",
     "precheck_publish_payload",
-    "preview_publish_payload",
+    "reconcile_publish_job",
 ]

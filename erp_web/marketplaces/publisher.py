@@ -8,8 +8,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
-from erp_web.schemas.publish import PublishPreparationObserver
-
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids import cycle
     from erp_web.runtime_units.publish_context import PreparedPublishContext
 
@@ -22,7 +20,7 @@ class PlatformPublisher(Protocol):
 
     platform: str
 
-    def prepare_product(self, product: dict[str, Any], config: dict[str, Any], *, on_progress: PublishPreparationObserver | None = None) -> dict[str, Any]:
+    def prepare_product(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         ...
 
     def resolve_category(self, product: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
@@ -39,7 +37,6 @@ class PlatformPublisher(Protocol):
         self,
         context: "PreparedPublishContext",
         config: dict[str, Any],
-        *, image_stage: str = "final",
     ) -> dict[str, Any]:
         ...
 
@@ -50,7 +47,13 @@ class PlatformPublisher(Protocol):
     ) -> dict[str, Any]:
         ...
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+    ) -> list[Any]:
         ...
 
     def publish_payload(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
@@ -69,6 +72,3 @@ class PlatformPublisher(Protocol):
 
 
 __all__ = ["PlatformPublisher", "PublishAdapterError"]
-
-
-__all__ = ["PublishAdapterError", "PlatformPublisher"]

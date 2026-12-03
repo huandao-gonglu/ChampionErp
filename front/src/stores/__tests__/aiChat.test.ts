@@ -5,6 +5,7 @@ import type { AiWorkUiMessagesResponse } from '@/types/aiWork'
 import { useAiChatStore } from '../aiChat'
 import { apiClient } from '@/api/client'
 import { useAiPageContextStore } from '../aiPageContext'
+import { setOperationAvailability } from '@/utils/desktop'
 import * as desktopHandoff from '@/utils/desktopHandoff'
 
 beforeEach(() => localStorage.removeItem(AI_CHAT_SELECTION_KEY))
@@ -542,6 +543,106 @@ describe('原生等待与批量入口', () => {
     ]))
     expect(store.images.attachments).toHaveLength(0)
     await vi.waitFor(() => expect(store.isBusy).toBe(false))
+  })
+
+  it('/new 后接正文立即新开对话并发送首条消息，不排队到旧会话且不二次解析斜杠命令', async () => {
+    const requests: Array<Record<string, unknown>> = []
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>)
+      return new Response('data: [DONE]\n\n', { headers: { 'x-vercel-ai-ui-message-stream': 'v1' } })
+    }))
+    const store = useAiChatStore()
+    const oldId = store.startConversation()
+    store.restoreDesktopInput({ text: '', attachments: [], draftIds: ['draft-old'] })
+    store.pendingToolCalls = [{ tool_call_id: 'busy', tool_name: 'prepare', kind: 'external', summary: '' }]
+
+    store.input = '/new 帮我查今天订单'
+    store.sendMessage()
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    const newId = store.activeConversationId
+    expect(newId).toMatch(/^conversation_global_chat_[0-9a-f]{32}$/)
+    expect(newId).not.toBe(oldId)
+    expect(store.input).toBe('')
+    expect(requests[0]?.id).toBe(newId)
+    expect(requests[0]?.target_draft_ids).toEqual([])
+    expect((requests[0]?.messages as Array<{ parts: Array<{ text: string }> }>)[0]?.parts[0]?.text).toBe('帮我查今天订单')
+    await vi.waitFor(() => expect(store.isBusy).toBe(false))
+
+    store.input = '/new /resume'
+    store.sendMessage()
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    expect(store.resumeOpen).toBe(false)
+    expect(store.activeConversationId).not.toBe(newId)
+    expect((requests[1]?.messages as Array<{ parts: Array<{ text: string }> }>)[0]?.parts[0]?.text).toBe('/resume')
+    await vi.waitFor(() => expect(store.isBusy).toBe(false))
+  })
+
+  it('附带图片发送 /new 正文或裸 /new 时保留图片发往新对话；图片受阻或桌面交接时不清空输入', async () => {
+    const requests: Array<Record<string, unknown>> = []
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>)
+      return new Response('data: [DONE]\n\n', { headers: { 'x-vercel-ai-ui-message-stream': 'v1' } })
+    }))
+    const store = useAiChatStore()
+    const firstId = store.startConversation()
+
+    await store.images.add([new File(['image'], '标签.png', { type: 'image/png' })])
+    store.input = '/new 识别这张图里的型号'
+    store.sendMessage()
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    const secondId = store.activeConversationId
+    expect(secondId).not.toBe(firstId)
+    expect(store.images.attachments).toHaveLength(0)
+    expect((requests[0]?.messages as Array<{ parts: unknown[] }>)[0]?.parts).toEqual(expect.arrayContaining([
+      { type: 'text', text: '识别这张图里的型号' },
+      { type: 'file', mediaType: 'image/png', filename: '标签.png', url: 'data:image/png;base64,aW1hZ2U=' },
+    ]))
+    await vi.waitFor(() => expect(store.isBusy).toBe(false))
+
+    await store.images.add([new File(['image'], '仅图.png', { type: 'image/png' })])
+    store.input = '/new'
+    store.sendMessage()
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    const thirdId = store.activeConversationId
+    expect(thirdId).not.toBe(secondId)
+    expect((requests[1]?.messages as Array<{ parts: unknown[] }>)[0]?.parts).toEqual(expect.arrayContaining([
+      { type: 'text', text: '请读取图片上的内容。' },
+      { type: 'file', mediaType: 'image/png', filename: '仅图.png', url: 'data:image/png;base64,aW1hZ2U=' },
+    ]))
+    await vi.waitFor(() => expect(store.isBusy).toBe(false))
+
+    await store.images.add([new File(['image'], '受阻.png', { type: 'image/png' })])
+    setOperationAvailability({
+      delegated_use_cases: [], desktop_use_cases: [], desktop_reason: '',
+      blocked_use_cases: { 'global.chat.images': '当前模型不支持图片' },
+    })
+    store.input = '/new 看下受阻图片'
+    store.sendMessage()
+    expect(store.activeConversationId).toBe(thirdId)
+    expect(store.input).toBe('/new 看下受阻图片')
+    expect(store.images.attachments).toHaveLength(1)
+    expect(requests).toHaveLength(2)
+    store.images.clear()
+    setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: [], desktop_reason: '', blocked_use_cases: {} })
+
+    const handoff = vi.spyOn(desktopHandoff, 'handoffModelOperation').mockReturnValueOnce(true)
+    store.restoreDesktopInput({ text: '/new 交给桌面处理', attachments: [], draftIds: ['draft-old'] })
+    store.sendMessage()
+    expect(handoff).toHaveBeenCalledWith('global.chat', expect.objectContaining({
+      target: '/aiWork',
+      state: {
+        chat: expect.objectContaining({
+          text: '交给桌面处理',
+          conversationId: null,
+          draftIds: [],
+        }),
+      },
+    }))
+    expect(store.activeConversationId).toBe(thirdId)
+    expect(store.input).toBe('/new 交给桌面处理')
+    handoff.mockRestore()
   })
 
   it('等待工具时追加输入直接进入同一会话收件箱', async () => {

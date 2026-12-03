@@ -323,13 +323,13 @@ def test_unsupported_publish_paths_fail_closed(monkeypatch) -> None:
 
     for platform in unsupported:
         assert_unsupported(publish_product({}, platform, {}))
-        previewed, _ = publish_facade.preview_publish_payload(
+        prechecked, _ = publish_facade.precheck_publish_payload(
             {"platform": platform}
         )
         queued, _ = publish_facade.enqueue_publish_job(
             {"platform": platform}
         )
-        assert_unsupported(previewed)
+        assert_unsupported(prechecked)
         assert_unsupported(queued)
 
     database = get_context().db

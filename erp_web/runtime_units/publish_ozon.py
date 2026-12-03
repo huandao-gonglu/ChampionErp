@@ -320,6 +320,8 @@ def build_ozon_publish_payload(
 def validate_ozon_publish_payload(
     payload: Any,
     config: dict[str, Any],
+    *,
+    allow_pending_images: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     store = config.get("ozon") if isinstance(config.get("ozon"), dict) else {}
@@ -385,10 +387,18 @@ def validate_ozon_publish_payload(
         values = row.get("values") if isinstance(row.get("values"), list) else []
         if not values:
             errors.append(f"Ozon 属性 {attr_id} 缺少值")
+    from erp_web.schemas.publish import is_pending_asset_ref
+
     images = item.get("images") if isinstance(item.get("images"), list) else []
     if not images:
         errors.append("图片")
-    elif any(not str(url).startswith(("https://", "http://")) for url in images):
+    elif any(
+        not (
+            str(url).startswith(("https://", "http://"))
+            or (allow_pending_images and is_pending_asset_ref(url))
+        )
+        for url in images
+    ):
         errors.append("图片必须是 Ozon 可访问的 HTTP(S) 公网 URL")
     return errors
 

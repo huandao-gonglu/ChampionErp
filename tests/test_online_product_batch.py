@@ -33,14 +33,17 @@ def command(service, operation="archive", changes=None):
             "operation": operation, "changes": changes or {"archived": True}, "idempotency_key": uuid4().hex}
 
 
-@pytest.mark.parametrize("operation,changes,count,limit", [
-    ("sale_state", {"state": "paused"}, 501, 500),
-    ("sale_state", {"state": "active"}, 3, 500),
-    ("archive", {"archived": True}, 201, 200),
-    ("archive", {"archived": False}, 201, 200),
+@pytest.mark.parametrize("operation,changes,platform_limit,count,chunk_limit", [
+    ("sale_state", {"state": "paused"}, 500, 6, 5),
+    ("sale_state", {"state": "active"}, 500, 3, 5),
+    ("archive", {"archived": True}, 200, 6, 5),
+    ("archive", {"archived": False}, 200, 6, 5),
 ])
-def test_multiple_products_use_native_batches_and_platform_limits(operation, changes, count, limit):
-    service, remote, _ = setup_batch(count, archived=changes.get("archived") is False)
+def test_multiple_products_use_native_batches_and_platform_limits(monkeypatch, operation, changes, platform_limit, count, chunk_limit):
+    service, remote, client = setup_batch(count, archived=changes.get("archived") is False)
+    # 校验真实平台批上限契约，再用较小分批上限验证超限拆批逻辑，避免单测反复写入 501 行。
+    assert client.batch_limits[operation] == platform_limit
+    monkeypatch.setitem(client.batch_limits, operation, chunk_limit)
     body = command(service, operation, changes)
     snapshots = {row.id: row for row in service.store.listings("yandex", "1:2")}
     jobs = service.change_batch(body)["jobs"]
@@ -48,7 +51,7 @@ def test_multiple_products_use_native_batches_and_platform_limits(operation, cha
     assert not remote.writes
     while service.run_once():
         pass
-    assert [len(data.get("offerIds", data.get("hiddenOffers", []))) for _, data in remote.writes] == ([limit, count-limit] if count > limit else [count])
+    assert [len(data.get("offerIds", data.get("hiddenOffers", []))) for _, data in remote.writes] == ([chunk_limit, count - chunk_limit] if count > chunk_limit else [count])
     expected = "confirmed"
     assert all(service.store.job(job["id"])["status"] == expected for job in jobs)
     assert {job["id"] for job in service.change_batch(body)["jobs"]} == {job["id"] for job in jobs}

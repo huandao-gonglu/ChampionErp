@@ -1022,12 +1022,6 @@ class ConfigStore:
             merged = self._merge_client_ai_config(merged, ai_changes)
         return merged
 
-    @contextmanager
-    def image_hosting_commit_scope(self):
-        """仅供锁外上传后的目标检查与短锁写回使用。"""
-        with self._save_lock, self.shared_config._save_lock:
-            yield
-
     def save_yandex_warehouse_catalog(self, value: dict) -> None:
         catalog = YandexWarehouseCatalog.model_validate(value).model_dump()
         with self._save_lock:

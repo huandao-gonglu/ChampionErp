@@ -98,7 +98,7 @@ def test_batch_search_discovers_more_than_three_tools_without_repeating_discover
         "draft images wait",
         "draft attributes read",
         "draft category match",
-        "product publish prepare",
+        "product publish validate",
         "draft pricing preview",
     ]
     queries_round_2 = [
@@ -125,7 +125,7 @@ def test_batch_search_discovers_more_than_three_tools_without_repeating_discover
     assert len(requests) == 3
     assert {
         "draft_images_prepare", "draft_images_wait", "draft_attributes_read",
-        "product_publish_prepare", "draft_pricing_preview", "draft_read", "category_match",
+        "product_publish_validate", "draft_pricing_preview", "draft_read", "category_match",
     } <= requests[1]
     assert {"draft_changes_apply", "draft_sku_variants_check", "copy_generate"} <= requests[2]
 

@@ -25,20 +25,21 @@ class PrecheckIssues:
         if item["field"].startswith("images."):
             asset_ids.append(item["field"].removeprefix("images."))
             item["field"] = "images"
-        key = tuple(item.values()) + (bool(sku_ids),)
+        key = tuple(item.values())
         # 历史人工属性复核可省略级别和建议；不要给它补出新的阻断语义。
         value = {field: value for field, value in item.items() if field in source}
         if severity == "warning":
             value["severity"] = item["severity"]
         group = self._items.setdefault(key, value)
         for field, values in (("affected_sku_ids", sku_ids), ("affected_asset_ids", asset_ids)):
-            if values:
+            cleaned = [str(entry).strip() for entry in values if str(entry or "").strip()]
+            if cleaned:
                 existing = group.setdefault(field, [])
                 seen = set(existing)
-                for value in values:
-                    if value and value not in seen:
-                        existing.append(value)
-                        seen.add(value)
+                for entry in cleaned:
+                    if entry not in seen:
+                        existing.append(entry)
+                        seen.add(entry)
         if source.get("related_issues"):
             related = group.setdefault("related_issues", [])
             for value in merge_precheck_issues(source["related_issues"]):

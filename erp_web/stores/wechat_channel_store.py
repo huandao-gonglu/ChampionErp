@@ -99,7 +99,7 @@ class WechatChannelStore:
             owner = conn.execute("SELECT profile_id,actor_id,tenant_id FROM channel_conversations WHERE conversation_id=?", (conversation_id,)).fetchone()
             return owner is not None and tuple(owner) == (profile_id, actor_id, tenant_id)
 
-    def new_conversation(self, generation, conversation_id, command_id, *, forward_command=True):
+    def new_conversation(self, generation, conversation_id, command_id, *, forward_command=True, has_message=False):
         """/new 的绑定切换、命令确认和出站提示同事务提交；保留后续收件与游标。"""
         import hashlib
 
@@ -111,15 +111,19 @@ class WechatChannelStore:
             command = conn.execute("SELECT 1 FROM channel_inbox WHERE generation=? AND message_id=?", (generation, command_id)).fetchone()
             if command is None:
                 return False
-            state.update(conversation_id=conversation_id, history_position=0)
-            conn.execute("DELETE FROM channel_deliveries WHERE generation=? AND status='pending'", (generation,))
-            key = "new:" + command_id
-            client_id = "erp_" + hashlib.sha256(f"{generation}:{key}".encode()).hexdigest()
-            conn.execute("INSERT OR IGNORE INTO channel_deliveries(generation,delivery_key,text,client_id,forward_type,status) VALUES(?,?,?,?,?,?)",
-                         (generation, key, "已新建对话，请发送新的消息。", client_id, "command",
-                          "pending" if forward_command else "skipped"))
-            conn.execute("DELETE FROM channel_inbox WHERE generation=? AND message_id=?", (generation, command_id))
-            self._write(conn, state)
+            # 同一条 `/new 正文` 命令崩溃重试时已切换到目标会话，不再清空后续投递或重置读取游标。
+            if state["conversation_id"] != conversation_id:
+                state.update(conversation_id=conversation_id, history_position=0)
+                conn.execute("DELETE FROM channel_deliveries WHERE generation=? AND status='pending'", (generation,))
+                key = "new:" + command_id
+                client_id = "erp_" + hashlib.sha256(f"{generation}:{key}".encode()).hexdigest()
+                notice = "已新建对话，正在处理你的消息。" if has_message else "已新建对话，请发送新的消息。"
+                conn.execute("INSERT OR IGNORE INTO channel_deliveries(generation,delivery_key,text,client_id,forward_type,status) VALUES(?,?,?,?,?,?)",
+                             (generation, key, notice, client_id, "command",
+                              "pending" if forward_command else "skipped"))
+                self._write(conn, state)
+            if not has_message:
+                conn.execute("DELETE FROM channel_inbox WHERE generation=? AND message_id=?", (generation, command_id))
             return True
 
     def configure(self, *, conversation_id: str, history_position: int, credentials=None, unbind=False):

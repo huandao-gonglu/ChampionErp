@@ -148,11 +148,12 @@ def test_every_selected_image_is_watermarked_reused_and_reverted(tmp_path, monke
     assert context.image_delivery.prepare_product(prepared, 'ozon') == prepared
     assert len(remote.uploads) == 2
     context.config.save_system_settings({'watermark': settings(text='新水印')})
-    assert {issue.code for issue in context.image_delivery.inspect_product(prepared, 'ozon')} == {'IMAGE_DELIVERY_STALE'}
+    # 水印配置变更不阻断预检；发布执行期按最新水印自动重新渲染上传。
+    assert context.image_delivery.inspect_product(prepared, 'ozon') == []
     changed = context.image_delivery.prepare_product(prepared, 'ozon')
     assert len(remote.uploads) == 4
     context.config.save_system_settings({'watermark': settings(text='')})
-    assert context.image_delivery.inspect_product(changed, 'ozon')
+    assert context.image_delivery.inspect_product(changed, 'ozon') == []
     restored = context.image_delivery.prepare_product(changed, 'ozon')
     assert not context.image_delivery.inspect_product(restored, 'ozon')
     assert restored['source']['image_pool'][0]['content_sha256'] == image_content(image_bytes())[0]
@@ -194,21 +195,6 @@ def test_external_source_reuses_original_url_and_never_downloads_marked_copy(mon
     assert restored['source']['image_pool'][0]['content_sha256'] == image_content(image_bytes())[0]
 
 
-def test_watermark_delivery_persists_source_and_output_identities(tmp_path, monkeypatch):
-    from erp_web.runtime_units.image_delivery_persistence import persist_delivered_image_pool
-    context = get_context()
-    configure(context)
-    FakeS3(monkeypatch)
-    context.config.save_system_settings({'watermark': settings()})
-    saved = context.products.save_product(product(tmp_path))
-    prepared = context.image_delivery.prepare_product(saved, 'ozon')
-    persisted = persist_delivered_image_pool(prepared, saved, 'ozon')
-    assert not context.image_delivery.inspect_product(persisted, 'ozon')
-    loaded = context.products.load_product_from_index(saved['product_id'], '')
-    assert loaded['source']['image_pool'][0]['watermark_fingerprint']
-    assert loaded['source']['image_pool'][0]['delivery_source_sha256'] == image_content(image_bytes())[0]
-
-
 def test_mercado_uploads_all_selected_images_and_invalidates_old_picture_ids(tmp_path, monkeypatch):
     from erp_web.runtime_units import publish_mercadolibre
     context = get_context()
@@ -222,16 +208,16 @@ def test_mercado_uploads_all_selected_images_and_invalidates_old_picture_ids(tmp
     first = publish_mercadolibre.ensure_mercadolibre_pictures_uploaded(original, 'test')
     assert first['ok'] and len(uploads) == 2
     assert uploads[0] == apply_watermark(image_bytes(), settings())
-    assert not context.image_delivery.inspect_mercado_watermarks(first['product'])
+    assert not context.image_delivery.inspect_mercado_sources(first['product'])
     again = publish_mercadolibre.ensure_mercadolibre_pictures_uploaded(first['product'], 'test')
     assert again['ok'] and len(uploads) == 2
     context.config.save_system_settings({'watermark': settings(text='')})
-    assert context.image_delivery.inspect_mercado_watermarks(again['product'])
-    assert not context.image_delivery.inspect_mercado_watermarks(again['product'], stage='source')
+    # 本地原图存在时，清空水印不阻断预检；发布时自动重传无水印原图。
+    assert not context.image_delivery.inspect_mercado_sources(again['product'])
     reverted = publish_mercadolibre.ensure_mercadolibre_pictures_uploaded(again['product'], 'test')
     assert reverted['ok'] and len(uploads) == 4
     assert uploads[2] == image_bytes()
-    assert not context.image_delivery.inspect_mercado_watermarks(reverted['product'])
+    assert not context.image_delivery.inspect_mercado_sources(reverted['product'])
 
 
 @pytest.mark.parametrize('kind', ['JPEG', 'WEBP'])
@@ -270,21 +256,6 @@ def test_online_mercado_new_assets_use_same_renderer_and_cleanup(tmp_path, monke
     assert result == [{'id': 'existing'}, {'id': 'new'}]
     assert path.read_bytes() == image_bytes()
     assert not uploaded_paths[0].exists()
-
-
-def test_persistence_rechecks_watermark_setting_under_config_lock(tmp_path, monkeypatch):
-    from erp_web.runtime_units.image_delivery_persistence import persist_delivered_image_pool
-    context = get_context()
-    configure(context)
-    FakeS3(monkeypatch)
-    context.config.save_system_settings({'watermark': settings()})
-    original = context.products.save_product(product(tmp_path))
-    prepared = context.image_delivery.prepare_product(original, 'ozon')
-    context.config.save_system_settings({'watermark': settings(text='')})
-    with pytest.raises(ImageHostingError, match='水印设置已变化'):
-        persist_delivered_image_pool(prepared, original, 'ozon')
-    current = context.products.load_product_from_index(original['product_id'], '')
-    assert not current['source']['image_pool'][0].get('watermark_fingerprint')
 
 
 def test_draft_preview_empty_state_and_selected_sku_fallback(tmp_path):

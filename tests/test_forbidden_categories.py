@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from xml.sax.saxutils import escape
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from erp_web.facades.business_data_facade import business_query_payload
 from erp_web.http_route_units import business_query_routes
@@ -31,10 +31,10 @@ def xlsx(rows):
     """生成小型 inlineStr 工作簿，覆盖与官方 sharedStrings 文件不同的编码。"""
     out = BytesIO()
     with ZipFile(out, "w") as archive:
-        archive.writestr("xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="名单" r:id="rId1"/></sheets></workbook>')
-        archive.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="rId1" Target="/xl/worksheets/sheet1.xml"/></Relationships>')
+        archive.writestr(ZipInfo("xl/workbook.xml", (2026, 1, 1, 0, 0, 0)), '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="名单" r:id="rId1"/></sheets></workbook>')
+        archive.writestr(ZipInfo("xl/_rels/workbook.xml.rels", (2026, 1, 1, 0, 0, 0)), '<Relationships><Relationship Id="rId1" Target="/xl/worksheets/sheet1.xml"/></Relationships>')
         cells = "".join(f'<row r="{i}">' + "".join(f'<c r="{col}{i}" t="inlineStr"><is><t>{escape(str(v))}</t></is></c>' for col, v in zip("ABC", row)) + '</row>' for i, row in enumerate(rows, 1))
-        archive.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{cells}</sheetData></worksheet>')
+        archive.writestr(ZipInfo("xl/worksheets/sheet1.xml", (2026, 1, 1, 0, 0, 0)), f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{cells}</sheetData></worksheet>')
     return out.getvalue()
 
 
@@ -78,6 +78,18 @@ def test_official_workbook_import_persists_and_preserves_other_settings():
     (b"", {"content_base64": "***"}),
     (None, {"platform": "ozon"}),
     (None, {"filename": "禁售.xls"}),
+], ids=[
+    "not_workbook",
+    "missing_category_header",
+    "only_type_row",
+    "non_numeric_id",
+    "empty_name",
+    "float_id",
+    "conflicting_duplicate_id",
+    "oversize_payload",
+    "invalid_base64",
+    "unsupported_platform",
+    "unsupported_extension",
 ])
 def test_invalid_import_preserves_complete_old_list(data, overrides):
     old = save_list()
@@ -286,7 +298,7 @@ def test_ai_category_precheck_and_publish_validation_block_forbidden_ancestor(mo
         lambda category_id, **kw: ancestors if str(category_id) == "60491375" else (),
     )
     product = _validatable_product(category_id="60491375")
-    pub_res = validate_yandex_draft(product, _config(), _record(category_id="60491375"), image_stage="source")
+    pub_res = validate_yandex_draft(product, _config(), _record(category_id="60491375"))
     assert pub_res["ok"] is False
     issue = next(item for item in pub_res["errors"] if item["code"] == "CATEGORY_FORBIDDEN")
     assert "60491375" in issue["message"] and "13793701" in issue["message"]

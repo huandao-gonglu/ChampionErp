@@ -3,21 +3,17 @@ from __future__ import annotations
 """发布校验与确认后提交的薄 Capability adapter。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 import hmac
 from typing import Annotated, Any, Protocol
 
-from erp_web.product_model.precheck_model import normalize_precheck
-from erp_web.schemas.publish import PublishPreparationObserver
+from erp_web.product_model.precheck_model import PrecheckIssues, normalize_precheck
 from erp_web.context import AppContext, get_context
 from erp_web.product_model import (
     normalize_draft_image_refs,
     mercadolibre_sales_condition_basis,
 )
-from erp_web.product_model.sku_model import selected_skus
-from erp_web.product_model.sku_image_model import sku_image_asset
 from erp_web.runtime_units.draft_publish_context import (
     load_required_draft_publish_context,
     save_draft_precheck_result,
@@ -30,7 +26,6 @@ from erp_web.runtime_units.publish_confirmation import (
     resolve_publish_store_binding,
 )
 from erp_web.runtime_units.publish_context import prepare_publish_context
-from erp_web.runtime_units.publish_helpers import _draft_images
 from erp_web.runtime_units.publish_validation_session import PublishValidationSession
 from erp_web.schemas.ai_tools import (
     ToolApprovalSnapshot,
@@ -39,8 +34,6 @@ from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.publish_capabilities import (
     ProductPublishCapabilityRequest,
     ProductPublishDestination,
-    ProductPublishPrepareRequest,
-    ProductPublishPrepareResult,
     ProductPublishRequest,
     ProductPublishRequestResult,
     ProductPublishSummary,
@@ -56,7 +49,6 @@ from erp_web.schemas.publish_capabilities import (
 from erp_web.services.ai_run_cancellation import check_cancellation
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
-from erp_web.services.image_public_access import check_image_public_access
 from erp_web.services.tool_approval import verify_execution_approval
 
 
@@ -250,55 +242,18 @@ def _load_context(
     return loaded
 
 
-def _publish_input_snapshot(product: dict[str, Any], platform: str) -> dict[str, Any]:
-    """去掉预检写入的派生状态，只比较影响发布的草稿输入。"""
-    metadata = {
-        "status", "publish_status", "validation_errors", "last_precheck",
-        "last_precheck_target", "updated_at",
-    }
-    draft = product.get("drafts", {}).get(platform, {})
-    snapshot = {key: value for key, value in draft.items() if key not in metadata}
-    if "target_sites" in snapshot:
-        snapshot["target_sites"] = [
-            {key: value for key, value in target.items() if key not in metadata}
-            for target in snapshot["target_sites"]
-        ]
-    return snapshot
+def _validate_adapter_payload(
+    adapter: Any,
+    payload: dict[str, Any],
+    config: dict[str, Any],
+) -> list[Any]:
+    try:
+        return list(adapter.validate_payload(payload, config, allow_pending_images=True) or [])
+    except TypeError:
+        return list(adapter.validate_payload(payload, config) or [])
 
 
-def _delivery_input_snapshot(context: AppContext, product: dict[str, Any], platform: str) -> dict[str, Any]:
-    pool = product.get("source", {}).get("image_pool", [])
-    ids = context.image_delivery._target_asset_ids(product, pool, platform)
-    fields = (
-        "path", "url", "content_sha256", "hosting_profile_id",
-        "delivery_fingerprint", "storage_key",
-    )
-    return {
-        "asset_ids": ids,
-        "images": {
-            row["id"]: {field: row.get(field, "") for field in fields}
-            for row in pool if row["id"] in ids
-        },
-        "sku_items": product.get("sku_items"),
-    }
-
-
-def _verify_delivery_admission(context: AppContext, evaluation: _ValidationEvaluation, latest_product: dict[str, Any]) -> None:
-    platform = evaluation.platform
-    if (
-        context.image_delivery.inspect_product(latest_product, platform)
-        or _publish_input_snapshot(latest_product, platform)
-        != _publish_input_snapshot(evaluation.prepared_product, platform)
-        or _delivery_input_snapshot(context, latest_product, platform)
-        != _delivery_input_snapshot(context, evaluation.prepared_product, platform)
-    ):
-        raise BusinessCapabilityError(
-            "PUBLISH_CONFIRMATION_STALE",
-            "图片交付或草稿内容已变化，请重新准备并确认",
-        )
-
-
-def _evaluate_prepared_publish_context(
+def evaluate_prepared_publish_context(
     publish_context: dict[str, Any],
     *,
     platform: str,
@@ -326,19 +281,40 @@ def _evaluate_prepared_publish_context(
             if not isinstance(built, dict):
                 raise TypeError("payload 不是对象")
             payload = built
-            payload_errors = adapter.validate_payload(payload, config) or []
+            payload_errors = _validate_adapter_payload(adapter, payload, config)
+            merged_payload_errors = PrecheckIssues()
+            for item in payload_errors:
+                if isinstance(item, dict):
+                    merged_payload_errors.add(
+                        {
+                            "code": _text(item.get("code")) or "PUBLISH_PAYLOAD_INVALID",
+                            "field": _text(item.get("field")) or "payload",
+                            "message": _text(item.get("message")),
+                            "severity": _text(item.get("severity")) or "error",
+                            "next_action": _text(item.get("next_action")),
+                            **{
+                                key: value
+                                for key, value in item.items()
+                                if key not in {"code", "field", "message", "severity", "next_action"}
+                            },
+                        }
+                    )
+                else:
+                    merged_payload_errors.add(
+                        {
+                            "code": "PUBLISH_PAYLOAD_INVALID",
+                            "field": "payload",
+                            "message": _text(item),
+                            "severity": "error",
+                        }
+                    )
             errors.extend(
                 _issue(
-                    {
-                        "code": "PUBLISH_PAYLOAD_INVALID",
-                        "field": "payload",
-                        "message": _text(item),
-                        "severity": "error",
-                    },
+                    item,
                     severity="error",
                     default_code="PUBLISH_PAYLOAD_INVALID",
                 )
-                for item in payload_errors
+                for item in merged_payload_errors.values()
             )
         except BusinessCapabilityError:
             raise
@@ -400,9 +376,8 @@ def evaluate_publish_validation(
 ) -> _ValidationEvaluation:
     """只读地校验当前已持久化发布事实并生成 payload digest。
 
-    该入口不会调用 ``adapter.prepare_product``。Mercado 本地图片上传等素材
-    准备只能由显式的发布准备或 payload 预览写流程触发，避免 ``side_effect=none`` 的
-    AI capability 在“校验”期间悄悄写平台和本地商品状态。
+    预检阶段只检查业务字段、源图可读性/外链合法性与默认图床配置就绪状态，不调用
+    ``adapter.prepare_product``；水印合成与图片上传统一下沉到发布提交执行期。
     """
 
     active_context = context or get_context()
@@ -437,103 +412,13 @@ def evaluate_publish_validation(
             retryable=True,
         ) from exc
 
-    return _evaluate_prepared_publish_context(
+    return evaluate_prepared_publish_context(
         publish_context,
         platform=platform,
         adapter=adapter,
         config=config,
         prepared_context=prepared_context,
         precheck=precheck,
-    )
-
-
-def prepare_and_evaluate_publish_validation(
-    request: ProductPublishValidateRequest,
-    *,
-    context: AppContext | None = None,
-    on_progress: PublishPreparationObserver | None = None,
-) -> _ValidationEvaluation:
-    """先校验源素材，再显式上传，回读并执行最终校验与 digest。"""
-
-    if on_progress:
-        on_progress({"stage": "validating_source"})
-    active_context = context or get_context()
-    publish_context = _load_context(request, context=active_context)
-    platform = _text(publish_context.get("platform")).lower()
-    adapter = publishing_adapter_for(platform)
-    if adapter is None:
-        raise BusinessCapabilityError(
-            "PUBLISH_PLATFORM_UNSUPPORTED",
-            f"平台 {platform or request.platform} 尚未接入发布能力。",
-        )
-    try:
-        config = active_context.config.load_store_config()
-        source_product = publish_context["product"]
-        if not isinstance(source_product, dict):
-            raise TypeError("发布上下文中的商品不是对象")
-        prepared_context = prepare_publish_context(source_product, platform)
-        precheck = (adapter.validate_draft(prepared_context, config, image_stage="source")
-                    if platform in {"yandex", "ozon", "mercadolibre"} else adapter.validate_draft(prepared_context, config))
-        if not isinstance(precheck, dict):
-            raise TypeError("平台 adapter 返回的校验结果不是对象")
-    except Exception as exc:
-        raise BusinessCapabilityError(
-            "PUBLISH_VALIDATION_EXECUTION_FAILED",
-            f"发布校验执行失败：{exc}",
-            retryable=True,
-        ) from exc
-
-    # 只有平台 adapter 明确返回 ok=true 且没有阻断项时才允许外部写入。
-    # 契约异常的 ``ok=false + errors=[]`` 也必须 fail closed。
-    if precheck.get("ok") is not True or precheck.get("errors"):
-        if not precheck.get("errors"):
-            precheck = {
-                **precheck,
-                "errors": [
-                    {
-                        "code": "PUBLISH_VALIDATION_FAILED",
-                        "field": "",
-                        "message": "平台预检未明确通过，已停止准备发布素材。",
-                        "severity": "error",
-                    }
-                ],
-            }
-        return _evaluate_prepared_publish_context(
-            publish_context,
-            platform=platform,
-            adapter=adapter,
-            config=config,
-            prepared_context=prepared_context,
-            precheck=precheck,
-        )
-
-    try:
-        prepared_product = adapter.prepare_product(source_product, config, on_progress=on_progress)
-        if not isinstance(prepared_product, dict):
-            raise TypeError("平台 adapter 返回的商品不是对象")
-    except Exception as exc:
-        raise BusinessCapabilityError(
-            getattr(exc, "code", "PUBLISH_ASSET_PREPARATION_FAILED"),
-            f"发布素材准备失败：{exc}",
-            details={"outcome_unknown": getattr(exc, "code", "") == "IMAGE_UPLOAD_OUTCOME_UNKNOWN"},
-        ) from exc
-
-    # 以短锁写回后的当前草稿生成确认内容，保留上传期间其他用户编辑。
-    if on_progress:
-        on_progress({"stage": "validating_final"})
-    refreshed = _load_context(request, context=active_context)
-    current_product = refreshed["product"]
-    current_draft = current_product.get("drafts", {}).get(platform, {})
-    source_draft = source_product.get("drafts", {}).get(platform, {})
-    if any(current_draft.get(key) != source_draft.get(key) for key in ("category_id", "description_category_id", "type_id", "images", "sku_items")):
-        raise BusinessCapabilityError("IMAGE_DELIVERY_STALE", "素材准备期间草稿类目或图片选择已变化，请重新准备")
-    final_context = prepared_context.with_product(current_product)
-    final_precheck = adapter.validate_draft(final_context, config)
-    if on_progress:
-        on_progress({"stage": "building_preview"})
-    return _evaluate_prepared_publish_context(
-        refreshed, platform=platform, adapter=adapter, config=config,
-        prepared_context=final_context, precheck=final_precheck,
     )
 
 
@@ -624,43 +509,17 @@ def validate_products_publish_batch(
     )
 
 
-def prepare_product_publish(
-    request: ProductPublishPrepareRequest,
-    *,
-    context: AppContext | None = None,
-) -> ProductPublishPrepareResult:
-    """复用素材准备写路径；以落盘后回读的事实校验，不创建发布任务。"""
-    active_context = context or get_context()
-    images = active_context.image_batches.latest_preparation(request.draft_id)
+def _ensure_draft_images_not_pending(context: AppContext, draft_id: str) -> None:
+    image_batches = getattr(context, "image_batches", None)
+    if image_batches is None:
+        return
+    images = image_batches.latest_preparation(draft_id)
     if images and images.status == "queued":
-        raise BusinessCapabilityError("DRAFT_IMAGES_PENDING", "套图仍在准备中，请先用 draft_images_wait 等待当前批次。",
-                                      details={"draft_id": request.draft_id, "batch_id": images.batch_id})
-    target = ProductPublishValidateRequest(
-        draft_id=request.draft_id, platform=request.platform, site=request.site,
-    )
-    evaluation = prepare_and_evaluate_publish_validation(target, context=active_context)
-    try:
-        saved = save_draft_precheck_result(evaluation.context, evaluation.precheck, context=active_context)
-        if saved.get("ok") is not True:
-            raise ValueError(saved.get("error") or "未确认预检结果已保存")
-    except Exception as exc:
-        raise BusinessCapabilityError("PUBLISH_PRECHECK_PERSIST_FAILED", f"发布校验结果保存失败：{exc}") from exc
-    checks = []
-    if request.check_public_access and evaluation.platform in {"yandex", "ozon"}:
-        product = evaluation.prepared_product
-        draft = product.get("drafts", {}).get(evaluation.platform, {})
-        urls = _draft_images(product, evaluation.platform, draft)
-        for fact, _ in selected_skus(product, draft):
-            asset = sku_image_asset(product, fact)
-            if asset and asset.get("url"):
-                urls.append(str(asset["url"]))
-        checks = check_image_public_access(urls)
-    saved_draft = saved.get("draft") if isinstance(saved.get("draft"), dict) else {}
-    return ProductPublishPrepareResult(
-        validation=evaluation.result,
-        public_access_checks=checks,
-        updated_at=_text(saved_draft.get("updated_at")),
-    )
+        raise BusinessCapabilityError(
+            "DRAFT_IMAGES_PENDING",
+            "套图仍在准备中，请先用 draft_images_wait 等待当前批次。",
+            details={"draft_id": draft_id, "batch_id": images.batch_id},
+        )
 
 
 def request_product_publish(
@@ -677,6 +536,7 @@ def request_product_publish(
         site=request.site,
     )
     active_context = context or get_context()
+    _ensure_draft_images_not_pending(active_context, request.draft_id)
     bus = publishing_bus or active_context.publishing_bus
     recovery_context = _load_context(
         validation_request,
@@ -741,57 +601,44 @@ def request_product_publish(
             "发布校验未生成可绑定的 payload。",
         )
     try:
-        with ExitStack() as admission:
-            precheck_context = evaluation.context
-            if evaluation.platform in {"yandex", "ozon"}:
-                # 准入只检查本地事实，不加载新类目或发网络请求。配置切换与
-                # 商品写入不能插入交付复核、预检写回和冻结 job 落库之间。
-                admission.enter_context(active_context.products.mutation_scope(
-                    {"product_id": evaluation.prepared_product.get("product_id")}
-                ))
-                admission.enter_context(active_context.config.image_hosting_commit_scope())
-                precheck_context = _load_context(validation_request, context=active_context)
-                _verify_delivery_admission(active_context, evaluation, precheck_context["product"])
-            # 只读校验不落盘；写入口合并当前草稿的派生预检状态，避免覆盖新编辑。
-            try:
-                save_draft_precheck_result(precheck_context, evaluation.precheck, context=active_context)
-            except Exception as exc:
-                raise BusinessCapabilityError(
-                    "PUBLISH_PRECHECK_PERSIST_FAILED", f"发布预检落盘失败：{exc}", retryable=True,
-                ) from exc
-            refreshed = _load_context(validation_request, context=active_context)
-            product = refreshed["product"]
-            try:
-                eligible = active_context.products.publish_queue_platforms(product, [evaluation.platform])
-            except Exception as exc:
-                raise BusinessCapabilityError(
-                    "PUBLISH_QUEUE_CHECK_FAILED", f"发布队列准入检查失败：{exc}", retryable=True,
-                ) from exc
-            if evaluation.platform not in eligible:
-                raise BusinessCapabilityError("PUBLISH_QUEUE_NOT_READY", "当前草稿未通过发布队列准入。")
-            if evaluation.platform in {"yandex", "ozon"}:
-                latest = _load_context(validation_request, context=active_context)
-                product = latest["product"]
-                _verify_delivery_admission(active_context, evaluation, product)
-            result = bus.enqueue(
-                product,
-                [evaluation.platform],
-                targets={
-                    evaluation.platform: {
-                        "draft_id": request.draft_id,
-                        "site": evaluation.site,
-                        "product_id": _text(product.get("product_id")),
-                    }
-                },
-                idempotency_key=request.idempotency_key,
-                approved_publications={
-                    evaluation.platform: {
-                        "payload": evaluation.approved_payload,
-                        "validation_digest": evaluation.result.validation_digest,
-                        "store_identity": evaluation.result.summary.store_identity,
-                    }
-                },
-            )
+        # 只读校验不落盘；写入口合并当前草稿的派生预检状态，避免覆盖新编辑。
+        try:
+            save_draft_precheck_result(evaluation.context, evaluation.precheck, context=active_context)
+        except Exception as exc:
+            raise BusinessCapabilityError(
+                "PUBLISH_PRECHECK_PERSIST_FAILED", f"发布预检落盘失败：{exc}", retryable=True,
+            ) from exc
+        refreshed = _load_context(validation_request, context=active_context)
+        product = refreshed["product"]
+        try:
+            eligible = active_context.products.publish_queue_platforms(product, [evaluation.platform])
+        except Exception as exc:
+            raise BusinessCapabilityError(
+                "PUBLISH_QUEUE_CHECK_FAILED", f"发布队列准入检查失败：{exc}", retryable=True,
+            ) from exc
+        if evaluation.platform not in eligible:
+            raise BusinessCapabilityError("PUBLISH_QUEUE_NOT_READY", "当前草稿未通过发布队列准入。")
+        result = bus.enqueue(
+            product,
+            [evaluation.platform],
+            targets={
+                evaluation.platform: {
+                    "draft_id": request.draft_id,
+                    "site": evaluation.site,
+                    "product_id": _text(product.get("product_id")),
+                }
+            },
+            idempotency_key=request.idempotency_key,
+            approved_publications={
+                evaluation.platform: {
+                    "payload": evaluation.approved_payload,
+                    "validation_digest": evaluation.result.validation_digest,
+                    "store_identity": evaluation.result.summary.store_identity,
+                }
+            },
+        )
+    except BusinessCapabilityError:
+        raise
     except Exception as exc:
         raise BusinessCapabilityError(
             _text(getattr(exc, "code", "")) or "PUBLISH_ENQUEUE_FAILED",
@@ -823,39 +670,14 @@ class PublishCapabilityScope:
 
 PRODUCT_PUBLISH_VALIDATE_TOOL = "product_publish_validate"
 PRODUCT_PUBLISH_VALIDATE_BATCH_TOOL = "product_publish_validate_batch"
-PRODUCT_PUBLISH_PREPARE_TOOL = "product_publish_prepare"
 PRODUCT_PUBLISH_REQUEST_TOOL = "product_publish_request"
-
-
-@ai_tool(
-    name=PRODUCT_PUBLISH_PREPARE_TOOL,
-    description=(
-        "为指定草稿和目标准备发布图片，保存后回读并校验。Yandex/Ozon 可能将本地图片上传到当前默认 S3 托管；"
-        "Mercado 在草稿预检通过后上传图片。可按需探测 Yandex/Ozon 实际图片 URL。"
-        "用于完成草稿、修复 IMAGE_NOT_PREPARED 或 IMAGE_DELIVERY_STALE；不会提交商品发布。"
-    ),
-    permission="product.publish",
-    side_effect="write",
-    approval_required=False,
-    idempotency="required",
-    idempotency_keys=("operation_key",),
-    recovery_policy="manual",
-    version="1",
-)
-def product_publish_prepare(
-    request: ProductPublishPrepareRequest,
-    scope: Annotated[PublishCapabilityScope, Injected()],
-    execution: Annotated[AiExecutionContext, Injected()],
-) -> ProductPublishPrepareResult:
-    del execution
-    return prepare_product_publish(request, context=scope.context)
 
 
 @ai_tool(
     name=PRODUCT_PUBLISH_VALIDATE_TOOL,
     description=(
-        "对草稿目标市场执行确定性发布校验，返回摘要、校验错误与 "
-        "validation_digest；严格只读，不准备图片、不探测图片可访问性。需要准备发布图片时先调用 product_publish_prepare；通过后才允许提交发布。"
+        "对草稿目标市场执行确定性发布校验，检查业务字段、源图与图床配置就绪状态，返回摘要、校验错误与 "
+        "validation_digest；严格只读，不上传图片、不提交发布。通过后可直接提交发布（水印合成与图片上传在提交发布时自动完成）。"
     ),
     permission="product.publish",
     side_effect="none",
@@ -873,7 +695,7 @@ def product_publish_validate(
     name=PRODUCT_PUBLISH_VALIDATE_BATCH_TOOL,
     description=(
         "批量并发对多份草稿执行只读发布校验，在服务端共享配置与本地 SKU 索引缓存并返回逐草稿预检摘要、错误与 digest；"
-        "多份草稿统一预检优先调用本工具，避免在脚本里高并发循环调用单个 product_publish_validate。严格只读，不准备图片、不提交发布。"
+        "多份草稿统一预检优先调用本工具，避免在脚本里高并发循环调用单个 product_publish_validate。严格只读，不上传图片、不提交发布。"
     ),
     permission="product.publish",
     side_effect="none",
@@ -897,6 +719,7 @@ def _publish_request_approval_snapshot(
     都重算它，任何草稿/配置/payload 变化都会使旧审批失效。
     """
 
+    _ensure_draft_images_not_pending(scope.context, request.draft_id)
     evaluation = evaluate_publish_validation(
         ProductPublishValidateRequest(
             draft_id=request.draft_id,
@@ -1019,7 +842,6 @@ def product_publish_request(
 
 
 PUBLISH_AI_CAPABILITIES = (
-    product_publish_prepare,
     product_publish_validate,
     product_publish_validate_batch,
     product_publish_request,
@@ -1027,19 +849,17 @@ PUBLISH_AI_CAPABILITIES = (
 
 
 __all__ = [
-    "PRODUCT_PUBLISH_PREPARE_TOOL",
-    "product_publish_prepare",
-    "prepare_product_publish",
     "PRODUCT_PUBLISH_REQUEST_TOOL",
     "PRODUCT_PUBLISH_VALIDATE_BATCH_TOOL",
     "PRODUCT_PUBLISH_VALIDATE_TOOL",
     "PUBLISH_AI_CAPABILITIES",
     "PublishCapabilityScope",
     "PublishingBusLike",
+    "evaluate_prepared_publish_context",
+    "evaluate_publish_validation",
     "product_publish_request",
     "product_publish_validate",
     "product_publish_validate_batch",
-    "prepare_and_evaluate_publish_validation",
     "request_product_publish",
     "validate_product_publish",
     "validate_products_publish_batch",

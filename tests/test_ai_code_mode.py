@@ -235,13 +235,15 @@ def test_script_cannot_call_approval_or_job_tools(tmp_path):
     assert ui.call_store.pending(CONVERSATION) is None
 
 
-def test_python_reads_all_extracts_codes_and_saves_198_skus(subject, tmp_path, record_property, monkeypatch):
+def test_python_reads_all_extracts_codes_and_saves_multipage_skus(subject, tmp_path, record_property, monkeypatch):
+    # 105 个 SKU 已覆盖 limit=100 的跨页读取与全量逐条写入，避免单测在 O(N^2) 写入上耗时过长。
+    sku_count = 105
     app, draft_id, _ = subject
     product = app.products.load_product_from_index("product-native-0")
     product["sku_items"] = [
         {"id": f"s{i}", "active": True, "name": "钻石画", "options": {
             "尺寸": f"EE{i:03d}{'不带钻' if i == 47 else ''} 20X20CM", "规格": "20X20CM",
-        }} for i in range(198)
+        }} for i in range(sku_count)
     ]
     pricing = _source_product()["drafts"]["ozon"]["pricing"]
     product["drafts"]["ozon"]["sku_items"] = [
@@ -249,7 +251,7 @@ def test_python_reads_all_extracts_codes_and_saves_198_skus(subject, tmp_path, r
             "yandex:global": {"old": "保留"}, "ozon:global": {
                 "other": "保留", **({"color": "EE047不带钻"} if i == 47 else {}),
             },
-        }, "pricing": deepcopy(pricing)} for i in range(198)
+        }, "pricing": deepcopy(pricing)} for i in range(sku_count)
     ]
     app.products.save_product(product)
     before = app.products.draft_record(draft_id)
@@ -287,14 +289,14 @@ for sku_id, value in updates:
             yield {0: code_delta(code)}
         else:
             results.append(returns[-1].content)
-            yield "198 个 SKU 的颜色已按规格前缀保存。"
+            yield f"{sku_count} 个 SKU 的颜色已按规格前缀保存。"
 
     ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
     chunks = []
     started = time.monotonic()
     asyncio.run(ui.prepare_run(body("用尺寸字段开头的编码填写全部 SKU 颜色", target_draft_ids=[draft_id])).stream(chunks.append))
     record_property("isolated_execution_seconds", round(time.monotonic() - started, 3))
-    assert results == [{"saved_count": 198}], b"".join(chunks).decode()
+    assert results == [{"saved_count": sku_count}], b"".join(chunks).decode()
     assert len(requests) == 2
     saved = app.products.draft_record(draft_id)
     for row in saved["sku_items"]:
@@ -303,15 +305,15 @@ for sku_id, value in updates:
         assert row["attributes_by_target"]["yandex:global"] == {"old": "保留"}
         assert row["pricing"] == before["sku_items"][index]["pricing"]
     receipts = ui.call_store.current_turn_receipts(CONVERSATION)
-    assert len(receipts) == 198 and all(row["status"] == "completed" for row in receipts)
+    assert len(receipts) == sku_count and all(row["status"] == "completed" for row in receipts)
     returns = business_returns(ui.chat_service.trusted_history(CONVERSATION))
-    assert len(returns) == 199  # 一次完整读取、198 次原有写入。
+    assert len(returns) == sku_count + 1  # 一次完整读取、sku_count 次原有写入。
     from erp_web.runtime_units.product_capabilities import draft_attributes_read, ProductCapabilityScope
     from erp_web.schemas.product_capabilities import DraftAttributesReadRequest
     pages = [draft_attributes_read(DraftAttributesReadRequest(
         draft_id=draft_id, platform="ozon", site="global", scope="sku", offset=offset, limit=100,
     ), ProductCapabilityScope(app.products)) for offset in (0, 100)]
-    assert [len(page.skus) for page in pages] == [100, 98]
+    assert [len(page.skus) for page in pages] == [100, sku_count - 100]
     assert [page.next_offset for page in pages] == [100, None]
     assert [row["sku_id"] for page in pages for row in page.skus] == [row["sku_id"] for row in saved["sku_items"]]
 

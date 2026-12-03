@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from erp_web.schemas.publish import is_pending_asset_ref
 from erp_web.services.mercadolibre_target_contract import (
     MERCADOLIBRE_CBT_CURRENCY_INVALID,
     mercadolibre_global_target_contract,
@@ -172,12 +173,15 @@ def build_mercadolibre_payload(
     attributes = [dict(item) for item in category_attributes]
     localized_title = str(settings.get("mercadolibre_title") or "").strip()
     global_title = str(settings.get("mercadolibre_global_title") or "").strip()
-    pictures = [
-        {"id": str(url).split(":", 1)[1].strip()}
-        for url in image_urls
-        if str(url).startswith("ml-id:")
-        and str(url).split(":", 1)[1].strip()
-    ]
+    pictures: list[dict[str, str]] = []
+    for url in image_urls:
+        raw = str(url or "").strip()
+        if raw.startswith("ml-id:"):
+            pic_id = raw.split(":", 1)[1].strip()
+            if pic_id:
+                pictures.append({"id": pic_id})
+        elif is_pending_asset_ref(raw):
+            pictures.append({"id": raw})
     sale_terms = settings.get("mercadolibre_sale_terms")
     # 保修条款只来自当前平台草稿投影。空值必须保持为空并由预检/最终
     # payload 校验阻断，不能静默合成一个用户从未确认的“No warranty”。

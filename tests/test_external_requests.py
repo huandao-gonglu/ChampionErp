@@ -371,6 +371,35 @@ def test_ai_operation_request_budget_stops_runaway_loop():
     assert len(calls) == 3
 
 
+def test_image_hosting_budget_is_isolated_from_third_party_ai_operation_budget():
+    manager = get_context().external_requests
+    with request_operation("ai_tool:demo", operation_id="ai-s3-isolated", trigger="agent_tool", max_operation_requests=3):
+        # 连续 10 次自有 S3 / 图床请求既不会被 3 次第三方上限拦截，也不会挤占第三方平台额度。
+        for i in range(10):
+            s3_ctx = context(
+                platform="image_hosting:s3",
+                operation_id="ai-s3-isolated",
+                interface=f"/s3/{i}",
+                max_operation_requests=3,
+            )
+            request(manager, s3_ctx, lambda *a, **k: Response()).close()
+        for i in range(3):
+            api_ctx = context(
+                platform="yandex",
+                operation_id="ai-s3-isolated",
+                interface=f"/api/{i}",
+                max_operation_requests=3,
+            )
+            request(manager, api_ctx, lambda *a, **k: Response()).close()
+        with pytest.raises(ExternalRequestBlocked) as err:
+            request(
+                manager,
+                context(platform="yandex", operation_id="ai-s3-isolated", interface="/api/overflow", max_operation_requests=3),
+                lambda *a, **k: pytest.fail("第三方平台仍应受单轮预算限制"),
+            )
+    assert err.value.code == "AI_EXTERNAL_REQUEST_BUDGET"
+
+
 def test_waiting_obeys_retry_after_and_can_be_cancelled():
     manager = get_context().external_requests
     with pytest.raises(urllib.error.HTTPError):

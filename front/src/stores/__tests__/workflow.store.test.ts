@@ -53,7 +53,6 @@ vi.mock('@/api/workflow/publishing', async (importOriginal) => ({
   fetchCategoryAttrs: vi.fn(),
   matchCategories: vi.fn(),
   searchCategories: vi.fn(),
-  previewPublishPayload: vi.fn(),
   runCategoryPrecheck: vi.fn(),
 }))
 
@@ -204,6 +203,13 @@ describe('workflow store live API flow', () => {
     vi.mocked(workflowApi.publishPrecheck).mockImplementation(async (draft, target) => ({
       draft: JSON.parse(JSON.stringify(draft)),
       precheck: { ok: target.platform === 'ozon', errors: target.platform === 'ozon' ? [] : ['缺少 Yandex 类目'], warnings: [], errorItems: target.platform === 'ozon' ? [] : [{ code: 'CATEGORY_MISSING', field: 'category_id', severity: 'error', message: '缺少 Yandex 类目', nextAction: '选择类目' }], warningItems: [], checkedAt: '2026-09-05' },
+      ...(target.platform === 'ozon' ? {
+        preview: {
+          platform: target.platform, site: target.site, target: {}, status: 'ready',
+          path: '/tmp/ozon-preview.json', payload: {}, warning: '',
+          validationDigest: 'ozon-ready-digest', summary: {}, warnings: [],
+        },
+      } : {}),
       platformResults: {},
     }))
     const wrapper = mount(DraftPublishPrecheckWorkspace)
@@ -219,15 +225,15 @@ describe('workflow store live API flow', () => {
     expect(panels.every((panel) => panel.findAll('button').length === 0)).toBe(true)
     expect(panels[0].element.parentElement?.classList.contains('xl:grid-cols-2')).toBe(true)
 
-    await wrapper.get('[data-testid="publish-batch-actions"]').findAll('button').find((button) => button.text() === '基础资料预检')!.trigger('click')
+    await wrapper.get('[data-testid="publish-batch-actions"]').findAll('button').find((button) => button.text() === '发布预检')!.trigger('click')
     await flushPromises()
     expect(workflowApi.saveDraft).toHaveBeenCalledOnce()
     expect(workflowApi.publishPrecheck).toHaveBeenCalledTimes(2)
     expect(store.selectedPublishTarget.platform).toBe('yandex')
-    expect(panels[1].text()).toContain('基础资料预检通过，待准备素材。')
+    expect(panels[1].text()).toContain('预检通过，等待确认发布。')
     expect(panels[0].text()).toContain('缺少 Yandex 类目')
     expect(panels[2].findAll('button')).toHaveLength(1)
-    expect(store.publishBatch.passed.map((editor) => editor.key)).toEqual(['ozon:global'])
+    expect(store.publishBatch.ready.map((editor) => editor.key)).toEqual(['ozon:global'])
 
     await panels[0].findAll('button').find((button) => button.text() === '重试该市场预检')!.trigger('click')
     await flushPromises()
@@ -237,52 +243,21 @@ describe('workflow store live API flow', () => {
     wrapper.unmount()
   })
 
-  it('准备进度实时展示，失败保留计数，重试清零，切换草稿隔离旧回执', async () => {
-    const store = useWorkflowStore()
-    store.currentDraft = multiMarketCategoryDraft()
-    const [yandex, ozon] = store.targetEditors
-    let report: NonNullable<Parameters<typeof workflowApi.previewPublishPayload>[2]>
-    let rejectRequest: (error: Error) => void
-    vi.mocked(workflowApi.previewPublishPayload).mockImplementation((_draft, _target, onProgress) => {
-      report = onProgress!
-      return new Promise((_resolve, reject) => { rejectRequest = reject })
-    })
-    const wrapper = mount(DraftPublishPrecheckWorkspace)
-    const run = yandex.execute(() => yandex.actions.previewPayload({ saveDraft: false }))
-    report!({ stage: 'uploading', completed: 3, total: 10 })
-    await flushPromises()
-    expect(wrapper.text()).toContain('图片已准备 3 / 10 张（30%）')
-    expect(ozon.state.preparationProgress).toBeNull()
-    expect(yandex.state.payloadPreview).toBeNull()
-    report!({ stage: 'validating_final' })
-    await flushPromises()
-    expect(wrapper.text()).toContain('正在执行最终发布校验')
-    expect(wrapper.text()).toContain('3 / 10')
-    rejectRequest!(new Error('上传失败'))
-    await run
-    expect(yandex.state.preparationProgress).toMatchObject({ stage: 'failed', completed: 3, total: 10 })
-    const retry = yandex.execute(() => yandex.actions.previewPayload({ saveDraft: false }))
-    expect(yandex.state.preparationProgress).toEqual({ stage: 'validating_source' })
-    store.currentDraft = { ...multiMarketCategoryDraft(), draftId: 'another-draft' }
-    report!({ stage: 'uploading', completed: 10, total: 10 })
-    expect(store.targetEditors[0].state.preparationProgress).toBeNull()
-    expect(yandex.state.preparationProgress).toEqual({ stage: 'validating_source' })
-    rejectRequest!(new Error('旧请求结束'))
-    await retry
-    wrapper.unmount()
-  })
-
-  it('统一预览后一次确认批量入队，部分失败继续处理，重试不重复提交成功市场', async () => {
+  it('统一预检后一次确认批量入队，部分失败继续处理，重试不重复提交成功市场', async () => {
     const store = useWorkflowStore()
     store.currentDraft = multiMarketCategoryDraft()
     const passed = { ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '2026-09-06' }
     vi.mocked(workflowApi.saveDraft).mockImplementation(async (draft) => draftMutation(JSON.parse(JSON.stringify(draft))))
-    vi.mocked(workflowApi.publishPrecheck).mockImplementation(async (draft) => ({ draft: JSON.parse(JSON.stringify(draft)), precheck: passed, platformResults: {} }))
-    vi.mocked(workflowApi.previewPublishPayload).mockImplementation(async (draft, target) => {
-      const prepared: DraftDetail = JSON.parse(JSON.stringify(draft))
-      prepared.targetSites.find((item) => item.platform === target.platform)!.lastPrecheck = { ok: true, errors: [], warnings: [] }
-      return { draft: prepared, platform: target.platform, site: target.site, target: {}, status: 'preview_only', path: '/tmp/preview.json', payload: {}, warning: '', validationDigest: `${target.platform}-batch-digest`, summary: {}, warnings: [] }
-    })
+    vi.mocked(workflowApi.publishPrecheck).mockImplementation(async (draft, target) => ({
+      draft: JSON.parse(JSON.stringify(draft)),
+      precheck: passed,
+      preview: {
+        platform: target.platform, site: target.site, target: {}, status: 'ready',
+        path: '/tmp/preview.json', payload: {}, warning: '',
+        validationDigest: `${target.platform}-batch-digest`, summary: {}, warnings: [],
+      },
+      platformResults: {},
+    }))
     vi.mocked(workflowApi.enqueuePublish).mockImplementation(async (_draft, target) => {
       if (target.platform === 'yandex') throw new Error('Yandex 暂不可用')
       return { jobId: 'job-batch-ozon', platforms: ['ozon'], status: 'queued', createdAt: '2026-09-06' }
@@ -291,9 +266,6 @@ describe('workflow store live API flow', () => {
     await Promise.all([store.publishBatch.precheckAll(), store.publishBatch.precheckAll()])
     expect(workflowApi.saveDraft).toHaveBeenCalledOnce()
     expect(workflowApi.publishPrecheck).toHaveBeenCalledTimes(2)
-    await store.publishBatch.previewAll()
-    expect(workflowApi.saveDraft).toHaveBeenCalledTimes(2)
-    expect(workflowApi.previewPublishPayload).toHaveBeenCalledTimes(2)
     expect(store.publishBatch.ready).toHaveLength(2)
     expect(workflowApi.enqueuePublish).not.toHaveBeenCalled()
     const wrapper = mount(DraftPublishPrecheckWorkspace)
@@ -313,7 +285,7 @@ describe('workflow store live API flow', () => {
     expect(workflowApi.enqueuePublish).toHaveBeenCalledTimes(2)
 
     await store.publishBatch.retry(store.targetEditors[0])
-    expect(workflowApi.previewPublishPayload).toHaveBeenCalledTimes(3)
+    expect(workflowApi.publishPrecheck).toHaveBeenCalledTimes(3)
     expect(workflowApi.enqueuePublish).toHaveBeenCalledTimes(2)
     vi.mocked(workflowApi.enqueuePublish).mockResolvedValue({ jobId: 'job-batch-yandex', platforms: ['yandex'], status: 'queued', createdAt: '2026-09-06' })
     await store.publishBatch.enqueueAll()
@@ -323,51 +295,16 @@ describe('workflow store live API flow', () => {
     wrapper.unmount()
   })
 
-  it('基础预检通过才允许准备素材，最终校验通过前不能入队', async () => {
-    const store = useWorkflowStore()
-    store.currentDraft = multiMarketCategoryDraft()
-    const [yandex, ozon] = store.targetEditors
-    expect(store.publishBatch.preparable).toHaveLength(0)
-    await store.publishBatch.previewAll()
-    expect(workflowApi.previewPublishPayload).not.toHaveBeenCalled()
-    yandex.state.precheck = {
-      ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '',
-    }
-    ozon.state.precheck = {
-      ok: false, errors: ['缺少类目'], warnings: [],
-      errorItems: [{ code: 'CATEGORY_REQUIRED', field: 'category_id', message: '缺少类目', severity: 'error', nextAction: '选择类目' }],
-      warningItems: [], checkedAt: '',
-    }
-    expect(store.publishBatch.preparable.map((editor) => editor.key)).toEqual(['yandex:global'])
-    await store.publishBatch.enqueueAll()
-    expect(workflowApi.enqueuePublish).not.toHaveBeenCalled()
-    vi.mocked(workflowApi.saveDraft).mockImplementation(async (draft) => draftMutation(JSON.parse(JSON.stringify(draft))))
-    vi.mocked(workflowApi.previewPublishPayload).mockImplementation(async (draft, target) => {
-      const prepared: DraftDetail = JSON.parse(JSON.stringify(draft))
-      prepared.targetSites[0].lastPrecheck = { ok: true, errors: [], warnings: [] }
-      return { draft: prepared, platform: target.platform, site: target.site, target: {}, status: 'preview_only', path: '', payload: {}, warning: '', validationDigest: 'prepared-images', summary: {}, warnings: [] }
-    })
-    await store.publishBatch.previewAll()
-    expect(workflowApi.previewPublishPayload).toHaveBeenCalledOnce()
-    expect(workflowApi.previewPublishPayload).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ platform: 'yandex' }), expect.any(Function))
-    expect(store.publishBatch.ready.map((editor) => editor.key)).toEqual(['yandex:global'])
-    expect(workflowApi.enqueuePublish).not.toHaveBeenCalled()
-  })
-
-  it('批量预览跳过业务阻断目标，入队排除分市场阻断、缺失或错配指纹', async () => {
+  it('入队排除业务阻断、分市场阻断、缺失或错配指纹', async () => {
     const store = useWorkflowStore()
     store.currentDraft = multiMarketCategoryDraft()
     const [yandex, ozon] = store.targetEditors
     const passed = { ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '2026-09-06' }
     yandex.state.precheck = { ...passed, marketChecks: [{ siteId: 'MLA', logisticType: 'remote', ok: true, status: 'blocked', errors: [], warnings: [] }] }
     ozon.state.precheck = { ...passed }
-    vi.mocked(workflowApi.saveDraft).mockImplementation(async (draft) => draftMutation(JSON.parse(JSON.stringify(draft))))
-    vi.mocked(workflowApi.previewPublishPayload).mockResolvedValue({ platform: 'ozon', site: 'global', target: {}, status: 'preview_only', path: '', payload: {}, warning: '', validationDigest: 'ozon-ready', summary: {}, warnings: [] })
-    await store.publishBatch.previewAll()
-    expect(workflowApi.previewPublishPayload).toHaveBeenCalledOnce()
-    expect(workflowApi.previewPublishPayload).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ platform: 'ozon' }), expect.any(Function))
-    yandex.state.payloadPreview = { ...ozon.state.payloadPreview!, targetKey: 'yandex:global' }
-    ozon.state.payloadPreview = { ...ozon.state.payloadPreview!, targetKey: 'yandex:global' }
+    const digestPreview = { platform: 'ozon' as const, site: 'global', targetKey: 'yandex:global', status: 'ready', path: '', payload: {}, warning: '', validationDigest: 'ozon-ready', summary: null, warnings: [] }
+    yandex.state.payloadPreview = { ...digestPreview, targetKey: 'yandex:global' }
+    ozon.state.payloadPreview = { ...digestPreview, targetKey: 'yandex:global' }
     expect(store.publishBatch.ready).toHaveLength(0)
     await store.publishBatch.enqueueAll()
     expect(workflowApi.enqueuePublish).not.toHaveBeenCalled()
@@ -382,7 +319,7 @@ describe('workflow store live API flow', () => {
     store.draftsIndex = [normalizeDraftIndexItem({ draft_id: store.currentDraft.draftId, status: 'ready_to_publish' })]
     const ozon = store.targetEditors[1]
     ozon.state.precheck = { ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '2026-09-06' }
-    ozon.state.payloadPreview = { platform: 'ozon', site: 'global', targetKey: 'ozon:global', status: 'preview_only', path: '', payload: {}, warning: '', validationDigest: 'accepted-digest', summary: null, warnings: [] }
+    ozon.state.payloadPreview = { platform: 'ozon', site: 'global', targetKey: 'ozon:global', status: 'ready', path: '', payload: {}, warning: '', validationDigest: 'accepted-digest', summary: null, warnings: [] }
     vi.mocked(workflowApi.enqueuePublish).mockResolvedValue({ jobId: 'job-accepted', platforms: ['ozon'], status: 'queued', createdAt: '2026-09-06' })
     vi.mocked(workflowApi.fetchDraftsIndex).mockRejectedValue(new Error('列表暂不可用'))
     await store.publishBatch.enqueueAll()
@@ -393,21 +330,27 @@ describe('workflow store live API flow', () => {
     expect(store.draftsIndex[0].status).toBe('published')
   })
 
-  it('各市场分别保存 Payload 确认，入队使用本市场指纹且不再保存草稿', async () => {
+  it('各市场分别保存预检确认指纹，入队使用本市场指纹且不再保存草稿', async () => {
     const store = useWorkflowStore()
     store.currentDraft = multiMarketCategoryDraft()
     store.activePublishTargetKey = 'yandex:global'
+    const passed = { ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '2026-09-05' }
     vi.mocked(workflowApi.saveDraft).mockImplementation(async (draft) => draftMutation(JSON.parse(JSON.stringify(draft))))
-    vi.mocked(workflowApi.previewPublishPayload).mockImplementation(async (_draft, target) => ({
-      platform: target.platform, site: target.site, target: {}, status: 'preview_only',
-      path: `/tmp/${target.platform}.json`, payload: { platform: target.platform }, warning: '',
-      validationDigest: `${target.platform}-digest`, summary: {}, warnings: [],
+    vi.mocked(workflowApi.publishPrecheck).mockImplementation(async (draft, target) => ({
+      draft: JSON.parse(JSON.stringify(draft)),
+      precheck: passed,
+      preview: {
+        platform: target.platform, site: target.site, target: {}, status: 'ready',
+        path: `/tmp/${target.platform}.json`, payload: { platform: target.platform }, warning: '',
+        validationDigest: `${target.platform}-digest`, summary: {}, warnings: [],
+      },
+      platformResults: {},
     }))
     vi.mocked(workflowApi.enqueuePublish).mockResolvedValue({ jobId: 'job-ozon', status: 'queued', platforms: ['ozon'], createdAt: '2026-09-05' })
     vi.mocked(workflowApi.fetchDraftsIndex).mockResolvedValue([])
     const [yandex, ozon] = store.targetEditors
-    await yandex.run(yandex.actions.previewPayload)
-    await ozon.run(ozon.actions.previewPayload)
+    await yandex.run(yandex.actions.runPrecheck)
+    await ozon.run(ozon.actions.runPrecheck)
     expect(yandex.state.payloadPreview?.validationDigest).toBe('yandex-digest')
     expect(ozon.state.payloadPreview?.validationDigest).toBe('ozon-digest')
     vi.mocked(workflowApi.saveDraft).mockClear()
@@ -416,26 +359,6 @@ describe('workflow store live API flow', () => {
     expect(workflowApi.enqueuePublish).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ platform: 'ozon' }), 'ozon-digest')
     expect(workflowApi.saveDraft).not.toHaveBeenCalled()
     expect(store.selectedPublishTarget.platform).toBe('yandex')
-  })
-
-  it('Payload 准备归一化草稿后使用最终预检结果，仍可确认当前市场', async () => {
-    const store = useWorkflowStore()
-    store.currentDraft = multiMarketCategoryDraft()
-    vi.mocked(workflowApi.saveDraft).mockImplementation(async (draft) => draftMutation(JSON.parse(JSON.stringify(draft))))
-    vi.mocked(workflowApi.previewPublishPayload).mockImplementation(async (draft, target) => {
-      const prepared: DraftDetail = JSON.parse(JSON.stringify(draft))
-      prepared.skuItems = [{ sku_id: 'prepared-sku', selected: true, sku: 'PREPARED', stock: '10', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} }]
-      prepared.targetSites[1].lastPrecheck = { ok: true, errors: [], warnings: [] }
-      return {
-        draft: prepared, platform: target.platform, site: target.site, target: {}, status: 'preview_only',
-        path: '/tmp/prepared.json', payload: {}, warning: '', validationDigest: 'prepared-digest', summary: {}, warnings: [],
-      }
-    })
-    const ozon = store.targetEditors[1]
-    ozon.state.precheck = { ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '2026-09-05' }
-    await ozon.run(ozon.actions.previewPayload)
-    expect(ozon.state.precheck?.ok).toBe(true)
-    expect(ozon.state.payloadPreview?.validationDigest).toBe('prepared-digest')
   })
 
   it('平台字段变更只撤销该市场结果，共享资料变更撤销全部市场结果', () => {
@@ -1542,37 +1465,7 @@ describe('workflow store live API flow', () => {
     expect(store.error).toBe('预检请求失败')
   })
 
-  it('Payload 预览失败时不会保留上一次确认指纹', async () => {
-    const draft = createEmptyDraftDetail('mercadolibre')
-    draft.draftId = 'draft-preview-retry'
-    draft.site = 'CBT'
-    draft.targetSites = [{ platform: 'mercadolibre', site: 'CBT', language: 'en-US', listingCurrency: 'USD' }]
-    vi.mocked(workflowApi.saveDraft).mockResolvedValue(draftMutation(draft))
-    vi.mocked(workflowApi.previewPublishPayload).mockRejectedValue(new Error('生成 Payload 失败'))
-
-    const store = useWorkflowStore()
-    store.currentDraft = draft
-    store.storeConfig = { mercadolibre: { listing_model: 'traditional_global_items' } }
-    store.payloadPreview = {
-      platform: 'mercadolibre',
-      site: 'CBT',
-      targetKey: 'mercadolibre:cbt',
-      status: 'preview_only',
-      path: '/tmp/old-payload.json',
-      payload: {},
-      warning: '',
-      validationDigest: 'old-digest',
-      summary: null,
-      warnings: [],
-    }
-
-    await store.previewPayload()
-
-    expect(store.payloadPreview).toBeNull()
-    expect(store.error).toBe('生成 Payload 失败')
-  })
-
-  it('入队失败后撤销 Payload 确认，要求重新预览', async () => {
+  it('入队失败后撤销 Payload 确认，要求重新预检', async () => {
     const draft = createEmptyDraftDetail('mercadolibre')
     draft.draftId = 'draft-stale-confirmation'
     draft.site = 'CBT'
@@ -1867,11 +1760,9 @@ describe('workflow store live API flow', () => {
     expect(workflowApi.priceDraft).not.toHaveBeenCalled()
 
     await store.runPrecheck()
-    await store.previewPayload()
     await store.enqueuePublish()
     expect(store.error).toBe(expectedError)
     expect(workflowApi.publishPrecheck).not.toHaveBeenCalled()
-    expect(workflowApi.previewPublishPayload).not.toHaveBeenCalled()
     expect(workflowApi.enqueuePublish).not.toHaveBeenCalled()
   })
 

@@ -24,8 +24,8 @@ def test_stop_interrupts_model_without_waiting_for_next_delta(tmp_path, phase):
     async def model(messages, info):
         nonlocal calls
         calls += 1
-        latest = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)][-1]
-        if latest == "新的问题":
+        prompts = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
+        if "新的问题" in prompts:
             yield "新问题完成"
             return
         if phase == "text":
