@@ -231,6 +231,7 @@ _WRITE_CAPABILITIES = frozenset(
         "image_translate",
         "image_edit",
         "draft_images_prepare",
+        "draft_image_set_apply",
         "upc_assign",
         "upc_import",
         "collection_links_add",

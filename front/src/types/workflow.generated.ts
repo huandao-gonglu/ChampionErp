@@ -831,7 +831,11 @@ export interface BackendImageItem {
   url?: string
   id?: string
   path?: string
+  thumb_url?: string
   preview_url?: string
+  original_url?: string
+  fallback_thumb_url?: string
+  fallback_preview_url?: string
   width?: number
   height?: number
   size_label?: string
@@ -1514,6 +1518,20 @@ export interface BackendTaskQueueDetail {
   detail: Record<string, unknown>
 }
 
+export interface BackendOzonExportTemplateAttribute {
+  column: string
+  attr_id: string
+  name: string
+  value_type: string
+  required: boolean
+  is_collection: boolean
+  max_value_count: number
+  options: Array<string>
+  options_total: number
+  ai_fillable: boolean
+  description: string
+}
+
 export interface BackendOzonExportTemplate {
   category: string
   category_id: string
@@ -1521,6 +1539,7 @@ export interface BackendOzonExportTemplate {
   required_fields: Array<string>
   extra_fields: Record<string, string>
   type_options: Array<string>
+  attributes: Array<BackendOzonExportTemplateAttribute>
 }
 
 export interface BackendOzonExportRowPricing {
@@ -1555,6 +1574,7 @@ export interface BackendOzonExportRow {
   title_before: string
   title_changed: boolean
   fields: Record<string, string>
+  field_sources: Record<string, "rule" | "override" | "template">
   errors: Array<string>
   warnings: Array<string>
   pricing: BackendOzonExportRowPricing
@@ -1592,6 +1612,23 @@ export interface BackendOzonExportPreview {
   summary: BackendOzonExportSummary
   pricing: BackendOzonExportPricingSummary
   preview_fingerprint: string
+}
+
+export interface BackendOzonExportAiFillRow {
+  listing_id: string
+  seller_sku: string
+  template_fields: Record<string, string>
+  filled_count: number
+  skipped_invalid: Array<string>
+}
+
+export interface BackendOzonExportAiFillResponse {
+  ok: boolean
+  model_name: string
+  groups_processed: number
+  total_filled: number
+  rows: Array<BackendOzonExportAiFillRow>
+  warnings: Array<string>
 }
 
 export interface BackendOzonExportDownload {

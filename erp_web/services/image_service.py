@@ -89,8 +89,8 @@ def relative_to_app(path: Path, app_dir: Path | str) -> str:
         return str(path)
 
 
-def file_url(path: Path) -> str:
-    return f"/file?path={urllib.parse.quote(str(path), safe='')}"
+from . import image_media_service
+from .local_urls import file_url
 
 
 def decode_upload(upload: dict[str, Any]) -> tuple[bytes, str]:
@@ -201,7 +201,7 @@ def normalize_item(item: dict[str, Any], index: int = 0, app_dir: Path | str | N
         "size_label": data.get("size_label") or (f"{width}x{height}" if width and height else "unknown"),
         "raw": data.get("raw") if isinstance(data.get("raw"), dict) else {},
     }
-    for key in ("derived_from_id", "source_asset_id", "target_language", "provider", "translate_job_id"):
+    for key in ("derived_from_id", "source_asset_id", "target_language", "provider", "translate_job_id", "content_sha256"):
         value = data.get(key)
         if value not in (None, ""):
             normalized[key] = str(value).strip()
@@ -224,17 +224,21 @@ def store_chat_image(app_dir: Path, product_id: str, data: bytes) -> dict[str, A
     """按原图内容稳定命名，重试和并发保存可复用同一份完整文件。"""
     from .image_content import image_content
     from .workspace_files import owned_path
-    digest, suffix, _ = image_content(data)
+    source_digest, source_suffix, _ = image_content(data)
+    normalized_data, _ = image_media_service.normalize_image_bytes_for_storage(data, f".{source_suffix}")
+    stored_digest, stored_suffix, _ = image_content(normalized_data)
     directory = owned_path(images_root(app_dir) / safe_segment(product_id), app_dir=app_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    asset_id = f"chat_{digest}"
-    path = directory / f"{asset_id}.{suffix}"
+    # 资产 ID 与聊天附件引用按原始上传内容哈希保持一致；落盘文件则复用压缩后的内容。
+    asset_id = f"chat_{source_digest}"
+    path = directory / f"{asset_id}.{stored_suffix}"
     with NamedTemporaryFile(dir=directory, delete_on_close=False) as pending:
-        pending.write(data)
+        pending.write(normalized_data)
         pending.close()
         os.replace(pending.name, path)
-    return {"id": asset_id, "path": relative_to_app(path, app_dir), "origin": "local_upload",
-            "usage": "detail", "is_main": False, "status": "ready"}
+    image_media_service.prepare_stored_image(app_dir, path)
+    return {"id": asset_id, "path": relative_to_app(path, app_dir), "content_sha256": stored_digest,
+            "origin": "local_upload", "usage": "detail", "is_main": False, "status": "ready"}
 
 
 def upload_images(app_dir: Path | str, uploads: list[dict[str, Any]], product_id: str = "") -> list[dict[str, Any]]:
@@ -246,7 +250,9 @@ def upload_images(app_dir: Path | str, uploads: list[dict[str, Any]], product_id
             continue
         raw, suffix = decode_upload(upload)
         if raw:
-            dest = target_dir / safe_filename(str(upload.get("filename") or upload.get("name") or f"upload_{index + 1}"), suffix)
+            raw, suffix = image_media_service.normalize_image_bytes_for_storage(raw, suffix)
+            base_name = Path(str(upload.get("filename") or upload.get("name") or f"upload_{index + 1}")).stem
+            dest = target_dir / safe_filename(f"{base_name}{suffix}", suffix)
             dest.write_bytes(raw)
         else:
             source_path = str(upload.get("path") or upload.get("local_path") or "").strip()
@@ -255,8 +261,17 @@ def upload_images(app_dir: Path | str, uploads: list[dict[str, Any]], product_id
             src = resolve_local_path(source_path, app_dir)
             if not src.exists() or not src.is_file():
                 continue
-            dest = target_dir / safe_filename(str(upload.get("filename") or src.name), src.suffix or ".png")
-            shutil.copy2(src, dest)
+            src_bytes = src.read_bytes()
+            normalized_bytes, normalized_suffix = image_media_service.normalize_image_bytes_for_storage(
+                src_bytes, src.suffix or ".png",
+            )
+            base_name = Path(str(upload.get("filename") or src.name)).stem
+            dest = target_dir / safe_filename(f"{base_name}{normalized_suffix}", normalized_suffix)
+            if normalized_bytes is src_bytes and normalized_suffix == (src.suffix or ".png").lower():
+                shutil.copy2(src, dest)
+            else:
+                dest.write_bytes(normalized_bytes)
+        digest = image_media_service.prepare_stored_image(app_dir, dest)
         width, height = image_dimensions(dest)
         rel_path = relative_to_app(dest, app_dir)
         items.append(
@@ -266,6 +281,7 @@ def upload_images(app_dir: Path | str, uploads: list[dict[str, Any]], product_id
                     "path": rel_path,
                     "local_path": rel_path,
                     "preview_url": file_url(dest),
+                    "content_sha256": digest,
                     "origin": upload.get("origin") or "local_upload",
                     "usage": upload.get("usage") or ("main" if index == 0 else "detail"),
                     "platforms": upload.get("platforms") or [],
@@ -319,8 +335,10 @@ def download_remote_image(app_dir: Path | str, url: str, product_id: str = "", i
         if "image" not in content_type and not raw.startswith((b"\xff\xd8", b"\x89PNG", b"RIFF")):
             raise RuntimeError(f"图片格式不支持: {content_type or 'unknown'}")
         suffix = _remote_suffix(url, content_type)
+        raw, suffix = image_media_service.normalize_image_bytes_for_storage(raw, suffix)
         dest = target_dir / safe_filename(f"remote_{index + 1}{suffix}", suffix)
         dest.write_bytes(raw)
+        digest = image_media_service.prepare_stored_image(app_dir, dest)
         width, height = image_dimensions(dest)
         rel_path = relative_to_app(dest, app_dir)
         return normalize_item(
@@ -330,6 +348,7 @@ def download_remote_image(app_dir: Path | str, url: str, product_id: str = "", i
                 "path": rel_path,
                 "local_path": rel_path,
                 "preview_url": file_url(dest),
+                "content_sha256": digest,
                 "origin": "remote_download",
                 "usage": "main" if index == 0 else "detail",
                 "selected": True,

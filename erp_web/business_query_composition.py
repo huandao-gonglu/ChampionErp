@@ -1,7 +1,8 @@
 """普通业务查询组合根：只声明一次，自动生成页面路由及 AI 可发现的数据目录。"""
-from erp_web.schemas.business_data import DashboardAnalyticsParameters, DraftDataParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
+from erp_web.schemas.business_data import DashboardAnalyticsParameters, DraftDataParameters, DraftImageSetParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
 from erp_web.schemas.collection import CollectionLinkQuery
 from erp_web.schemas.managed_settings import TariffRulesQuery
+from erp_web.runtime_units.draft_image_prepare import inspect_draft_image_set
 from erp_web.services.business_queries import BusinessQueries, BusinessQuery
 from erp_web.services.dashboard_analytics import build_dashboard_analytics
 from erp_web.services.pricing_data import draft_pricing_data
@@ -38,6 +39,10 @@ BUSINESS_QUERIES = BusinessQueries((
                   lambda context, _: {'ok': True, **context.config.load_app_config()['pricing_templates']}, permission='pricing.read', http_path='/api/pricing/templates'),
     BusinessQuery('draft.content', '草稿完整业务资料，可展开 pricing 参数、sku_items 及已保存核价明细；不重新核价。', DraftDataParameters,
                   draft_content, '', ('draft_id', 'product_id', 'platform', 'title', 'updated_at'), permission='draft.read'),
+    BusinessQuery('draft.image_set', '草稿已生成套图批次（含工作台手动生成及对话生成）：返回批次状态、各共用主图与 SKU 页结果/页面 key、是否已应用到草稿，以及同草稿/同商品可用批次列表；只读不生图。', DraftImageSetParameters,
+                  lambda context, request: inspect_draft_image_set(context, request.draft_id, batch_id=request.batch_id), '',
+                  ('draft_id', 'has_image_set', 'batch_id', 'source', 'terminal', 'draft_busy', 'total', 'success', 'failed', 'unknown_count', 'already_applied', 'applicable_common_count', 'applicable_sku_count', 'pages', 'batches', 'product_batches'),
+                  permission='draft.read'),
     BusinessQuery('draft.pricing', '逐 SKU 核价明细。shipping_summary 给出候选与决策的相对字段路径，用 fields 读取 sku_id 和这些路径即可核对物流，无需载入整份佣金回执或重复读取摘要。preview_id 读取未应用预览；历史未记录的筛选原因不能猜测。', PricingDataParameters,
                   lambda context, request: draft_pricing_data(context.products, context.pricing_cache, request), 'rows',
                   ('sku_id', 'target_key', 'applied_price', 'current_package', 'shipping_summary'), permission='pricing.read'),

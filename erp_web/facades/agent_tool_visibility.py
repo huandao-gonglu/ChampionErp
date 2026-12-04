@@ -66,39 +66,46 @@ def prepare_chat_tools(products: ProductStore):
         batch_disclosed = bool(getattr(support, "_batch_draft_tools_disclosed", False)) or len(draft_ids) >= 2
         package_disclosed = bool(getattr(support, "_package_tools_disclosed", False))
         # 用户也可以在文字中指定其他草稿。跨整个会话扫描实际业务回执（不因用户回答 request_user_input 截断）。
-        observed: list[str] = []
+        # 仅当观察到 >= 2 份不同草稿时才常驻 BATCH_DRAFT_TOOLS，避免单草稿调用单个 *_batch 或 draft_changes_apply
+        # 中途展开其余批量工具、击穿前缀缓存。
+        observed_ids: dict[str, None] = {str(item): None for item in draft_ids if item}
         if not package_disclosed or not batch_disclosed:
             for message in reversed(ctx.messages):
+                meta = getattr(message, "metadata", None)
+                if isinstance(meta, dict):
+                    msg_page = meta.get("page_context") or {}
+                    if isinstance(msg_page, dict):
+                        if msg_page.get("draft_id"):
+                            observed_ids.setdefault(str(msg_page["draft_id"]), None)
+                        for item in msg_page.get("selected_draft_ids") or ():
+                            if item:
+                                observed_ids.setdefault(str(item), None)
                 for part in iter_message_parts(message):
                     if isinstance(part, (ToolCallPart, ToolReturnPart)):
                         if part.tool_name in PACKAGE_TOOLS:
                             package_disclosed = True
-                        if part.tool_name in BATCH_DRAFT_TOOLS:
-                            batch_disclosed = True
                     if not isinstance(part, ToolReturnPart) or not isinstance(part.content, dict):
                         continue
                     if part.tool_name == "draft_read":
                         draft = part.content.get("draft") or {}
                         if draft_id := draft.get("draft_id"):
-                            observed.append(draft_id)
+                            observed_ids.setdefault(str(draft_id), None)
                     elif part.tool_name == "draft_pricing_preview":
                         error = part.content.get("error") or {}
                         if error.get("code") == "PRICING_INPUT_INVALID" and (draft_id := (error.get("details") or {}).get("draft_id")):
-                            observed.append(draft_id)
-                    elif part.tool_name == "draft_pricing_preview_batch":
+                            observed_ids.setdefault(str(draft_id), None)
+                    elif part.tool_name in BATCH_DRAFT_TOOLS:
                         for item in part.content.get("items") or ():
-                            if (
-                                isinstance(item, dict)
-                                and item.get("error_code") == "PRICING_INPUT_INVALID"
-                                and (draft_id := item.get("draft_id"))
-                            ):
-                                observed.append(draft_id)
-                if (package_disclosed and batch_disclosed) or len(observed) >= 50:
+                            if isinstance(item, dict) and (draft_id := item.get("draft_id")):
+                                observed_ids.setdefault(str(draft_id), None)
+                if len(observed_ids) >= 2:
+                    batch_disclosed = True
+                if (package_disclosed and batch_disclosed) or len(observed_ids) >= 50:
                     break
         if batch_disclosed:
             support._batch_draft_tools_disclosed = True
             disclosed.update(BATCH_DRAFT_TOOLS)
-        all_draft_ids = tuple(dict.fromkeys((*observed, *draft_ids)))
+        all_draft_ids = tuple(observed_ids)
         if not package_disclosed and all_draft_ids and await to_thread(missing_size, ctx.run_id, ctx.run_step, all_draft_ids):
             package_disclosed = True
         if package_disclosed:

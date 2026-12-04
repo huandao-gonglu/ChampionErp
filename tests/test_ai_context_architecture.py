@@ -111,6 +111,8 @@ def test_draft_image_preparation_reuses_native_deferred_and_domain_owners():
     assert tool.execution_mode == "sync"
     assert APPLICATION_CAPABILITY_CATALOG.tools["draft_images_wait"].definition.execution_mode == "persistent_job"
     assert "draft_images_prepare" in _WRITE_CAPABILITIES
+    assert "draft_image_set_apply" in _WRITE_CAPABILITIES
+    assert APPLICATION_CAPABILITY_CATALOG.tools["draft_image_set_apply"].definition.execution_mode == "sync"
     source = (ROOT / "erp_web/runtime_units/draft_image_prepare.py").read_text()
     assert "run_image_batch(" in source and "products.save_draft_content(" in source
     targets = {target for _, target in imported_targets([ROOT / "erp_web/runtime_units/draft_image_prepare.py"])}

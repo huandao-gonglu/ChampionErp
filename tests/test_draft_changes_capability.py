@@ -368,3 +368,120 @@ def test_attribute_value_invalid_message_diagnoses_collection_and_unit_mistakes(
         "300", num_unit_def, {"value": "15 см", "unit": "см"},
     )
     assert "纯有限数值" in msg_bad_num and "15 см" in msg_bad_num
+
+
+def test_draft_changes_apply_updates_and_clears_yandex_guarantee_period(subject, monkeypatch):
+    """draft_changes_apply 支持仅修改/清空 Yandex 草稿 guarantee_period，并拒绝非 Yandex 或非法值。"""
+    app, draft_id, _ = subject
+    # 给该草稿增加 yandex:global 目标。
+    draft = app.products.draft_record(draft_id)
+    draft["target_sites"] = [
+        *draft.get("target_sites", []),
+        {"platform": "yandex", "site": "global", "category_id": "60932597", "attributes": {}},
+    ]
+    saved_init, err, _ = app.products.save_draft_content(draft)
+    assert err is None
+    updated_at = saved_init["draft"]["updated_at"]
+
+    # 仅需 draft.write 权限即可设置 Yandex 保修期限（如 0 天表示不提供保修）。
+    draft_only_ctx = replace(execution(draft_id), permissions=frozenset({"draft.write"}))
+    save = Mock(wraps=app.products.save_draft_content)
+    monkeypatch.setattr(app.products, "save_draft_content", save)
+
+    req_zero = DraftChangesApplyRequest(
+        draft_id=draft_id,
+        expected_updated_at=updated_at,
+        platform="yandex",
+        site="global",
+        guarantee_period={"timePeriod": 0, "timeUnit": "DAY"},
+    )
+    res_zero = apply_draft_changes(req_zero, product_store=app.products, execution=draft_only_ctx)
+    assert res_zero.changed is True and res_zero.changed_count == 1
+    assert res_zero.guarantee_period == {"timePeriod": 0, "timeUnit": "DAY"}
+    assert app.products.draft_record(draft_id)["guarantee_period"] == {"timePeriod": 0, "timeUnit": "DAY"}
+    assert save.call_count == 1
+
+    # 幂等重复提交不触发再次落库。
+    req_same = req_zero.model_copy(update={"expected_updated_at": res_zero.updated_at})
+    res_same = apply_draft_changes(req_same, product_store=app.products, execution=draft_only_ctx)
+    assert res_same.changed is False and res_same.changed_count == 0
+    assert res_same.guarantee_period == {"timePeriod": 0, "timeUnit": "DAY"}
+    assert save.call_count == 1
+
+    # 设置带说明的保修期，再传 {} 清空。
+    req_year = DraftChangesApplyRequest(
+        draft_id=draft_id,
+        expected_updated_at=res_zero.updated_at,
+        platform="yandex",
+        site="global",
+        guarantee_period={"timePeriod": 12, "timeUnit": "MONTH", "comment": "12 мес"},
+    )
+    res_year = apply_draft_changes(req_year, product_store=app.products, execution=draft_only_ctx)
+    assert res_year.guarantee_period == {"timePeriod": 12, "timeUnit": "MONTH", "comment": "12 мес"}
+
+    req_clear = DraftChangesApplyRequest(
+        draft_id=draft_id,
+        expected_updated_at=res_year.updated_at,
+        platform="yandex",
+        site="global",
+        guarantee_period={},
+    )
+    res_clear = apply_draft_changes(req_clear, product_store=app.products, execution=draft_only_ctx)
+    assert res_clear.changed is True and res_clear.guarantee_period == {}
+    assert app.products.draft_record(draft_id)["guarantee_period"] == {}
+
+    # 非 Yandex 平台拒绝。
+    with pytest.raises(BusinessCapabilityError) as unsupported:
+        apply_draft_changes(
+            DraftChangesApplyRequest(
+                draft_id=draft_id,
+                expected_updated_at=res_clear.updated_at,
+                platform="ozon",
+                site="global",
+                guarantee_period={"timePeriod": 0, "timeUnit": "DAY"},
+            ),
+            product_store=app.products,
+            execution=draft_only_ctx,
+        )
+    assert unsupported.value.code == "GUARANTEE_PERIOD_UNSUPPORTED"
+
+    # 非法保修参数拒绝。
+    with pytest.raises(BusinessCapabilityError) as invalid:
+        apply_draft_changes(
+            DraftChangesApplyRequest(
+                draft_id=draft_id,
+                expected_updated_at=res_clear.updated_at,
+                platform="yandex",
+                site="global",
+                guarantee_period={"timePeriod": -1, "timeUnit": "DAY"},
+            ),
+            product_store=app.products,
+            execution=draft_only_ctx,
+        )
+    assert invalid.value.code == "YANDEX_GUARANTEE_PERIOD_INVALID"
+
+    # changes 和 guarantee_period 同时省略时由 Schema 拒绝。
+    with pytest.raises(ValidationError):
+        DraftChangesApplyRequest(
+            draft_id=draft_id,
+            expected_updated_at=res_clear.updated_at,
+            platform="yandex",
+            site="global",
+        )
+
+
+def test_search_tools_discovers_draft_changes_apply_for_yandex_guarantee_period():
+    """模型按保修期限或 guarantee_period 搜索工具时应命中 draft_changes_apply。"""
+    from types import SimpleNamespace
+    from pydantic_ai.tools import ToolDefinition
+    from erp_web.ai_capability_composition import APPLICATION_CAPABILITY_CATALOG
+    from erp_web.services.ai_tool_discovery import match_tool_queries
+
+    defs = [
+        ToolDefinition(name=binding.definition.name, description=binding.definition.description)
+        for binding in APPLICATION_CAPABILITY_CATALOG.tools.values()
+    ]
+    ctx = SimpleNamespace(discovered_tool_names=())
+    for query in ("保修期限", "guarantee_period", "Yandex warranty"):
+        matched = set(match_tool_queries(ctx, [query], defs))
+        assert "draft_changes_apply" in matched, f"query={query!r} 未命中 draft_changes_apply，命中：{matched}"

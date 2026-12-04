@@ -109,7 +109,12 @@ class Handler(BaseHTTPRequestHandler):
         if cookie:
             self.send_header("Set-Cookie", cookie)
             self.account_set_cookie = ""
-        if not urllib.parse.urlsplit(self.path).path.startswith("/assets/"):
+        req_path = urllib.parse.urlsplit(self.path).path
+        has_cache_control = any(
+            line.lower().startswith(b"cache-control:")
+            for line in getattr(self, "_headers_buffer", [])
+        )
+        if not req_path.startswith("/assets/") and not (req_path == "/file" and has_cache_control):
             self._headers_buffer = [line for line in getattr(self, "_headers_buffer", []) if not line.lower().startswith(b"cache-control:")]
             self.send_header("Cache-Control", "no-store")
         super().end_headers()

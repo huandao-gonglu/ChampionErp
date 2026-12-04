@@ -227,6 +227,7 @@ def build_capability_binding_scope(
             ),
             ProductWriteCapabilityScope: ProductWriteCapabilityScope(
                 products=context.products,
+                image_batches=context.image_batches,
             ),
             ContentCapabilityScope: ContentCapabilityScope(
                 products=context.products,

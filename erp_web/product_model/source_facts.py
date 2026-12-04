@@ -93,7 +93,8 @@ def invalidate_source_changes(previous: dict, current: dict, draft: dict) -> dic
     for row in result.get("sku_items", []):
         old, new = before.get(row["sku_id"], {}), after.get(row["sku_id"], {})
         pricing_changed = any(old.get(key) != new.get(key) for key in ("cost_cny", "package_dimensions", "battery", "liquid"))
-        source_changed = any(old.get(key) != new.get(key) for key in ("name", "options", "barcode", "package_dimensions", "battery", "liquid", "active"))
+        # 包装尺寸/毛重属于物流核价事实（已使核价与预检失效），不影响颜色/材质/件数等类目属性，不误标全量属性待复核。
+        source_changed = any(old.get(key) != new.get(key) for key in ("name", "options", "barcode", "battery", "liquid", "active"))
         if pricing_changed and row.get("pricing"):
             row["pricing"]["applied"] = False
         if (source_changed or shared_changed) and row.get("selected"):

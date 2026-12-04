@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatYandexWarranty } from '@/utils/yandexWarranty'
+import { onlineDisplayImageUrl } from '@/utils/draftImages'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onClickOutside } from '@vueuse/core'
 import {
@@ -361,11 +362,19 @@ function time(s: string) { return s ? new Date(s).toLocaleString('zh-CN', {hour1
 function badge(s: string) { return ['confirmed','active','PUBLISHED'].includes(s) ? 'badge-success' : ['failed','outcome_unknown','NO_STOCKS'].includes(s) ? 'badge-danger' : 'badge-muted' }
 function priceKind(s: string) { return ({net_proceeds:'净收入报价',base_price:'基础价',sale_price:'售价'} as Record<string,string>)[s] || s }
 const brokenThumbnails = ref(new Set<string>())
-function thumbnailSrc(url?: string) {
-  return url && !brokenThumbnails.value.has(url) ? url : ''
+const rawFallbackThumbnails = ref(new Set<string>())
+function thumbnailSrc(url?: string, tier: 'thumb' | 'preview' = 'thumb') {
+  if (!url || brokenThumbnails.value.has(url)) return ''
+  if (rawFallbackThumbnails.value.has(url)) return url
+  return onlineDisplayImageUrl(url, tier)
 }
-function markThumbnailBroken(url?: string) {
+function markThumbnailBroken(url?: string, tier: 'thumb' | 'preview' = 'thumb') {
   if (!url || brokenThumbnails.value.has(url)) return
+  const rewritten = onlineDisplayImageUrl(url, tier)
+  if (!rawFallbackThumbnails.value.has(url) && rewritten && rewritten !== url) {
+    rawFallbackThumbnails.value = new Set([...rawFallbackThumbnails.value, url])
+    return
+  }
   brokenThumbnails.value = new Set([...brokenThumbnails.value, url])
 }
 function salesNotes(scopes: Array<{label: string; cached_at?: string; read_error?: string}>) {
@@ -865,7 +874,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       <span aria-hidden="true" class="flex size-6 shrink-0 items-center justify-center rounded-md border border-primary-200 bg-white text-primary-700 transition-colors group-hover:border-primary-400 group-hover:bg-primary-50 dark:border-primary-500/35 dark:bg-dark-800 dark:text-primary-300 dark:group-hover:bg-primary-500/20">
                         <PhCaretRight :size="13" weight="bold" class="transition-transform motion-reduce:transition-none" :class="{'rotate-90': expandedGroups.has(group.id)}" />
                       </span>
-                      <img v-if="thumbnailSrc(group.rows[0]?.thumbnail)" :src="thumbnailSrc(group.rows[0]?.thumbnail)" referrerpolicy="no-referrer" alt="" class="ws-table-thumb" @error="markThumbnailBroken(group.rows[0]?.thumbnail)" />
+                      <img v-if="thumbnailSrc(group.rows[0]?.thumbnail)" :src="thumbnailSrc(group.rows[0]?.thumbnail)" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" class="ws-table-thumb" @error="markThumbnailBroken(group.rows[0]?.thumbnail)" />
                       <span v-else class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
                       <span class="min-w-0">
                         <span class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
@@ -904,7 +913,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                     </td>
                     <td>
                       <div class="flex max-w-md items-center gap-2" :class="{'ml-5 border-l-2 border-primary-200 pl-3 dark:border-primary-500/30': group.kind === 'group'}">
-                        <img v-if="thumbnailSrc(row.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(row.thumbnail)" alt="" class="ws-table-thumb" @error="markThumbnailBroken(row.thumbnail)" />
+                        <img v-if="thumbnailSrc(row.thumbnail)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="thumbnailSrc(row.thumbnail)" alt="" class="ws-table-thumb" @error="markThumbnailBroken(row.thumbnail)" />
                         <span v-else data-testid="thumbnail-placeholder" class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
                         <div class="min-w-0">
                           <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ row.title || row.remote_id }}</p>
@@ -1055,7 +1064,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
     >
       <div v-if="selected" :key="selected.id">
         <div class="mb-6 flex items-start gap-4">
-          <img v-if="thumbnailSrc(selected.thumbnail)" referrerpolicy="no-referrer" :src="thumbnailSrc(selected.thumbnail)" alt="" class="size-20 shrink-0 rounded-lg border border-accent-200/70 object-cover dark:border-dark-600" @error="markThumbnailBroken(selected.thumbnail)" />
+          <img v-if="thumbnailSrc(selected.thumbnail, 'preview')" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="thumbnailSrc(selected.thumbnail, 'preview')" alt="" class="size-20 shrink-0 rounded-lg border border-accent-200/70 object-cover dark:border-dark-600" @error="markThumbnailBroken(selected.thumbnail, 'preview')" />
           <span v-else class="flex size-20 shrink-0 items-center justify-center rounded-xl border border-accent-200/70 bg-accent-100/80 text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-400" aria-hidden="true"><PhImage :size="26" /></span>
           <div class="min-w-0">
             <h3 class="break-words text-lg font-semibold">{{ selected.title || selected.remote_id }}</h3>

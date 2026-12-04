@@ -1758,7 +1758,7 @@ class ErpDatabase:
                 SELECT p.product_id, p.title, p.source_platform, p.source_url, p.collect_status,
                        p.created_at, p.updated_at, {detail_column}
                        (
-                         SELECT preview_url FROM media_assets m
+                         SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url) FROM media_assets m
                          WHERE m.product_id = p.product_id
                          ORDER BY m.is_main DESC, m.sort_order ASC, m.id ASC
                          LIMIT 1
@@ -1995,7 +1995,7 @@ class ErpDatabase:
                         ) s WHERE s.type = 'object' AND coalesce(json_extract(s.value, '$.selected'), 0) != 0) AS selected_skus_json,
                        coalesce(nullif(json_extract(d.draft_json, '$.publish_status'), ''),
                                 json_extract(d.draft_json, '$.publishStatus'), '') AS publish_status,
-                       (SELECT m.preview_url FROM media_assets m WHERE m.product_id = d.product_id
+                       (SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url) FROM media_assets m WHERE m.product_id = d.product_id
                         ORDER BY m.is_main DESC, m.sort_order, m.id LIMIT 1) AS main_image,
                        (SELECT json_group_array(json_object(
                            'platform', json_extract(t.value, '$.platform'),
@@ -2181,7 +2181,7 @@ class ErpDatabase:
                 """
                 SELECT d.*, p.title AS product_title, p.source_platform, p.source_url, p.product_json,
                        (
-                         SELECT preview_url FROM media_assets m
+                         SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url) FROM media_assets m
                          WHERE m.product_id = d.product_id
                          ORDER BY m.is_main DESC, m.sort_order ASC, m.id ASC
                          LIMIT 1

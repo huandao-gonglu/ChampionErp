@@ -15,7 +15,7 @@ import {
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import SkuImageAssignmentDialog from './SkuImageAssignmentDialog.vue'
-import { imageSourceLabel, imageUsageLabel, imageUrl, type SkuImageAssignment, type SkuImageBatchChange } from '@/utils/draftImages'
+import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageSourceLabel, imageUsageLabel, type SkuImageAssignment, type SkuImageBatchChange } from '@/utils/draftImages'
 import type { ImageAsset } from '@/types/workflow'
 
 const props = defineProps<{
@@ -210,7 +210,7 @@ watch(() => props.images, () => {
             :aria-label="`预览${label(image)}`"
             @click="previewImage = image"
           >
-            <img :src="imageUrl(image)" referrerpolicy="no-referrer" :alt="label(image)" class="aspect-square w-full object-contain" />
+            <img :src="imagePreviewUrl(image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="label(image)" class="aspect-square w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(image, 'preview'))" />
           </button>
 
           <!-- 左上角悬浮勾选框 -->
@@ -292,7 +292,7 @@ watch(() => props.images, () => {
   </section>
 
   <WorkspaceDialog :open="Boolean(previewImage)" title="图片预览" @close="previewImage = null">
-    <img v-if="previewImage" :src="imageUrl(previewImage)" referrerpolicy="no-referrer" :alt="label(previewImage)" class="mx-auto max-h-[70dvh] max-w-full object-contain" />
+    <img v-if="previewImage" :src="imageOriginalUrl(previewImage)" decoding="async" referrerpolicy="no-referrer" :alt="label(previewImage)" class="mx-auto max-h-[70dvh] max-w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(previewImage, 'preview'))" />
   </WorkspaceDialog>
   <WorkspaceDialog :open="imageEditPromptOpen" title="图生图" @close="imageEditPromptOpen = false">
     <form v-desktop="'image.translate'" class="space-y-4" @submit.prevent="submitEdit">

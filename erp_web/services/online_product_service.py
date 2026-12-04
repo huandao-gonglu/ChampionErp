@@ -26,6 +26,7 @@ from erp_web.services.online_product_images import OnlineProductImages
 from erp_web.services.online_product_sales import OnlineProductSalesReader, SALES_MAX_AGE, sales_due
 from erp_web.services.online_product_detail import OnlineProductDetailReader
 from erp_web.services.online_ozon_export import OnlineOzonExportService
+from erp_web.services.ozon_export_ai_fill import OzonExportAiFiller
 from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
 from erp_web.services.online_product_sync import run_sync
 from erp_web.services.online_product_batch import preview_batch, submit_batch, run_batch
@@ -59,6 +60,7 @@ class OnlineProductService:
             self.store,
             lambda: self._config("yandex")[1],
             pricing_engine=OzonExportPricingEngine.from_context(context),
+            ai_filler=OzonExportAiFiller.from_context(context),
         )
         self.owner = uuid4().hex
         self._shop_names_lock = threading.Lock()

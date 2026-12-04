@@ -15,6 +15,56 @@ export function imageSourceLabel(image: ImageAsset) {
 
 export function imageUsageLabel(image: ImageAsset) { return imageRoles.find(role => role.value === image.usage)?.label || '其他' }
 export function imageUrl(image: ImageAsset) { return image.previewUrl || image.url || image.path }
+export function imageThumbUrl(image: ImageAsset) { return image.thumbUrl || image.previewUrl || image.url || image.path }
+export function imagePreviewUrl(image: ImageAsset) { return image.previewUrl || image.url || image.path }
+export function imageOriginalUrl(image: ImageAsset) { return image.originalUrl || image.previewUrl || image.url || image.path }
+export function imageFallbackUrl(image: ImageAsset, tier: 'thumb' | 'preview' = 'preview') {
+  if (tier === 'thumb') return image.fallbackThumbUrl || image.fallbackPreviewUrl || image.originalUrl || ''
+  return image.fallbackPreviewUrl || image.originalUrl || ''
+}
+
+export function handleImageFallback(event: Event, fallbackUrl?: string) {
+  const img = event.target as HTMLImageElement | null
+  const next = String(fallbackUrl || '').trim()
+  if (!img || !next) return
+  if (img.dataset.fallbackApplied === next) return
+  const currentAttr = img.getAttribute('src') || ''
+  if (currentAttr === next || img.src === next) return
+  img.dataset.fallbackApplied = next
+  img.src = next
+}
+
+const OWN_S3_ASSET_PATH_RE = /^(.*\/)?assets\/([0-9a-f]{2})\/([0-9a-f]{64})\.(?:jpg|jpeg|png|webp)$/i
+
+/**
+ * 纯展示层改写在线商品快照图片为平台缩略图或自家 S3 preview/ 缩略图。
+ * 绝不修改提交给平台 API 的 pictures 原值，配合 @error 自动回退原 URL。
+ */
+export function onlineDisplayImageUrl(rawUrl?: string, tier: 'thumb' | 'preview' = 'thumb'): string {
+  const url = String(rawUrl || '').trim()
+  if (!url) return ''
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return url
+    const host = parsed.hostname.toLowerCase()
+    if ((host === 'avatars.mds.yandex.net' || host.endsWith('.mds.yandex.net')) && parsed.pathname.endsWith('/orig')) {
+      const sizeSegment = tier === 'thumb' ? '/200x200' : '/600x600'
+      parsed.pathname = `${parsed.pathname.slice(0, -'/orig'.length)}${sizeSegment}`
+      return parsed.toString()
+    }
+    const ownMatch = OWN_S3_ASSET_PATH_RE.exec(parsed.pathname)
+    if (ownMatch) {
+      const prefix = ownMatch[1] || '/'
+      const shard = ownMatch[2]
+      const digest = ownMatch[3]
+      parsed.pathname = `${prefix}preview/${shard}/${digest}_${tier}.webp`
+      return parsed.toString()
+    }
+  } catch {
+    return url
+  }
+  return url
+}
 export interface SkuImageAssignment {
   skuId: string; name: string; imageAssetId: string; inherited: boolean; selected: boolean
 }

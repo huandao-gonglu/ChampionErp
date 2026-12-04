@@ -281,6 +281,29 @@ def test_fixed_models_use_only_current_account_credentials(accounts_http, monkey
         with pytest.raises(ValueError, match="当前账号"):
             ai_model_config.model_api_key(model)
 
+        # 内置系统模型允许通过托管凭据拉取 New API 模型目录并切换模型 ID，同时继续锁定连接字段。
+        discovered: list[tuple[str, str, str]] = []
+        def fake_list_remote_models(provider_id, base_url, api_key, timeout=60):
+            discovered.append((provider_id, base_url, api_key))
+            return [{"id": "deepseek-flash", "name": "deepseek-flash"}, {"id": "gpt-6-luna", "name": "gpt-6-luna"}]
+        monkeypatch.setattr("erp_web.services.ai_model_probe_service.list_remote_models", fake_list_remote_models)
+        list_resp = client.post(url + "/api/test-ai-model", json={"model": {**sys_text, "probe_capabilities": False}})
+        assert list_resp.status_code == 200, list_resp.text
+        assert [m["id"] for m in list_resp.json()["available_models"]] == ["deepseek-flash", "gpt-6-luna"]
+        assert discovered == [("openai", "http://127.0.0.1:3000/v1", "sk-erp.v1.test-" + user["id"])]
+        switched = [{**m, "model": "gpt-6-luna"} if m["id"] == sys_text["id"] else m for m in rows]
+        assert save(switched).status_code == 200
+        # 模拟重启后重新按已保存配置推导系统模型槽位，确认新选 model 被保留且凭据依然可用。
+        saved_models = context.config.load_app_config()["ai_models"]
+        reloaded = ai_model_config.managed_newapi_models(runtime.newapi.internal_url, saved_models)
+        assert [m["id"] for m in reloaded] == [sys_text["id"], sys_image["id"]]
+        context.config.managed_models = reloaded
+        with bind_context(context):
+            reloaded_text = next(m for m in context.config.load_app_config()["ai_models"] if m["id"] == sys_text["id"])
+            assert reloaded_text["model"] == "gpt-6-luna"
+            assert ai_model_config.model_api_key(reloaded_text) == "sk-erp.v1.test-" + user["id"]
+        calls.clear()
+
 
 def test_desktop_connection_is_bound_to_user_and_session(accounts_http):
     url, runtime, login = accounts_http

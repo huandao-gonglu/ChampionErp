@@ -118,6 +118,7 @@ def build_job_service(context=None):
     return AgentJobService(
         ui_service=build_conversation_service(active),
         job_readers=build_job_status_readers(active),
+        conversation_factory=lambda: build_conversation_service(active),
     )
 
 

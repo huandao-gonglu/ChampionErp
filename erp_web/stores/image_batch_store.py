@@ -177,8 +177,35 @@ class ImageBatchStore:
             row = conn.execute("""SELECT payload FROM image_batches
                 WHERE json_extract(payload, '$.draft_id') = ?
                   AND COALESCE(json_extract(payload, '$.dismissed'), 0) = 0
-                ORDER BY json_extract(payload, '$.created_at') DESC, rowid LIMIT 1""", (draft_id,)).fetchone()
+                ORDER BY json_extract(payload, '$.created_at') DESC, rowid DESC LIMIT 1""", (draft_id,)).fetchone()
         return ImageBatch.model_validate_json(row[0]) if row else None
+
+    def latest_image_set_for_draft(self, draft_id: str) -> ImageBatch | None:
+        with self._connect() as conn:
+            row = conn.execute("""SELECT payload FROM image_batches
+                WHERE json_extract(payload, '$.draft_id') = ?
+                  AND COALESCE(json_extract(payload, '$.dismissed'), 0) = 0
+                  AND json_extract(payload, '$.image_set') IS NOT NULL
+                ORDER BY json_extract(payload, '$.created_at') DESC, rowid DESC LIMIT 1""", (draft_id,)).fetchone()
+        return ImageBatch.model_validate_json(row[0]) if row else None
+
+    def list_image_sets_for_draft(self, draft_id: str, *, limit: int = 10) -> list[ImageBatch]:
+        with self._connect() as conn:
+            rows = conn.execute("""SELECT payload FROM image_batches
+                WHERE json_extract(payload, '$.draft_id') = ?
+                  AND COALESCE(json_extract(payload, '$.dismissed'), 0) = 0
+                  AND json_extract(payload, '$.image_set') IS NOT NULL
+                ORDER BY json_extract(payload, '$.created_at') DESC, rowid DESC LIMIT ?""", (draft_id, max(1, int(limit)))).fetchall()
+        return [ImageBatch.model_validate_json(row[0]) for row in rows]
+
+    def list_image_sets_for_product(self, product_id: str, *, limit: int = 10) -> list[ImageBatch]:
+        with self._connect() as conn:
+            rows = conn.execute("""SELECT payload FROM image_batches
+                WHERE json_extract(payload, '$.product_id') = ?
+                  AND COALESCE(json_extract(payload, '$.dismissed'), 0) = 0
+                  AND json_extract(payload, '$.image_set') IS NOT NULL
+                ORDER BY json_extract(payload, '$.created_at') DESC, rowid DESC LIMIT ?""", (product_id, max(1, int(limit)))).fetchall()
+        return [ImageBatch.model_validate_json(row[0]) for row in rows]
 
     def dismiss_for_draft(self, draft_id: str) -> None:
         """隐藏当前草稿已结束的历史图片批次，保留按 conversation_id 追溯的记录。"""

@@ -63,6 +63,18 @@ def export_ozon(body: dict[str, Any], *, download: bool = False) -> tuple[dict[s
         return {"ok": False, "error": str(exc), "error_code": "OZON_EXPORT_INVALID"}, 400
 
 
+def export_ozon_ai_fill(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    try:
+        service = get_context().online_products.ozon_export
+        return service.ai_fill(body), 200
+    except OnlineConflict as exc:
+        return OnlineConflictResponse(error=str(exc), conflict_job_id=exc.job_id).model_dump(exclude_none=True), 409
+    except (ValueError, ValidationError) as exc:
+        return {"ok": False, "error": str(exc), "error_code": "OZON_EXPORT_INVALID"}, 400
+    except (RuntimeError, TimeoutError, OSError) as exc:
+        return {"ok": False, "error": f"AI 属性补全失败：{exc}", "error_code": "OZON_EXPORT_AI_ERROR"}, 502
+
+
 def mutate(action: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     service = get_context().online_products
     try:

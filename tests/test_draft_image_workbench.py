@@ -8,7 +8,7 @@ import pytest
 from erp_web.context import get_context
 from erp_web.facades import image_facade, product_facade
 from erp_web.schemas.requests import RequestValidationError
-from erp_web.services import image_translate_service, ai_model_probe_service
+from erp_web.services import image_media_service, image_translate_service, ai_model_probe_service
 from tests.test_sku_workflow import product_fixture
 
 
@@ -95,7 +95,8 @@ def test_async_batch_recovery_partial_success_and_second_edit_uses_current(monke
     result_asset = next(item for item in finished["imagePool"] if item["id"] == result_id)
     assert result_asset["derived_from_id"] == "red"
     old_file = app_dir / result_asset["path"]
-    assert old_file.read_bytes() == raw
+    expected_bytes, _ = image_media_service.normalize_image_bytes_for_storage(raw, ".png")
+    assert old_file.read_bytes() == expected_bytes
     # 默认商品及其他草稿引用未改；SKU 结果不进入共用区。
     assert finished["product"]["sku_items"] == before_product["sku_items"]
     image_facade.process_draft_images_payload(request(product, finished["draft"], [result_id], "v2-second"))
@@ -106,7 +107,7 @@ def test_async_batch_recovery_partial_success_and_second_edit_uses_current(monke
     assert inputs[-1] == result_id
     assert second_asset["derived_from_id"] == result_id
     assert second_asset["path"] != result_asset["path"]
-    assert old_file.read_bytes() == raw
+    assert old_file.read_bytes() == expected_bytes
     assert second["draft"]["images"] == draft["images"]
     with pytest.raises(RequestValidationError, match="不是当前使用"):
         image_facade.process_draft_images_payload(request(product, second["draft"], ["red"], "old-input"))

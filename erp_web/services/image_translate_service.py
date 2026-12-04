@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from . import ai_gateway, ai_model_config, ai_prompt_templates, gemini_canvas_runtime, image_input_optimizer, image_service
+from . import ai_gateway, ai_model_config, ai_prompt_templates, gemini_canvas_runtime, image_input_optimizer, image_media_service, image_service
 from .ai_run_cancellation import check_cancellation
 from .desktop_connection_service import current_desktop_connection, delegate_connection_id
 
@@ -330,6 +330,8 @@ def _store_translated_item(
     if not raw:
         raise RuntimeError("图片翻译结果为空，未收到图片数据")
     suffix = _safe_suffix(suffix, str(result.get("mime") or result.get("content_type") or ""))
+    original_raw = raw
+    raw, suffix = image_media_service.normalize_image_bytes_for_storage(raw, suffix)
     target_dir = image_service.images_root(app_dir) / image_service.safe_segment(product_id, "translated") / "translated"
     target_dir.mkdir(parents=True, exist_ok=True)
     source_id = str((source_item or {}).get("id") or result.get("source_id") or index + 1).strip()
@@ -337,12 +339,13 @@ def _store_translated_item(
     filename = f"translated_{uuid4().hex}{suffix}"
     dest = target_dir / filename
     dest.write_bytes(raw)
+    digest = image_media_service.prepare_stored_image(app_dir, dest)
     width, height = image_service.image_dimensions(dest)
     rel_path = image_service.relative_to_app(dest, app_dir)
     trace = _build_item_trace(
         app_dir,
         result,
-        raw_bytes=raw,
+        raw_bytes=original_raw,
         width=width,
         height=height,
         suffix=suffix,
@@ -363,6 +366,7 @@ def _store_translated_item(
             "path": rel_path,
             "local_path": rel_path,
             "preview_url": image_service.file_url(dest),
+            "content_sha256": digest,
             "origin": "ai_translated",
             "usage": str((source_item or {}).get("usage") or result.get("usage") or ("main" if index == 0 else "detail")),
             "platforms": result.get("platforms") or platform_values,
@@ -414,18 +418,21 @@ def _store_edited_item(
         raw, _, _, reframed = image_input_optimizer.expand_clean_studio_image_to_square(
             raw, mime=effective_mime,
         )
+    original_raw = raw
+    raw, suffix = image_media_service.normalize_image_bytes_for_storage(raw, suffix)
     target_dir = image_service.images_root(app_dir) / image_service.safe_segment(product_id, "edited") / "edited"
     target_dir.mkdir(parents=True, exist_ok=True)
     source_id = str((source_item or {}).get("id") or result.get("source_id") or index + 1).strip()
     filename = f"edited_{uuid4().hex}{suffix}"
     dest = target_dir / filename
     dest.write_bytes(raw)
+    digest = image_media_service.prepare_stored_image(app_dir, dest)
     width, height = image_service.image_dimensions(dest)
     rel_path = image_service.relative_to_app(dest, app_dir)
     trace = _build_item_trace(
         app_dir,
         result,
-        raw_bytes=raw,
+        raw_bytes=original_raw,
         width=width,
         height=height,
         suffix=suffix,
@@ -450,6 +457,7 @@ def _store_edited_item(
             "path": rel_path,
             "local_path": rel_path,
             "preview_url": image_service.file_url(dest),
+            "content_sha256": digest,
             "origin": "ai_generated",
             "usage": str((source_item or {}).get("usage") or result.get("usage") or "detail"),
             "platforms": result.get("platforms") or platform_values,

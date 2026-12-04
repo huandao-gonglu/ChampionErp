@@ -16,6 +16,10 @@ class DraftDataParameters(DataModel):
     draft_id: str = Field(min_length=1, max_length=160)
 
 
+class DraftImageSetParameters(DraftDataParameters):
+    batch_id: str = Field(default='', max_length=200)
+
+
 class PricingDataParameters(DraftDataParameters):
     sku_id: str = Field(default='', max_length=160)
     target_key: str = Field(default='', max_length=80)
@@ -87,4 +91,4 @@ class DataReadResult(DataModel):
 
 
 __all__ = ['DashboardAnalyticsParameters', 'DataCatalogRequest', 'DataCatalogResult', 'DataReadRequest', 'DataReadResult', 'DataResourceInfo',
-           'DraftDataParameters', 'DraftIndexParameters', 'NoDataParameters', 'PricingDataParameters', 'ProductDataParameters', 'ProductIndexParameters']
+           'DraftDataParameters', 'DraftImageSetParameters', 'DraftIndexParameters', 'NoDataParameters', 'PricingDataParameters', 'ProductDataParameters', 'ProductIndexParameters']

@@ -121,9 +121,11 @@ def verify(work, installed):
         corrupted.write_bytes('这不是有效的更新包'.encode())
 
         results = []
+        arch = 'arm64' if os.uname().machine == 'arm64' else 'x64'
         for scenario, archive, checksum_bad in [
             ('checksum-mismatch', good_zip, True), ('invalid-zip', corrupted, False),
-            ('wrong-signature', wrong_zip, False), ('success', good_zip, False),
+            ('wrong-signature', wrong_zip, False), ('runtime-install', good_zip, False),
+            ('success', good_zip, False),
         ]:
             clear_test_state(identifier)
             if installed.exists():
@@ -138,11 +140,12 @@ def verify(work, installed):
             executable_name = plistlib.loads((installed / 'Contents/Info.plist').read_bytes())['CFBundleExecutable']
             executable = str(installed / 'Contents/MacOS' / executable_name)
             print(f'实测场景：{scenario}', flush=True)
+            is_upgrade = scenario in {'runtime-install', 'success'}
             if scenario == 'success':
                 with (work / 'prepare.log').open('w') as log:
                     run([executable, '--prepare-update'], log=log, env=environment, timeout=100)
                 prepared = events(report)
-                assert any(e['event'] == 'dialog' and e['message'] == '更新已下载。' for e in prepared), prepared
+                assert any(e['event'] == 'dialog' and '立即安装并重启' in e.get('buttons', []) for e in prepared), prepared
                 assert not any(e['event'] in {'downloaded', 'restarted'} for e in prepared), prepared
                 assert sum(p.endswith('/update.zip') for p in state['requests']) == 1, state['requests']
             with (work / f'{scenario}.log').open('w') as log:
@@ -153,9 +156,9 @@ def verify(work, installed):
                         history = events(report)
                         if any(e['event'] == 'fatal' for e in history):
                             raise AssertionError(history)
-                        if scenario == 'success' and any(e['event'] == 'restarted' for e in history):
+                        if is_upgrade and any(e['event'] == 'restarted' for e in history):
                             break
-                        if scenario != 'success' and any(e['event'] == 'result' for e in history):
+                        if not is_upgrade and any(e['event'] == 'result' for e in history):
                             break
                         if child.poll() not in (None, 0):
                             raise AssertionError(f'测试程序异常退出：{child.returncode}，{history}')
@@ -169,17 +172,29 @@ def verify(work, installed):
                         child.wait()
             history = events(report)
             actual_version = plistlib.loads((installed / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
-            assert actual_version == ('1.0.1' if scenario == 'success' else '1.0.0'), history
-            expected_button = '安装并重启' if scenario == 'success' else '下载并安装'
+            assert actual_version == ('1.0.1' if is_upgrade else '1.0.0'), history
+            expected_button = (
+                '立即安装并重启' if scenario == 'runtime-install'
+                else '安装并重启' if scenario == 'success'
+                else '下载并安装'
+            )
             assert any(e['event'] == 'dialog' and expected_button in e.get('buttons', []) for e in history), history
             assert sum(p.endswith('/update.zip') for p in state['requests']) == 1, state['requests']
-            if scenario == 'success':
+            if is_upgrade:
                 restarted = next(e for e in history if e['event'] == 'restarted')
                 assert restarted['version'] == '1.0.1'
                 assert str(installed) in restarted['executable']
                 assert any(e['event'] == 'downloaded' for e in history)
+                assert any(e['event'] == 'show-installing' for e in history)
+                assert any(e['event'] == 'before-install' for e in history)
+                assert any(e['event'] == 'close-installing' for e in history)
+                if scenario == 'runtime-install':
+                    first_quit = next(e for e in history if e['event'] == 'quit' and e['version'] == '1.0.0')
+                    assert first_quit['shutdownDone'] is True and first_quit['simulatedRuntimeActive'] is False, history
+                cached_zip = work / 'user-data' / scenario / 'updates' / f'darwin-{arch}' / 'ERP-1.0.1.zip'
+                assert not cached_zip.exists(), f'升级后应清理旧更新包：{cached_zip}'
             else:
-                assert not any(e['event'] in {'downloaded', 'restarted'} for e in history), history
+                assert not any(e['event'] in {'downloaded', 'restarted', 'before-install'} for e in history), history
                 assert any(e['event'] == 'dialog' and e['message'] == '本次更新未完成。' for e in history), history
             results.append({'scenario': scenario, 'passed': True, 'installed_version': actual_version,
                             'events': history, 'requests': state['requests']})

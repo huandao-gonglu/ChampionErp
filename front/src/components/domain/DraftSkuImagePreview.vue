@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
-import { imageUrl, skuPublishImages, type SkuImageAssignment } from '@/utils/draftImages'
+import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, skuPublishImages, type SkuImageAssignment } from '@/utils/draftImages'
 import type { DraftDetail, ImageAsset } from '@/types/workflow'
 
 const props = defineProps<{ draft: DraftDetail; images: ImageAsset[]; assignments: SkuImageAssignment[] }>()
@@ -58,7 +58,7 @@ const rows = computed(() => sku.value ? skuPublishImages(props.draft, sku.value,
                 :aria-label="`预览 SKU 发布图片 ${index + 1}`"
                 @click="preview = row.image"
               >
-                <img :src="imageUrl(row.image)" referrerpolicy="no-referrer" :alt="`发布图片 ${index + 1}`" class="h-full w-full object-contain" />
+                <img :src="imagePreviewUrl(row.image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="`发布图片 ${index + 1}`" class="h-full w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(row.image, 'preview'))" />
               </button>
               <p v-else class="flex h-full items-center justify-center p-2 text-center text-xs text-danger-600">公共素材缺失，请重新选图</p>
               <span
@@ -76,6 +76,6 @@ const rows = computed(() => sku.value ? skuPublishImages(props.draft, sku.value,
   </section>
 
   <WorkspaceDialog :open="Boolean(preview)" title="SKU 发布图片预览" @close="preview = null">
-    <img v-if="preview" :src="imageUrl(preview)" referrerpolicy="no-referrer" alt="SKU 发布图片完整预览" class="mx-auto max-h-[70dvh] max-w-full object-contain" />
+    <img v-if="preview" :src="imageOriginalUrl(preview)" decoding="async" referrerpolicy="no-referrer" alt="SKU 发布图片完整预览" class="mx-auto max-h-[70dvh] max-w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(preview, 'preview'))" />
   </WorkspaceDialog>
 </template>

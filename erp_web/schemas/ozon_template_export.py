@@ -53,6 +53,37 @@ class OzonExportRequest(BaseModel):
         return ids
 
 
+class OzonExportAiFillRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    account_id: str = Field(min_length=1, max_length=255)
+    listing_ids: list[str] = Field(min_length=1, max_length=200)
+    template_name: str = Field(min_length=1, max_length=255)
+    template_base64: str = Field(min_length=1, max_length=4 * 1024 * 1024)
+    overrides: dict[str, OzonExportOverride] = Field(default_factory=dict)
+    overwrite_existing: bool = False
+
+    @field_validator("listing_ids")
+    @classmethod
+    def unique_ids(cls, ids: list[str]) -> list[str]:
+        if any(not value.strip() or len(value) > 128 for value in ids) or len(set(ids)) != len(ids):
+            raise ValueError("请选择有效且不重复的商品")
+        return ids
+
+
+class OzonExportTemplateAttribute(TypedDict):
+    column: str
+    attr_id: str
+    name: str
+    value_type: str
+    required: bool
+    is_collection: bool
+    max_value_count: int
+    options: list[str]
+    options_total: int
+    ai_fillable: bool
+    description: str
+
+
 class OzonExportTemplate(TypedDict):
     category: str
     category_id: str
@@ -60,6 +91,7 @@ class OzonExportTemplate(TypedDict):
     required_fields: list[str]
     extra_fields: dict[str, str]
     type_options: list[str]
+    attributes: list[OzonExportTemplateAttribute]
 
 
 class OzonExportRowPricing(TypedDict):
@@ -94,6 +126,7 @@ class OzonExportRow(TypedDict):
     title_before: str
     title_changed: bool
     fields: dict[str, str]
+    field_sources: dict[str, Literal["rule", "override", "template"]]
     errors: list[str]
     warnings: list[str]
     pricing: OzonExportRowPricing
@@ -133,6 +166,23 @@ class OzonExportPreview(TypedDict):
     preview_fingerprint: str
 
 
+class OzonExportAiFillRow(TypedDict):
+    listing_id: str
+    seller_sku: str
+    template_fields: dict[str, str]
+    filled_count: int
+    skipped_invalid: list[str]
+
+
+class OzonExportAiFillResponse(TypedDict):
+    ok: bool
+    model_name: str
+    groups_processed: int
+    total_filled: int
+    rows: list[OzonExportAiFillRow]
+    warnings: list[str]
+
+
 class OzonExportDownload(TypedDict):
     ok: bool
     filename: str
@@ -142,12 +192,16 @@ class OzonExportDownload(TypedDict):
 __all__ = [
     "OzonExportPricing",
     "OzonExportRequest",
+    "OzonExportAiFillRequest",
     "OzonExportOverride",
+    "OzonExportTemplateAttribute",
     "OzonExportTemplate",
     "OzonExportRowPricing",
     "OzonExportRow",
     "OzonExportSummary",
     "OzonExportPricingSummary",
     "OzonExportPreview",
+    "OzonExportAiFillRow",
+    "OzonExportAiFillResponse",
     "OzonExportDownload",
 ]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import datetime, timezone
@@ -45,13 +46,18 @@ class AgentJobService:
         ui_service,
         job_readers: dict[str, Any],
         desktop_wait_seconds: float = DESKTOP_LAUNCH_WAIT_SECONDS,
+        conversation_factory: Callable[[], Any] | None = None,
     ):
         self.ui_service = ui_service
+        self.conversation_factory = conversation_factory
         self.store = ui_service.call_store
         self.job_readers = job_readers
         self.desktop_wait_seconds = float(desktop_wait_seconds)
         self.pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="erp-tool-job")
         self.futures: dict[tuple[str, str], Any] = {}
+
+    def _current_ui_service(self):
+        return self.conversation_factory() if self.conversation_factory is not None else self.ui_service
 
     def scan(self):
         with release_guard.admit("后台工具") as allowed:
@@ -147,8 +153,9 @@ class AgentJobService:
                     continue
             if not self.ui_service.run_registry.acquire(conversation_id):
                 continue
-            run = ChatConversationRun(conversation_id, "background", self.ui_service)
             try:
+                # 后台续跑时按最新配置重新装配会话服务，避免复用进程启动时的旧模型/旧工具集快照。
+                run = ChatConversationRun(conversation_id, "background", self._current_ui_service())
                 get_detached_chat_runner().submit(
                     run.run()
                 )
@@ -229,7 +236,7 @@ class AgentJobService:
                 },
             )
             return
-        toolset = self.ui_service.chat_service.toolset
+        toolset = self._current_ui_service().chat_service.toolset
         binding = toolset.get(row["tool_name"])
         if binding is None:
             self.store.finish(

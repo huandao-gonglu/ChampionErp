@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { PhArrowLeft, PhCalculator, PhCaretDown, PhCaretUp } from '@phosphor-icons/vue'
+import { PhArrowLeft, PhCalculator, PhCaretDown, PhCaretUp, PhSparkle } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import {
+  aiFillOzonExport,
   generateOzonExport,
   previewOzonExport,
   type OzonExportPreview,
@@ -10,6 +11,7 @@ import {
   type OzonExportPricingRequest,
   type OzonExportRequest,
   type OzonExportRow,
+  type OzonExportTemplateAttribute,
 } from '@/api/ozonExport'
 import type { BackendOzonExportDownload } from '@/types/workflow.generated'
 
@@ -28,6 +30,10 @@ const overrides = ref<OzonExportRequest['overrides']>({})
 const editing = ref<OzonExportRow | null>(null)
 const editValues = ref<Record<string, string>>({})
 const showTitles = ref(false)
+const showOptionalAttributes = ref(true)
+const aiFilling = ref(false)
+const aiNotice = ref('')
+const aiFilledCols = ref<Record<string, string[]>>({})
 
 const pricingMode = ref<OzonExportPricingMode>('yandex')
 const showAdvancedPricing = ref(false)
@@ -74,6 +80,38 @@ const editFields = computed(() => {
     : [...baseFields]
   return [...fields, ...Object.entries(preview.value?.template.extra_fields || {})]
 })
+
+const templateAttributes = computed<OzonExportTemplateAttribute[]>(() => preview.value?.template.attributes || [])
+const attributeByColumn = computed<Record<string, OzonExportTemplateAttribute>>(() =>
+  Object.fromEntries(templateAttributes.value.map(attr => [attr.column, attr])),
+)
+const optionalAttributes = computed<OzonExportTemplateAttribute[]>(() => {
+  const requiredExtra = preview.value?.template.extra_fields || {}
+  return templateAttributes.value.filter(attr => !Object.hasOwn(requiredExtra, attr.column))
+})
+const hasAiFillableAttributes = computed(() =>
+  templateAttributes.value.some(attr => attr.ai_fillable)
+  || Boolean(preview.value?.template.type_options.length),
+)
+
+function filledAttributeCount(row: OzonExportRow): number {
+  return templateAttributes.value.filter(attr => Boolean(row.fields[attr.column]?.trim())).length
+}
+
+function attributeSourceBadge(row: OzonExportRow, column: string): string {
+  if (!row.fields[column]?.trim()) return ''
+  if (aiFilledCols.value[row.listing_id]?.includes(column)) return 'AI'
+  const source = row.field_sources?.[column]
+  if (source === 'rule') return '规则'
+  if (source === 'override') return '手动'
+  if (source === 'template') return '模板'
+  return ''
+}
+
+function isTemplateFieldKey(key: string): boolean {
+  return Object.hasOwn(preview.value?.template.extra_fields || {}, key)
+    || Object.hasOwn(attributeByColumn.value, key)
+}
 
 function pricingPayload(): OzonExportPricingRequest {
   if (pricingMode.value !== 'recalculate') return { mode: 'yandex' }
@@ -128,6 +166,10 @@ function reset() {
   overrides.value = {}
   editing.value = null
   showTitles.value = false
+  showOptionalAttributes.value = true
+  aiFilling.value = false
+  aiNotice.value = ''
+  aiFilledCols.value = {}
   pricingMode.value = 'yandex'
   showAdvancedPricing.value = false
   pricingForm.value = defaultPricingForm()
@@ -173,6 +215,8 @@ async function chooseTemplate(event: Event) {
   preview.value = null
   templateName.value = templateBase64.value = ''
   overrides.value = {}
+  aiNotice.value = ''
+  aiFilledCols.value = {}
   if (!/\.xlsx$/i.test(selected.name) || selected.size > 3 * 1024 * 1024) {
     error.value = '请选择不超过 3 MB 的官方 XLSX 类目模板'
     return
@@ -213,12 +257,66 @@ function hasManualPriceOverride(row: OzonExportRow): boolean {
 
 function edit(row: OzonExportRow) {
   editing.value = row
-  editValues.value = Object.fromEntries(
-    editFields.value.map(([key]) => [
-      key,
-      key === 'cost_cny' ? (row.pricing?.cost_cny || '') : (row.fields[key] || ''),
-    ]),
-  )
+  const entries: Array<[string, string]> = editFields.value.map(([key]) => [
+    key,
+    key === 'cost_cny' ? (row.pricing?.cost_cny || '') : (row.fields[key] || ''),
+  ])
+  for (const attr of optionalAttributes.value) {
+    entries.push([attr.column, row.fields[attr.column] || ''])
+  }
+  editValues.value = Object.fromEntries(entries)
+}
+
+async function runAiFill() {
+  if (!templateBase64.value || busy.value || aiFilling.value) return
+  const ticket = ++epoch
+  busy.value = true
+  aiFilling.value = true
+  error.value = ''
+  aiNotice.value = ''
+  try {
+    const result = await aiFillOzonExport({
+      account_id: props.accountId,
+      listing_ids: [...props.listingIds],
+      template_name: templateName.value,
+      template_base64: templateBase64.value,
+      overrides: overrides.value,
+    })
+    if (ticket !== epoch) return
+    const nextOverrides: OzonExportRequest['overrides'] = { ...overrides.value }
+    const nextAiCols: Record<string, string[]> = { ...aiFilledCols.value }
+    let skippedCount = 0
+    for (const row of result.rows) {
+      skippedCount += row.skipped_invalid.length
+      if (!Object.keys(row.template_fields).length) continue
+      const prev = nextOverrides[row.listing_id] || {}
+      const prevTemplate = typeof prev.template_fields === 'object' ? { ...prev.template_fields } : {}
+      nextOverrides[row.listing_id] = {
+        ...prev,
+        template_fields: { ...prevTemplate, ...row.template_fields },
+      }
+      const existingCols = new Set(nextAiCols[row.listing_id] || [])
+      for (const col of Object.keys(row.template_fields)) existingCols.add(col)
+      nextAiCols[row.listing_id] = [...existingCols]
+    }
+    aiFilledCols.value = nextAiCols
+    const refreshed = await previewOzonExport(request(nextOverrides))
+    if (ticket !== epoch) return
+    overrides.value = nextOverrides
+    preview.value = refreshed
+    file.value = null
+    const parts = [`已通过 ${result.model_name} 按 ${result.groups_processed} 组补全 ${result.total_filled} 项属性`]
+    if (skippedCount) parts.push(`已过滤 ${skippedCount} 项不合规选项`)
+    if (result.warnings.length) parts.push(result.warnings.join('；'))
+    aiNotice.value = parts.join('；')
+  } catch (e) {
+    if (ticket === epoch) error.value = e instanceof Error ? e.message : 'AI 补全模板属性失败'
+  } finally {
+    if (ticket === epoch) {
+      busy.value = false
+      aiFilling.value = false
+    }
+  }
 }
 
 async function restoreAutoPrice(row: OzonExportRow) {
@@ -237,13 +335,14 @@ async function restoreAutoPrice(row: OzonExportRow) {
   }
 }
 
-async function saveEdit() {
+async function saveEdit(applyAttributesToAll = false) {
   if (!editing.value || busy.value) return
   const row = editing.value
   const previous = overrides.value[row.listing_id] || {}
   const fields = { ...previous }
   const previousTemplate = previous.template_fields
   const templateFields = typeof previousTemplate === 'object' ? { ...previousTemplate } : {}
+  const changedTemplateFields: Record<string, string> = {}
 
   for (const [key, value] of Object.entries(editValues.value)) {
     if (key === 'cost_cny') {
@@ -258,8 +357,12 @@ async function saveEdit() {
       continue
     }
     if (value === (row.fields[key] || '')) continue
-    if (Object.hasOwn(preview.value?.template.extra_fields || {}, key)) templateFields[key] = value
-    else fields[key] = value
+    if (isTemplateFieldKey(key)) {
+      templateFields[key] = value
+      changedTemplateFields[key] = value
+    } else {
+      fields[key] = value
+    }
   }
   if (Object.keys(templateFields).length) fields.template_fields = templateFields
   else delete fields.template_fields
@@ -267,6 +370,27 @@ async function saveEdit() {
   const next = { ...overrides.value }
   if (Object.keys(fields).length) next[row.listing_id] = fields
   else delete next[row.listing_id]
+
+  const nextAiCols: Record<string, string[]> = { ...aiFilledCols.value }
+  if (nextAiCols[row.listing_id]?.length && Object.keys(changedTemplateFields).length) {
+    nextAiCols[row.listing_id] = nextAiCols[row.listing_id].filter(col => !Object.hasOwn(changedTemplateFields, col))
+  }
+
+  if (applyAttributesToAll && preview.value && Object.keys(changedTemplateFields).length) {
+    for (const target of preview.value.rows) {
+      if (target.listing_id === row.listing_id) continue
+      const targetPrev = next[target.listing_id] || {}
+      const targetTpl = typeof targetPrev.template_fields === 'object' ? { ...targetPrev.template_fields } : {}
+      next[target.listing_id] = {
+        ...targetPrev,
+        template_fields: { ...targetTpl, ...changedTemplateFields },
+      }
+      if (nextAiCols[target.listing_id]?.length) {
+        nextAiCols[target.listing_id] = nextAiCols[target.listing_id].filter(col => !Object.hasOwn(changedTemplateFields, col))
+      }
+    }
+  }
+  aiFilledCols.value = nextAiCols
 
   const ok = await refreshPreview(next)
   if (ok) editing.value = null
@@ -610,6 +734,34 @@ onBeforeUnmount(() => {
           </form>
         </div>
 
+        <div
+          v-if="templateAttributes.length || hasAiFillableAttributes"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 dark:border-dark-700 dark:bg-dark-800/70"
+          data-testid="ozon-export-attributes-bar"
+        >
+          <div class="min-w-0 flex-1 space-y-1">
+            <p class="text-sm font-medium text-accent-900 dark:text-white">
+              模板特征属性（共 {{ templateAttributes.length }} 项）
+            </p>
+            <p class="muted text-xs">
+              已按规则自动映射简介、颜色、配套、数量、原产国、材质与成品尺寸；类目专属字典属性可一键由 AI 按模板选项补全，也可点击行内“编辑”手动修改。
+            </p>
+            <p v-if="aiNotice" role="status" class="text-xs font-medium text-primary-700 dark:text-primary-300">
+              {{ aiNotice }}
+            </p>
+          </div>
+          <button
+            v-if="hasAiFillableAttributes"
+            type="button"
+            data-testid="ozon-ai-fill-button"
+            class="btn btn-outline shrink-0 text-xs"
+            :disabled="busy"
+            @click="runAiFill"
+          >
+            <PhSparkle :size="15" aria-hidden="true" />{{ aiFilling ? 'AI 补全中…' : 'AI 补全剩余属性' }}
+          </button>
+        </div>
+
         <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-dark-700">
           <table class="w-full min-w-[880px] text-left text-sm">
             <thead class="bg-slate-50 dark:bg-dark-800">
@@ -642,7 +794,12 @@ onBeforeUnmount(() => {
                     <img v-if="row.fields.main_image" :src="row.fields.main_image" alt="" loading="lazy" referrerpolicy="no-referrer" class="size-10 rounded-lg object-cover" />
                     <div>
                       <b>{{ row.fields.variant || row.seller_sku }}<span v-if="row.fields.size_cm"> · {{ row.fields.size_cm }} cm</span></b>
-                      <p class="muted mt-1 break-all text-xs">{{ row.seller_sku }}</p>
+                      <p class="muted mt-1 break-all text-xs">
+                        {{ row.seller_sku }}
+                        <span v-if="templateAttributes.length" class="ml-1.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-dark-700 dark:text-slate-300">
+                          属性 {{ filledAttributeCount(row) }}/{{ templateAttributes.length }}
+                        </span>
+                      </p>
                     </div>
                   </div>
                   <p v-for="message in row.errors" :key="message" class="mt-2 text-rose-700 dark:text-rose-300">{{ message }}</p>
@@ -802,10 +959,82 @@ onBeforeUnmount(() => {
         />
       </label>
     </div>
+
+    <div v-if="editing && optionalAttributes.length" class="mt-5 border-t border-slate-200 pt-4 dark:border-dark-700">
+      <button
+        type="button"
+        class="flex w-full items-center justify-between text-left text-sm font-semibold text-accent-900 dark:text-white"
+        @click="showOptionalAttributes = !showOptionalAttributes"
+      >
+        <span>模板特征属性（{{ filledAttributeCount(editing) }}/{{ templateAttributes.length }} 已填）</span>
+        <PhCaretUp v-if="showOptionalAttributes" :size="14" aria-hidden="true" />
+        <PhCaretDown v-else :size="14" aria-hidden="true" />
+      </button>
+      <div v-if="showOptionalAttributes" class="mt-3 grid gap-3 sm:grid-cols-2">
+        <label
+          v-for="attr in optionalAttributes"
+          :key="attr.column"
+          class="block text-xs"
+          :class="attr.value_type === 'multiline' ? 'sm:col-span-2' : ''"
+        >
+          <span class="flex items-center gap-1.5 font-medium text-accent-700 dark:text-accent-200">
+            <span>{{ attr.name }}</span>
+            <span
+              v-if="attributeSourceBadge(editing, attr.column)"
+              class="rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-normal text-primary-700 dark:bg-primary-900/40 dark:text-primary-200"
+            >
+              {{ attributeSourceBadge(editing, attr.column) }}
+            </span>
+          </span>
+          <textarea
+            v-if="attr.value_type === 'multiline'"
+            v-model="editValues[attr.column]"
+            rows="3"
+            class="input mt-1.5 w-full text-xs"
+            :aria-label="attr.name"
+            :disabled="busy"
+          />
+          <select
+            v-else-if="attr.options.length && !attr.is_collection && attr.options_total <= attr.options.length"
+            v-model="editValues[attr.column]"
+            class="input mt-1.5 w-full text-xs"
+            :aria-label="attr.name"
+            :disabled="busy"
+          >
+            <option value="">留空</option>
+            <option v-for="opt in attr.options" :key="opt" :value="opt">{{ opt }}</option>
+          </select>
+          <template v-else>
+            <input
+              v-model="editValues[attr.column]"
+              class="input mt-1.5 w-full text-xs"
+              :aria-label="attr.name"
+              :disabled="busy"
+              :list="attr.options.length ? `ozon-attr-opts-${attr.column}` : undefined"
+              :placeholder="attr.is_collection ? '多项请用英文分号 ; 分隔' : undefined"
+              :inputmode="['Integer', 'Decimal'].includes(attr.value_type) && !attr.is_collection ? 'decimal' : undefined"
+            />
+            <datalist v-if="attr.options.length" :id="`ozon-attr-opts-${attr.column}`">
+              <option v-for="opt in attr.options" :key="opt" :value="opt" />
+            </datalist>
+          </template>
+        </label>
+      </div>
+    </div>
+
     <template #footer>
-      <div class="flex justify-end gap-3 pr-20">
+      <div class="flex flex-wrap justify-end gap-3 pr-20">
         <button type="button" class="btn btn-outline" :disabled="busy" @click="editing = null">取消</button>
-        <button type="button" class="btn btn-primary" :disabled="busy" @click="saveEdit">{{ busy ? '检查中…' : '保存并检查' }}</button>
+        <button
+          v-if="preview && preview.rows.length > 1 && optionalAttributes.length"
+          type="button"
+          class="btn btn-outline"
+          :disabled="busy"
+          @click="saveEdit(true)"
+        >
+          {{ busy ? '检查中…' : '保存并同步属性到全部 SKU' }}
+        </button>
+        <button type="button" class="btn btn-primary" :disabled="busy" @click="saveEdit(false)">{{ busy ? '检查中…' : '保存并检查' }}</button>
       </div>
     </template>
   </WorkspaceDialog>

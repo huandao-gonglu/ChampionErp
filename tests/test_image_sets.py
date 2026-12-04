@@ -15,7 +15,7 @@ from erp_web.context import get_context
 from erp_web.facades import image_facade
 from erp_web.schemas.image_sets import CustomImageSetPageSpec, ImageSetPlan, SkuVisualSpec
 from erp_web.schemas.requests import RequestValidationError, validate_request_payload
-from erp_web.services import ai_direct_request_service, ai_model_probe_service, image_set_service, image_translate_service
+from erp_web.services import ai_direct_request_service, ai_model_probe_service, image_media_service, image_set_service, image_translate_service
 from erp_web.services.ai_pydantic_image_model import OpenAIImagesModel
 from tests.test_ai_direct_request_service import _binding
 from tests.test_draft_image_workbench import finish, seeded
@@ -192,7 +192,8 @@ def test_generation_partial_success_preview_recovery_and_single_retry(monkeypatc
         asset = next(item for item in done["product"]["source"]["image_pool"] if item["id"] == ids[0])
         assert not asset.get("derived_from_id")
         assert len(asset["raw"]["image_set"]["source_image_ids"]) >= 1
-        assert (app_dir / asset["path"]).read_bytes() == raw
+        expected_bytes, _ = image_media_service.normalize_image_bytes_for_storage(raw, ".png")
+        assert (app_dir / asset["path"]).read_bytes() == expected_bytes
     retry_calls = image_model(monkeypatch, raw)
     retry = body(product, done["draft"], "set-retry", base_request_id="set-first", retry_page_ids=["scene"])
     image_facade.generate_draft_image_set_payload(retry)

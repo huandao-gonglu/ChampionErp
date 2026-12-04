@@ -446,11 +446,19 @@ export function normalizeImageAsset(value: unknown): ImageAsset {
   const path = getString(record, ['path'])
   const url = getString(record, ['url'])
   const previewUrl = getString(record, ['preview_url'], url || path)
+  const thumbUrl = getString(record, ['thumb_url']) || undefined
+  const originalUrl = getString(record, ['original_url']) || undefined
+  const fallbackThumbUrl = getString(record, ['fallback_thumb_url']) || undefined
+  const fallbackPreviewUrl = getString(record, ['fallback_preview_url']) || undefined
   return {
     id,
     url,
     path,
+    thumbUrl,
     previewUrl,
+    originalUrl,
+    fallbackThumbUrl,
+    fallbackPreviewUrl,
     origin: getString(record, ['origin'], 'source'),
     usage: getString(record, ['usage'], 'detail'),
     platforms,

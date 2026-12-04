@@ -24,7 +24,7 @@ import {
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import DraftSkuImagePreview from './DraftSkuImagePreview.vue'
 import DraftImageSetDialog, { type ImageSetDialogScope } from './DraftImageSetDialog.vue'
-import { imageSourceLabel, imageUrl, skuImageAssignments } from '@/utils/draftImages'
+import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageSourceLabel, imageThumbUrl, imageUrl, skuImageAssignments } from '@/utils/draftImages'
 import type { DraftDetail, DraftProductContext, ImageAsset } from '@/types/workflow'
 import type { DraftImageWorkbenchController } from '@/composables/useDraftImageWorkbench'
 
@@ -515,11 +515,14 @@ watch(busy, value => { if (value) dragging.value = '' })
             >
               <img
                 v-if="byId.has(id)"
-                :src="imageUrl(byId.get(id)!)"
+                :src="imagePreviewUrl(byId.get(id)!)"
+                loading="lazy"
+                decoding="async"
                 referrerpolicy="no-referrer"
                 :alt="name(id)"
                 :draggable="false"
                 class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+                @error="handleImageFallback($event, imageFallbackUrl(byId.get(id)!, 'preview'))"
               />
               <span v-else class="flex h-full items-center justify-center text-xs font-medium text-danger-600">图片缺失</span>
             </button>
@@ -742,7 +745,7 @@ watch(busy, value => { if (value) dragging.value = '' })
   <WorkspaceDialog :open="Boolean(preview)" title="图片预览" :modal="false" @close="preview = null">
     <div v-if="preview" class="space-y-4">
       <div class="flex items-center justify-center rounded-xl border border-accent-200 bg-accent-50 p-3 dark:border-dark-700 dark:bg-dark-800">
-        <img :src="imageUrl(preview)" referrerpolicy="no-referrer" alt="图片完整预览" class="mx-auto max-h-[64dvh] max-w-full object-contain" />
+        <img :src="imageOriginalUrl(preview)" decoding="async" referrerpolicy="no-referrer" alt="图片完整预览" class="mx-auto max-h-[64dvh] max-w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(preview, 'preview'))" />
       </div>
       <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-200 bg-accent-50/70 px-3.5 py-2.5 text-xs dark:border-dark-700 dark:bg-dark-800/70">
         <div class="flex flex-wrap items-center gap-2">
@@ -765,7 +768,7 @@ watch(busy, value => { if (value) dragging.value = '' })
   </WorkspaceDialog>
 
   <WorkspaceDialog :open="previewOpen" title="发布图片预览" :modal="false" @close="previewOpen = false">
-    <DraftSkuImagePreview :draft="draft" :images="productContext.imagePool" :assignments="assignments" />
+    <DraftSkuImagePreview v-if="previewOpen" :draft="draft" :images="productContext.imagePool" :assignments="assignments" />
   </WorkspaceDialog>
 
   <DraftImageSetDialog
@@ -805,7 +808,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             class="relative cursor-pointer overflow-hidden rounded-xl border bg-accent-50 p-1 transition dark:bg-dark-800"
             :class="additions.includes(image.id) ? 'border-primary-500 ring-2 ring-primary-200 dark:ring-primary-500/35' : 'border-accent-200 hover:border-accent-300 dark:border-dark-700'"
           >
-            <img :src="imageUrl(image)" referrerpolicy="no-referrer" alt="可添加图片" class="aspect-square w-full object-contain" />
+            <img :src="imageThumbUrl(image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="可添加图片" class="aspect-square w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(image, 'thumb'))" />
             <input
               v-model="additions"
               type="checkbox"
@@ -823,10 +826,13 @@ watch(busy, value => { if (value) dragging.value = '' })
           <img
             v-for="id in targets"
             :key="id"
-            :src="byId.has(id) ? imageUrl(byId.get(id)!) : ''"
+            :src="byId.has(id) ? imageThumbUrl(byId.get(id)!) : ''"
+            loading="lazy"
+            decoding="async"
             referrerpolicy="no-referrer"
             :alt="name(id)"
             class="size-20 rounded-lg border border-accent-200 bg-accent-50 object-contain p-1 dark:border-dark-700 dark:bg-dark-800"
+            @error="byId.has(id) && handleImageFallback($event, imageFallbackUrl(byId.get(id)!, 'thumb'))"
           />
         </div>
         <template v-if="dialog === 'remove'">

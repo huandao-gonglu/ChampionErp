@@ -127,6 +127,48 @@ class DraftImagesPrepareResult(BaseModel):
     missing_skus: list[MissingSkuFactItem] = Field(default_factory=list)
 
 
+class DraftImageSetApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
+    batch_id: TrimmedText = Field(
+        default="",
+        max_length=200,
+        description="已生成套图批次 ID；留空默认使用该草稿最近一次生成的套图批次。",
+    )
+    page_keys: list[Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]] = Field(
+        default_factory=list,
+        max_length=100,
+        description="可选，指定要采用的套图页面 key（共用图按传入顺序排列）；留空默认采用目标范围内的全部已成功页面。",
+    )
+    scope: Literal["all", "common_only", "sku_only"] = Field(
+        default="all",
+        description="应用范围：all 同时应用共用主图与 SKU 图；common_only 仅应用共用主图；sku_only 仅应用 SKU 图。",
+    )
+    allow_partial: bool = Field(
+        default=False,
+        description="当套图批次存在失败/结果未知页面或部分 SKU 已取消勾选时，是否允许仅应用已成功且仍勾选的页面；默认 false 会拒绝并列出详情。",
+    )
+
+
+class DraftImageSetApplyResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    draft_id: str
+    product_id: str
+    batch_id: str
+    source: Literal["manual", "ai"]
+    changed: bool
+    updated_at: str
+    applied_common_count: int = 0
+    applied_sku_count: int = 0
+    applied_sku_ids: list[str] = Field(default_factory=list)
+    applied_page_keys: list[str] = Field(default_factory=list)
+    skipped_page_keys: list[str] = Field(default_factory=list)
+    skipped_sku_ids: list[str] = Field(default_factory=list)
+    image_preparation_status: str = ""
+    fingerprint: str = ""
+    message: str = ""
+
+
 class DraftImageBatchRef(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     draft_id: TrimmedText = Field(min_length=1, max_length=160)
@@ -296,6 +338,8 @@ __all__ = [
     "ProductImageReadResult",
     "ChatImagesSaveRequest",
     "ChatImagesSaveResult",
+    "DraftImageSetApplyRequest",
+    "DraftImageSetApplyResult",
     "DraftImagesPrepareRequest",
     "DraftImagesPrepareResult",
     "DraftImagesWaitRequest",

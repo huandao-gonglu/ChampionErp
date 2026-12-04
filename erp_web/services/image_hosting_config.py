@@ -103,11 +103,21 @@ def public_url(profile: dict, key: str) -> str:
     return profile["public_base_url"].rstrip("/") + "/" + quote(key, safe="/")
 
 
+PREVIEW_VARIANTS = frozenset({"thumb", "preview"})
+
+
 def content_storage_key(profile: dict, digest: str, suffix: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{64}", digest) or suffix not in {"jpg", "png", "webp"}:
         raise ImageHostingError("IMAGE_DELIVERY_STALE", "图片交付的内容身份或格式无效", "重新准备图片")
     prefix = profile["key_prefix"]
     return f"{prefix + '/' if prefix else ''}assets/{digest[:2]}/{digest}.{suffix}"
+
+
+def preview_storage_key(profile: dict, digest: str, variant: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", digest) or variant not in PREVIEW_VARIANTS:
+        raise ImageHostingError("IMAGE_DELIVERY_STALE", "预览图片的内容身份或档位无效", "重新生成预览图")
+    prefix = profile["key_prefix"]
+    return f"{prefix + '/' if prefix else ''}preview/{digest[:2]}/{digest}_{variant}.webp"
 
 
 def default_profile(config: dict) -> dict:
@@ -118,5 +128,6 @@ def default_profile(config: dict) -> dict:
     return require_ready(profile)
 
 
-__all__ = ["normalize_image_hosting", "normalize_profile", "normalize_prefix", "require_ready",
-           "target_fingerprint", "config_version", "public_url", "content_storage_key", "default_profile", "validate_public_url"]
+__all__ = ["PREVIEW_VARIANTS", "normalize_image_hosting", "normalize_profile", "normalize_prefix", "require_ready",
+           "target_fingerprint", "config_version", "public_url", "content_storage_key", "preview_storage_key",
+           "default_profile", "validate_public_url"]

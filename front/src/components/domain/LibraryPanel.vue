@@ -23,6 +23,7 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import { formatDateTime } from '@/utils/format'
+import { handleImageFallback } from '@/utils/draftImages'
 import LibraryMarketSelector from './LibraryMarketSelector.vue'
 import type { Marketplace, MarketplaceOption, MarketplaceTargetSite, ProductIndexItem, UnknownRecord } from '@/types/workflow'
 
@@ -531,13 +532,13 @@ function confirmDeleteAction() {
             <div class="flex items-center gap-2.5">
               <a
                 v-if="item.mainImage"
-                :href="item.mainImage"
+                :href="item.mainImageOriginal || item.mainImage"
                 target="_blank"
                 rel="noopener noreferrer"
                 title="点击查看商品主图"
                 class="ws-table-thumb transition hover:opacity-90"
               >
-                <img :src="item.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="item.title || '商品主图'" class="size-full object-cover" />
+                <img :src="item.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="item.title || '商品主图'" class="size-full object-cover" @error="handleImageFallback($event, item.mainImageFallback)" />
               </a>
               <div v-else class="ws-table-thumb--empty">
                 <PhImage :size="15" aria-hidden="true" />

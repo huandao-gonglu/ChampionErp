@@ -770,8 +770,24 @@ const selectedAiModelConnectionType = computed(() => normalizeConnectionType(mod
 const selectedSystemModel = computed(() => selectedAiModel.value?.system_managed === true)
 const systemConnectionFields = new Set([
   'id', 'connection_type', 'provider_id', 'api_style', 'base_url',
-  'api_key', 'model',
+  'api_key',
 ])
+
+function isPinnedAiModel(model: UnknownRecord): boolean {
+  return model.system_managed === true || model.canvas_managed === true
+}
+
+function aiModelTabClass(entry: { model: UnknownRecord; index: number }): string {
+  const active = selectedAiModelIndex.value === entry.index
+  if (isPinnedAiModel(entry.model)) {
+    return active
+      ? 'border-primary-300 bg-info-50 text-primary-700 shadow-sm dark:border-primary-500/50 dark:bg-info-950/60 dark:text-primary-100'
+      : 'border-info-200 bg-info-50/80 text-accent-800 hover:bg-info-100/70 dark:border-info-500/30 dark:bg-info-950/35 dark:text-accent-100 dark:hover:bg-info-950/55'
+  }
+  return active
+    ? 'border-primary-300 bg-white text-primary-700 shadow-sm dark:border-primary-500/40 dark:bg-primary-500/10 dark:text-primary-100'
+    : 'border-accent-200 bg-white text-accent-700 hover:bg-accent-50 dark:border-dark-700 dark:bg-dark-900/70 dark:text-accent-200'
+}
 
 function modelForServer(row: UnknownRecord): UnknownRecord {
   if (row.system_managed) {
@@ -831,9 +847,13 @@ const selectedModelListReady = computed(() => Boolean(
   selectedAiModel.value
   && selectedAiModelIsApi.value
   && selectedProviderSupportsModelDiscovery.value
-  && !selectedSystemModel.value
-  && firstText(selectedAiModel.value.base_url)
-  && (firstText(selectedAiModel.value.api_key) || selectedAiModel.value.api_key_configured),
+  && (
+    selectedSystemModel.value
+    || (
+      firstText(selectedAiModel.value.base_url)
+      && (firstText(selectedAiModel.value.api_key) || selectedAiModel.value.api_key_configured)
+    )
+  ),
 ))
 const aiControlsLocked = computed(() => props.modelsReading || props.modelsSaving || aiRequestPending.value)
 const modelStatus = computed(() => {
@@ -1220,7 +1240,7 @@ function setSelectedModelField(field: string, value: string | boolean) {
       }
     }
   }
-  if ((field === 'model' || field === 'base_url') && normalizeConnectionType(selectedAiModel.value.connection_type) === API_CONNECTION_TYPE) {
+  if ((field === 'model' || field === 'base_url') && !selectedSystemModel.value && normalizeConnectionType(selectedAiModel.value.connection_type) === API_CONNECTION_TYPE) {
     const currentProviderId = normalizeProviderId(selectedAiModel.value.provider_id)
     if (currentProviderId === PROVIDER_ID_OPENAI && previousApiStyle === previousInferredApiStyle) {
       selectedAiModel.value.api_style = inferredApiStyleForModel(
@@ -2086,8 +2106,9 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
                 :key="String(entry.model.id || entry.index)"
                 type="button"
                 class="w-full rounded-lg border px-3 py-2 text-left text-sm transition"
-                :class="selectedAiModelIndex === entry.index ? 'border-primary-300 bg-white text-primary-700 shadow-sm dark:border-primary-500/40 dark:bg-primary-500/10 dark:text-primary-100' : 'border-accent-200 bg-white text-accent-700 hover:bg-accent-50 dark:border-dark-700 dark:bg-dark-900/70 dark:text-accent-200'"
+                :class="aiModelTabClass(entry)"
                 :disabled="aiControlsLocked"
+                :data-pinned="isPinnedAiModel(entry.model) ? 'true' : undefined"
                 :data-testid="entry.model.canvas_managed === true ? 'model-tab-gemini-canvas' : undefined"
                 @click="selectedAiModelIndex = entry.index"
               >
@@ -2169,7 +2190,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
                   </label>
                   <ApiModelPicker
                     :key="modelField('id')" class="md:col-span-2" :value="modelField('model')"
-                    :disabled="selectedSystemModel || aiControlsLocked" :can-load="selectedModelListReady"
+                    :disabled="aiControlsLocked" :can-load="selectedModelListReady"
                     :load-options="loadSelectedModelOptions" @change="setSelectedModelField('model', $event)"
                   />
                 </template>

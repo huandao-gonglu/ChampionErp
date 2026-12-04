@@ -1,4 +1,4 @@
-"""从已同步的 Yandex 快照生成 Ozon 类目文件；全程不请求平台、不写业务数据。"""
+"""从已同步的 Yandex 快照生成 Ozon 类目文件；预览/下载不请求平台、不写业务数据，可选调用 AI 补全模板属性。"""
 from __future__ import annotations
 
 import base64
@@ -6,11 +6,25 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from typing import Literal
 from urllib.parse import urlsplit
 
 from erp_web.schemas.online_products import OnlineListing, digest
-from erp_web.schemas.ozon_template_export import OzonExportDownload, OzonExportPreview, OzonExportRequest, OzonExportRow
+from erp_web.schemas.ozon_template_export import (
+    OzonExportAiFillRequest,
+    OzonExportAiFillResponse,
+    OzonExportDownload,
+    OzonExportPreview,
+    OzonExportRequest,
+    OzonExportRow,
+)
 from erp_web.services.ozon_category_template import OzonCategoryTemplate, decode_template
+from erp_web.services.ozon_export_ai_fill import OzonExportAiFiller
+from erp_web.services.ozon_export_attributes import (
+    OZON_ATTR_COLOR_NAME,
+    OZON_ATTR_LENGTH_CM,
+    map_yandex_attributes_to_template,
+)
 from erp_web.services.ozon_export_pricing import (
     OzonExportPricingEngine,
     OzonExportPricingSession,
@@ -120,17 +134,58 @@ def _row(
             title = re.sub(size_pattern, lambda m: f"{width}×{height} {m[1]}", title)
     barcodes = offer.get("barcodes") or []
     field_changes = {key: value for key, value in changes.items() if key != "cost_cny"}
-    fields = {"offer_id": listing.seller_sku or listing.remote_id, "title": title,
-              "price": source_price_cny, "brand": str(offer.get("vendor") or ""),
-              "model": model,
-              "barcode": str(barcodes[0]) if barcodes else "", "weight_g": _number(package.get("weight"), 1000, whole=True),
-              "width_mm": _number(package.get("width"), 10, whole=True), "height_mm": _number(package.get("height"), 10, whole=True),
-              "length_mm": _number(package.get("length"), 10, whole=True),
-              "main_image": pictures[0] if pictures else "", "images": "\n".join(pictures[1:]),
-              "variant": variant, "size_cm": width if width == height else "", "type": template.product_type, "review_promo": template.promotion_no}
-    fields.update({key: "" for key in template.extra_fields if key != "type"})
+
+    # 1) 确定性通用属性映射（跨类目：简介、颜色、颜色名称、配套、数量、原产国、高频材质、净重、成品尺寸/长度等）
+    mapped_attributes = map_yandex_attributes_to_template(listing, template)
+
+    fields = {
+        "offer_id": listing.seller_sku or listing.remote_id,
+        "title": title,
+        "price": source_price_cny,
+        "brand": str(offer.get("vendor") or ""),
+        "model": model,
+        "barcode": str(barcodes[0]) if barcodes else "",
+        "weight_g": _number(package.get("weight"), 1000, whole=True),
+        "width_mm": _number(package.get("width"), 10, whole=True),
+        "height_mm": _number(package.get("height"), 10, whole=True),
+        "length_mm": _number(package.get("length"), 10, whole=True),
+        "main_image": pictures[0] if pictures else "",
+        "images": "\n".join(pictures[1:]),
+        "variant": variant,
+        "size_cm": width if width == height else "",
+        "type": template.product_type,
+        "review_promo": template.promotion_no,
+    }
+    for key in template.extra_fields:
+        if key != "type":
+            fields.setdefault(key, "")
+    for col in template.attributes:
+        fields[col] = mapped_attributes.get(col, "")
+
+    field_sources: dict[str, Literal["rule", "override", "template"]] = {}
+    if template.product_type:
+        field_sources["type"] = "template"
+    for col, val in mapped_attributes.items():
+        if val:
+            field_sources[col] = "rule"
+
     fields.update(field_changes)
     fields = {key: value.strip() for key, value in fields.items()}
+
+    for key in field_changes:
+        if fields.get(key):
+            field_sources[key] = "override"
+        else:
+            field_sources.pop(key, None)
+
+    # 同步显示用 variant / size_cm（便于列表展示规格代码与长度）
+    if (color_name_attr := template.attributes_by_id.get(OZON_ATTR_COLOR_NAME)) is not None:
+        if fields.get(color_name_attr.column):
+            fields["variant"] = fields[color_name_attr.column]
+    if (length_attr := template.attributes_by_id.get(OZON_ATTR_LENGTH_CM)) is not None:
+        if fields.get(length_attr.column):
+            fields["size_cm"] = fields[length_attr.column]
+
     errors, warnings = [], []
     brand = fields["brand"]
     if template.no_brand and "brand" in template.field_columns and brand and brand not in template.brand_values and brand.casefold() in {"其他", "无品牌", "без бренда", "нет бренда"}:
@@ -179,15 +234,18 @@ def _row(
             errors.append(f"缺少{LABELS.get(key, label)}")
     if fields["type"] and template.type_options and fields["type"] not in template.type_options:
         errors.append("请选择模板字典中的商品类型")
-    for key, kind in template.extra_numeric.items():
-        if fields[key]:
-            try:
-                value = Decimal(fields[key])
-                valid = value.is_finite() and (kind != "Integer" or value == value.to_integral_value())
-            except InvalidOperation:
-                valid = False
-            if not valid:
-                errors.append(template.extra_fields[key] + ("须为整数" if kind == "Integer" else "须为数字"))
+
+    # 校验所有已填模板属性（数值、布尔、字典选项）
+    for col, attr in template.attributes.items():
+        raw_val = fields.get(col, "")
+        if not raw_val:
+            continue
+        normalized, attr_err = template.validate_attribute_value(col, raw_val)
+        if attr_err:
+            errors.append(attr_err)
+        else:
+            fields[col] = normalized
+
     for key, label in NUMBERS.items():
         if fields[key]:
             normalized = _number(fields[key])
@@ -196,19 +254,29 @@ def _row(
             else:
                 fields[key] = normalized
     for key, value in fields.items():
+        label = LABELS.get(key) or (template.attributes[key].name if key in template.attributes else key)
         if any(ord(char) < 32 and char not in "\t\n\r" for char in value):
-            errors.append(f"{LABELS.get(key, key)}包含无效字符")
+            errors.append(f"{label}包含无效字符")
         if len(value) > 32767:
-            errors.append(f"{LABELS.get(key, key)}内容过长")
+            errors.append(f"{label}内容过长")
     if not fields["barcode"] and "barcode" not in template.required_fields:
         warnings.append("未提供条码，将留空；请按 Ozon 上传提示补齐")
     if failed:
         warnings.append(f"已排除 {failed} 张上传失败的附图")
     if template.category == "圣诞装饰品" and re.search(r"DIY|мозаик|点钻|钻石画", listing.title, re.I):
         warnings.append("DIY 套装请核对圣诞装饰品类目是否准确")
-    return {"listing_id": listing.id, "seller_sku": fields["offer_id"], "version": listing.version,
-            "title_before": listing.title, "title_changed": fields["title"] != listing.title,
-            "fields": fields, "errors": errors, "warnings": warnings, "pricing": row_pricing}
+    return {
+        "listing_id": listing.id,
+        "seller_sku": fields["offer_id"],
+        "version": listing.version,
+        "title_before": listing.title,
+        "title_changed": fields["title"] != listing.title,
+        "fields": fields,
+        "field_sources": field_sources,
+        "errors": errors,
+        "warnings": warnings,
+        "pricing": row_pricing,
+    }
 
 
 class OnlineOzonExportService:
@@ -218,23 +286,37 @@ class OnlineOzonExportService:
         current_account: Callable[[], str],
         *,
         pricing_engine: OzonExportPricingEngine | None = None,
+        ai_filler: OzonExportAiFiller | None = None,
     ):
         self.store, self.current_account = store, current_account
         self.pricing_engine = pricing_engine
+        self.ai_filler = ai_filler
 
-    def _prepare(self, request: OzonExportRequest) -> tuple[OzonCategoryTemplate, OzonExportPreview]:
-        if request.account_id != self.current_account():
+    def _load_template_and_listings(
+        self,
+        account_id: str,
+        listing_ids: list[str],
+        template_base64: str,
+        overrides: dict[str, object],
+    ) -> tuple[OzonCategoryTemplate, list[OnlineListing]]:
+        if account_id != self.current_account():
             raise OnlineConflict("Yandex 店铺已切换，请重新选择商品")
-        if set(request.overrides) - set(request.listing_ids):
+        if set(overrides) - set(listing_ids):
             raise ValueError("导出资料只能属于本次选中的商品")
-        data = decode_template(request.template_base64)
+        data = decode_template(template_base64)
         template = OzonCategoryTemplate(data)
         listings = []
-        for listing_id in request.listing_ids:
+        for listing_id in listing_ids:
             listing = self.store.get(listing_id)
-            if listing.platform != "yandex" or listing.account_id != request.account_id:
+            if listing.platform != "yandex" or listing.account_id != account_id:
                 raise ValueError("只能导出当前 Yandex 店铺的商品")
             listings.append(listing)
+        return template, listings
+
+    def _prepare(self, request: OzonExportRequest) -> tuple[OzonCategoryTemplate, OzonExportPreview]:
+        template, listings = self._load_template_and_listings(
+            request.account_id, request.listing_ids, request.template_base64, request.overrides
+        )
         defaults = {}
         if "model" in template.field_columns and any(CJK.search(_model_source(listing)) for listing in listings):
             related = {listing.id: listing for listing in self.store.listings("yandex", request.account_id)}
@@ -247,7 +329,7 @@ class OnlineOzonExportService:
             changes = request.overrides.get(listing.id)
             values = changes.model_dump(exclude={"template_fields"}, exclude_none=True) if changes else {}
             if changes:
-                if changes.template_fields.keys() - template.extra_fields.keys():
+                if changes.template_fields.keys() - template.writable_template_keys:
                     raise ValueError("补充字段与当前模板不匹配，请重新检查商品")
                 values.update(changes.template_fields)
             rows.append(_row(listing, template, values,
@@ -264,17 +346,64 @@ class OnlineOzonExportService:
             pricing_session.fingerprint_state(),
             rows,
         ])
-        result: OzonExportPreview = {"ok": True, "template": template.describe(), "rows": rows,
-            "summary": {"total": len(rows), "ready": sum(not row["errors"] for row in rows),
-                        "missing": sum(bool(row["errors"]) for row in rows),
-                        "barcode_missing": sum(not row["fields"]["barcode"] for row in rows),
-                        "title_changed": sum(row["title_changed"] for row in rows)},
+        result: OzonExportPreview = {
+            "ok": True,
+            "template": template.describe(),
+            "rows": rows,
+            "summary": {
+                "total": len(rows),
+                "ready": sum(not row["errors"] for row in rows),
+                "missing": sum(bool(row["errors"]) for row in rows),
+                "barcode_missing": sum(not row["fields"]["barcode"] for row in rows),
+                "title_changed": sum(row["title_changed"] for row in rows),
+            },
             "pricing": pricing_session.describe_summary(),
-            "preview_fingerprint": fingerprint}
+            "preview_fingerprint": fingerprint,
+        }
         return template, result
 
     def preview(self, body: dict) -> OzonExportPreview:
         return self._prepare(OzonExportRequest.model_validate(body))[1]
+
+    def ai_fill(self, body: dict) -> OzonExportAiFillResponse:
+        if self.ai_filler is None:
+            raise ValueError("当前环境未装配 AI 模型服务，请检查 AI 模型配置")
+        request = OzonExportAiFillRequest.model_validate(body)
+        template, listings = self._load_template_and_listings(
+            request.account_id, request.listing_ids, request.template_base64, request.overrides
+        )
+        defaults = {}
+        if "model" in template.field_columns and any(CJK.search(_model_source(listing)) for listing in listings):
+            related = {listing.id: listing for listing in self.store.listings("yandex", request.account_id)}
+            related.update({listing.id: listing for listing in listings})
+            defaults = _model_defaults(list(related.values()))
+
+        # 先跑一遍确定性规则 + 现有人工覆盖，仅把尚未填写的模板属性交给 AI 按组补全。
+        grouped: dict[tuple[str, str], list[tuple[OnlineListing, dict[str, str]]]] = {}
+        for listing in listings:
+            changes = request.overrides.get(listing.id)
+            values = changes.model_dump(exclude={"template_fields"}, exclude_none=True) if changes else {}
+            if changes:
+                if changes.template_fields.keys() - template.writable_template_keys:
+                    raise ValueError("补充字段与当前模板不匹配，请重新检查商品")
+                values.update(changes.template_fields)
+            row = _row(
+                listing,
+                template,
+                values,
+                model=defaults.get(_model_identity(listing), _model_source(listing)),
+                pricing_session=None,
+            )
+            grouped.setdefault(_model_identity(listing), []).append((listing, row["fields"]))
+
+        result = self.ai_filler.fill_groups(
+            template,
+            list(grouped.values()),
+            overwrite_existing=request.overwrite_existing,
+        )
+        if request.account_id != self.current_account():
+            raise OnlineConflict("Yandex 店铺已切换，请重新选择商品")
+        return result
 
     def download(self, body: dict) -> OzonExportDownload:
         request = OzonExportRequest.model_validate(body)
@@ -285,8 +414,11 @@ class OnlineOzonExportService:
             raise ValueError("请补齐或修正必填资料后再生成文件")
         data = template.fill([row["fields"] for row in preview["rows"]])
         category_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", template.category)[:80]
-        return {"ok": True, "filename": f"Ozon_{category_name}_{len(preview['rows'])}个SKU_{datetime.now():%Y%m%d}.xlsx",
-                "file_base64": base64.b64encode(data).decode("ascii")}
+        return {
+            "ok": True,
+            "filename": f"Ozon_{category_name}_{len(preview['rows'])}个SKU_{datetime.now():%Y%m%d}.xlsx",
+            "file_base64": base64.b64encode(data).decode("ascii"),
+        }
 
 
 __all__ = ["OnlineOzonExportService"]

@@ -19,6 +19,8 @@ from erp_web.schemas.ai_tools import JobReferenceResult
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.image_capabilities import (
     ChatImagesSaveRequest, ChatImagesSaveResult, ProductImageChoice, ProductImageReadRequest, ProductImageReadResult,
+    DraftImageSetApplyRequest,
+    DraftImageSetApplyResult,
     DraftImagesPrepareRequest,
     DraftImagesPrepareResult,
     DraftImagesWaitRequest,
@@ -452,6 +454,10 @@ def prepare_image_desktop_handoff(context, tool_name: str, arguments: dict[str, 
         previous = store.latest_for_draft(request.draft_id)
         if request.decision == "auto" and previous and previous.preparation_fingerprint == fingerprint:
             return None
+        from erp_web.runtime_units.draft_image_prepare import pending_image_set_summary
+        pending_set = pending_image_set_summary(store, product, draft)
+        if request.decision == "auto" and pending_set and pending_set["terminal"] and pending_set["source"] == "manual":
+            return None
         return {**request.model_dump(mode="json"), "handoff_fingerprint": fingerprint}
 
     if tool_name in {IMAGE_TRANSLATE_TOOL, IMAGE_EDIT_TOOL}:
@@ -621,11 +627,37 @@ def draft_images_wait(
     return JobReferenceResult(job_id=job.batch_id, job_type=DRAFT_IMAGE_JOB_TYPE, summary=job.message)
 
 
+@ai_tool(
+    name="draft_image_set_apply",
+    description=(
+        "将草稿已生成（含工作台手动生成或部分成功）的套图批次应用/采用到草稿的共用主图和 SKU 图片覆盖，无需重新生图或连接桌面。"
+        "留空 batch_id 默认采用该草稿最近一次生成的套图批次；可先用 business_data_read(resource='draft.image_set') 或 draft_read.image_preparation 查看已生成套图明细、页面 key 与批次 ID。"
+        "默认要求目标范围内全部页面均已成功且对应 SKU 仍已勾选；若仅应用已成功页面或指定页面，可传 allow_partial=true、scope（all/common_only/sku_only）或 page_keys。"
+    ),
+    permission="image.write",
+    side_effect="write",
+    approval_required=False,
+    idempotency="required",
+    idempotency_keys=("operation_key",),
+    recovery_policy="idempotent",
+    version="1",
+)
+def draft_image_set_apply(
+    request: DraftImageSetApplyRequest,
+    scope: Annotated[ImageCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> DraftImageSetApplyResult:
+    del execution
+    from erp_web.runtime_units.draft_image_prepare import apply_draft_image_set
+    return apply_draft_image_set(request, context=scope.context)
+
+
 IMAGE_AI_CAPABILITIES = (
     product_image_read,
     chat_images_save_to_product,
     draft_images_prepare,
     draft_images_wait,
+    draft_image_set_apply,
     image_pool_upload,
     image_pool_save,
     image_pool_action,
@@ -649,6 +681,7 @@ __all__ = [
     "image_edit",
     "draft_images_prepare",
     "draft_images_wait",
+    "draft_image_set_apply",
     "DRAFT_IMAGE_JOB_TYPE",
     "prepare_image_desktop_handoff",
     "image_pool_action",

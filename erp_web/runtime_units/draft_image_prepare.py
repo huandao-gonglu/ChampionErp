@@ -5,12 +5,17 @@ from __future__ import annotations
 from copy import deepcopy
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from erp_web.product_model.draft_image_model import draft_image_refs_from_pool
+from erp_web.product_model.draft_image_model import draft_image_refs_from_pool, normalize_draft_image_refs
 from erp_web.product_model.image_preparation import image_bindings, image_content_fingerprint, image_preparation_status
 from erp_web.release_guard import release_guard
 from erp_web.runtime_units.image_pool import append_images_to_product_pool
 from erp_web.runtime_units.market_capability_support import assert_target_mutable
-from erp_web.schemas.image_capabilities import DraftImagesPrepareResult, MissingSkuFactItem
+from erp_web.schemas.image_capabilities import (
+    DraftImageSetApplyRequest,
+    DraftImageSetApplyResult,
+    DraftImagesPrepareResult,
+    MissingSkuFactItem,
+)
 from erp_web.schemas.image_sets import MAX_IMAGE_SET_REFERENCES
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.services import image_set_service, image_translate_service
@@ -183,6 +188,20 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
         previous = context.image_batches.latest_for_draft(draft_id)
         if request.decision == "auto" and previous and previous.preparation_fingerprint == fingerprint:
             return _response(draft_id, fingerprint, "failed", "已有本组图片的套图任务，请核对原结果或明确重做；不会自动重新生成或计费。", batch=previous)
+        pending_set = pending_image_set_summary(store, product, draft)
+        if request.decision == "auto" and pending_set and pending_set["terminal"] and pending_set["source"] == "manual":
+            manual_batch = store.get(pending_set["batch_id"])
+            return _response(
+                draft_id,
+                fingerprint,
+                "needs_confirmation",
+                (
+                    f"该草稿已有手动生成的套图（批次 {pending_set['batch_id']}，"
+                    f"成功 {pending_set['success']}/{pending_set['total']} 张），尚未应用到草稿。"
+                    "可直接调用 draft_image_set_apply 将已生成套图应用到草稿，或向用户确认保留现图 / 重新生成；不会自动重新生成或计费。"
+                ),
+                batch=manual_batch,
+            )
 
         config = context.config.load_app_config()
         try:
@@ -417,3 +436,484 @@ def _generate(
         else "已生成并采用共用主图及 SKU 套图，原图保留在素材池；发布资源仍需独立准备。"
     )
     return _response(draft_id, fingerprint, "generated", note, batch=batch, synthesized_sku_count=synthesized_count)
+
+
+def _batch_source(batch) -> str:
+    if getattr(batch, "preparation_fingerprint", "") or str(getattr(batch, "conversation_id", "") or "").startswith(
+        "draft_image_prepare_"
+    ):
+        return "ai"
+    return "manual"
+
+
+def _evaluate_image_set_batch(product: dict, draft: dict, batch) -> dict:
+    plan = batch.image_set
+    pool_ids = {
+        str(item.get("id") or "")
+        for item in product.get("source", {}).get("image_pool", [])
+        if isinstance(item, dict) and item.get("id") and str(item.get("status") or "").lower() != "empty"
+    }
+    current_common_ids = {ref["asset_id"] for ref in normalize_draft_image_refs(draft.get("images"))}
+    selected_sku_ids = {row["sku_id"] for row in draft.get("sku_items", []) if row.get("selected")}
+    sku_override_map = {
+        row["sku_id"]: str((row.get("overrides") or {}).get("image_asset_id") or "")
+        for row in draft.get("sku_items", [])
+    }
+    items_by_key = {item.source_id: item for item in batch.items}
+    pages = []
+    applicable_common_count = 0
+    applicable_sku_count = 0
+    applicable_count = 0
+    unselected_sku_pages: list[str] = []
+    successful_existing = []
+
+    for page in plan.pages:
+        item = items_by_key.get(page.key)
+        status = item.status if item else "failed"
+        outcome_unknown = bool(item.outcome_unknown) if item else False
+        asset_id = (
+            item.result_asset_ids[0]
+            if (item and item.status == "success" and not item.outcome_unknown and item.result_asset_ids)
+            else ""
+        )
+        asset_exists = bool(asset_id and asset_id in pool_ids)
+        if page.scope == "sku":
+            active_skus = [sid for sid in page.sku_ids if sid in selected_sku_ids]
+            unselected_skus = [sid for sid in page.sku_ids if sid not in selected_sku_ids]
+            skus_selected = bool(page.sku_ids) and not unselected_skus
+            applied = bool(asset_exists and active_skus and all(sku_override_map.get(sid) == asset_id for sid in active_skus))
+            if unselected_skus:
+                unselected_sku_pages.append(page.key)
+            if asset_exists and skus_selected:
+                applicable_sku_count += 1
+            if asset_exists and active_skus:
+                applicable_count += 1
+        else:
+            unselected_skus = []
+            skus_selected = True
+            applied = bool(asset_exists and asset_id in current_common_ids)
+            if asset_exists:
+                applicable_common_count += 1
+                applicable_count += 1
+        entry = {
+            "key": page.key,
+            "scope": page.scope,
+            "role": page.role,
+            "title": page.title,
+            "sku_ids": list(page.sku_ids),
+            "sku_source_mode": page.sku_source_mode,
+            "status": status,
+            "outcome_unknown": outcome_unknown,
+            "error": item.error if item else "",
+            "asset_id": asset_id,
+            "asset_exists": asset_exists,
+            "skus_selected": skus_selected,
+            "unselected_sku_ids": unselected_skus,
+            "applied": applied,
+        }
+        if asset_exists:
+            successful_existing.append(entry)
+        pages.append(entry)
+
+    queued = sum(item.status == "queued" for item in batch.items)
+    running = sum(item.status == "running" for item in batch.items)
+    success = sum(item.status == "success" and not item.outcome_unknown for item in batch.items)
+    failed = sum(item.status == "failed" for item in batch.items)
+    unknown_count = sum(bool(item.outcome_unknown) for item in batch.items)
+    terminal = not (queued or running)
+    already_applied = bool(successful_existing) and all(entry["applied"] for entry in successful_existing)
+    return {
+        "batch_id": batch.conversation_id,
+        "batch_draft_id": batch.draft_id,
+        "source": _batch_source(batch),
+        "created_at": batch.created_at,
+        "updated_at": batch.updated_at,
+        "style": plan.style,
+        "preset_id": plan.preset_id,
+        "aspect_ratio": plan.aspect_ratio,
+        "terminal": terminal,
+        "total": len(batch.items),
+        "completed": success + failed,
+        "queued": queued,
+        "running": running,
+        "success": success,
+        "failed": failed,
+        "unknown_count": unknown_count,
+        "already_applied": already_applied,
+        "applicable_common_count": applicable_common_count,
+        "applicable_sku_count": applicable_sku_count,
+        "applicable_count": applicable_count,
+        "unselected_sku_pages": unselected_sku_pages,
+        "pages": pages,
+    }
+
+
+def pending_image_set_summary(image_batches, product: dict, draft: dict) -> dict | None:
+    """返回当前草稿尚未完全应用或仍在生成的最新套图摘要；已应用或无可应用页时返回 None。"""
+    if image_batches is None:
+        return None
+    draft_id = str(draft.get("draft_id") or "").strip()
+    if not draft_id:
+        return None
+    batch = image_batches.latest_image_set_for_draft(draft_id)
+    if batch is None or batch.image_set is None:
+        return None
+    info = _evaluate_image_set_batch(product, draft, batch)
+    if info["already_applied"]:
+        return None
+    if info["terminal"] and info["applicable_count"] == 0:
+        return None
+    return {
+        "batch_id": info["batch_id"],
+        "source": info["source"],
+        "terminal": info["terminal"],
+        "total": info["total"],
+        "success": info["success"],
+        "failed": info["failed"],
+        "unknown_count": info["unknown_count"],
+        "applicable_common_count": info["applicable_common_count"],
+        "applicable_sku_count": info["applicable_sku_count"],
+        "already_applied": False,
+    }
+
+
+def _batch_list_summary(product: dict, draft: dict, batch) -> dict:
+    info = _evaluate_image_set_batch(product, draft, batch)
+    return {
+        "batch_id": info["batch_id"],
+        "draft_id": info["batch_draft_id"],
+        "source": info["source"],
+        "created_at": info["created_at"],
+        "terminal": info["terminal"],
+        "total": info["total"],
+        "success": info["success"],
+        "failed": info["failed"],
+        "unknown_count": info["unknown_count"],
+        "already_applied": info["already_applied"],
+        "applicable_common_count": info["applicable_common_count"],
+        "applicable_sku_count": info["applicable_sku_count"],
+    }
+
+
+def inspect_draft_image_set(context, draft_id: str, *, batch_id: str = "") -> dict:
+    """读取草稿最近一次（或指定）已生成套图批次的完整页面、应用状态与同商品可用批次列表。"""
+    draft = context.products.draft_record(draft_id)
+    if not draft:
+        raise ValueError("草稿不存在")
+    product = context.products.load_product_from_index(draft["product_id"], "")
+    latest_any = context.image_batches.latest_for_draft(draft_id)
+    draft_busy = bool(latest_any and context.image_batches.blocks_changes(latest_any))
+    if batch_id:
+        batch = context.image_batches.get(batch_id)
+        if not batch or batch.image_set is None or batch.product_id != product["product_id"]:
+            raise ValueError("未找到属于当前商品的指定套图批次")
+    else:
+        batch = context.image_batches.latest_image_set_for_draft(draft_id)
+    draft_batches = [
+        _batch_list_summary(product, draft, row)
+        for row in context.image_batches.list_image_sets_for_draft(draft_id, limit=10)
+    ]
+    product_batches = [
+        _batch_list_summary(product, draft, row)
+        for row in context.image_batches.list_image_sets_for_product(product["product_id"], limit=10)
+        if row.draft_id != draft_id
+    ]
+    base = {
+        "draft_id": draft_id,
+        "product_id": product["product_id"],
+        "updated_at": str(draft.get("updated_at") or ""),
+        "draft_busy": draft_busy,
+        "has_image_set": batch is not None,
+        "batches": draft_batches,
+        "product_batches": product_batches,
+    }
+    if batch is None:
+        return {
+            **base,
+            "batch_id": "",
+            "batch_draft_id": "",
+            "source": "",
+            "created_at": "",
+            "style": "",
+            "preset_id": "",
+            "aspect_ratio": "",
+            "terminal": True,
+            "total": 0,
+            "completed": 0,
+            "queued": 0,
+            "running": 0,
+            "success": 0,
+            "failed": 0,
+            "unknown_count": 0,
+            "already_applied": False,
+            "applicable_common_count": 0,
+            "applicable_sku_count": 0,
+            "applicable_count": 0,
+            "unselected_sku_pages": [],
+            "pages": [],
+        }
+    evaluated = _evaluate_image_set_batch(product, draft, batch)
+    return {**base, **evaluated, "updated_at": str(draft.get("updated_at") or "")}
+
+
+def apply_draft_image_set(
+    request: DraftImageSetApplyRequest,
+    *,
+    context,
+) -> DraftImageSetApplyResult:
+    """将已生成（手动工作台或对话）套图批次应用到草稿的共用主图和 SKU 图片覆盖。"""
+    products = context.products
+    store = context.image_batches
+    draft_id = request.draft_id
+
+    with store.lock, products.mutation_scope({"draft_id": draft_id}):
+        product, draft = _load(products, draft_id)
+        for target in [draft, *draft.get("target_sites", [])]:
+            assert_target_mutable(target)
+        try:
+            store.assert_draft_idle(draft_id)
+        except RequestValidationError as exc:
+            raise BusinessCapabilityError(exc.error_code or "DRAFT_IMAGES_BUSY", str(exc)) from None
+
+        if request.batch_id:
+            batch = store.get(request.batch_id)
+            if not batch or batch.image_set is None:
+                raise BusinessCapabilityError("IMAGE_SET_NOT_FOUND", f"未找到套图批次：{request.batch_id}")
+            if batch.product_id != product["product_id"]:
+                raise BusinessCapabilityError("IMAGE_SET_BATCH_MISMATCH", "指定套图批次不属于当前草稿对应的商品。")
+            if store.blocks_changes(batch):
+                raise BusinessCapabilityError("DRAFT_IMAGES_BUSY", "指定套图批次仍在生成中，请等任务结束后再应用。")
+        else:
+            batch = store.latest_image_set_for_draft(draft_id)
+            if not batch or batch.image_set is None:
+                raise BusinessCapabilityError(
+                    "IMAGE_SET_NOT_FOUND",
+                    "当前草稿没有已生成的套图批次；请先在工作台或对话中生成套图，或通过 draft.image_set 查看同商品其他草稿的套图批次。",
+                )
+
+        plan = batch.image_set
+        source = _batch_source(batch)
+        pages_by_key = {page.key: page for page in plan.pages}
+        items_by_key = {item.source_id: item for item in batch.items}
+        pool_ids = {
+            str(item.get("id") or "")
+            for item in product.get("source", {}).get("image_pool", [])
+            if isinstance(item, dict) and item.get("id") and str(item.get("status") or "").lower() != "empty"
+        }
+        selected_sku_ids = {row["sku_id"] for row in draft.get("sku_items", []) if row.get("selected")}
+
+        if request.page_keys:
+            requested_keys = list(dict.fromkeys(request.page_keys))
+            unknown_keys = [key for key in requested_keys if key not in pages_by_key]
+            if unknown_keys:
+                raise BusinessCapabilityError(
+                    "IMAGE_SET_PAGE_NOT_FOUND",
+                    f"套图批次中不存在页面：{', '.join(unknown_keys)}",
+                )
+            selected_pages = [pages_by_key[key] for key in requested_keys]
+            if request.scope == "common_only" and any(page.scope != "common" for page in selected_pages):
+                raise BusinessCapabilityError("IMAGE_SET_SCOPE_CONFLICT", "scope=common_only 时不能传入 SKU 页面。")
+            if request.scope == "sku_only" and any(page.scope != "sku" for page in selected_pages):
+                raise BusinessCapabilityError("IMAGE_SET_SCOPE_CONFLICT", "scope=sku_only 时不能传入共用主图页面。")
+            not_ready = []
+            for page in selected_pages:
+                item = items_by_key.get(page.key)
+                if not item or item.status != "success" or item.outcome_unknown or not item.result_asset_ids:
+                    not_ready.append(page.key)
+            if not_ready:
+                raise BusinessCapabilityError(
+                    "IMAGE_SET_PAGE_NOT_READY",
+                    f"指定的套图页面未生成成功，无法应用：{', '.join(not_ready)}",
+                )
+            candidate_pages = selected_pages
+            skipped_page_keys: list[str] = []
+        else:
+            if request.scope == "common_only":
+                scoped_pages = [page for page in plan.pages if page.scope == "common"]
+            elif request.scope == "sku_only":
+                scoped_pages = [page for page in plan.pages if page.scope == "sku"]
+            else:
+                scoped_pages = list(plan.pages)
+            if not scoped_pages:
+                raise BusinessCapabilityError("IMAGE_SET_NO_APPLICABLE_PAGES", "该套图批次在指定范围内没有可应用的页面。")
+            succeeded_pages = []
+            failed_details = []
+            skipped_page_keys = []
+            for page in scoped_pages:
+                item = items_by_key.get(page.key)
+                if item and item.status == "success" and not item.outcome_unknown and item.result_asset_ids:
+                    succeeded_pages.append(page)
+                else:
+                    skipped_page_keys.append(page.key)
+                    failed_details.append({
+                        "key": page.key,
+                        "title": page.title,
+                        "scope": page.scope,
+                        "status": item.status if item else "failed",
+                        "outcome_unknown": bool(item.outcome_unknown) if item else False,
+                        "error": item.error if item else "缺少生成结果",
+                    })
+            if not succeeded_pages:
+                raise BusinessCapabilityError(
+                    "IMAGE_SET_NO_APPLICABLE_PAGES",
+                    "该套图批次没有已成功生成的图片可应用。",
+                )
+            if failed_details and not request.allow_partial:
+                raise BusinessCapabilityError(
+                    "IMAGE_SET_PARTIAL",
+                    (
+                        f"套图批次 {batch.conversation_id} 有 {len(failed_details)} 页未生成成功"
+                        f"（已成功 {len(succeeded_pages)} 页）。请向用户确认是否仅应用已成功页面（传 allow_partial=true 或指定 page_keys）。"
+                    ),
+                    details={
+                        "batch_id": batch.conversation_id,
+                        "success_page_keys": [page.key for page in succeeded_pages],
+                        "failed_pages": failed_details,
+                    },
+                )
+            candidate_pages = succeeded_pages
+
+        results: dict[str, str] = {}
+        missing_assets: list[str] = []
+        for page in candidate_pages:
+            asset_id = items_by_key[page.key].result_asset_ids[0]
+            if asset_id not in pool_ids:
+                missing_assets.append(page.title or page.key)
+            else:
+                results[page.key] = asset_id
+        if missing_assets:
+            raise BusinessCapabilityError(
+                "IMAGE_SET_ASSET_MISSING",
+                f"以下套图页面对应的生成素材已不在商品素材池中，无法应用：{'、'.join(missing_assets)}",
+            )
+
+        applied_common_pages = [page for page in candidate_pages if page.scope == "common"]
+        applied_sku_pages = []
+        sku_assets: dict[str, str] = {}
+        skipped_sku_ids: list[str] = []
+        unselected_pages: list[str] = []
+
+        for page in candidate_pages:
+            if page.scope != "sku":
+                continue
+            active_skus = [sid for sid in page.sku_ids if sid in selected_sku_ids]
+            missing_skus = [sid for sid in page.sku_ids if sid not in selected_sku_ids]
+            if missing_skus:
+                if not request.allow_partial:
+                    unselected_pages.append(page.key)
+                    skipped_sku_ids.extend(missing_skus)
+                    continue
+                skipped_sku_ids.extend(missing_skus)
+                if not active_skus:
+                    skipped_page_keys.append(page.key)
+                    continue
+            if not active_skus:
+                unselected_pages.append(page.key)
+                continue
+            applied_sku_pages.append(page)
+            for sid in active_skus:
+                sku_assets[sid] = results[page.key]
+
+        skipped_sku_ids = list(dict.fromkeys(skipped_sku_ids))
+        if unselected_pages and not request.allow_partial:
+            raise BusinessCapabilityError(
+                "IMAGE_SET_SKU_NOT_SELECTED",
+                (
+                    "部分套图 SKU 页面对应的规格已取消勾选或不在当前草稿中，尚未应用图片。"
+                    "请先确认规格勾选，或传 allow_partial=true / 指定 page_keys 仅应用仍勾选的规格。"
+                ),
+                details={
+                    "batch_id": batch.conversation_id,
+                    "affected_page_keys": unselected_pages,
+                    "unselected_sku_ids": skipped_sku_ids,
+                },
+            )
+        if not applied_common_pages and not applied_sku_pages:
+            raise BusinessCapabilityError("IMAGE_SET_NO_APPLICABLE_PAGES", "指定范围内没有可应用到当前草稿的套图页面。")
+
+        changed = deepcopy(draft)
+        if applied_common_pages:
+            changed["images"] = normalize_draft_image_refs([
+                {
+                    "asset_id": results[page.key],
+                    "role": "main" if index == 0 else ("detail" if page.role == "main" else page.role),
+                    "order": index,
+                }
+                for index, page in enumerate(applied_common_pages)
+            ])
+        if sku_assets:
+            for row in changed.get("sku_items", []):
+                if row["sku_id"] in sku_assets:
+                    row.setdefault("overrides", {})["image_asset_id"] = sku_assets[row["sku_id"]]
+
+        prepared = image_content_fingerprint(product, changed)
+        all_batch_succeeded = all(
+            item.status == "success" and not item.outcome_unknown and bool(item.result_asset_ids)
+            for item in batch.items
+        )
+        plan_has_common = any(page.scope == "common" for page in plan.pages)
+        plan_has_sku = any(page.scope == "sku" for page in plan.pages)
+        mark_prepared = (
+            all_batch_succeeded
+            and not skipped_sku_ids
+            and (not plan_has_common or bool(applied_common_pages))
+            and (not plan_has_sku or bool(applied_sku_pages))
+        )
+        next_image_prep = (
+            {"mode": "generated", "fingerprint": prepared, "batch_id": batch.conversation_id}
+            if mark_prepared
+            else {}
+        )
+
+        existing_images = normalize_draft_image_refs(draft.get("images"))
+        images_changed = changed.get("images") != existing_images
+        skus_changed = changed.get("sku_items") != draft.get("sku_items")
+        existing_prep = draft.get("image_preparation") or {}
+        prep_changed = (existing_prep != next_image_prep) if mark_prepared else (bool(existing_prep) and (images_changed or skus_changed))
+
+        applied_page_keys = [page.key for page in applied_common_pages] + [page.key for page in applied_sku_pages]
+        applied_sku_ids = list(sku_assets.keys())
+        if not images_changed and not skus_changed and not prep_changed:
+            saved_draft = draft
+            was_changed = False
+        else:
+            saved_result, error, _ = products.save_draft_content(
+                changed,
+                image_preparation=next_image_prep if (mark_prepared or images_changed or skus_changed) else None,
+            )
+            if error:
+                raise BusinessCapabilityError("DRAFT_SAVE_FAILED", error["error"])
+            saved_draft = saved_result.get("draft") if isinstance(saved_result, dict) else changed
+            was_changed = True
+
+        status_info = image_preparation_status(product, saved_draft)
+        parts = []
+        if applied_common_pages:
+            parts.append(f"共用主图 {len(applied_common_pages)} 张")
+        if applied_sku_pages:
+            parts.append(f"SKU 图 {len(applied_sku_pages)} 张（覆盖 {len(applied_sku_ids)} 个规格）")
+        summary_target = "、".join(parts)
+        if not was_changed:
+            message = f"该套图批次（{summary_target}）已在当前草稿生效，无需重复写入。"
+        elif skipped_page_keys or skipped_sku_ids:
+            message = f"已应用部分套图到草稿（{summary_target}），原图仍保留在素材池；存在跳过页面或未勾选规格，请按需核对。"
+        else:
+            message = f"已将套图应用到草稿（{summary_target}），原图保留在素材池；发布资源（水印与上传）仍需独立预检或发布时自动完成。"
+
+        return DraftImageSetApplyResult(
+            draft_id=draft_id,
+            product_id=product["product_id"],
+            batch_id=batch.conversation_id,
+            source=source,
+            changed=was_changed,
+            updated_at=str(saved_draft.get("updated_at") or ""),
+            applied_common_count=len(applied_common_pages),
+            applied_sku_count=len(applied_sku_pages),
+            applied_sku_ids=applied_sku_ids,
+            applied_page_keys=applied_page_keys,
+            skipped_page_keys=list(dict.fromkeys(skipped_page_keys)),
+            skipped_sku_ids=skipped_sku_ids,
+            image_preparation_status=str(status_info.get("status") or ""),
+            fingerprint=str(status_info.get("fingerprint") or prepared),
+            message=message,
+        )

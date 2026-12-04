@@ -8,7 +8,11 @@ from erp_web.schemas.image_hosting import ImageDeliveryFields
 class ImageItem(ImageDeliveryFields, total=False):
     id: str
     path: str
+    thumb_url: str
     preview_url: str
+    original_url: str
+    fallback_thumb_url: str
+    fallback_preview_url: str
     width: int
     height: int
     size_label: str

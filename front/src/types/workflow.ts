@@ -142,12 +142,15 @@ export {
   type BackendQueueTask,
   type BackendTaskQueueResponse,
   type BackendTaskQueueDetail,
+  type BackendOzonExportTemplateAttribute,
   type BackendOzonExportTemplate,
   type BackendOzonExportRowPricing,
   type BackendOzonExportRow,
   type BackendOzonExportSummary,
   type BackendOzonExportPricingSummary,
   type BackendOzonExportPreview,
+  type BackendOzonExportAiFillRow,
+  type BackendOzonExportAiFillResponse,
   type BackendOzonExportDownload,
 } from './workflow.generated'
 // </schema-generated-types>
@@ -338,7 +341,11 @@ export interface ImageAsset {
   id: string
   url: string
   path: string
+  thumbUrl?: string
   previewUrl: string
+  originalUrl?: string
+  fallbackThumbUrl?: string
+  fallbackPreviewUrl?: string
   origin: string
   usage: string
   platforms: Marketplace[]
@@ -821,6 +828,8 @@ export interface ProductIndexItem {
   productId: string
   title: string
   mainImage: string
+  mainImageFallback?: string
+  mainImageOriginal?: string
   sourcePlatform: string
   sourceUrl: string
   createdAt: string
@@ -911,6 +920,8 @@ export interface DraftIndexItem {
   title: string
   productTitle: string
   mainImage: string
+  mainImageFallback?: string
+  mainImageOriginal?: string
   sourcePlatform: string
   sourceUrl: string
   categoryId: string

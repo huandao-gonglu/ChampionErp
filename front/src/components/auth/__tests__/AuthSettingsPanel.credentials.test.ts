@@ -106,27 +106,66 @@ it('只在打开模型字段时查询目录，取回列表后由用户选择模�
   }
 })
 
-it('同一列表中仅系统模型保护连接与删除，个人模型可以编辑、保存和删除', async () => {
-  const wrapper = mountPanel({
-    ai_models: [
-      { id: 'erp_newapi_text', name: 'dsflash', model: 'deepseek-flash', system_managed: true, provider_id: 'openai' },
-      { id: 'erp_newapi_image', name: 'qwenflash', model: 'qwen-image-3.0', system_managed: true, provider_id: 'openai' },
-      { id: 'personal', name: '我的模型', model: 'personal-chat', provider_id: 'openai' },
-    ],
+it('同一列表中仅系统模型保护连接与删除，支持下拉切换模型并区分固定项底色，个人模型可以编辑、保存和删除', async () => {
+  const list = vi.spyOn(settingsApi, 'testAiModel').mockResolvedValue({
+    ok: true,
+    message: '',
+    error: '',
+    errorCode: '',
+    nextAction: '',
+    raw: { available_models: [{ id: 'deepseek-flash', name: 'deepseek-flash' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }] },
   })
-  const button = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!
-  expect(button('添加模型').element.disabled).toBe(false)
-  expect(button('删除当前模型').element.disabled).toBe(true)
-  expect(wrapper.get('input[placeholder="当前账号托管密钥"]').attributes('disabled')).toBeDefined()
-  expect(wrapper.get('input[placeholder="例如 DeepSeek 文本模型"]').attributes('disabled')).toBeUndefined()
-  await button('我的模型').trigger('click')
-  expect(button('删除当前模型').element.disabled).toBe(false)
-  expect(wrapper.get('input[placeholder="API Key"]').attributes('disabled')).toBeUndefined()
-  await button('删除当前模型').trigger('click')
-  await button('保存 AI 设置').trigger('click')
-  const payload = wrapper.emitted('saveAi')![0][0] as { ai_models: Record<string, unknown>[] }
-  expect(payload.ai_models.map(m => m.id)).toEqual(['erp_newapi_text', 'erp_newapi_image'])
-  expect(payload.ai_models[0]).not.toHaveProperty('api_key')
+  try {
+    const wrapper = mountPanel({
+      ai_models: [
+        { id: 'erp_newapi_text', name: 'dsflash', model: 'deepseek-flash', system_managed: true, provider_id: 'openai' },
+        { id: 'erp_newapi_image', name: 'qwenflash', model: 'qwen-image-3.0', system_managed: true, provider_id: 'openai' },
+        { id: 'personal', name: '我的模型', model: 'personal-chat', provider_id: 'openai' },
+      ],
+    })
+    const button = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!
+    expect(button('添加模型').element.disabled).toBe(false)
+    expect(button('删除当前模型').element.disabled).toBe(true)
+    expect(wrapper.get('input[placeholder="当前账号托管密钥"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[placeholder="例如 DeepSeek 文本模型"]').attributes('disabled')).toBeUndefined()
+
+    // 固定不可删除的 tab 带 data-pinned 与特殊背景色；个人模型保持纯白底色。
+    const pinnedTextTab = button('dsflash')
+    const pinnedImageTab = button('qwenflash')
+    const personalTab = button('我的模型')
+    expect(pinnedTextTab.attributes('data-pinned')).toBe('true')
+    expect(pinnedTextTab.classes()).toContain('bg-info-50')
+    expect(pinnedImageTab.attributes('data-pinned')).toBe('true')
+    expect(pinnedImageTab.classes()).toContain('bg-info-50/80')
+    expect(personalTab.attributes('data-pinned')).toBeUndefined()
+    expect(personalTab.classes()).toContain('bg-white')
+
+    // 系统模型开放下拉拉取与切换模型，但不暴露/发送托管连接凭据。
+    const modelField = wrapper.get('input[role="combobox"]')
+    expect(modelField.attributes('disabled')).toBeUndefined()
+    await modelField.trigger('click')
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ id: 'erp_newapi_text', probe_capabilities: false }))
+    const sent = list.mock.calls[0][0] as Record<string, unknown>
+    expect(sent).not.toHaveProperty('api_key')
+    expect(sent).not.toHaveProperty('base_url')
+    await wrapper.findAll('[role="option"]').find(o => o.text().includes('gpt-6-luna'))!.trigger('click')
+    expect((modelField.element as HTMLInputElement).value).toBe('gpt-6-luna')
+
+    await personalTab.trigger('click')
+    expect(button('删除当前模型').element.disabled).toBe(false)
+    expect(wrapper.get('input[placeholder="API Key"]').attributes('disabled')).toBeUndefined()
+    await button('删除当前模型').trigger('click')
+    await button('保存 AI 设置').trigger('click')
+    const payload = wrapper.emitted('saveAi')![0][0] as { ai_models: Record<string, unknown>[] }
+    expect(payload.ai_models.map(m => m.id)).toEqual(['erp_newapi_text', 'erp_newapi_image'])
+    expect(payload.ai_models[0].model).toBe('gpt-6-luna')
+    expect(payload.ai_models[0]).not.toHaveProperty('api_key')
+    expect(payload.ai_models[0]).not.toHaveProperty('base_url')
+  } finally {
+    list.mockRestore()
+  }
 })
 
 describe('AuthSettingsPanel 固定 Gemini Canvas 多账号与桌面交接', () => {
@@ -176,6 +215,8 @@ describe('AuthSettingsPanel 固定 Gemini Canvas 多账号与桌面交接', () =
       })
       expect(wrapper.find('[data-testid="add-web-model"]').exists()).toBe(false)
       const canvasTab = wrapper.get('[data-testid="model-tab-gemini-canvas"]')
+      expect(canvasTab.attributes('data-pinned')).toBe('true')
+      expect(canvasTab.classes()).toContain('bg-info-50/80')
       expect(canvasTab.text()).toContain('已登录 2 / 2 个账号')
       await canvasTab.trigger('click')
       const btn = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!

@@ -126,3 +126,41 @@ test('主进程已有会话但渲染页未持 CSRF 时，登录代理补齐会�
   assert.equal(session.cookie, 'champion_session=fresh')
   assert.equal(session.csrf, 'fresh-csrf')
 })
+
+test('只读 GET /file 启用独立 Keep-Alive 连接池，遇半开连接 ECONNRESET 自动重试一次', async t => {
+  let fileHits = 0
+  const connections = []
+  const backend = http.createServer((req, res) => {
+    connections.push({ url: req.url, connection: req.headers.connection })
+    if (req.url.startsWith('/file')) {
+      fileHits++
+      if (fileHits === 1) {
+        // 首次模拟半开连接被远端立即重置
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=86400' })
+      res.end('webp-ok')
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('{"ok":true}')
+  })
+  const base = await listen(backend)
+  const session = new AccountSession()
+  session.cookie = 'champion_session=img-sess'
+  const proxy = http.createServer((req, res) => proxyBackendRequest(req, res, base, { session }))
+  const local = await listen(proxy)
+  t.after(() => { proxy.closeAllConnections(); proxy.close(); backend.closeAllConnections(); backend.close() })
+
+  const resp = await fetch(local + '/file?path=a.jpg&variant=thumb')
+  assert.equal(resp.status, 200)
+  assert.equal(await resp.text(), 'webp-ok')
+  assert.equal(fileHits, 2)
+  assert.equal(connections[0].connection, 'keep-alive')
+  assert.equal(connections[1].connection, 'close')
+
+  const apiResp = await fetch(local + '/api/state')
+  assert.equal(apiResp.status, 200)
+  assert.equal(connections.at(-1).connection, 'close')
+})

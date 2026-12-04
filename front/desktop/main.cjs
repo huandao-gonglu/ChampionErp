@@ -68,6 +68,8 @@ let mainWindow
 let vault
 let desktopConnection
 let quitting = false
+let shutdownPromise
+let shutdownDone = false
 const localRequestKey = randomBytes(32).toString('hex')
 const accountSession = new AccountSession()
 const desktopClient = app.isPackaged ? `${process.platform}-${process.arch}/${app.getVersion()}` : ''
@@ -286,12 +288,12 @@ async function proxyToBackend(req, res, backendBaseUrl) {
     session: accountSession, client: desktopClient,
     connectionId: () => desktopConnection?.id || '',
     onLogin: async () => {
-      embeddedBrowser.reset()
+      embeddedBrowser?.reset()
       vault.write({})
       await connectAccount(backendBaseUrl)
     },
     onLogout: reason => {
-      embeddedBrowser.reset()
+      embeddedBrowser?.reset()
       vault.forgetSession(reason === '/api/account/password')
       void desktopConnection?.stop()
       desktopConnection = undefined
@@ -302,11 +304,11 @@ async function proxyToBackend(req, res, backendBaseUrl) {
 function startFrontendServer() {
   const frontendRoot = getFrontendRoot()
   const backendBaseUrl = getBackendBaseUrl()
+  let ownOrigin = ''
 
   frontendServer = http.createServer((req, res) => {
     const requestUrl = new URL(req.url || '/', 'http://127.0.0.1')
-    const ownOrigin = `http://127.0.0.1:${frontendServer.address().port}`
-    if (req.headers.host !== new URL(ownOrigin).host) {
+    if (!ownOrigin || req.headers.host !== new URL(ownOrigin).host) {
       send(res, 403, '请求来源无效', 'text/plain; charset=utf-8'); return
     }
     if (newapiBridge?.handle(req, res)) return
@@ -341,9 +343,10 @@ function startFrontendServer() {
     frontendServer.on('error', reject)
     frontendServer.listen(0, '127.0.0.1', () => {
       const address = frontendServer.address()
-      newapiBridge = new NewAPIBrowserBridge({ backendBaseUrl, frontendUrl: `http://127.0.0.1:${address.port}/`, session: accountSession })
+      ownOrigin = `http://127.0.0.1:${address.port}`
+      newapiBridge = new NewAPIBrowserBridge({ backendBaseUrl, frontendUrl: `${ownOrigin}/`, session: accountSession })
       resolve({
-        url: `http://127.0.0.1:${address.port}/`,
+        url: `${ownOrigin}/`,
         backendBaseUrl,
       })
     })
@@ -381,7 +384,7 @@ async function createWindow() {
 
   mainWindow = win
   if (!app.isPackaged) win.on('page-title-updated', event => { event.preventDefault(); win.setTitle(desktopName) })
-  win.once('closed', () => { mainWindow = undefined; embeddedBrowser.reset() })
+  win.once('closed', () => { mainWindow = undefined; embeddedBrowser?.reset() })
   win.webContents.session.webRequest.onBeforeSendHeaders({ urls: [url + '*'] }, (details, callback) => {
     if (details.webContentsId === win.webContents.id) details.requestHeaders['X-ERP-Local-Window'] = localRequestKey
     callback({ requestHeaders: details.requestHeaders })
@@ -464,13 +467,78 @@ function showDownloadProgress(cancel, kind = 'installer') {
   }
 }
 
+function showInstalling(version) {
+  const status = new BrowserWindow({
+    width: 420, height: 145, resizable: false, minimizable: false, maximizable: false, closable: false,
+    autoHideMenuBar: true, title: '正在安装桌面更新',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  const page = '<meta charset="utf-8"><style>' +
+    'body{font:15px system-ui;padding:12px 18px;margin:0;color:#1f2937}' +
+    '.row{display:flex;align-items:center;gap:10px}' +
+    '.spin{width:16px;height:16px;border:2px solid #cbd5e1;border-top-color:#2563eb;border-radius:50%;animation:s .8s linear infinite;flex:none}' +
+    '@keyframes s{to{transform:rotate(360deg)}}' +
+    '.sub{color:#64748b;font-size:13px;margin-top:8px}' +
+    '</style>' +
+    '<div class="row"><div class="spin"></div><div id="msg">正在校验并准备更新包…</div></div>' +
+    `<p class="sub">目标版本 ${version}，完成后将自动重启，请勿强制退出。</p>`
+  void status.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page)).catch(() => {})
+  status.setProgressBar(2)
+  return {
+    update(text) {
+      if (status.isDestroyed()) return
+      void status.webContents.executeJavaScript(
+        `(()=>{const el=document.getElementById('msg');if(el)el.textContent=${JSON.stringify(String(text))}})()`,
+      ).catch(() => {})
+    },
+    close() {
+      if (!status.isDestroyed()) status.destroy()
+    },
+  }
+}
+
+function shutdownDesktop() {
+  if (shutdownPromise) return shutdownPromise
+  quitting = true
+  updates?.stop()
+  if (frontendServer) {
+    frontendServer.close()
+    frontendServer.closeAllConnections?.()
+    frontendServer = undefined
+  }
+  const activeConnection = desktopConnection
+  const activeRuntime = runtime
+  const activeBrowser = embeddedBrowser
+  desktopConnection = undefined
+  runtime = undefined
+  embeddedBrowser = undefined
+  shutdownPromise = (async () => {
+    await activeConnection?.stop().catch(() => {})
+    await activeRuntime?.stop().catch(() => {})
+    await activeBrowser?.flush().catch(() => {})
+  })().finally(() => {
+    shutdownDone = true
+  })
+  return shutdownPromise
+}
+
+async function prepareForUpdateInstall() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
+  await shutdownDesktop()
+}
+
 app.whenReady().then(async () => {
   if (!ownsInstance) return
   if (app.isPackaged) app.setAsDefaultProtocolClient(DESKTOP_SCHEME)
   if (pendingLinkError) dialog.showErrorBox('无法打开桌面页面', pendingLinkError)
   if (app.isPackaged) {
     updates = createDesktopUpdates({ app, dialog, shell, autoUpdater, origin: desktopUpdateOrigin,
-      showProgress: showDownloadProgress, parentWindow: () => mainWindow,
+      showProgress: showDownloadProgress, showInstalling, parentWindow: () => mainWindow,
+      beforeInstall: prepareForUpdateInstall,
+      hasActiveTasks: () => (runtime?.activeCount || 0) > 0,
+      onIdle: (result) => {
+        if (result !== 'installing' && !starting && !quitting && BrowserWindow.getAllWindows().length === 0) app.quit()
+      },
       nativeSigned: () => canUseNativeUpdates(path.resolve(process.resourcesPath, '../..')),
     })
     const result = await updates.startup()
@@ -488,18 +556,18 @@ app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
-  if (!starting) app.quit()
+  if (!starting && !updates?.isBusy()) app.quit()
 })
 
 app.on('before-quit', (event) => {
   updates?.stop()
   if (frontendServer) {
     frontendServer.close()
+    frontendServer.closeAllConnections?.()
     frontendServer = undefined
   }
-  if (runtime && !quitting) {
+  if ((runtime || desktopConnection || embeddedBrowser || shutdownPromise) && !shutdownDone) {
     event.preventDefault()
-    quitting = true
-    void (async () => { await desktopConnection?.stop(); await runtime.stop(); await embeddedBrowser.flush() })().finally(() => app.quit())
+    void shutdownDesktop().finally(() => app.quit())
   }
 })

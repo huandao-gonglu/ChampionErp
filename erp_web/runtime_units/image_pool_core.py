@@ -21,7 +21,10 @@ from erp_web.schemas.publish import (
     is_pending_asset_ref,
     parse_pending_asset_ref,
 )
+from erp_web.services import image_media_service
 from erp_web.services.local_urls import file_url
+
+_UNSET = object()
 
 
 if TYPE_CHECKING:
@@ -118,26 +121,82 @@ def _display_image_ref(value: str, app_dir: Path | None = None) -> str:
     return ""
 
 
-def _pool_display_item(item: dict[str, Any], app_dir: Path | None = None) -> dict[str, Any]:
+def _display_image_variants(
+    value: str,
+    app_dir: Path | None = None,
+    *,
+    s3_profile: Any = _UNSET,
+    trigger_sync: bool = True,
+) -> dict[str, str]:
+    """将本地路径或 `/file?path=...` 解析为多档位 URL（CDN 优先 + 本地兜底）。"""
+    text = str(value or "").strip()
+    if not text:
+        return {
+            "thumb_url": "",
+            "preview_url": "",
+            "original_url": "",
+            "fallback_thumb_url": "",
+            "fallback_preview_url": "",
+            "content_sha256": "",
+        }
+    local_candidate = image_media_service.extract_local_path_from_ref(text, app_dir)
+    if local_candidate is not None:
+        profile = (
+            image_media_service.current_shared_s3_profile()
+            if s3_profile is _UNSET
+            else s3_profile
+        )
+        return image_media_service.resolve_display_urls(
+            local_candidate,
+            app_dir=app_dir,
+            s3_profile=profile,
+            trigger_sync=trigger_sync,
+        )
+    fallback = _display_image_ref(text, app_dir)
+    return {
+        "thumb_url": fallback,
+        "preview_url": fallback,
+        "original_url": fallback,
+        "fallback_thumb_url": fallback,
+        "fallback_preview_url": fallback,
+        "content_sha256": "",
+    }
+
+
+def _pool_display_item(
+    item: dict[str, Any],
+    app_dir: Path | None = None,
+    *,
+    s3_profile: Any = _UNSET,
+) -> dict[str, Any]:
     raw_preview = str(item.get("preview_url") or "").strip()
     path = str(item.get("path") or "").strip()
     url = str(item.get("url") or "").strip()
-    display_ref = (
-        _display_image_ref(path, app_dir)
-        or _display_image_ref(raw_preview, app_dir)
-        or _display_image_ref(url, app_dir)
-    )
+    variants = {"thumb_url": "", "preview_url": "", "original_url": "", "fallback_thumb_url": "", "fallback_preview_url": "", "content_sha256": ""}
+    for candidate_ref in (path, raw_preview, url):
+        if not candidate_ref:
+            continue
+        resolved = _display_image_variants(candidate_ref, app_dir, s3_profile=s3_profile)
+        if resolved["preview_url"] or resolved["original_url"]:
+            variants = resolved
+            break
+    display_ref = variants["preview_url"] or variants["original_url"]
     has_local_ref = any(_is_local_image_ref(value) for value in (path, raw_preview, url))
     status = str(item.get("status") or "ready")
     note = str(item.get("note") or "")
     if has_local_ref and not display_ref and status == "ready":
         status = "missing_file"
         note = note or "文件不存在或路径错误"
+    content_sha256 = str(item.get("content_sha256") or variants["content_sha256"] or "")
     return {
         "id": str(item.get("id") or ""),
         "path": path,
         "url": display_ref,
+        "thumb_url": variants["thumb_url"],
         "preview_url": display_ref,
+        "original_url": variants["original_url"] or display_ref,
+        "fallback_thumb_url": variants["fallback_thumb_url"],
+        "fallback_preview_url": variants["fallback_preview_url"],
         "origin": str(item.get("origin") or "source"),
         "derived_from_id": str(item.get("derived_from_id") or ""),
         "source_asset_id": str(item.get("source_asset_id") or ""),
@@ -151,7 +210,7 @@ def _pool_display_item(item: dict[str, Any], app_dir: Path | None = None) -> dic
         "status": status,
         "note": note,
         "storage_key": str(item.get("storage_key") or ""),
-        "content_sha256": str(item.get("content_sha256") or ""),
+        "content_sha256": content_sha256,
         "delivery_provider": str(item.get("delivery_provider") or ""),
         "delivery_error": str(item.get("delivery_error") or ""),
         "width_px": item.get("width_px") or item.get("width"),
@@ -286,8 +345,9 @@ def current_image_pool(
                 "note": "generated file sync",
             }
         )
+    s3_profile = image_media_service.current_shared_s3_profile()
     return [
-        _pool_display_item(enrich_image_pool_item_dimensions(item), active_paths.app_dir)
+        _pool_display_item(enrich_image_pool_item_dimensions(item), active_paths.app_dir, s3_profile=s3_profile)
         for item in normalize_image_pool(normalized, "source")
     ]
 
@@ -297,8 +357,9 @@ def current_source_images(
     paths: AppPaths | None = None,
 ) -> list[dict[str, str]]:
     active_paths = _runtime_paths(paths)
+    s3_profile = image_media_service.current_shared_s3_profile()
     pool = [
-        _pool_display_item(item, active_paths.app_dir)
+        _pool_display_item(item, active_paths.app_dir, s3_profile=s3_profile)
         for item in _source_only_pool_items(prod)
     ]
     return pool or image_files(active_paths.source_dir)

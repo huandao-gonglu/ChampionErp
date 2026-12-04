@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import OzonExportDialog from '../OzonExportDialog.vue'
-import { generateOzonExport, previewOzonExport, type OzonExportPreview } from '@/api/ozonExport'
+import { aiFillOzonExport, generateOzonExport, previewOzonExport, type OzonExportPreview } from '@/api/ozonExport'
 
-vi.mock('@/api/ozonExport', () => ({ generateOzonExport: vi.fn(), previewOzonExport: vi.fn() }))
+vi.mock('@/api/ozonExport', () => ({ aiFillOzonExport: vi.fn(), generateOzonExport: vi.fn(), previewOzonExport: vi.fn() }))
 
 const yandexRowPricing: OzonExportPreview['rows'][number]['pricing'] = {
   mode: 'yandex',
@@ -49,7 +49,7 @@ const yandexPricingSummary: OzonExportPreview['pricing'] = {
 
 const preview: OzonExportPreview = {
   ok: true,
-  template: { category: '圣诞装饰品', category_id: '43429543', currency: 'CNY', required_fields: ['货号', '价格'], extra_fields: {}, type_options: [] },
+  template: { category: '圣诞装饰品', category_id: '43429543', currency: 'CNY', required_fields: ['货号', '价格'], extra_fields: {}, type_options: [], attributes: [] },
   rows: [{
     listing_id: 'one',
     seller_sku: 'SKU-01',
@@ -70,6 +70,7 @@ const preview: OzonExportPreview = {
       variant: 'EE031',
       size_cm: '25',
     },
+    field_sources: {},
     errors: [],
     warnings: ['未提供条码，将留空'],
     pricing: yandexRowPricing,
@@ -131,6 +132,7 @@ let wrapper: VueWrapper
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(previewOzonExport).mockResolvedValue(structuredClone(preview))
+  vi.mocked(aiFillOzonExport).mockResolvedValue({ ok: true, model_name: '测试模型', groups_processed: 1, total_filled: 0, rows: [], warnings: [] })
   vi.mocked(generateOzonExport).mockResolvedValue({ ok: true, filename: '导出.xlsx', file_base64: btoa('xlsx bytes') })
   vi.stubGlobal('FileReader', class {
     result = 'data:application/octet-stream;base64,dGVtcGxhdGU='
@@ -316,5 +318,115 @@ describe('Ozon 模板导出弹窗', () => {
     } finally {
       showModal.mockRestore()
     }
+  })
+
+  it('支持一键 AI 补全剩余模板属性并在编辑抽屉中查看与修改选填特征', async () => {
+    const richPreview: OzonExportPreview = {
+      ...structuredClone(preview),
+      template: {
+        category: '水果和蔬菜切片机',
+        category_id: '17035002',
+        currency: 'CNY',
+        required_fields: ['货号', '最高价格，CNY', '品牌', '类型'],
+        extra_fields: {},
+        type_options: [],
+        attributes: [
+          {
+            column: 'AD',
+            attr_id: '4191',
+            name: '简介',
+            value_type: 'multiline',
+            required: false,
+            is_collection: false,
+            max_value_count: 0,
+            options: [],
+            options_total: 0,
+            ai_fillable: false,
+            description: '商品描述',
+          },
+          {
+            column: 'AB',
+            attr_id: '23333',
+            name: '厨房工具的类型',
+            value_type: 'String',
+            required: false,
+            is_collection: false,
+            max_value_count: 1,
+            options: ['切丝护手器', '刨丝碗', '去核器'],
+            options_total: 3,
+            ai_fillable: true,
+            description: '从列表中选择',
+          },
+          {
+            column: 'AM',
+            attr_id: '6383',
+            name: '材料',
+            value_type: 'String',
+            required: false,
+            is_collection: true,
+            max_value_count: 0,
+            options: ['不锈钢', 'ABS塑料'],
+            options_total: 2,
+            ai_fillable: true,
+            description: '材料',
+          },
+        ],
+      },
+      rows: [{
+        ...structuredClone(preview.rows[0]),
+        fields: {
+          ...preview.rows[0].fields,
+          AD: 'Многофункциональная овощерезка',
+          AB: '',
+          AM: '',
+        },
+        field_sources: { AD: 'rule' },
+      }],
+    }
+    const filledPreview: OzonExportPreview = {
+      ...structuredClone(richPreview),
+      rows: [{
+        ...structuredClone(richPreview.rows[0]),
+        fields: {
+          ...richPreview.rows[0].fields,
+          AB: '刨丝碗',
+          AM: '不锈钢;ABS塑料',
+        },
+        field_sources: { AD: 'rule', AB: 'override', AM: 'override' },
+      }],
+      preview_fingerprint: 'preview-ai-filled',
+    }
+    vi.mocked(previewOzonExport)
+      .mockResolvedValueOnce(richPreview)
+      .mockResolvedValueOnce(filledPreview)
+      .mockResolvedValueOnce(filledPreview)
+    vi.mocked(aiFillOzonExport).mockResolvedValueOnce({
+      ok: true,
+      model_name: 'deepseek-flash',
+      groups_processed: 1,
+      total_filled: 2,
+      rows: [{ listing_id: 'one', seller_sku: 'SKU-01', template_fields: { AB: '刨丝碗', AM: '不锈钢;ABS塑料' }, filled_count: 2, skipped_invalid: [] }],
+      warnings: [],
+    })
+
+    await upload()
+    await button('下一步：检查商品')
+    expect(wrapper.get('[data-testid="ozon-export-row"]').text()).toContain('属性 1/3')
+
+    await wrapper.get('[data-testid="ozon-ai-fill-button"]').trigger('click')
+    await flushPromises()
+    expect(aiFillOzonExport).toHaveBeenCalledTimes(1)
+    expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({
+      overrides: { one: { template_fields: { AB: '刨丝碗', AM: '不锈钢;ABS塑料' } } },
+    }))
+    expect(wrapper.get('[data-testid="ozon-export-attributes-bar"]').text()).toContain('deepseek-flash')
+    expect(wrapper.get('[data-testid="ozon-export-row"]').text()).toContain('属性 3/3')
+
+    await button('编辑')
+    await wrapper.get('select[aria-label="厨房工具的类型"]').setValue('去核器')
+    await button('保存并检查')
+    expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({
+      overrides: { one: { template_fields: { AB: '去核器', AM: '不锈钢;ABS塑料' } } },
+    }))
   })
 })

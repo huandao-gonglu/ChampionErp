@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { draftListTitle } from '@/utils/draftDisplayTitle'
+import { handleImageFallback } from '@/utils/draftImages'
 import { computed, ref, watch } from 'vue'
 import { PhCheckCircle, PhDownloadSimple, PhMagnifyingGlass, PhUploadSimple, PhX } from '@phosphor-icons/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
@@ -483,7 +484,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
           <td><input class="size-4 rounded border-accent-300 text-primary-600" type="checkbox" aria-label="勾选草稿" :checked="selectedDraftIds.includes(draftIdOf(row))" :disabled="props.loading || !draftIdOf(row)" @change="toggleDraftSelection(row, ($event.target as HTMLInputElement).checked)" /></td>
           <td class="min-w-0">
             <div class="flex items-center gap-2">
-              <img v-if="row.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="row.mainImage" class="ws-table-thumb" />
+              <img v-if="row.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="row.mainImage" class="ws-table-thumb" @error="handleImageFallback($event, row.mainImageFallback)" />
               <div v-else class="ws-table-thumb--empty">无图</div>
               <div class="min-w-0">
                 <div class="truncate font-semibold text-accent-950 dark:text-white">{{ draftListTitle(row) || '-' }}</div>

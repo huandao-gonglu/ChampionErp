@@ -33,11 +33,15 @@ class DraftChangesApplyRequest(BaseModel):
     platform: Identity
     site: Identity
     category_id: str = Field(default="", max_length=160, description="修改类目属性时必须提供读取时的类目 ID。仅改库存可省略。")
-    changes: list[DraftChange] = Field(min_length=1, max_length=1000,
-        description="合并本轮已确定的全部属性差异，每个 SKU 至多一项；同项 attributes 同时包含颜色、规格等本次所需字段，可合并库存。不得按属性分轮提交整批 SKU。全部校验通过后只保存草稿一次。")
+    changes: list[DraftChange] = Field(default_factory=list, max_length=1000,
+        description="合并本轮已确定的全部属性差异，每个 SKU 至多一项；同项 attributes 同时包含颜色、规格等本次所需字段，可合并库存。不得按属性分轮提交整批 SKU。仅修改 Yandex 保修期限时可省略或为空列表。全部校验通过后只保存草稿一次。")
+    guarantee_period: dict[str, JsonValue] | None = Field(default=None,
+        description="仅 Yandex 草稿支持：设置保修期限 {timePeriod: 非负整数, timeUnit: HOUR|DAY|WEEK|MONTH|YEAR, comment?: <=500字}；传 {} 清空，省略不修改。如用户明确不提供保修，可设 {timePeriod: 0, timeUnit: 'DAY'} 或传 {} 留空；禁止猜测保修承诺。")
 
     @model_validator(mode="after")
     def require_unique_targets(self) -> "DraftChangesApplyRequest":
+        if not self.changes and self.guarantee_period is None:
+            raise ValueError("至少提供一项属性/库存变更或 guarantee_period 修改。")
         ids = [change.sku_id for change in self.changes]
         if len(ids) != len(set(ids)):
             raise ValueError("同一 SKU 或公共属性不得出现多项，请先在脚本中合并。")
@@ -69,3 +73,4 @@ class DraftChangesApplyResult(BaseModel):
     previous_updated_at: str
     updated_at: str
     changes: list[DraftChangeResult] = Field(description="对应全部提交项的实际保存回执，包含未变化项；attributes 只含本次提交字段的实际值，清空字段不再出现。直接逐项核对，不为确认成功而重读整批 SKU。")
+    guarantee_period: dict[str, JsonValue] | None = Field(default=None, description="仅当本次请求包含 guarantee_period 时返回保存后的实际 Yandex 保修期限对象（{} 表示已清空）。")

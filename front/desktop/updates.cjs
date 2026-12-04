@@ -8,6 +8,7 @@ const { pipeline } = require('node:stream/promises')
 const { createNativeUpdateFeed } = require('./native-update-feed.cjs')
 
 const SUFFIXES = { darwin: '.dmg', win32: '.exe', linux: '.AppImage' }
+const PACKAGE_FILE_RE = /^ERP-((?:0|[1-9]\d{0,7})(?:\.(?:0|[1-9]\d{0,7})){2})\.(zip|dmg|exe|AppImage)$/
 const MAX_MANIFEST_BYTES = 16 * 1024
 const CONTINUATION_PATHS = new Set([
   '/api/account/logout', '/api/load-product', '/api/load-draft', '/api/draft-images/state',
@@ -93,7 +94,12 @@ async function hasValidPackage(file, asset) {
 }
 
 function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeSigned, platform = process.platform,
-  arch = process.arch, fetcher = fetch, showProgress, parentWindow = () => null }) {
+  arch = process.arch, fetcher = fetch, showProgress,
+  showInstalling = () => ({ update() {}, close() {} }),
+  beforeInstall = async () => {},
+  hasActiveTasks = () => false,
+  onIdle = () => {},
+  parentWindow = () => null }) {
   const url = new URL(origin)
   if (url.protocol !== 'https:' || url.origin !== origin) throw new Error('桌面更新地址必须是 HTTPS 站点。')
   const base = new URL('/desktop-updates/' + platform + '-' + arch + '/', url)
@@ -131,25 +137,51 @@ function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeS
     }
   }
 
+  async function cleanupOldPackages(latestVersion) {
+    let entries
+    try { entries = await fs.readdir(directory) } catch { return }
+    for (const name of entries) {
+      if (name.startsWith('.download-')) {
+        await fs.rm(path.join(directory, name), { recursive: true, force: true }).catch(() => {})
+        continue
+      }
+      const match = PACKAGE_FILE_RE.exec(name)
+      if (!match) continue
+      const version = match[1]
+      if (compare(version, current) <= 0 || (latestVersion && compare(version, latestVersion) < 0)) {
+        await fs.rm(path.join(directory, name), { force: true }).catch(() => {})
+      }
+    }
+  }
+
   async function installNative(manifest, archive) {
-    const feed = await createNativeUpdateFeed(archive, manifest.macZip, manifest.version)
+    const status = showInstalling(manifest.version)
+    let staged = false
     try {
-      await new Promise((resolve, reject) => {
-        function cleanup() {
-          autoUpdater.removeListener('error', failed)
-          autoUpdater.removeListener('update-not-available', unavailable)
-          autoUpdater.removeListener('update-downloaded', done)
-        }
-        function failed(error) { cleanup(); reject(error) }
-        function done() { cleanup(); resolve() }
-        function unavailable() { failed(new Error('签名更新包尚不可用。')) }
-        autoUpdater.once('error', failed)
-        autoUpdater.once('update-not-available', unavailable)
-        autoUpdater.once('update-downloaded', done)
-        try { autoUpdater.setFeedURL({ url: feed.url }); autoUpdater.checkForUpdates() } catch (error) { failed(error) }
-      })
-    } finally { await feed.close() }
-    autoUpdater.quitAndInstall()
+      const feed = await createNativeUpdateFeed(archive, manifest.macZip, manifest.version)
+      try {
+        await new Promise((resolve, reject) => {
+          function cleanup() {
+            autoUpdater.removeListener('error', failed)
+            autoUpdater.removeListener('update-not-available', unavailable)
+            autoUpdater.removeListener('update-downloaded', done)
+          }
+          function failed(error) { cleanup(); reject(error) }
+          function done() { cleanup(); resolve() }
+          function unavailable() { failed(new Error('签名更新包尚不可用。')) }
+          autoUpdater.once('error', failed)
+          autoUpdater.once('update-not-available', unavailable)
+          autoUpdater.once('update-downloaded', done)
+          try { autoUpdater.setFeedURL({ url: feed.url }); autoUpdater.checkForUpdates() } catch (error) { failed(error) }
+        })
+      } finally { await feed.close() }
+      staged = true
+      status.update('正在关闭本机服务并重启更新…')
+      await beforeInstall()
+    } finally {
+      status.close()
+    }
+    if (staged) autoUpdater.quitAndInstall()
   }
 
   function packagePath(version, suffix) {
@@ -159,17 +191,34 @@ function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeS
   async function downloadPackage(versionUrl, asset, destination, kind = 'installer') {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 })
     const task = new AbortController()
-    const progress = showProgress(() => task.abort(), kind)
+    const progress = showProgress(() => task.abort(new Error('已取消下载。')), kind)
     try {
       await downloadInstaller(new URL(asset.file, versionUrl), asset, destination,
         AbortSignal.any([task.signal, AbortSignal.timeout(20 * 60 * 1000)]), progress.update, fetcher)
+    } catch (error) {
+      if (task.signal.aborted) throw Object.assign(new Error('已取消下载。'), { cancelled: true })
+      if (error?.name === 'TimeoutError') throw new Error('下载超时，请稍后重试。')
+      throw error
     } finally {
       progress.close()
     }
   }
 
+  async function confirmActiveTaskInterrupt() {
+    const response = await message({
+      type: 'warning',
+      message: '当前有进行中的本机任务',
+      detail: '立即安装并重启将会中断正在执行的本机任务，确定继续吗？',
+      buttons: ['仍要安装并重启', '稍后'],
+      cancelId: 1,
+      defaultId: 1,
+    })
+    return response.response === 0
+  }
+
   async function check({ startup = false, manual = false } = {}) {
     const manifest = await policy(manual)
+    await cleanupOldPackages(manifest?.version)
     belowMinimum = !!manifest && compare(current, manifest.minimum) < 0
     if (!manifest || compare(manifest.version, current) <= 0) {
       if (manual) await message({ message: '当前没有可用的桌面更新。', detail: '当前版本 ' + current })
@@ -183,19 +232,35 @@ function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeS
     const native = Boolean(manifest.macZip && await nativeSigned())
     const archive = native ? packagePath(manifest.version, '.zip') : undefined
     const prepared = native && await hasValidPackage(archive, manifest.macZip)
-    const awaitingRestart = !startup && prepared
-    const dismiss = awaitingRestart ? '知道了' : required && startup ? '退出应用' : '稍后'
-    const installOnStartup = '下次启动时可选择「安装并重启」。'
-    const installButton = prepared ? '安装并重启' : '下载并安装'
+    const runtimePrepared = !startup && prepared
+    const activeTasks = runtimePrepared && Boolean(hasActiveTasks())
+    const dismiss = required && startup ? '退出应用' : '稍后'
+    const installButton = prepared ? (startup ? '安装并重启' : '立即安装并重启') : '下载并安装'
     const buttons = native
-      ? (awaitingRestart ? [dismiss] : [startup ? installButton : '下载更新', dismiss])
+      ? [startup || runtimePrepared ? installButton : '下载更新', dismiss]
       : [startup ? '下载并安装' : '下载安装包', dismiss]
     const cancelId = buttons.length - 1
-    const response = await message({ message: prepared ? '桌面新版 ' + manifest.version + ' 已下载' : '发现桌面新版 ' + manifest.version,
-      detail: [required ? '最低可用版本为 ' + manifest.minimum + '。' : '本次为可选更新。',
-        !startup && (required ? '新的业务提交已暂停。请等当前工作结束后安装。' : '当前工作可继续。'),
-        awaitingRestart && installOnStartup,
-        manifest.notes].filter(Boolean).join('\n'), buttons, cancelId, defaultId: awaitingRestart ? cancelId : 0 })
+    const runtimeNotice = runtimePrepared
+      ? [
+          required ? '新的业务提交已暂停，重启安装后即可继续使用。' : '点击「立即安装并重启」将关闭当前窗口、完成更新并自动重新打开。',
+          activeTasks ? '注意：当前有进行中的本机任务，立即重启将会中断这些任务。建议等待完成后再安装。' : null,
+        ]
+      : [
+          required
+            ? (native ? '新的业务提交已暂停。下载完成后可立即重启安装。' : '新的业务提交已暂停。请等当前工作结束后安装。')
+            : (native ? '下载期间当前工作可继续，完成后可选择立即安装并重启或稍后再装。' : '当前工作可继续。'),
+        ]
+    const response = await message({
+      message: prepared ? '桌面新版 ' + manifest.version + ' 已下载' : '发现桌面新版 ' + manifest.version,
+      detail: [
+        required ? '最低可用版本为 ' + manifest.minimum + '。' : '本次为可选更新。',
+        ...(!startup ? runtimeNotice : []),
+        manifest.notes,
+      ].filter(Boolean).join('\n'),
+      buttons,
+      cancelId,
+      defaultId: activeTasks ? cancelId : 0,
+    })
     if (response.response < 0 || response.response === cancelId) return !(startup && required)
     try {
       if (native) {
@@ -204,8 +269,28 @@ function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeS
           await installNative(manifest, archive)
           return 'installing'
         }
-        await message({ message: '更新已下载。', detail: installOnStartup })
-        return true
+        if (runtimePrepared) {
+          if (!activeTasks && hasActiveTasks() && !await confirmActiveTaskInterrupt()) return true
+          await installNative(manifest, archive)
+          return 'installing'
+        }
+        const activeAfterDownload = Boolean(hasActiveTasks())
+        const installReply = await message({
+          message: '桌面新版 ' + manifest.version + ' 已下载',
+          detail: [
+            required ? '最低可用版本为 ' + manifest.minimum + '，新的业务提交已暂停。重启安装后即可继续使用。' : null,
+            activeAfterDownload
+              ? '注意：当前有进行中的本机任务，立即重启将会中断这些任务。建议等待完成后再安装。'
+              : '点击「立即安装并重启」将关闭当前窗口、完成更新并自动重新打开；选择「稍后」可在下次启动或菜单中安装。',
+          ].filter(Boolean).join('\n'),
+          buttons: ['立即安装并重启', '稍后'],
+          cancelId: 1,
+          defaultId: activeAfterDownload ? 1 : 0,
+        })
+        if (installReply.response !== 0) return true
+        if (!activeAfterDownload && hasActiveTasks() && !await confirmActiveTaskInterrupt()) return true
+        await installNative(manifest, archive)
+        return 'installing'
       }
       const destination = packagePath(manifest.version, SUFFIXES[platform])
       if (!await hasValidPackage(destination, manifest.installer)) {
@@ -220,13 +305,25 @@ function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeS
       shell.showItemInFolder(destination)
       return !(startup && required)
     } catch (error) {
-      await message({ type: 'warning', message: '本次更新未完成。', detail: error.message })
+      if (!error?.cancelled) {
+        await message({ type: 'warning', message: '本次更新未完成。', detail: error.message })
+      }
       return !(startup && required)
     }
   }
 
-  function run(options) {
-    if (!busy) busy = check(options).finally(() => { busy = undefined })
+  function run(options, onError) {
+    if (!busy) {
+      busy = check(options)
+        .catch(error => {
+          if (onError) return onError(error)
+          throw error
+        })
+        .then(
+          result => { busy = undefined; onIdle(result); return result },
+          error => { busy = undefined; onIdle(undefined); throw error },
+        )
+    }
     return busy
   }
   return {
@@ -234,8 +331,9 @@ function createDesktopUpdates({ app, dialog, shell, autoUpdater, origin, nativeS
       if (!belowMinimum || method !== 'POST' || !pathname.startsWith('/api/')) return false
       return !CONTINUATION_PATHS.has(pathname)
     },
+    isBusy: () => Boolean(busy),
     startup: () => run({ startup: true }),
-    manual: () => run({ manual: true }).catch(error => message({ type: 'warning', message: '检查更新失败', detail: error.message })),
+    manual: () => run({ manual: true }, error => message({ type: 'warning', message: '检查更新失败', detail: error.message })),
     watch() {
       timer = setInterval(() => { void run({}).catch(() => {}) }, 30 * 60 * 1000)
       timer.unref()

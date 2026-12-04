@@ -65,8 +65,14 @@ def handle_ozon_export_download(handler):
     handler.send_json(result, status)
 
 
+def handle_ozon_export_ai_fill(handler):
+    result, status = online_product_facade.export_ozon_ai_fill(validate_request_payload(handler.read_body(), endpoint=handler.path))
+    handler.send_json(result, status)
+
+
 POST_HANDLERS = {
     "/api/online-products/ozon-export/preview": handle_ozon_export_preview,
+    "/api/online-products/ozon-export/ai-fill": handle_ozon_export_ai_fill,
     "/api/online-products/ozon-export/download": handle_ozon_export_download,
     "/api/online-products/refresh-sales": handle_refresh_sales,
     "/api/online-products/refresh-status": handle_refresh_status,

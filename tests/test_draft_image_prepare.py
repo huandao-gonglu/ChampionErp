@@ -747,3 +747,290 @@ def test_draft_images_wait_supports_batches_and_includes_draft_label(monkeypatch
     # 2. 单批次 wait 摘要自动带上草稿商品简称。
     single_state = reader.read_job_state(job1.batch_id)
     assert single_state.status == "success" and "「编织凉鞋夏款」" in single_state.summary
+
+
+def _generate_manual_image_set(monkeypatch, app_dir, *, fail_scene=False, count=3):
+    product, draft, raw = setup_sources(app_dir)
+    calls = image_model(monkeypatch, raw, fail_scene=fail_scene)
+    plan_res, plan_status = image_facade.plan_draft_image_set_payload({
+        "product_id": product["product_id"],
+        "draft_id": draft["draft_id"],
+        "updated_at": draft["updated_at"],
+        "source_image_ids": ["common"],
+        "sku_ids": [row["sku_id"] for row in draft["sku_items"] if row.get("selected")],
+        "common_strategy": "preset_slots",
+        "count": count,
+    })
+    assert plan_status == 200
+    request_id = "draft_image_set_manual_1"
+    gen_res, gen_status = image_facade.generate_draft_image_set_payload({
+        "product_id": product["product_id"],
+        "draft_id": draft["draft_id"],
+        "updated_at": plan_res["updated_at"],
+        "request_id": request_id,
+        "plan": plan_res["plan"],
+    })
+    assert gen_status == 200
+    done = finish(draft["draft_id"])
+    return product, draft, raw, calls, request_id, done["image_batch"]
+
+
+def test_manual_image_set_inspect_and_apply_to_draft(monkeypatch, app_dir):
+    from erp_web.business_query_composition import build_business_data_catalog
+    from erp_web.product_model.draft_progress import compute_draft_progress, draft_progress_facts_from_raw
+    from erp_web.runtime_units.draft_image_prepare import apply_draft_image_set
+    from erp_web.runtime_units.image_capabilities import prepare_image_desktop_handoff
+    from erp_web.runtime_units.product_write_capabilities import ProductWriteCapabilityScope, draft_read
+    from erp_web.schemas.business_data import DataReadRequest
+    from erp_web.schemas.image_capabilities import DraftImageSetApplyRequest
+    from erp_web.schemas.product_write_capabilities import DraftReadRequest
+
+    product, draft, _raw, calls, request_id, batch = _generate_manual_image_set(monkeypatch, app_dir)
+    context = get_context()
+    assert batch["success"] == 5 and batch["failed"] == 0
+    # 手动生成套图只写入素材池，尚未应用到草稿。
+    before = context.products.draft_record(draft["draft_id"])
+    assert before["images"] == draft["images"]
+    assert not (before["sku_items"][0].get("overrides") or {}).get("image_asset_id")
+
+    # 1. draft_read 立即暴露 pending_image_set 摘要。
+    read_res = draft_read(
+        DraftReadRequest(draft_id=draft["draft_id"]),
+        ProductWriteCapabilityScope(products=context.products, image_batches=context.image_batches),
+    )
+    pending = read_res.draft.image_preparation.get("pending_image_set")
+    assert pending and pending["batch_id"] == request_id and pending["source"] == "manual"
+    assert pending["terminal"] is True and pending["success"] == 5 and pending["already_applied"] is False
+
+    # 2. 共用业务查询 draft.image_set 返回完整套图页与状态。
+    catalog = build_business_data_catalog(context)
+    inspected = catalog.read(
+        DataReadRequest(resource="draft.image_set", params={"draft_id": draft["draft_id"]}),
+        permissions={"draft.read"},
+    )
+    assert inspected.data["has_image_set"] is True
+    assert inspected.data["batch_id"] == request_id
+    assert inspected.data["source"] == "manual"
+    assert inspected.data["already_applied"] is False
+    assert inspected.data["applicable_common_count"] == 3
+    assert inspected.data["applicable_sku_count"] == 2
+    assert len(inspected.data["pages"]) == 5
+
+    # 3. draft_images_prepare(auto) 不会忽视手动套图而重复生图，也不会触发桌面交接。
+    call_count = len(calls)
+    assert prepare_image_desktop_handoff(context, "draft_images_prepare", {"draft_id": draft["draft_id"]}) is None
+    auto_res = prepare(draft)
+    assert auto_res.status == "needs_confirmation" and auto_res.batch_id == request_id
+    assert "draft_image_set_apply" in auto_res.message
+    assert len(calls) == call_count
+
+    # 4. 调用 draft_image_set_apply 应用到草稿（纯本地写入，零模型调用）。
+    applied = apply_draft_image_set(DraftImageSetApplyRequest(draft_id=draft["draft_id"]), context=context)
+    assert applied.changed is True and applied.source == "manual" and applied.batch_id == request_id
+    assert applied.applied_common_count == 3 and applied.applied_sku_count == 2
+    assert len(applied.applied_sku_ids) == 2
+    assert applied.image_preparation_status == "generated"
+    assert len(calls) == call_count
+
+    after = context.products.draft_record(draft["draft_id"])
+    assert len(after["images"]) == 3 and after["images"][0]["role"] == "main"
+    assert after["images"] != draft["images"]
+    assert after["sku_items"][0]["overrides"]["image_asset_id"]
+    assert after["sku_items"][1]["overrides"]["image_asset_id"]
+    assert after["image_preparation"]["mode"] == "generated"
+    assert after["image_preparation"]["batch_id"] == request_id
+
+    progress = compute_draft_progress(draft_progress_facts_from_raw(after))
+    img_step = next(step for step in progress["steps"] if step["key"] == "images")
+    assert img_step["state"] == "done"
+
+    # 5. 应用后 draft_read 不再报 pending_image_set，重复应用幂等，auto 准备直接复用。
+    read_after = draft_read(
+        DraftReadRequest(draft_id=draft["draft_id"]),
+        ProductWriteCapabilityScope(products=context.products, image_batches=context.image_batches),
+    )
+    assert "pending_image_set" not in read_after.draft.image_preparation
+    assert read_after.draft.image_preparation["status"] == "generated"
+
+    again = apply_draft_image_set(DraftImageSetApplyRequest(draft_id=draft["draft_id"]), context=context)
+    assert again.changed is False and again.updated_at == after["updated_at"]
+    assert prepare(draft).status == "generated" and len(calls) == call_count
+
+
+def test_manual_image_set_apply_partial_failure_scope_and_page_keys(monkeypatch, app_dir):
+    from erp_web.runtime_units.draft_image_prepare import apply_draft_image_set
+    from erp_web.schemas.image_capabilities import DraftImageSetApplyRequest
+
+    _product, draft, _raw, _calls, request_id, batch = _generate_manual_image_set(
+        monkeypatch, app_dir, fail_scene=True, count=4,
+    )
+    context = get_context()
+    assert batch["failed"] == 1 and batch["success"] >= 3
+
+    # 默认严格模式遇到失败页会拒绝并给出失败与成功清单。
+    with pytest.raises(BusinessCapabilityError) as exc_info:
+        apply_draft_image_set(DraftImageSetApplyRequest(draft_id=draft["draft_id"]), context=context)
+    assert exc_info.value.code == "IMAGE_SET_PARTIAL"
+    assert exc_info.value.details["batch_id"] == request_id
+    assert len(exc_info.value.details["failed_pages"]) == 1
+
+    # 按 page_keys 指定自定义顺序且仅应用共用主图。
+    success_common_keys = [
+        page["key"]
+        for page, item in zip(batch["image_set"]["pages"], batch["items"])
+        if page["scope"] == "common" and item["status"] == "success"
+    ]
+    assert len(success_common_keys) >= 2
+    reversed_two = [success_common_keys[1], success_common_keys[0]]
+    partial_common = apply_draft_image_set(
+        DraftImageSetApplyRequest(
+            draft_id=draft["draft_id"],
+            scope="common_only",
+            page_keys=reversed_two,
+        ),
+        context=context,
+    )
+    assert partial_common.changed is True and partial_common.applied_common_count == 2 and partial_common.applied_sku_count == 0
+    assert partial_common.applied_page_keys == reversed_two
+    assert partial_common.image_preparation_status == "needs_confirmation"
+    after_common = context.products.draft_record(draft["draft_id"])
+    assert len(after_common["images"]) == 2 and after_common["images"][0]["role"] == "main"
+    assert not (after_common["sku_items"][0].get("overrides") or {}).get("image_asset_id")
+
+    # 显式 allow_partial=True 可应用该批次全部已成功页面（含 SKU），但仍不伪标全批 generated。
+    partial_all = apply_draft_image_set(
+        DraftImageSetApplyRequest(draft_id=draft["draft_id"], allow_partial=True),
+        context=context,
+    )
+    assert partial_all.changed is True and len(partial_all.skipped_page_keys) == 1
+    assert partial_all.applied_sku_count == 2
+    assert partial_all.image_preparation_status == "needs_confirmation"
+
+
+def test_manual_image_set_apply_guards_unselected_sku_missing_asset_and_cross_draft(monkeypatch, app_dir):
+    from erp_web.runtime_units.draft_image_prepare import apply_draft_image_set, inspect_draft_image_set
+    from erp_web.schemas.image_capabilities import DraftImageSetApplyRequest
+
+    product, draft, _raw, _calls, request_id, batch = _generate_manual_image_set(monkeypatch, app_dir)
+    context = get_context()
+
+    # 1. 取消勾选一个 SKU 后，默认拒绝；allow_partial=True 时跳过未勾选 SKU 并应用其余页面。
+    draft_unselected = deepcopy(context.products.draft_record(draft["draft_id"]))
+    unselected_sku_id = draft_unselected["sku_items"][1]["sku_id"]
+    draft_unselected["sku_items"][1]["selected"] = False
+    context.products.save_draft_content(draft_unselected)
+
+    with pytest.raises(BusinessCapabilityError) as exc_info:
+        apply_draft_image_set(DraftImageSetApplyRequest(draft_id=draft["draft_id"]), context=context)
+    assert exc_info.value.code == "IMAGE_SET_SKU_NOT_SELECTED"
+    assert unselected_sku_id in exc_info.value.details["unselected_sku_ids"]
+
+    partial = apply_draft_image_set(
+        DraftImageSetApplyRequest(draft_id=draft["draft_id"], allow_partial=True),
+        context=context,
+    )
+    assert partial.changed is True and unselected_sku_id in partial.skipped_sku_ids
+    assert partial.applied_sku_count == 1
+
+    # 2. 同商品复制的新草稿：默认无本草稿批次报错，但在 draft.image_set.product_batches 可见，传 batch_id 可跨草稿应用。
+    draft_reselected = deepcopy(context.products.draft_record(draft["draft_id"]))
+    draft_reselected["sku_items"][1]["selected"] = True
+    context.products.save_draft_content(draft_reselected)
+    dup_res, dup_err, _ = context.products.duplicate_draft_from_index(draft["draft_id"])
+    assert dup_err is None
+    draft2_id = dup_res["draft"]["draft_id"]
+
+    with pytest.raises(BusinessCapabilityError) as not_found_exc:
+        apply_draft_image_set(DraftImageSetApplyRequest(draft_id=draft2_id), context=context)
+    assert not_found_exc.value.code == "IMAGE_SET_NOT_FOUND"
+
+    inspected2 = inspect_draft_image_set(context, draft2_id)
+    assert inspected2["has_image_set"] is False
+    assert any(item["batch_id"] == request_id for item in inspected2["product_batches"])
+
+    cross_applied = apply_draft_image_set(
+        DraftImageSetApplyRequest(draft_id=draft2_id, batch_id=request_id),
+        context=context,
+    )
+    assert cross_applied.batch_id == request_id and cross_applied.applied_common_count == 3 and cross_applied.applied_sku_count == 2
+
+    # 3. 若生成素材从商品素材池中被删除，应明确报错 IMAGE_SET_ASSET_MISSING。
+    removed_asset_id = batch["items"][0]["result_asset_ids"][0]
+    latest_product = context.products.load_product_from_index(product["product_id"], "")
+    latest_product["source"]["image_pool"] = [
+        item for item in latest_product["source"]["image_pool"] if item["id"] != removed_asset_id
+    ]
+    context.products.save_product(latest_product)
+    with pytest.raises(BusinessCapabilityError) as missing_exc:
+        apply_draft_image_set(DraftImageSetApplyRequest(draft_id=draft["draft_id"]), context=context)
+    assert missing_exc.value.code == "IMAGE_SET_ASSET_MISSING"
+
+
+def test_draft_image_set_apply_tool_discovery_and_not_direct_only(app_dir):
+    from types import SimpleNamespace
+    from erp_web.ai_capability_composition import APPLICATION_CAPABILITY_CATALOG, _WRITE_CAPABILITIES
+    from erp_web.facades.agent_capability_facade import build_global_chat_toolset
+    from erp_web.services.ai_tool_discovery import match_tool_queries
+
+    assert "draft_image_set_apply" in APPLICATION_CAPABILITY_CATALOG.tools
+    assert "draft_image_set_apply" in _WRITE_CAPABILITIES
+    toolset = build_global_chat_toolset(get_context())
+    binding = toolset.get("draft_image_set_apply")
+    assert binding is not None
+    assert not binding.direct_only
+    assert binding.desktop_policy is None
+    assert binding.unavailable_reason is None
+
+    defs = [
+        SimpleNamespace(name=name, description=item.definition.description)
+        for name, item in toolset.bindings.items()
+    ]
+    ctx = SimpleNamespace(discovered_tool_names=())
+    for query in ("应用套图", "手动生成套图", "采用套图"):
+        hits = match_tool_queries(ctx, [query], defs)
+        assert "draft_image_set_apply" in hits, f"查询 {query!r} 未命中 draft_image_set_apply：{hits}"
+
+
+def test_draft_image_set_apply_respects_authorized_draft_scope(monkeypatch, app_dir):
+    from datetime import datetime, timedelta, timezone
+    from erp_web.facades.agent_capability_facade import build_global_chat_toolset
+    from erp_web.schemas.ai_tools import AiToolExecutionError
+    from erp_web.schemas.ai_trace import AiExecutionContext
+
+    _product, draft, _raw, _calls, request_id, _batch = _generate_manual_image_set(monkeypatch, app_dir)
+    context = get_context()
+    toolset = build_global_chat_toolset(context)
+    binding = toolset.get("draft_image_set_apply")
+    assert binding is not None
+
+    deadline = datetime.now(timezone.utc) + timedelta(minutes=5)
+    denied_ctx = AiExecutionContext(
+        task_run_id="run-1",
+        attempt_id="attempt-1",
+        deadline_at=deadline,
+        budget_profile="global.chat.default",
+        actor_id="local-user",
+        tenant_id="local",
+        permissions=frozenset({"image.write", "draft.read", "product.read"}),
+        business_scope={"target_draft_ids": '["other-draft"]'},
+        idempotency_context={"operation_key": "op-denied"},
+        allow_write=True,
+    )
+    with pytest.raises(AiToolExecutionError) as denied_exc:
+        binding.executor({"draft_id": draft["draft_id"]}, denied_ctx)
+    assert denied_exc.value.code == "DRAFT_OUTSIDE_AUTHORIZED_SCOPE"
+
+    allowed_ctx = AiExecutionContext(
+        task_run_id="run-2",
+        attempt_id="attempt-2",
+        deadline_at=deadline,
+        budget_profile="global.chat.default",
+        actor_id="local-user",
+        tenant_id="local",
+        permissions=frozenset({"image.write", "draft.read", "product.read"}),
+        business_scope={"target_draft_ids": f'["{draft["draft_id"]}"]'},
+        idempotency_context={"operation_key": "op-allowed"},
+        allow_write=True,
+    )
+    result = binding.executor({"draft_id": draft["draft_id"]}, allowed_ctx)
+    assert result["changed"] is True and result["batch_id"] == request_id and result["source"] == "manual"

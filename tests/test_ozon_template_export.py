@@ -687,3 +687,242 @@ def test_online_product_service_wires_context_recalculate_engine(monkeypatch):
         assert Decimal("0") <= Decimal(preview["rows"][0]["pricing"]["profit_cny"]) < Decimal("0.05")
     finally:
         service.close()
+
+
+def _rich_slicer_template_bytes() -> bytes:
+    names = {
+        "list_name": "模板", "offer_id": "货号", "name": "商品名称", "price": "最高价格，CNY",
+        "barcode": "条形码（序列号/EAN）", "weight": "毛重，克", "width": "包装宽度，毫米",
+        "height": "包装高度，毫米", "depth": "包装长度，毫米", "picture": "主图链接",
+        "pictures": "附加图片链接", "desc_type": "类型", "review_promo": "加速评价收集",
+        "promotion_no": "否", "no_brand": "无品牌",
+    }
+    info = {
+        "name": "水果和蔬菜切片机",
+        "additional_column_by_name": names,
+        "attributes": {
+            "85": {"Name": "品牌", "IsRequired": True, "IsOversized": True, "LookupData": {"Values": {}}},
+            "9048": {"Name": "型号名称（针对合并为一张商品卡片）", "IsRequired": False},
+            "8229": {"Name": "类型", "IsRequired": True, "LookupData": {"Values": {"1": {"ID": 1, "Value": "水果和蔬菜切片机"}}}},
+            "4191": {"Name": "简介", "Type": "multiline", "IsRequired": False},
+            "10096": {
+                "Name": "商品颜色", "Type": "String", "IsRequired": False, "IsCollection": True,
+                "LookupData": {"Values": {"1": {"ID": 1, "Value": "灰色"}, "2": {"ID": 2, "Value": "绿色"}, "3": {"ID": 3, "Value": "红色"}}},
+            },
+            "10097": {"Name": "颜色名称", "Type": "String", "IsRequired": False},
+            "6949": {"Name": "物品数量", "Type": "Integer", "IsRequired": False},
+            "4383": {"Name": "商品重量，克", "Type": "Decimal", "IsRequired": False},
+            "4382": {"Name": "尺寸，毫米", "Type": "String", "IsRequired": False},
+            "8415": {"Name": "长度，厘米", "Type": "Decimal", "IsRequired": False},
+            "4384": {"Name": "配套", "Type": "multiline", "IsRequired": False},
+            "4389": {
+                "Name": "原产国", "Type": "String", "IsRequired": False, "IsCollection": True,
+                "LookupData": {"Values": {"90296": {"ID": 90296, "Value": "中国"}, "90295": {"ID": 90295, "Value": "俄罗斯"}}},
+            },
+            "6383": {
+                "Name": "材料", "Type": "String", "IsRequired": False, "IsCollection": True,
+                "LookupData": {"Values": {"1": {"ID": 1, "Value": "不锈钢"}, "2": {"ID": 2, "Value": "ABS塑料"}, "3": {"ID": 3, "Value": "硅胶"}}},
+            },
+            "23333": {
+                "Name": "厨房工具的类型", "Type": "String", "IsRequired": False, "IsCollection": False, "MaxValueCount": 1,
+                "LookupData": {"Values": {"1": {"ID": 1, "Value": "刨丝碗"}, "2": {"ID": 2, "Value": "螺旋切屑机"}}},
+            },
+            "11912": {
+                "Name": "刨丝器功能", "Type": "String", "IsRequired": False, "IsCollection": True,
+                "LookupData": {"Values": {"1": {"ID": 1, "Value": "带容器"}, "2": {"ID": 2, "Value": "带一组喷嘴"}}},
+            },
+            "23171": {"Name": "#主题标签", "Type": "String", "IsRequired": False},
+            "22232": {
+                "Name": "欧亚经济联盟的HS编码", "Type": "String", "IsRequired": False,
+                "LookupData": {"Values": {"1": {"ID": 1, "Value": "8205510090"}}},
+            },
+        },
+    }
+    encoded = base64.b64encode(json.dumps(info, ensure_ascii=False).encode()).decode()
+
+    def sheet(rows, *, main=False):
+        root = ET.Element("worksheet", {"xmlns": MAIN})
+        if main:
+            ET.SubElement(root, "dimension", {"ref": "A1:AQ100"})
+        data = ET.SubElement(root, "sheetData")
+        for index, values in enumerate(rows, 1):
+            row = ET.SubElement(data, "row", {"r": str(index)})
+            for column, value in values.items():
+                cell = ET.SubElement(row, "c", {"r": f"{column}{index}", "s": "1", "t": "inlineStr"})
+                ET.SubElement(ET.SubElement(cell, "is"), "t").text = value
+        if main:
+            ET.SubElement(root, "autoFilter", {"ref": "A4:AQ5"})
+        return ET.tostring(root)
+
+    headers = {
+        "A": "№", "B": "货号*", "C": "商品名称", "D": "最高价格，CNY*", "F": "加速评价收集",
+        "I": "条形码（序列号/EAN）", "J": "欧亚经济联盟的HS编码",
+        "K": "毛重，克*", "L": "包装宽度，毫米*", "M": "包装高度，毫米*", "N": "包装长度，毫米*",
+        "O": "主图链接*", "P": "附加图片链接", "R": "品牌*", "S": "型号名称（针对合并为一张商品卡片）",
+        "T": "商品颜色", "U": "颜色名称", "V": "物品数量", "W": "类型*", "X": "商品重量，克",
+        "AB": "厨房工具的类型", "AC": "#主题标签", "AD": "简介", "AG": "尺寸，毫米", "AH": "长度，厘米",
+        "AJ": "刨丝器功能", "AM": "材料", "AO": "原产国", "AQ": "配套",
+    }
+    configs = [{"A": key, "B": value} for key, value in {
+        "CURRENCY": "CNY", "DESCRIPTION_CATEGORY_ID": "17035002",
+        "PRODUCTS_FIRST_DATA_ROW_INDEX": "5", "PRODUCTS_TITLE_ROW_INDEX": "2",
+    }.items()]
+    parts = {
+        "xl/workbook.xml": f'<workbook xmlns="{MAIN}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="模板" sheetId="1" r:id="r1"/><sheet name="configs" sheetId="2" r:id="r2" state="hidden"/><sheet name="info" sheetId="3" r:id="r3" state="hidden"/></sheets><definedNames><definedName localSheetId="0" name="_xlnm._FilterDatabase">模板!$A$4:$AQ$5</definedName></definedNames></workbook>'.encode(),
+        "xl/_rels/workbook.xml.rels": b'<Relationships>' + b''.join(f'<Relationship Id="r{i}" Target="worksheets/sheet{i}.xml"/>'.encode() for i in range(1, 4)) + b'</Relationships>',
+        "xl/worksheets/sheet1.xml": sheet([{"B": "官方说明"}, headers, {"B": "必填字段"}, {"B": "填写帮助"}, {"A": "1", "F": "Да", "W": "水果和蔬菜切片机"}], main=True),
+        "xl/worksheets/sheet2.xml": sheet(configs),
+        "xl/worksheets/sheet3.xml": sheet([{"A": encoded[:80], "B": encoded[80:]}]),
+        "xl/styles.xml": b'<styleSheet xmlns="' + MAIN.encode() + b'"/>',
+        "[Content_Types].xml": b'<Types/>',
+    }
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in parts.items():
+            archive.writestr(name, content)
+    return output.getvalue()
+
+
+def test_deterministic_attribute_mapping_and_xlsx_write(exporter):
+    service, body = exporter
+    row = service.store.get("listing-0")
+    row.title = "Многофункциональная овощерезка-терка 14 предметов"
+    row.content = {
+        "description": "Удобная кухонная овощерезка из нержавеющей стали с контейнером.",
+        "attributes": [
+            {"parameterId": 13887626, "value": "серый", "name": "Цвет для фильтра"},
+            {"parameterId": 14871214, "value": "серый 14 в 1", "name": "Название цвета от производителя"},
+            {"parameterId": 14805583, "unitId": 6145205, "value": "14", "name": "Единиц в одной упаковке"},
+            {"parameterId": 16064056, "value": "Китай", "name": "Страна производства"},
+            {"parameterId": 17352854, "value": "нержавеющая сталь", "name": "Материал"},
+            {"parameterId": 17352854, "value": "ABS пластик", "name": "Материал"},
+            {"parameterId": 16382542, "value": "Контейнер, 7 насадок, держатель", "name": "Подробная комплектация"},
+            {"parameterId": 23674510, "unitId": 6146429, "value": "520", "name": "Вес"},
+            {"parameterId": 23674610, "unitId": 8, "value": "31.5", "name": "Длина"},
+            {"parameterId": 23679910, "unitId": 8, "value": "11.5", "name": "Ширина"},
+            {"parameterId": 14805336, "unitId": 8, "value": "11", "name": "Высота"},
+        ],
+    }
+    row.snapshot["offer"]["vendor"] = "无品牌"
+    row.snapshot["offer"]["groupId"] = "Slicer-14"
+    row.snapshot["offer"]["description"] = row.content["description"]
+    service.store.save(row)
+
+    req = {
+        "account_id": "business:campaign",
+        "listing_ids": ["listing-0"],
+        "template_name": "切片机.xlsx",
+        "template_base64": base64.b64encode(_rich_slicer_template_bytes()).decode(),
+    }
+    preview = service.preview(req)
+    assert preview["summary"]["missing"] == 0
+    fields = preview["rows"][0]["fields"]
+    sources = preview["rows"][0]["field_sources"]
+    assert fields["AD"] == "Удобная кухонная овощерезка из нержавеющей стали с контейнером."
+    assert fields["T"] == "灰色"
+    assert fields["U"] == "серый 14 в 1"
+    assert fields["V"] == "14"
+    assert fields["X"] == "520"
+    assert fields["AH"] == "31.5"
+    assert fields["AG"] == "315x115x110"
+    assert fields["AM"] == "不锈钢;ABS塑料"
+    assert fields["AO"] == "中国"
+    assert fields["AQ"] == "Контейнер, 7 насадок, держатель"
+    assert sources["AD"] == sources["T"] == sources["AM"] == "rule"
+
+    # 验证可选属性与人工覆盖均正确写入最终 XLSX
+    req["overrides"] = {"listing-0": {"template_fields": {"AB": "刨丝碗", "AJ": "带容器;带一组喷嘴"}}}
+    preview2 = service.preview(req)
+    assert preview2["rows"][0]["field_sources"]["AB"] == "override"
+    result = service.download({**req, "preview_fingerprint": preview2["preview_fingerprint"]})
+    cells, _ = read_cells(base64.b64decode(result["file_base64"]))
+    assert cells["AD5"] == fields["AD"]
+    assert cells["T5"] == "灰色"
+    assert cells["U5"] == "серый 14 в 1"
+    assert cells["V5"] == "14"
+    assert cells["X5"] == "520"
+    assert cells["AG5"] == "315x115x110"
+    assert cells["AH5"] == "31.5"
+    assert cells["AB5"] == "刨丝碗"
+    assert cells["AJ5"] == "带容器;带一组喷嘴"
+    assert cells["AM5"] == "不锈钢;ABS塑料"
+    assert cells["AO5"] == "中国"
+    assert cells["AQ5"] == "Контейнер, 7 насадок, держатель"
+
+
+def test_ai_fill_groups_skus_validates_dictionary_and_blocks_non_ai_columns(exporter, monkeypatch):
+    from erp_web.facades import online_product_facade
+    from erp_web.http_route_units.online_product_routes import POST_HANDLERS
+    from erp_web.services import ai_gateway_providers
+    from erp_web.services.ozon_export_ai_fill import OzonExportAiFiller, _AiAttrEntry, _AiGroupFillOutput, _AiSkuAttributes
+
+    service, _ = exporter
+    for index, (color, count) in enumerate([("серый", "14"), ("зеленый", "16")]):
+        row = service.store.get(f"listing-{index}")
+        row.title = f"Многофункциональная овощерезка-терка {count} предметов"
+        row.content = {
+            "description": "Овощерезка с контейнером и набором насадок для овощей.",
+            "attributes": [{"parameterId": 13887626, "value": color}],
+        }
+        row.snapshot["offer"]["vendor"] = "无品牌"
+        row.snapshot["offer"]["groupId"] = "Slicer-Group"
+        row.snapshot["offer"]["description"] = row.content["description"]
+        service.store.save(row)
+
+    calls = []
+
+    def fake_chat_structured(_app_dir, _cfg, use_case_id, messages, *, output_type, **_kwargs):
+        calls.append((use_case_id, messages))
+        return _AiGroupFillOutput(
+            shared=[
+                _AiAttrEntry(column="AB", value="刨丝碗"),
+                _AiAttrEntry(column="AJ", value="带容器;带一组喷嘴;不存在的幻觉项"),
+                _AiAttrEntry(column="AC", value="#овощерезка #терка_для_овощей 无效词 #кухня"),
+                _AiAttrEntry(column="J", value="8205510090"),  # HS 编码不允许 AI 填
+                _AiAttrEntry(column="AD", value="篡改简介"),     # 简介不允许 AI 填
+                _AiAttrEntry(column="T", value="红色"),          # 规则已填颜色，不应被覆盖
+            ],
+            per_sku=[
+                _AiSkuAttributes(seller_sku="SELL-0", attributes=[_AiAttrEntry(column="V", value="14")]),
+                _AiSkuAttributes(seller_sku="SELL-1", attributes=[_AiAttrEntry(column="V", value="16")]),
+            ],
+        )
+
+    monkeypatch.setattr(ai_gateway_providers, "resolve_model_for_use_case", lambda *_a, **_k: {"id": "m1", "name": "mock-llm"})
+    service.ai_filler = OzonExportAiFiller(app_dir=".", load_app_config=lambda: {}, chat_structured=fake_chat_structured)
+
+    monkeypatch.setattr(online_product_facade, "get_context", lambda: SimpleNamespace(online_products=SimpleNamespace(ozon_export=service)))
+    responses = []
+    req = {
+        "account_id": "business:campaign",
+        "listing_ids": ["listing-0", "listing-1"],
+        "template_name": "切片机.xlsx",
+        "template_base64": base64.b64encode(_rich_slicer_template_bytes()).decode(),
+    }
+    handler = SimpleNamespace(
+        path="/api/online-products/ozon-export/ai-fill",
+        read_body=lambda: req,
+        send_json=lambda data, status: responses.append((data, status)),
+    )
+    POST_HANDLERS[handler.path](handler)
+    payload, status = responses[-1]
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["model_name"] == "mock-llm"
+    # 同 groupId 2 个 SKU 合并为 1 次 AI 调用
+    assert payload["groups_processed"] == 1 and len(calls) == 1
+    row0, row1 = payload["rows"]
+    assert row0["template_fields"] == {
+        "AB": "刨丝碗",
+        "AJ": "带容器;带一组喷嘴",
+        "AC": "#овощерезка #терка_для_овощей #кухня",
+        "V": "14",
+    }
+    assert row1["template_fields"] == {
+        "AB": "刨丝碗",
+        "AJ": "带容器;带一组喷嘴",
+        "AC": "#овощерезка #терка_для_овощей #кухня",
+        "V": "16",
+    }
+    # 非 AI 属性（HS 编码 J、简介 AD）及规则已填属性（颜色 T）均未被写入
+    assert not ({"J", "AD", "T"} & set(row0["template_fields"]))

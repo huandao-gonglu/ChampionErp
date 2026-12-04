@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import html
+import re
 import urllib.parse
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+
+from erp_web.services import image_media_service
+from erp_web.services.image_hosting_config import PREVIEW_VARIANTS
+
+_VERSION_FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 FRONTEND_CONTENT_TYPES = {
@@ -31,12 +37,37 @@ FILE_CONTENT_TYPES = {
 }
 
 
-def send_raw(handler: Any, raw: bytes, content_type: str, status: int = 200) -> None:
+def send_raw(
+    handler: Any,
+    raw: bytes,
+    content_type: str,
+    status: int = 200,
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> None:
     handler.send_response(status)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(raw)))
+    for keyword, value in (extra_headers or {}).items():
+        handler.send_header(keyword, value)
     handler.end_headers()
     handler.wfile.write(raw)
+
+
+def _etag_matches(if_none_match: str, etag: str) -> bool:
+    raw = str(if_none_match or "").strip()
+    if not raw:
+        return False
+    if raw == "*":
+        return True
+    normalized_target = etag.removeprefix("W/").strip()
+    for part in raw.split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        if candidate == "*" or candidate.removeprefix("W/").strip() == normalized_target:
+            return True
+    return False
 
 
 def serve_frontend_asset(
@@ -62,17 +93,73 @@ def serve_file(
     media_roots: Iterable[Path],
 ) -> None:
     params = urllib.parse.parse_qs(parsed.query)
-    path = Path(urllib.parse.unquote(params.get("path", [""])[0]))
+    raw_path = urllib.parse.unquote(params.get("path", [""])[0])
+    variant = str(params.get("variant", [""])[0] or "").strip().lower()
+    version = str(params.get("v", [""])[0] or "").strip().lower()
+    if variant and variant not in PREVIEW_VARIANTS:
+        handler.send_response(404)
+        handler.end_headers()
+        return
     try:
-        path = path.resolve()
+        path = Path(raw_path).resolve()
         roots = [root.resolve() for root in media_roots]
+        matched_root = next((root for root in roots if path.is_relative_to(root)), None)
         if (
             path.suffix.lower() not in FILE_CONTENT_TYPES
-            or not any(path.is_relative_to(root) for root in roots)
+            or matched_root is None
+            or image_media_service.THUMBS_DIR_NAME in path.relative_to(matched_root).parts
             or not path.is_file()
         ):
             raise FileNotFoundError
-        send_raw(handler, path.read_bytes(), FILE_CONTENT_TYPES[path.suffix.lower()])
+
+        images_root = roots[0] if roots else None
+        target_path = path
+        content_type = FILE_CONTENT_TYPES[path.suffix.lower()]
+        etag_prefix = "orig"
+        if variant and images_root is not None and matched_root == images_root:
+            try:
+                thumb_path, digest = image_media_service.ensure_local_variant(
+                    path, variant, images_dir=images_root,
+                )
+                target_path = thumb_path
+                content_type = "image/webp"
+                etag_prefix = variant
+                image_media_service.schedule_preview_sync(
+                    path, variant, images_dir=images_root, digest=digest,
+                )
+            except Exception:
+                # 损坏或异常原图生成缩略图失败时安全回退原图。
+                target_path = path
+                content_type = FILE_CONTENT_TYPES[path.suffix.lower()]
+                etag_prefix = "orig"
+
+        stat = target_path.stat()
+        etag = f'"{etag_prefix}-{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        has_version = bool(_VERSION_FINGERPRINT_PATTERN.fullmatch(version))
+        cache_control = (
+            "private, max-age=31536000, immutable"
+            if has_version
+            else "private, max-age=86400"
+        )
+        headers = getattr(handler, "headers", None)
+        if_none_match = headers.get("If-None-Match", "") if headers is not None and hasattr(headers, "get") else ""
+        if _etag_matches(if_none_match, etag):
+            handler.send_response(304)
+            handler.send_header("ETag", etag)
+            handler.send_header("Cache-Control", cache_control)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+
+        extra_headers = {"ETag": etag, "Cache-Control": cache_control}
+        if hasattr(handler, "send_file_stream"):
+            handler.send_file_stream(
+                target_path,
+                content_type=content_type,
+                extra_headers=extra_headers,
+            )
+        else:
+            send_raw(handler, target_path.read_bytes(), content_type, extra_headers=extra_headers)
     except Exception:
         handler.send_response(404)
         handler.end_headers()

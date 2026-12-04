@@ -44,10 +44,12 @@ from erp_web.product_model.sku_model import sku_fingerprint
 from erp_web.product_model.source_facts import validate_draft_facts
 from erp_web.runtime_units.image_pool_core import (
     _display_image_ref,
+    _display_image_variants,
     _source_pool_items,
     current_image_pool,
     enrich_product_image_dimensions,
 )
+from erp_web.services import image_media_service
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
 
 
@@ -930,14 +932,21 @@ class ProductStore:
     def sanitize_products_index(
         self, items: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
+        s3_profile = image_media_service.current_shared_s3_profile()
         sanitized: list[dict[str, Any]] = []
         for item in items:
             if not isinstance(item, dict):
                 continue
             record = dict(item)
-            record["main_image"] = _display_image_ref(
-                str(record.get("main_image") or "")
+            variants = _display_image_variants(
+                str(record.get("main_image") or ""),
+                s3_profile=s3_profile,
             )
+            record["main_image"] = variants["thumb_url"]
+            if variants["fallback_thumb_url"]:
+                record["main_image_fallback"] = variants["fallback_thumb_url"]
+            if variants["original_url"]:
+                record["main_image_original"] = variants["original_url"]
             sanitized.append(record)
         return sanitized
 
@@ -960,11 +969,18 @@ class ProductStore:
         item: dict[str, Any],
         *,
         forbidden_map: dict[str, str] | None,
+        s3_profile: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         record = dict(item)
-        record["main_image"] = _display_image_ref(
-            str(record.get("main_image") or "")
+        variants = _display_image_variants(
+            str(record.get("main_image") or ""),
+            s3_profile=s3_profile,
         )
+        record["main_image"] = variants["thumb_url"]
+        if variants["fallback_thumb_url"]:
+            record["main_image_fallback"] = variants["fallback_thumb_url"]
+        if variants["original_url"]:
+            record["main_image_original"] = variants["original_url"]
         facts = record.pop("_progress_facts", None)
         processed_count = int(record.pop("_processed_image_count", 0) or 0)
         if not isinstance(facts, dict):
@@ -989,16 +1005,18 @@ class ProductStore:
 
     def load_drafts_index(self, scope: str = "active") -> list[dict[str, Any]]:
         forbidden_map = self._forbidden_categories_map()
+        s3_profile = image_media_service.current_shared_s3_profile()
         return [
-            self._enrich_draft_row(item, forbidden_map=forbidden_map)
+            self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
             for item in self._db.list_draft_records(scope=scope)
             if isinstance(item, dict)
         ]
 
     def load_draft_list_rows(self, scope: str = "active") -> list[dict[str, Any]]:
         forbidden_map = self._forbidden_categories_map()
+        s3_profile = image_media_service.current_shared_s3_profile()
         return [
-            self._enrich_draft_row(item, forbidden_map=forbidden_map)
+            self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
             for item in self._db.list_draft_rows(scope)
             if isinstance(item, dict)
         ]
@@ -1006,9 +1024,10 @@ class ProductStore:
     def iter_drafts_index(self, scope: str = "active") -> Iterator[dict[str, Any]]:
         """流式读取完整草稿集合；供需要精确 total/count 的服务使用。"""
         forbidden_map = self._forbidden_categories_map()
+        s3_profile = image_media_service.current_shared_s3_profile()
         for item in self._db.iter_draft_records(scope=scope):
             if isinstance(item, dict):
-                yield self._enrich_draft_row(item, forbidden_map=forbidden_map)
+                yield self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
 
     def delete_products_from_index(
         self,

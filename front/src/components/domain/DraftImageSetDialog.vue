@@ -15,7 +15,7 @@ import {
   PhWarningCircle,
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
-import { imageUrl, type SkuImageAssignment } from '@/utils/draftImages'
+import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageThumbUrl, type SkuImageAssignment } from '@/utils/draftImages'
 import type { DraftDetail, DraftImageRef, ImageAsset } from '@/types/workflow'
 import type { ImageSetCommonStrategy, ImageSetPlan, SkuVisualSpec } from '@/api/draftImages'
 import { fetchImagePresets, type ImageStylePreset } from '@/api/imagePresets'
@@ -752,7 +752,7 @@ defineExpose({ restoreAction })
               class="group relative size-20 shrink-0 overflow-hidden rounded-lg border border-accent-200 bg-white p-1 transition hover:border-primary-500 dark:border-dark-700 dark:bg-dark-900"
               @click="globalOriginalPreview = asset"
             >
-              <img :src="imageUrl(asset)" referrerpolicy="no-referrer" :alt="`原图 ${idx + 1}`" class="h-full w-full object-contain transition-transform group-hover:scale-105" />
+              <img :src="imageThumbUrl(asset)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="`原图 ${idx + 1}`" class="h-full w-full object-contain transition-transform group-hover:scale-105" @error="handleImageFallback($event, imageFallbackUrl(asset, 'thumb'))" />
               <span class="pointer-events-none absolute left-1 top-1 rounded-sm bg-accent-950/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white">
                 {{ idx === 0 ? '原图 #1' : `#${idx + 1}` }}
               </span>
@@ -816,10 +816,13 @@ defineExpose({ restoreAction })
                   @click="openCompare(result.page.key, true)"
                 >
                   <img
-                    :src="imageUrl(result.isOneToOne && isHoldingOriginal(result.page.key) && result.refAsset ? result.refAsset : result.asset)"
+                    :src="imagePreviewUrl(result.isOneToOne && isHoldingOriginal(result.page.key) && result.refAsset ? result.refAsset : result.asset)"
+                    loading="lazy"
+                    decoding="async"
                     referrerpolicy="no-referrer"
                     :alt="result.isOneToOne && isHoldingOriginal(result.page.key) && result.refAsset ? `${result.page.title} 原图` : result.page.title"
                     class="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                    @error="handleImageFallback($event, imageFallbackUrl(result.isOneToOne && isHoldingOriginal(result.page.key) && result.refAsset ? result.refAsset : result.asset, 'preview'))"
                   />
                 </button>
                 <div
@@ -905,10 +908,13 @@ defineExpose({ restoreAction })
                   @click="openCompare(result.page.key, true)"
                 >
                   <img
-                    :src="imageUrl(result.refAsset)"
+                    :src="imageThumbUrl(result.refAsset)"
+                    loading="lazy"
+                    decoding="async"
                     referrerpolicy="no-referrer"
                     alt="基准参考图"
                     class="h-full w-full object-contain"
+                    @error="handleImageFallback($event, imageFallbackUrl(result.refAsset, 'thumb'))"
                   />
                   <span class="pointer-events-none absolute inset-x-0 bottom-0 bg-warning-600/90 text-center text-[9px] font-semibold leading-tight text-white">
                     参考基准
@@ -1010,10 +1016,13 @@ defineExpose({ restoreAction })
               >
                 <img
                   v-if="item.asset"
-                  :src="imageUrl(item.asset)"
+                  :src="imageThumbUrl(item.asset)"
+                  loading="lazy"
+                  decoding="async"
                   referrerpolicy="no-referrer"
                   :alt="item.page.title"
                   class="h-full w-full object-contain"
+                  @error="handleImageFallback($event, imageFallbackUrl(item.asset, 'thumb'))"
                 />
               </button>
               <div class="min-w-0 max-w-24">
@@ -1083,10 +1092,13 @@ defineExpose({ restoreAction })
                 <img
                   v-for="id in page.source_image_ids"
                   :key="id"
-                  :src="byId.has(id) ? imageUrl(byId.get(id)!) : ''"
+                  :src="byId.has(id) ? imageThumbUrl(byId.get(id)!) : ''"
+                  loading="lazy"
+                  decoding="async"
                   referrerpolicy="no-referrer"
                   alt="本页参考素材"
                   class="aspect-square w-full rounded-lg border border-accent-200 bg-white object-contain p-0.5 dark:border-dark-700 dark:bg-dark-900"
+                  @error="byId.has(id) && handleImageFallback($event, imageFallbackUrl(byId.get(id)!, 'thumb'))"
                 />
               </div>
               <p class="text-center text-xs text-accent-500 dark:text-accent-400">参考素材</p>
@@ -1274,7 +1286,7 @@ defineExpose({ restoreAction })
                   class="relative cursor-pointer rounded-lg border bg-white p-1 transition dark:bg-dark-900"
                   :class="sourceIds.includes(image.id) ? 'border-primary-500 ring-1 ring-primary-300' : 'border-accent-200 opacity-65 hover:opacity-100 dark:border-dark-700'"
                 >
-                  <img :src="imageUrl(image)" referrerpolicy="no-referrer" alt="套图参考素材" class="aspect-square w-full object-contain" />
+                  <img :src="imageThumbUrl(image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="套图参考素材" class="aspect-square w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(image, 'thumb'))" />
                   <input v-model="sourceIds" type="checkbox" :value="image.id" :aria-label="`套图参考 ${image.id}`" class="absolute left-2 top-2 h-4 w-4 accent-primary-600" />
                 </label>
               </div>
@@ -1294,7 +1306,7 @@ defineExpose({ restoreAction })
                   :class="skuSourceIds.includes(group.assetId) ? 'border-primary-400 bg-primary-50/40 dark:border-primary-500/60 dark:bg-primary-500/10' : 'border-accent-200 dark:border-dark-700'"
                 >
                   <input v-model="skuSourceIds" type="checkbox" class="h-4 w-4 accent-primary-600" :value="group.assetId" :disabled="!group.image" :aria-label="`生成 SKU 图 ${group.assetId}`" />
-                  <img v-if="group.image" :src="imageUrl(group.image)" referrerpolicy="no-referrer" alt="SKU 原图" class="h-12 w-12 shrink-0 rounded border border-accent-200 bg-white object-contain dark:border-dark-700 dark:bg-dark-900" />
+                  <img v-if="group.image" :src="imageThumbUrl(group.image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="SKU 原图" class="h-12 w-12 shrink-0 rounded border border-accent-200 bg-white object-contain dark:border-dark-700 dark:bg-dark-900" @error="handleImageFallback($event, imageFallbackUrl(group.image, 'thumb'))" />
                   <span class="min-w-0 flex-1 font-medium text-accent-900 dark:text-white">
                     <span class="line-clamp-2">{{ group.skus.map(sku => sku.name).join('、') }}</span>
                     <span v-if="!group.image" class="block text-danger-600">素材缺失</span>
@@ -1353,7 +1365,7 @@ defineExpose({ restoreAction })
                         :class="ambiguousRefId[group.group_key] === asset.id ? 'border-primary-500 bg-primary-50/60 ring-1 ring-primary-400 dark:border-primary-500 dark:bg-primary-500/15' : 'border-accent-200 bg-accent-50 hover:border-primary-300 dark:border-dark-700 dark:bg-dark-800'"
                         @click="ambiguousRefId[group.group_key] = asset.id"
                       >
-                        <img :src="imageUrl(asset)" referrerpolicy="no-referrer" :alt="`基准参考图 ${asset.id}`" class="aspect-square w-full rounded object-contain" />
+                        <img :src="imageThumbUrl(asset)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="`基准参考图 ${asset.id}`" class="aspect-square w-full rounded object-contain" @error="handleImageFallback($event, imageFallbackUrl(asset, 'thumb'))" />
                         <span
                           v-if="ambiguousRefId[group.group_key] === asset.id"
                           class="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-[10px] font-bold text-white"
@@ -1474,7 +1486,7 @@ defineExpose({ restoreAction })
           </button>
         </div>
         <a
-          :href="imageUrl(compareResult.asset)"
+          :href="imageOriginalUrl(compareResult.asset)"
           target="_blank"
           rel="noopener noreferrer"
           class="btn btn-outline btn-xs ml-auto"
@@ -1496,7 +1508,7 @@ defineExpose({ restoreAction })
             </p>
           </div>
           <div class="flex aspect-square items-center justify-center overflow-hidden rounded-xl border border-accent-200 bg-accent-50 p-2 dark:border-dark-700 dark:bg-dark-800">
-            <img :src="imageUrl(activeCompareRef)" referrerpolicy="no-referrer" alt="参考基准图" class="h-full w-full object-contain" />
+            <img :src="imageOriginalUrl(activeCompareRef)" decoding="async" referrerpolicy="no-referrer" alt="参考基准图" class="h-full w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(activeCompareRef, 'preview'))" />
           </div>
           <div
             v-if="compareResult.refAssets.length > 1"
@@ -1514,7 +1526,7 @@ defineExpose({ restoreAction })
                 : 'border-accent-200 bg-white text-accent-600 hover:border-accent-300 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-300'"
               @click="selectCompareRef(rIdx)"
             >
-              <img :src="imageUrl(refItem)" referrerpolicy="no-referrer" :alt="`参考素材 ${rIdx + 1}`" class="size-7 rounded object-contain bg-accent-50 dark:bg-dark-800" />
+              <img :src="imageThumbUrl(refItem)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="`参考素材 ${rIdx + 1}`" class="size-7 rounded object-contain bg-accent-50 dark:bg-dark-800" @error="handleImageFallback($event, imageFallbackUrl(refItem, 'thumb'))" />
               <span>参考 {{ rIdx + 1 }}</span>
             </button>
           </div>
@@ -1522,12 +1534,12 @@ defineExpose({ restoreAction })
         <div class="space-y-2">
           <p class="text-xs font-semibold text-primary-700 dark:text-primary-300">新生成结果图</p>
           <div class="flex aspect-square items-center justify-center overflow-hidden rounded-xl border border-primary-400 bg-accent-50 p-2 dark:border-primary-500/60 dark:bg-dark-800">
-            <img :src="imageUrl(compareResult.asset)" referrerpolicy="no-referrer" :alt="compareResult.page.title" class="h-full w-full object-contain" />
+            <img :src="imageOriginalUrl(compareResult.asset)" decoding="async" referrerpolicy="no-referrer" :alt="compareResult.page.title" class="h-full w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(compareResult.asset, 'preview'))" />
           </div>
         </div>
       </div>
       <div v-else class="flex items-center justify-center rounded-xl border border-accent-200 bg-accent-50 p-3 dark:border-dark-700 dark:bg-dark-800">
-        <img :src="imageUrl(compareResult.asset)" referrerpolicy="no-referrer" :alt="compareResult.page.title" class="mx-auto max-h-[62dvh] max-w-full object-contain" />
+        <img :src="imageOriginalUrl(compareResult.asset)" decoding="async" referrerpolicy="no-referrer" :alt="compareResult.page.title" class="mx-auto max-h-[62dvh] max-w-full object-contain" @error="handleImageFallback($event, imageFallbackUrl(compareResult.asset, 'preview'))" />
       </div>
 
       <p
@@ -1581,9 +1593,11 @@ defineExpose({ restoreAction })
   >
     <div v-if="globalOriginalPreview" class="flex items-center justify-center rounded-xl border border-accent-200 bg-accent-50 p-3 dark:border-dark-700 dark:bg-dark-800">
       <img
-        :src="imageUrl(globalOriginalPreview)"
+        :src="imageOriginalUrl(globalOriginalPreview)"
+        decoding="async"
         referrerpolicy="no-referrer"
         alt="全局原图完整预览"
+        @error="handleImageFallback($event, imageFallbackUrl(globalOriginalPreview, 'preview'))"
         class="mx-auto max-h-[68dvh] max-w-full object-contain"
       />
     </div>

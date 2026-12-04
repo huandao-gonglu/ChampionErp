@@ -287,7 +287,7 @@ MANAGED_KEY_SOURCE = "ERP_ACCOUNT_NEWAPI"
 
 SYSTEM_CONNECTION_FIELDS = (
     "id", "connection_type", "provider_id", "api_style", "base_url",
-    "api_key", "api_key_env", "model",
+    "api_key", "api_key_env",
 )
 
 
@@ -296,11 +296,16 @@ class SystemModelError(ValueError):
 
 
 def system_model_input(raw: dict, system: dict) -> dict:
-    """浏览器只拿到公开字段；实际地址、模型标识与凭据来源始终以服务端为准。"""
+    """浏览器只拿到公开字段；实际地址与凭据来源始终以服务端为准，允许切换模型 ID。"""
     for field in SYSTEM_CONNECTION_FIELDS:
         if field in raw and raw[field] != system[field]:
-            raise SystemModelError("系统模型的 ID、接入方式、模型和凭据由服务器管理。")
-    return {**raw, **{field: system[field] for field in SYSTEM_CONNECTION_FIELDS}}
+            raise SystemModelError("系统模型的 ID、接入方式、连接地址和凭据由服务器管理。")
+    result = {**raw, **{field: system[field] for field in SYSTEM_CONNECTION_FIELDS}}
+    if "model" in raw:
+        result["model"] = str(raw.get("model") or "").strip()
+    else:
+        result["model"] = system["model"]
+    return result
 
 
 def managed_newapi_models(internal_url: str, saved_models=()) -> list[dict[str, Any]]:
@@ -317,16 +322,34 @@ def managed_newapi_models(internal_url: str, saved_models=()) -> list[dict[str, 
         {**common, "id": "erp_newapi_image", "name": "qwenflash", "model": "qwen-image-3.0",
          "capabilities": [CAP_IMAGE_GENERATE, CAP_IMAGE_EDIT]},
     ])
-    # 保留已有同名个人条目的 ID 和功能绑定；系统条目一旦保存就复用其 ID。
+    # 保留已有同名个人条目的 ID 和功能绑定；系统条目一旦保存就复用其槽位 ID，
+    # 切换其 model 名称后重载仍能匹配到原系统槽位。
     occupied = {m["id"] for m in saved_models if m.get("api_key_env") != MANAGED_KEY_SOURCE}
+    managed_saved = [m for m in saved_models if m.get("api_key_env") == MANAGED_KEY_SOURCE]
+    claimed: set[str] = set()
     for model in models:
-        saved = next((m for m in saved_models if m.get("api_key_env") == MANAGED_KEY_SOURCE
-                      and m["model"] == model["model"]), None)
+        default_id = model["id"]
+        saved = next(
+            (
+                m for m in managed_saved
+                if m["id"] not in claimed
+                and (m["id"] == default_id or m["id"].startswith(default_id + "_system"))
+            ),
+            None,
+        ) or next(
+            (
+                m for m in managed_saved
+                if m["id"] not in claimed and m["model"] == model["model"]
+            ),
+            None,
+        )
         if saved:
             model["id"] = saved["id"]
+            claimed.add(saved["id"])
         else:
-            while model["id"] in occupied:
+            while model["id"] in occupied or model["id"] in claimed:
                 model["id"] += "_system"
+            claimed.add(model["id"])
     return models
 
 

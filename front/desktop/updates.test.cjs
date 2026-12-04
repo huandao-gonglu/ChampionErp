@@ -19,7 +19,11 @@ const installerUrl = 'https://release.example/desktop-updates/darwin-arm64/1.10.
 async function setup(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'desktop-updates-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
-  const state = { manifest: policy, answer: 1, messages: [], opened: [], revealed: [], native: false, fetched: [], downloads: 0, downloadKinds: [] }
+  const state = {
+    version: '1.2.8', manifest: policy, answer: 1, answers: null, messages: [], opened: [], revealed: [],
+    native: false, fetched: [], downloads: 0, downloadKinds: [], activeTasks: false,
+    installing: [], events: [], idleResults: [],
+  }
   const native = new EventEmitter()
   native.setFeedURL = ({ url }) => { state.feed = url }
   native.checkForUpdates = async () => {
@@ -28,17 +32,41 @@ async function setup(t) {
       state.nativeFeed = await response.json()
       state.nativeBytes = Buffer.from(await (await fetch(state.nativeFeed.url)).arrayBuffer())
       if (state.nativeError) native.emit('error', new Error(state.nativeError))
-      else native.emit('update-downloaded')
+      else {
+        state.events.push('staged')
+        native.emit('update-downloaded')
+      }
     } catch (error) { native.emit('error', error) }
   }
-  native.quitAndInstall = () => { state.installed = true }
-  const create = () => createDesktopUpdates({
+  native.quitAndInstall = () => { state.events.push('quitAndInstall'); state.installed = true }
+  const create = (overrides = {}) => createDesktopUpdates({
     platform: 'darwin', arch: 'arm64', origin: 'https://release.example', autoUpdater: native,
     nativeSigned: async () => state.native,
-    app: { getPath: () => directory, getVersion: () => '1.2.8' },
-    dialog: { showMessageBox: async value => { state.messages.push(value); return { response: state.answer } } },
+    app: { getPath: () => directory, getVersion: () => state.version },
+    dialog: { showMessageBox: async value => {
+      state.messages.push(value)
+      const next = state.answers?.length ? state.answers.shift() : state.answer
+      return { response: typeof next === 'function' ? next(value) : next }
+    } },
     shell: { openPath: async value => { state.opened.push(value); return '' }, showItemInFolder: value => state.revealed.push(value) },
-    showProgress: (_cancel, kind) => { state.downloads += 1; state.downloadKinds.push(kind); return { update() {}, close() {} } },
+    showProgress: (cancel, kind) => {
+      state.downloads += 1
+      state.downloadKinds.push(kind)
+      state.cancelDownload = cancel
+      return { update() {}, close() {} }
+    },
+    showInstalling: version => {
+      const entry = { version, updates: [], closed: false }
+      state.installing.push(entry)
+      state.events.push('showInstalling:' + version)
+      return {
+        update(text) { entry.updates.push(text) },
+        close() { entry.closed = true; state.events.push('closeInstalling') },
+      }
+    },
+    beforeInstall: async () => { state.events.push('beforeInstall') },
+    hasActiveTasks: () => state.activeTasks,
+    onIdle: result => { state.idleResults.push(result) },
     fetcher: async (url, options) => {
       state.fetched.push(url.href)
       assert.equal(options.redirect, 'error')
@@ -47,6 +75,7 @@ async function setup(t) {
       if (url.href === installerUrl) return new Response(bytes)
       return Response.json(state.manifest)
     },
+    ...overrides,
   })
   return { create, state, directory }
 }
@@ -98,28 +127,50 @@ test('已签名 Mac 启动前校验 ZIP，再由本机来源交给 Electron 安�
   await assert.rejects(fetch(state.feed))
 })
 
-test('业务运行中下载 ZIP，不暴露 DMG 按钮，新进程离线启动直接安装且不再次下载', async t => {
+test('业务运行中下载 ZIP 后可直接立即安装并重启，按验签→清理→重启顺序执行', async t => {
   const { create, state } = await setup(t)
   state.native = true
-  state.answer = 0
+  state.answers = [0, 0]
   state.manifest = { ...policy, macZip }
-  await create().manual()
+  const client = create()
+  assert.equal(await client.manual(), 'installing')
+  assert.deepEqual(state.messages[0].buttons, ['下载更新', '稍后'])
+  assert.equal(state.messages[1].message, '桌面新版 1.10.0 已下载')
+  assert.deepEqual(state.messages[1].buttons, ['立即安装并重启', '稍后'])
+  assert.equal(state.messages[1].defaultId, 0)
+  assert.deepEqual(state.downloadKinds, ['update'])
+  assert.equal(state.downloads, 1)
+  assert.deepEqual(state.nativeBytes, zipBytes)
+  assert.equal(state.installed, true)
+  assert.deepEqual(state.revealed, [])
+  assert.deepEqual(state.events, ['showInstalling:1.10.0', 'staged', 'beforeInstall', 'closeInstalling', 'quitAndInstall'])
+  assert.equal(state.installing[0].closed, true)
+  assert.deepEqual(state.idleResults, ['installing'])
+})
+
+test('业务运行中下载 ZIP 选稍后，再检查可直接重启，或新进程离线启动复用缓存', async t => {
+  const { create, state } = await setup(t)
+  state.native = true
+  state.answers = [0, 1]
+  state.manifest = { ...policy, macZip }
+  assert.equal(await create().manual(), true)
   assert.deepEqual(state.messages[0].buttons, ['下载更新', '稍后'])
   assert.deepEqual(state.downloadKinds, ['update'])
-  assert.equal(state.messages.at(-1).message, '更新已下载。')
+  assert.equal(state.messages[1].message, '桌面新版 1.10.0 已下载')
+  assert.deepEqual(state.messages[1].buttons, ['立即安装并重启', '稍后'])
   assert.equal(state.feed, undefined)
   assert.deepEqual(state.revealed, [])
 
-  state.answer = 0
-  await create().manual()
+  state.answers = [1]
+  assert.equal(await create().manual(), true)
   assert.equal(state.messages.at(-1).message, '桌面新版 1.10.0 已下载')
-  assert.deepEqual(state.messages.at(-1).buttons, ['知道了'])
+  assert.deepEqual(state.messages.at(-1).buttons, ['立即安装并重启', '稍后'])
   assert.equal(state.messages.at(-1).defaultId, 0)
-  assert.equal(state.messages.at(-1).cancelId, 0)
+  assert.equal(state.messages.at(-1).cancelId, 1)
   assert.deepEqual(state.revealed, [])
   assert.equal(state.fetched.filter(url => url.endsWith('.dmg')).length, 0)
 
-  state.answer = 0
+  state.answers = [0]
   state.manifest = null
   assert.equal(await create().startup(), 'installing')
   assert.deepEqual(state.messages.at(-1).buttons, ['安装并重启', '稍后'])
@@ -127,6 +178,81 @@ test('业务运行中下载 ZIP，不暴露 DMG 按钮，新进程离线启动�
   assert.equal(state.downloads, 1)
   assert.deepEqual(state.nativeBytes, zipBytes)
   assert.equal(state.installed, true)
+  assert.equal(state.installing.at(-1).closed, true)
+})
+
+test('有进行中本机任务时提醒确认，验签失败时不关闭本机服务也不滞留安装窗口', async t => {
+  const { create, state } = await setup(t)
+  state.native = true
+  state.activeTasks = true
+  state.manifest = { ...policy, macZip }
+  state.answers = [0, 1]
+  assert.equal(await create().manual(), true)
+  assert.equal(state.messages[1].defaultId, 1)
+  assert.match(state.messages[1].detail, /进行中的本机任务/)
+
+  state.activeTasks = false
+  state.answers = [() => { state.activeTasks = true; return 0 }, 1]
+  assert.equal(await create().manual(), true)
+  assert.equal(state.messages.at(-1).message, '当前有进行中的本机任务')
+  assert.equal(state.installed, undefined)
+
+  state.activeTasks = false
+  state.nativeError = '签名不匹配'
+  state.answers = [0]
+  assert.equal(await create().manual(), true)
+  assert.match(state.messages.at(-1).detail, /签名不匹配/)
+  assert.equal(state.installed, undefined)
+  assert.equal(state.events.includes('beforeInstall'), false)
+  assert.equal(state.installing.at(-1).closed, true)
+})
+
+test('升级或发布新版后自动清理过期安装包缓存与残留下载目录，保留目标版本及其他文件', async t => {
+  const { create, state, directory } = await setup(t)
+  const cacheDirectory = path.join(directory, 'updates', 'darwin-arm64')
+  await fs.mkdir(path.join(cacheDirectory, '.download-abandoned'), { recursive: true })
+  await fs.writeFile(path.join(cacheDirectory, 'ERP-1.2.7.zip'), 'old-zip')
+  await fs.writeFile(path.join(cacheDirectory, 'ERP-1.2.8.dmg'), 'current-dmg')
+  await fs.writeFile(path.join(cacheDirectory, 'ERP-1.9.0.zip'), 'superseded-zip')
+  await fs.writeFile(path.join(cacheDirectory, 'ERP-1.10.0.zip'), zipBytes)
+  await fs.writeFile(path.join(cacheDirectory, 'keep-note.txt'), 'keep')
+
+  state.manifest = { ...policy, macZip }
+  state.answer = 1
+  assert.equal(await create().startup(), true)
+  const remaining = (await fs.readdir(cacheDirectory)).sort()
+  assert.deepEqual(remaining, ['ERP-1.10.0.zip', 'keep-note.txt', 'latest.json'])
+
+  state.version = '1.10.0'
+  assert.equal(await create().startup(), true)
+  const afterUpgrade = (await fs.readdir(cacheDirectory)).sort()
+  assert.deepEqual(afterUpgrade, ['keep-note.txt', 'latest.json'])
+})
+
+test('取消下载不弹错误提示，检查期间 isBusy 为真并在结束后通知 onIdle', async t => {
+  const { create, state } = await setup(t)
+  state.native = true
+  state.answer = 0
+  state.manifest = { ...policy, macZip }
+  let busyDuringDownload = false
+  const client = create({
+    fetcher: async (url, options) => {
+      if (url.href === zipUrl) {
+        busyDuringDownload = client.isBusy()
+        state.cancelDownload()
+        await new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+          if (options.signal.aborted) reject(options.signal.reason)
+        })
+      }
+      return Response.json(state.manifest)
+    },
+  })
+  assert.equal(await client.manual(), true)
+  assert.equal(busyDuringDownload, true)
+  assert.equal(client.isBusy(), false)
+  assert.equal(state.messages.length, 1)
+  assert.deepEqual(state.idleResults, [true])
 })
 
 test('缓存 ZIP 大小正确但摘要不符时，启动提示下载并安装', async t => {

@@ -20,7 +20,14 @@ from erp_web.schemas.image_hosting import DeliveredImage, ImageHostingError
 from erp_web.services.external_request_context import request_context
 from erp_web.services.external_request_manager import managed_urlopen
 from erp_web.services.image_content import MAX_IMAGE_BYTES, image_content, read_image_file
-from erp_web.services.image_hosting_config import config_version, content_storage_key, public_url, require_ready, target_fingerprint
+from erp_web.services.image_hosting_config import (
+    config_version,
+    content_storage_key,
+    preview_storage_key,
+    public_url,
+    require_ready,
+    target_fingerprint,
+)
 from erp_web.services.image_hosting_transport import safe_image_urlopen
 
 
@@ -85,11 +92,64 @@ class S3ImageStorage:
             raise ImageHostingError("IMAGE_UPLOAD_FAILED", "对象已存在但内容元数据或长度不匹配，已停止上传", "检查目标对象冲突，不要覆盖业务对象")
         return True
 
-    def _put_image(self, key: str, data: bytes, digest: str, content_type: str, *, cache_control: str) -> None:
+    def _put_image(
+        self,
+        key: str,
+        data: bytes,
+        digest: str,
+        content_type: str,
+        *,
+        cache_control: str,
+        extra_metadata: dict[str, str] | None = None,
+    ) -> None:
+        metadata = {"sha256": digest, **(extra_metadata or {})}
         self.client.put_object(
             Bucket=self.profile["bucket"], Key=key, Body=data,
-            ContentType=content_type, Metadata={"sha256": digest}, CacheControl=cache_control,
+            ContentType=content_type, Metadata=metadata, CacheControl=cache_control,
         )
+
+    def _preview_exists(self, key: str, payload_digest: str, length: int) -> bool:
+        try:
+            result = self.client.head_object(Bucket=self.profile["bucket"], Key=key)
+        except ClientError as exc:
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if status == 404 and str(exc.response.get("Error", {}).get("Code")) in {"404", "NoSuchKey", "NotFound"}:
+                return False
+            raise
+        return (
+            result.get("Metadata", {}).get("sha256") == payload_digest
+            and result.get("ContentLength") == length
+        )
+
+    def deliver_preview(self, data: bytes, *, digest: str, variant: str) -> str:
+        """上传 ERP 预览专用 WebP 缩略图至 preview/ 命名空间，不影响发布原图 assets/。"""
+        payload_digest, suffix, content_type = image_content(data)
+        if suffix != "webp" or content_type != "image/webp":
+            raise ImageHostingError("IMAGE_UPLOAD_FAILED", "预览图必须为 WebP 格式")
+        key = preview_storage_key(self.profile, digest, variant)
+        try:
+            if not self._preview_exists(key, payload_digest, len(data)):
+                self._put_image(
+                    key,
+                    data,
+                    payload_digest,
+                    "image/webp",
+                    cache_control="public, max-age=31536000, immutable",
+                    extra_metadata={"source_sha256": digest},
+                )
+            return public_url(self.profile, key)
+        except ImageHostingError:
+            raise
+        except ExternalRequestOutcomeUnknown:
+            raise ImageHostingError("IMAGE_UPLOAD_OUTCOME_UNKNOWN", "预览图上传结果未知") from None
+        except ExternalRequestBlocked as exc:
+            code = "IMAGE_UPLOAD_OUTCOME_UNKNOWN" if exc.details.get("outcome_unknown") else "IMAGE_UPLOAD_FAILED"
+            raise ImageHostingError(exc.code if exc.details.get("definitively_rejected") else code, str(exc)) from None
+        except ClientError as exc:
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+            raise ImageHostingError("IMAGE_UPLOAD_FAILED", f"S3 预览图请求失败（HTTP {status}）") from None
+        except Exception:
+            raise ImageHostingError("IMAGE_UPLOAD_FAILED", "预览图上传失败") from None
 
     def _require_test_key(self, key: str) -> None:
         prefix = self.profile["key_prefix"]

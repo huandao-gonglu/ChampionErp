@@ -123,7 +123,7 @@ function startRuntime(executable, dataDir, { args = [], cwd = dataDir, onUnexpec
     })()
     return stopPromise
   }
-  return { started, perform, cancel, stop, pid: child.pid, logPath }
+  return { started, perform, cancel, stop, pid: child.pid, logPath, get activeCount() { return pending.size } }
 }
 
 module.exports = { runtimeEnvironment, runtimeExecutable, startRuntime }

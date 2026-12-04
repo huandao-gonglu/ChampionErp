@@ -391,6 +391,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/close", business_domain="在线商品", disposition="capability", capability_names=("online_products_close",)),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/retry", business_domain="在线商品", disposition="capability", capability_names=("online_products_retry",)),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/preview", business_domain="在线商品", disposition="internal_only", reason="界面上传类目模板并人工检查导出资料；当前文件上传与下载流程仅面向可信界面，不开放 AI 工具。"),
+    AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/ai-fill", business_domain="在线商品", disposition="internal_only", reason="界面导出检查页人工触发按组 AI 补全模板属性，返回覆盖建议并经模板字典硬校验，仅面向可信界面。"),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/download", business_domain="在线商品", disposition="internal_only", reason="界面确认预览后生成本次 XLSX 文件；当前文件上传与下载流程仅面向可信界面，不开放 AI 工具。"),
     AiCapabilityCoverageEntry(method="GET", path="/api/orders/integrations", business_domain="授权基础设施", disposition="internal_only", reason="本机可信界面读取回调地址，含专用接入凭据，不向模型提供。"),
     AiCapabilityCoverageEntry(method="POST", path="/api/orders/configure", business_domain="授权基础设施", disposition="internal_only", reason="用户配置公网回调接入地址。"),
@@ -772,7 +773,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/generate-set", business_domain="图片",
-        disposition="internal_only", reason="草稿工作台按方案异步生成和单页重做，生成结果须在工作台预览采用。",
+        disposition="internal_only", reason="草稿工作台按方案异步生成和单页重做；已生成套图可在工作台采用或由 AI 通过 draft_image_set_apply 应用到草稿。",
     ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/state", business_domain="图片",

@@ -48,7 +48,7 @@ const groups: [Component, string[]][] = [
   [PhPlusCircle, ['order_alibaba_create', 'collection_links_add']],
   [PhCopy, ['draft_duplicate']],
   [PhTranslate, ['text_translate', 'order_alibaba_parse_address', 'image_translate']],
-  [PhImage, ['product_image_read', 'product_images_prepare', 'image_prompts_generate', 'image_pool_save', 'image_pool_action', 'image_edit']],
+  [PhImage, ['product_image_read', 'product_images_prepare', 'image_prompts_generate', 'image_pool_save', 'image_pool_action', 'image_edit', 'draft_image_set_apply']],
   [PhUploadSimple, ['chat_images_save_to_product', 'image_pool_upload', 'upc_import']],
   [PhBarcode, ['upc_assign']],
   [PhPackage, ['draft_prepare_for_market', 'claim_products']],

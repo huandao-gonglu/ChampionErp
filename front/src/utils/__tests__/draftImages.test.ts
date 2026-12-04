@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { createEmptyDraftDetail, createEmptyProduct } from '@/constants/initialState'
-import { skuImageAssignments, skuPublishImages } from '../draftImages'
+import {
+  handleImageFallback,
+  imageFallbackUrl,
+  imageOriginalUrl,
+  imagePreviewUrl,
+  imageThumbUrl,
+  onlineDisplayImageUrl,
+  skuImageAssignments,
+  skuPublishImages,
+} from '../draftImages'
 import type { ImageAsset } from '@/types/workflow'
 const images = ['red', 'common', 'detail'].map(id => ({ id }) as ImageAsset)
 const assignment = { skuId: 'sku-red', name: '红色', imageAssetId: 'red', inherited: true, selected: true }
@@ -28,5 +37,50 @@ describe('SKU 发布图片组装', () => {
     expect(skuImageAssignments(product.skuItems, draft)[0]).toMatchObject({ imageAssetId: '', inherited: false, selected: true })
     delete draft.skuItems[0].overrides.image_asset_id
     expect(skuImageAssignments(product.skuItems, draft)[0]).toMatchObject({ imageAssetId: 'red', inherited: true })
+  })
+})
+
+describe('多档位图片 URL 与降级改写', () => {
+  it('按 thumb / preview / original 档位取值并提供本地兜底', () => {
+    const asset = {
+      id: 'a1',
+      url: 'https://cdn.example.test/preview/aa/hash_preview.webp',
+      path: 'data/images/p1/a.jpg',
+      thumbUrl: 'https://cdn.example.test/preview/aa/hash_thumb.webp',
+      previewUrl: 'https://cdn.example.test/preview/aa/hash_preview.webp',
+      originalUrl: '/file?path=a.jpg&v=1234567890ab',
+      fallbackThumbUrl: '/file?path=a.jpg&variant=thumb&v=1234567890ab',
+      fallbackPreviewUrl: '/file?path=a.jpg&variant=preview&v=1234567890ab',
+    } as ImageAsset
+    expect(imageThumbUrl(asset)).toBe(asset.thumbUrl)
+    expect(imagePreviewUrl(asset)).toBe(asset.previewUrl)
+    expect(imageOriginalUrl(asset)).toBe(asset.originalUrl)
+    expect(imageFallbackUrl(asset, 'thumb')).toBe(asset.fallbackThumbUrl)
+    expect(imageFallbackUrl(asset, 'preview')).toBe(asset.fallbackPreviewUrl)
+  })
+
+  it('handleImageFallback 仅降级一次并防止死循环', () => {
+    const img = document.createElement('img')
+    img.src = 'https://cdn.example.test/preview/aa/hash_thumb.webp'
+    const fallback = '/file?path=a.jpg&variant=thumb&v=1234567890ab'
+    handleImageFallback({ target: img } as unknown as Event, fallback)
+    expect(img.getAttribute('src')).toBe(fallback)
+    // 第二次失败不应重复触发修改
+    handleImageFallback({ target: img } as unknown as Event, fallback)
+    expect(img.dataset.fallbackApplied).toBe(fallback)
+  })
+
+  it('onlineDisplayImageUrl 纯展示层改写 Yandex 与自家 S3 原图且不影响其他地址', () => {
+    const yandex = 'https://avatars.mds.yandex.net/get-mpic/12345/img_id678/orig'
+    expect(onlineDisplayImageUrl(yandex, 'thumb')).toBe('https://avatars.mds.yandex.net/get-mpic/12345/img_id678/200x200')
+    expect(onlineDisplayImageUrl(yandex, 'preview')).toBe('https://avatars.mds.yandex.net/get-mpic/12345/img_id678/600x600')
+
+    const sha = 'a'.repeat(64)
+    const ownS3 = `https://img.example.test/shop/assets/aa/${sha}.jpg`
+    expect(onlineDisplayImageUrl(ownS3, 'thumb')).toBe(`https://img.example.test/shop/preview/aa/${sha}_thumb.webp`)
+    expect(onlineDisplayImageUrl(ownS3, 'preview')).toBe(`https://img.example.test/shop/preview/aa/${sha}_preview.webp`)
+
+    const other = 'https://http2.mlstatic.com/D_NQ_NP_123456-MLA.jpg'
+    expect(onlineDisplayImageUrl(other, 'thumb')).toBe(other)
   })
 })

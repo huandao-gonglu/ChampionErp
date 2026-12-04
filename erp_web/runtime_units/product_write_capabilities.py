@@ -377,6 +377,7 @@ class ProductWriteCapabilityScope:
     """商品/草稿写入的可信商品存储边界。"""
 
     products: ProductDraftWriteStore
+    image_batches: Any = None
 
 
 PRODUCT_SAVE_TOOL = "product_save"
@@ -568,8 +569,14 @@ def draft_read(
     from erp_web.product_model.image_preparation import image_preparation_status
     draft = result.get("draft") or {}
     product = result.get("product") or {}
+    image_prep = image_preparation_status(product, draft)
+    if scope.image_batches is not None:
+        from erp_web.runtime_units.draft_image_prepare import pending_image_set_summary
+        pending_set = pending_image_set_summary(scope.image_batches, product, draft)
+        if pending_set is not None:
+            image_prep = {**image_prep, "pending_image_set": pending_set}
     return DraftReadResult(
-        draft=_ai_draft_read_view(draft).model_copy(update={"image_preparation": image_preparation_status(product, draft)}),
+        draft=_ai_draft_read_view(draft).model_copy(update={"image_preparation": image_prep}),
         product_context=_ai_draft_product_context(scope.products.draft_product_context(product)),
     )
 

@@ -7,7 +7,7 @@ import sqlite3
 import pytest
 from pydantic import ValidationError
 
-from erp_web.product_model.source_facts import migrate_source_facts
+from erp_web.product_model.source_facts import invalidate_source_changes, migrate_source_facts
 from erp_web.facades.agent_capability_facade import build_global_chat_toolset
 from erp_web.schemas.product_facts import ProductSkuFactsUpdateRequest
 from erp_web.schemas.draft_pricing import DraftPricingHttpRequest
@@ -112,3 +112,67 @@ def test_unknown_sku_rolls_back_entire_product_patch():
         app.products.update_product_sku_facts({'product_id': product['product_id'], 'expected_updated_at': product['updated_at'],
             'changes': [{'sku_id': 'sku-0', 'cost_cny': 10}, {'sku_id': 'foreign', 'cost_cny': 20}]})
     assert app.db.load_product_model(product['product_id']) == product
+
+
+def test_package_dimensions_update_invalidates_pricing_and_precheck_without_flagging_attributes_for_review():
+    """仅补齐或修改包装尺寸应使旧核价与预检失效，但不得把无关的类目属性全部标为 NEED_REVIEW_ATTRIBUTES。"""
+    base_product = {
+        "brand": "尧之鼎",
+        "sku_items": [
+            {
+                "id": "s1",
+                "name": "12cm 米色",
+                "options": {"颜色": "米色 12cm"},
+                "package_dimensions": {"weight_kg": "0.06"},
+                "battery": False,
+                "liquid": False,
+                "active": True,
+            }
+        ],
+    }
+    draft = {
+        "platform": "yandex",
+        "site": "global",
+        "attributes": {"13887626": "бежевый", "21194330": "домик"},
+        "last_precheck": {"passed": True},
+        "validation_errors": [],
+        "target_sites": [
+            {
+                "platform": "yandex",
+                "site": "global",
+                "attributes": {"13887626": "бежевый", "21194330": "домик"},
+                "last_precheck": {"passed": True},
+                "validation_errors": [],
+            }
+        ],
+        "sku_items": [
+            {
+                "sku_id": "s1",
+                "selected": True,
+                "pricing": {"applied": True},
+                "attributes_by_target": {"yandex:global": {"14871214": "бежевый"}},
+            }
+        ],
+    }
+
+    # 1) 仅更新包装尺寸：核价与预检失效，但类目属性不标待复核。
+    pkg_updated = deepcopy(base_product)
+    pkg_updated["sku_items"][0]["package_dimensions"] = {
+        "length_cm": "14.0",
+        "width_cm": "14.0",
+        "height_cm": "6.0",
+        "weight_kg": "0.06",
+    }
+    after_pkg = invalidate_source_changes(base_product, pkg_updated, draft)
+    assert after_pkg["sku_items"][0]["pricing"]["applied"] is False
+    assert after_pkg["last_precheck"] == {}
+    assert after_pkg["target_sites"][0]["last_precheck"] == {}
+    assert after_pkg["validation_errors"] == []
+    assert after_pkg["target_sites"][0]["validation_errors"] == []
+
+    # 2) 修改规格 options 等属性相关事实时，仍正常标待复核。
+    opt_updated = deepcopy(base_product)
+    opt_updated["sku_items"][0]["options"] = {"颜色": "蓝色 12cm"}
+    after_opt = invalidate_source_changes(base_product, opt_updated, draft)
+    fields = {item["field"] for item in after_opt["validation_errors"] if item.get("code") == "NEED_REVIEW_ATTRIBUTES"}
+    assert {"attributes.13887626", "attributes.21194330", "attributes.14871214"} <= fields
