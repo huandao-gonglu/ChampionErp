@@ -18,8 +18,8 @@ const { URL } = require('node:url')
 const PACKAGED_BRIDGE_PORT = 18923
 const DEV_BRIDGE_PORT = 18924
 const EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/
-const MAX_BODY_BYTES = 4 * 1024 * 1024
-const UPSTREAM_TIMEOUT_MS = 45000
+const MAX_BODY_BYTES = 24 * 1024 * 1024
+const UPSTREAM_TIMEOUT_MS = 120000
 
 function hashToken(token) {
   return createHash('sha256').update(String(token || ''), 'utf8').digest('hex')
@@ -40,9 +40,24 @@ function normalizeUrlIdentity(url) {
   return String(url || '').split('?')[0].split('#')[0].replace(/\/+$/, '')
 }
 
-function extractOzonSkuFromUrl(url) {
-  const match = String(url || '').match(/\/product\/(?:[^/?#]*-)?(\d{4,})(?:\/|$|\?)/)
-  return match ? match[1] : ''
+function is1688Url(url) {
+  try {
+    const parsed = new URL(String(url || '').trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+    return host === '1688.com' || host.endsWith('.1688.com')
+  } catch {
+    return false
+  }
+}
+
+function extract1688OfferIdFromUrl(url) {
+  const raw = String(url || '').trim()
+  if (!raw || !is1688Url(raw)) return ''
+  const pathMatch = raw.match(/\/offer\/(\d{6,})\.html(?:[/?#]|$)/i)
+  if (pathMatch) return pathMatch[1]
+  const queryMatch = raw.match(/[?&](?:offerId|offer_id|productId|product_id|itemId|item_id)=(\d{6,})(?:[&#]|$)/i)
+  return queryMatch ? queryMatch[1] : ''
 }
 
 function sendJson(res, statusCode, payload) {
@@ -186,7 +201,7 @@ function createPairingStore(storageFile) {
       const all = readAll()
       all[extensionOrigin] = {
         tokenHash: hashToken(token),
-        name: String(name || 'gongluErp · Ozon 选品助手').slice(0, 120),
+        name: String(name || 'gongluErp · 选品采集助手').slice(0, 120),
         approvedAt: new Date().toISOString(),
       }
       writeAll(all)
@@ -270,7 +285,7 @@ function createExtensionBridge({
       sendJson(res, err.statusCode || 400, { ok: false, error_code: err.errorCode || 'INVALID_JSON', error: err.message })
       return
     }
-    const extName = String(body.name || 'gongluErp · Ozon 选品助手').trim().slice(0, 120)
+    const extName = String(body.name || 'gongluErp · 选品采集助手').trim().slice(0, 120)
     if (typeof confirmPairing !== 'function') {
       sendJson(res, 403, { ok: false, error_code: 'PAIRING_UNAVAILABLE', error: '当前桌面端不支持扩展配对。' })
       return
@@ -332,7 +347,7 @@ function createExtensionBridge({
         backendOrigin,
         authenticated: false,
         user: null,
-        imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
+        imported: { ok: false, urls: [], offerIds: [], total: 0, alibabaCount: 0 },
       })
       return
     }
@@ -358,7 +373,7 @@ function createExtensionBridge({
           backendOrigin,
           authenticated: false,
           user: null,
-          imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
+          imported: { ok: false, urls: [], offerIds: [], total: 0, alibabaCount: 0 },
         })
         return
       }
@@ -366,25 +381,26 @@ function createExtensionBridge({
         method: 'GET', session, client,
       }).catch(() => ({ status: 502, data: null }))
 
-      let imported = { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 }
+      let imported = { ok: false, urls: [], offerIds: [], total: 0, alibabaCount: 0 }
       if (productsRes.status === 200 && productsRes.data?.ok && Array.isArray(productsRes.data.items)) {
         const urls = []
-        const skus = []
+        const offerIds = []
         const seenUrls = new Set()
-        const seenSkus = new Set()
+        const seenOfferIds = new Set()
         for (const item of productsRes.data.items) {
-          const sourceUrl = normalizeUrlIdentity(item.source_url || item.sourceUrl || '')
+          const rawUrl = String(item.source_url || item.sourceUrl || '')
+          const sourceUrl = normalizeUrlIdentity(rawUrl)
           if (sourceUrl && !seenUrls.has(sourceUrl)) {
             seenUrls.add(sourceUrl)
             urls.push(sourceUrl)
           }
-          const sku = extractOzonSkuFromUrl(sourceUrl)
-          if (sku && !seenSkus.has(sku)) {
-            seenSkus.add(sku)
-            skus.push(sku)
+          const offerId = extract1688OfferIdFromUrl(rawUrl)
+          if (offerId && !seenOfferIds.has(offerId)) {
+            seenOfferIds.add(offerId)
+            offerIds.push(offerId)
           }
         }
-        imported = { ok: true, urls, skus, total: productsRes.data.items.length, ozonCount: skus.length }
+        imported = { ok: true, urls, offerIds, total: productsRes.data.items.length, alibabaCount: offerIds.length }
       }
 
       sendJson(res, 200, {
@@ -422,8 +438,23 @@ function createExtensionBridge({
       sendJson(res, err.statusCode || 400, { ok: false, error_code: err.errorCode || 'INVALID_JSON', error: err.message })
       return
     }
-    if (!body.source_url || !body.title) {
-      sendJson(res, 400, { ok: false, error_code: 'INVALID_EXTENSION_SNAPSHOT', error: '缺少商品链接或标题。' })
+    const sourceUrl = String(body.source_url || '').trim()
+    const html = typeof body.html === 'string' ? body.html : ''
+    const platform = String(body.platform || '1688').trim().toLowerCase()
+    if (!sourceUrl || !is1688Url(sourceUrl) || !extract1688OfferIdFromUrl(sourceUrl) || platform !== '1688') {
+      sendJson(res, 400, {
+        ok: false,
+        error_code: 'INVALID_EXTENSION_SNAPSHOT',
+        error: '浏览器插件采集箱仅支持 1688 商品页，Ozon 商品请在插件内收藏后跳转 1688 找货源。',
+      })
+      return
+    }
+    if (!html.trim()) {
+      sendJson(res, 400, {
+        ok: false,
+        error_code: 'INVALID_EXTENSION_SNAPSHOT',
+        error: '缺少 1688 商品页 HTML 快照内容。',
+      })
       return
     }
     try {

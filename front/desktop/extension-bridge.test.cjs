@@ -135,7 +135,7 @@ test('桌面扩展桥接拒绝非扩展来源、未配对访问、跨扩展冒�
   assert.equal(notAllowed.status, 404)
 })
 
-test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 Ozon 快照，重启后保持配对', async t => {
+test('配对后桌面桥接自动携带主进程会话读取 1688 查重并推送 1688 HTML 快照，拒绝 Ozon 快照，重启后保持配对', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gonglu-bridge-e2e-'))
   const storageFile = path.join(dir, 'clients.json')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -157,7 +157,7 @@ test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 O
           ok: true,
           items: [
             { product_id: 'p1', source_url: 'https://www.ozon.ru/product/item-12345678/' },
-            { product_id: 'p2', source_url: 'https://detail.1688.com/offer/999.html' },
+            { product_id: 'p2', source_url: 'https://detail.1688.com/offer/999123456.html?spm=a1' },
           ],
         }))
         return
@@ -166,13 +166,16 @@ test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 O
         assert.equal(req.headers.cookie, 'champion_session=live-desktop-cookie')
         assert.equal(req.headers['x-csrf-token'], 'live-desktop-csrf')
         const parsed = JSON.parse(bodyText)
+        assert.equal(parsed.platform, '1688')
+        assert.ok(parsed.html && parsed.html.includes('buyerModel'))
         res.end(JSON.stringify({
           ok: true,
-          product_id: 'prod_ozon_1',
+          product_id: 'prod_1688_1',
+          offer_id: '8899001122',
           already_existed: false,
-          title: parsed.title,
-          image_count: 1,
-          downloaded_image_count: 1,
+          title: parsed.title || '1688 示例商品',
+          image_count: 2,
+          downloaded_image_count: 2,
         }))
         return
       }
@@ -211,7 +214,7 @@ test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 O
   const { token } = await pairRes.json()
   assert.ok(token)
 
-  // 读取上下文：免登录返回用户与采集箱 Ozon 去重列表，不泄露凭据
+  // 读取上下文：免登录返回用户与采集箱 1688 Offer ID 去重列表，不泄露凭据
   const ctxRes = await fetch(`${base}/bridge/context`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: EXT_A, 'X-Extension-Bridge-Token': token },
@@ -222,24 +225,52 @@ test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 O
   assert.equal(ctx.authenticated, true)
   assert.equal(ctx.user.display_name, '选品员')
   assert.equal(ctx.imported.total, 2)
-  assert.equal(ctx.imported.ozonCount, 1)
-  assert.deepEqual(ctx.imported.skus, ['12345678'])
+  assert.equal(ctx.imported.alibabaCount, 1)
+  assert.deepEqual(ctx.imported.offerIds, ['999123456'])
   assert.equal(JSON.stringify(ctx).includes('live-desktop-cookie'), false)
   assert.equal(JSON.stringify(ctx).includes('live-desktop-csrf'), false)
 
-  // 手动推送 Ozon 快照入采集箱
-  const pushRes = await fetch(`${base}/bridge/collect-snapshot`, {
+  // 拒绝 Ozon 快照和缺少 HTML 的 1688 快照，不向后端发写请求
+  const beforeRejectCount = upstreamRequests.length
+  const rejectOzon = await fetch(`${base}/bridge/collect-snapshot`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: EXT_A, 'X-Extension-Bridge-Token': token },
     body: JSON.stringify({
       source_url: 'https://www.ozon.ru/product/watch-88990011/',
       platform: 'ozon',
       title: 'Умные часы',
-      price: '1690',
+      html: '<html></html>',
+    }),
+  })
+  assert.equal(rejectOzon.status, 400)
+  assert.equal((await rejectOzon.json()).error_code, 'INVALID_EXTENSION_SNAPSHOT')
+
+  const rejectNoHtml = await fetch(`${base}/bridge/collect-snapshot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: EXT_A, 'X-Extension-Bridge-Token': token },
+    body: JSON.stringify({
+      source_url: 'https://detail.1688.com/offer/8899001122.html',
+      platform: '1688',
+      title: '测试商品',
+    }),
+  })
+  assert.equal(rejectNoHtml.status, 400)
+  assert.equal((await rejectNoHtml.json()).error_code, 'INVALID_EXTENSION_SNAPSHOT')
+  assert.equal(upstreamRequests.length, beforeRejectCount)
+
+  // 手动推送 1688 商品页 HTML 快照入采集箱
+  const pushRes = await fetch(`${base}/bridge/collect-snapshot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: EXT_A, 'X-Extension-Bridge-Token': token },
+    body: JSON.stringify({
+      source_url: 'https://detail.1688.com/offer/8899001122.html',
+      platform: '1688',
+      title: '不锈钢厨房剪刀',
+      html: '<html><script>{"buyerModel":{"userId":42}}</script></html>',
     }),
   })
   assert.equal(pushRes.status, 200)
-  assert.equal((await pushRes.json()).product_id, 'prod_ozon_1')
+  assert.equal((await pushRes.json()).product_id, 'prod_1688_1')
 
   // 唤起桌面采集箱
   const openRes = await fetch(`${base}/bridge/open-library`, {
@@ -256,7 +287,11 @@ test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 O
   const unloggedPush = await fetch(`${base}/bridge/collect-snapshot`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: EXT_A, 'X-Extension-Bridge-Token': token },
-    body: JSON.stringify({ source_url: 'https://www.ozon.ru/product/1111/', title: 'Test' }),
+    body: JSON.stringify({
+      source_url: 'https://detail.1688.com/offer/8899001122.html',
+      platform: '1688',
+      html: '<html></html>',
+    }),
   })
   assert.equal(unloggedPush.status, 401)
   assert.equal((await unloggedPush.json()).error_code, 'DESKTOP_UNAUTHENTICATED')

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const Parser = require("../src/ozon-parser.js");
 const Filters = require("../src/filters.js");
+const Parser1688 = require("../src/1688-parser.js");
 
 test("解析俄语卢布与中文 CNY 价格、评分与评论数（忽略分期微价与电压参数）", () => {
   const rub = Parser.parsePricesFromText("1\u00a0590 ₽  2\u202f490 ₽");
@@ -236,13 +237,42 @@ test("解析 Ozon 详情页 widgetStates（兼容中文 CNY 详情与 textRs 规
   assert.equal(detail.images.length, 2);
   assert.equal(detail.images[0], "https://ir.ozone.ru/s3/multimedia-1/wc1000/111.jpg");
 
-  const snap = Parser.buildErpSnapshot(detail);
-  assert.equal(snap.platform, "ozon");
-  assert.equal(snap.source_url, "https://www.ozon.ru/product/nozhnitsy-4994551244/");
-  assert.equal(snap.price, "13.27");
-  assert.equal(snap.currency, "CNY");
-  assert.equal("折合人民币参考价" in snap.attributes, false);
-  assert.equal(snap.attributes["跟卖/其他卖家数"], "18");
+  const fav = Parser.buildFavoriteRecord(detail, {
+    sku: "4994551244",
+    note: "重点关注",
+    savedAt: 1700000000000,
+    matchedOffers: [{ offerId: "812345678", url: "https://detail.1688.com/offer/812345678.html" }],
+  });
+  assert.equal(fav.sku, "4994551244");
+  assert.equal(fav.url, "https://www.ozon.ru/product/nozhnitsy-4994551244/");
+  assert.equal(fav.price, 13.27);
+  assert.equal(fav.currency, "CNY");
+  assert.equal(fav.note, "重点关注");
+  assert.equal(fav.savedAt, 1700000000000);
+  assert.equal(fav.matchedOffers.length, 1);
+  assert.equal(fav.otherSellersCount, 18);
+  assert.equal("buildErpSnapshot" in Parser, false, "Ozon 解析器不再提供直接入采集箱快照构造");
+});
+
+test("Ozon 标题清洗与 1688 标题搜索关键词生成及俄文识别", () => {
+  assert.equal(
+    Parser.build1688TitleQuery("【热卖】不锈钢厨房剪刀，家用强力鸡骨剪（包邮）"),
+    "不锈钢厨房剪刀 家用强力鸡骨剪"
+  );
+  const longCn = Parser.build1688TitleQuery(
+    "家用多功能无线手持电动螺丝刀套装 4.2 V 36 件 1500 mah 锂电池 25 cm 便携维修工具箱迷你电钻"
+  );
+  assert.ok(longCn.length <= 36);
+  assert.ok(longCn.includes("家用多功能无线手持电动螺丝刀套装"));
+  assert.equal(Parser.isMostlyCyrillic("Умные часы спортивные водонепроницаемые"), true);
+  assert.equal(Parser.isMostlyCyrillic("剪刀 25.5 厘米 HomeFlex"), false);
+  const longRu = Parser.build1688TitleQuery(
+    "Умные часы спортивные водонепроницаемые мужские с пульсометром и шагомером черные",
+    36,
+    45
+  );
+  assert.ok(longRu.length <= 45);
+  assert.ok(!longRu.endsWith(" "));
 });
 
 test("筛选引擎：直接按页面币种过滤价格，不再做自定义汇率换算", () => {
@@ -271,9 +301,9 @@ test("筛选引擎：直接按页面币种过滤价格，不再做自定义汇�
       includeKeywords: "剪刀",
       excludeKeywords: "apple, samsung",
       hideAds: true,
-      hideImported: true,
+      hideFavorited: true,
     },
-    { importedSkus: new Set(["999999"]) }
+    { favoriteSkus: new Set(["999999"]) }
   );
   assert.equal(pass.matched, true);
 
@@ -283,12 +313,12 @@ test("筛选引擎：直接按页面币种过滤价格，不再做自定义汇�
   const failMinPrice = Filters.evaluateProduct(product, { minPrice: "15" });
   assert.equal(failMinPrice.matched, false);
 
-  const failImported = Filters.evaluateProduct(
+  const failFavorited = Filters.evaluateProduct(
     product,
-    { hideImported: true },
-    { importedSkus: new Set(["4994551244"]) }
+    { hideFavorited: true },
+    { favoriteSkus: new Set(["4994551244"]) }
   );
-  assert.equal(failImported.matched, false);
+  assert.equal(failFavorited.matched, false);
 });
 
 test("构造与回读 Ozon 原生 URL 筛选/排序参数与真实中国商品馆入口（保留左侧栏参数并防止隐藏塌缩）", () => {
@@ -366,4 +396,104 @@ test("构造与回读 Ozon 原生 URL 筛选/排序参数与真实中国商品�
   assert.equal(Filters.isOzonHomePage("https://www.ozon.ru/"), true);
   assert.equal(Filters.supportsNativeFilterUrl("https://www.ozon.ru/"), false);
   assert.equal(Filters.supportsNativeFilterUrl("https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/"), true);
+});
+
+test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态与 HTML 上下文预览", () => {
+  assert.equal(Parser1688.is1688Url("https://detail.1688.com/offer/812345678901.html?spm=a1"), true);
+  assert.equal(Parser1688.is1688Url("https://www.ozon.ru/product/123456/"), false);
+  assert.equal(Parser1688.shouldSkip1688Panel("https://login.1688.com/member/signin.htm"), true);
+  assert.equal(Parser1688.shouldSkip1688Panel("https://detail.1688.com/offer/812345678901.html"), false);
+  assert.equal(Parser1688.is1688DetailPage("https://detail.1688.com/offer/812345678901.html?sk=consign"), true);
+  assert.equal(Parser1688.is1688DetailPage("https://s.1688.com/selloffer/offer_search.htm?keywords=test"), false);
+
+  assert.equal(
+    Parser1688.canonical1688OfferUrl("https://detail.1688.com/offer/812345678901.html?cosite=abc"),
+    "https://detail.1688.com/offer/812345678901.html"
+  );
+  assert.equal(
+    Parser1688.extract1688OfferId("https://air.1688.com/app/test?offerId=7654321098&foo=1"),
+    "7654321098"
+  );
+  assert.equal(
+    Parser1688.validated1688DetailUrl("http://itemcdn.tmall.com/1688offer/desc_123"),
+    "https://itemcdn.tmall.com/1688offer/desc_123"
+  );
+  assert.equal(Parser1688.validated1688DetailUrl("https://evil.example/desc"), "");
+  assert.equal(Parser1688.validated1688DetailUrl("https://user:pass@desc.alicdn.com/x"), "");
+
+  assert.equal(Parser1688.has1688SignedInBuyer('<script>{"buyerModel":{"userId":123456}}</script>'), true);
+  assert.equal(Parser1688.has1688SignedInBuyer('<script>{"buyerModel":{"lastLoginId":"old"},"sellerModel":{"userId":99}}</script>'), false);
+  assert.equal(Parser1688.has1688SignedInBuyer('<script>{"buyerModel":{"userId":0}}</script>'), false);
+
+  assert.equal(Parser1688.hasValid1688DetailPayload('var offer_details={"content":"<p><img src=\\"a.jpg\\"/></p>"};'), true);
+  assert.equal(Parser1688.hasValid1688DetailPayload("<p>detail</p>"), true);
+  assert.equal(Parser1688.hasValid1688DetailPayload('{"ok":false}'), false);
+
+  const mockHtml = `
+    <html><head><title>不锈钢厨房剪刀 - 阿里巴巴</title></head><body>
+    <script>
+      window.__INIT_DATA = {
+        "buyerModel": {"userId": 88888},
+        "gallery": {"fields": {"subject": "强力不锈钢厨房剪刀", "mainImage": ["//cbu01.alicdn.com/img/a.jpg", "https://cbu01.alicdn.com/img/b.jpg"]}},
+        "description": {"fields": {"detailUrl": "https://desc.alicdn.com/i4/detail.js"}},
+        "CpvEnhance": {"normalCpv": [{"name": "材质", "value": "304不锈钢"}, {"name": "产地", "value": "阳江"}]},
+        "pieceWeightScale": {"pieceWeightScaleInfo": [{"skuId": "1001", "weight": 260, "length": 25, "width": 10, "height": 2}]},
+        "dataJson": {
+          "offerBaseInfo": {"offerId": 812345678901},
+          "skuModel": {
+            "skuProps": [{"prop": "颜色", "value": [{"name": "银色"}, {"name": "黑色"}]}],
+            "skuInfoMap": {
+              "银色": {"skuId": "1001", "price": "9.8", "discountPrice": "8.5", "canBookCount": 500},
+              "黑色": {"skuId": "1002", "price": "10.5", "canBookCount": 300}
+            }
+          }
+        }
+      };
+    </script></body></html>
+  `;
+  const preview = Parser1688.extract1688ContextPreview(
+    mockHtml,
+    "https://detail.1688.com/offer/812345678901.html?spm=xyz",
+    "fallback"
+  );
+  assert.equal(preview.offerId, "812345678901");
+  assert.equal(preview.title, "强力不锈钢厨房剪刀");
+  assert.equal(preview.price, "8.5");
+  assert.equal(preview.skuCount, 2);
+  assert.equal(preview.attributeCount, 2);
+  assert.equal(preview.weightKg, "0.26");
+  assert.equal(preview.dimensionsText, "25×10×2 cm");
+  assert.equal(preview.mainImages[0], "https://cbu01.alicdn.com/img/a.jpg");
+  assert.equal(preview.detailUrl, "https://desc.alicdn.com/i4/detail.js");
+  assert.equal(preview.signedInBuyer, true);
+
+  assert.equal(
+    Parser1688.detect1688PageIssue({
+      url: "https://detail.1688.com/offer/812345678901.html",
+      expectedUrl: "https://detail.1688.com/offer/812345678901.html",
+      html: mockHtml,
+      title: "不锈钢厨房剪刀 - 阿里巴巴",
+    }),
+    ""
+  );
+  assert.equal(
+    Parser1688.detect1688PageIssue({
+      url: "https://detail.1688.com/offer/812345678901.html",
+      expectedUrl: "https://detail.1688.com/offer/812345678901.html",
+      html: "<html><body>no buyer</body></html>",
+    }),
+    "LOGIN"
+  );
+  assert.equal(
+    Parser1688.detect1688PageIssue({
+      url: "https://detail.1688.com/offer/812345678901.html/_____tmd_____/punish",
+      expectedUrl: "https://detail.1688.com/offer/812345678901.html",
+      html: mockHtml,
+    }),
+    "CAPTCHA"
+  );
+  assert.equal(
+    Parser1688.build1688TitleSearchUrl("厨房剪刀"),
+    "https://s.1688.com/selloffer/offer_search.htm?keywords=%E5%8E%A8%E6%88%BF%E5%89%AA%E5%88%80&charset=utf8"
+  );
 });

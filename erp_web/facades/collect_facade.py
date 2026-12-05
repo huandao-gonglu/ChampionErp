@@ -76,15 +76,21 @@ def claim_products_payload(body: dict[str, Any]) -> ResponseWithStatus:
 def collect_snapshot_payload(body: dict[str, Any]) -> ResponseWithStatus:
     try:
         result = collect_extension_snapshot(body)
-        return result, 200 if result.get("ok") else 400
+        if result.get("ok") or result.get("partial"):
+            status = 200
+        elif result.get("status") == "verification_required":
+            status = 409
+        else:
+            status = 400
+        return result, status
     except ValidationError as exc:
         detail = exc.errors(include_input=False)[0]
         reason = (detail.get("ctx") or {}).get("error") or detail.get("msg")
         raise RequestValidationError(
-            str(reason or "插件推送的商品快照参数无效，请检查商品链接与标题。"),
+            str(reason or "插件推送的 1688 商品快照参数无效，请检查商品链接与页面内容。"),
             error_code="INVALID_EXTENSION_SNAPSHOT",
         ) from None
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         return {"ok": False, "error": str(exc)}, 400
 
 
@@ -205,5 +211,6 @@ __all__ = [
     "claim_products_payload",
     "collect_1688_payload",
     "collect_batch_payload",
+    "collect_snapshot_payload",
     "collect_source_payload",
 ]

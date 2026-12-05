@@ -689,7 +689,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         path="/api/collect-snapshot",
         business_domain="采集与认领",
         disposition="internal_only",
-        reason="浏览器选品插件经用户手动点击推送商品快照入采集箱，不向 AI 暴露。",
+        reason="浏览器插件经用户手动点击推送已打开的 1688 商品页 HTML 快照直采入采集箱，不向 AI 暴露。",
     ),
     AiCapabilityCoverageEntry(
         method="POST",

@@ -9,6 +9,7 @@
   const COLLAPSED_STORAGE_KEY = "championOzonPanelCollapsed";
   const DISPLAY_PREFS_KEY = "championOzonDisplayPrefs";
   const DISPLAY_GUARD_KEY = "championOzonDisplayAutoApplied";
+  const FAVORITES_STORAGE_KEY = "gongluOzonFavorites";
   const MESSAGE_TYPE = "CHAMPION_OZON_API_DATA";
   const LOGO_URL = chrome.runtime.getURL("icons/icon48.png");
 
@@ -21,12 +22,17 @@
     desktopPort: 0,
     erpBaseUrl: "http://127.0.0.1:5050",
     erpUser: null,
-    fetchDetailOnImport: true,
-    importedSkus: new Set(),
-    importedUrls: new Set(),
+    favorites: [],
+    favoriteBySku: new Map(),
+    favoriteSearch: "",
+    clearFavConfirmTimer: null,
+    clearFavArmed: false,
     nativeFilters: { ...Filters.DEFAULT_NATIVE_FILTERS },
     filters: { ...Filters.DEFAULT_FILTERS },
-    activeTab: "filters", // filters | matched
+    activeTab: "filters", // filters | matched | favorites
+    detailShowFavorites: false,
+    detailSearchSku: "",
+    detailSearchDraft: "",
     collapsed: false,
     displayPrefs: { autoZh: null, autoCny: null },
     ozonLanguage: String(document.documentElement.lang || ""),
@@ -34,10 +40,7 @@
     displaySwitching: false,
     apiProductsBySku: new Map(),
     cardRecords: new Map(), // sku -> { el, product, matched, reasons }
-    selectedSkus: new Set(), // 仅用户手动勾选
-    importingSkus: new Set(),
-    batchRunning: false,
-    batchProgress: "",
+    selectedSkus: new Set(), // 仅用户手动勾选（用于批量收藏）
     detailProduct: null,
     currentUrl: window.location.href,
     scanTimer: null,
@@ -132,18 +135,49 @@
     return targetUrl !== window.location.href;
   }
 
+  function setFavoritesList(rawList) {
+    const items = Array.isArray(rawList) ? rawList : [];
+    const bySku = new Map();
+    for (const raw of items) {
+      if (!raw || typeof raw !== "object") continue;
+      const sku = String(raw.sku || Parser.extractSkuFromUrl(raw.url || "") || "").trim();
+      if (!sku) continue;
+      if (!bySku.has(sku)) {
+        bySku.set(sku, {
+          ...raw,
+          sku,
+          matchedOffers: Array.isArray(raw.matchedOffers) ? raw.matchedOffers : [],
+        });
+      }
+    }
+    const sorted = Array.from(bySku.values()).sort(
+      (a, b) => Number(b.savedAt || 0) - Number(a.savedAt || 0)
+    );
+    state.favorites = sorted;
+    state.favoriteBySku = bySku;
+  }
+
+  async function saveFavoritesList(nextList) {
+    setFavoritesList(nextList);
+    try {
+      await chrome.storage.local.set({ [FAVORITES_STORAGE_KEY]: state.favorites });
+    } catch {}
+  }
+
   async function loadPersistedUiState() {
     try {
       const stored = await chrome.storage.local.get([
         FILTER_STORAGE_KEY,
         COLLAPSED_STORAGE_KEY,
         DISPLAY_PREFS_KEY,
+        FAVORITES_STORAGE_KEY,
       ]);
       if (stored[FILTER_STORAGE_KEY] && typeof stored[FILTER_STORAGE_KEY] === "object") {
         const cleanSaved = { ...stored[FILTER_STORAGE_KEY] };
         delete cleanSaved.priceCurrency;
         delete cleanSaved.minPrice;
         delete cleanSaved.maxPrice;
+        delete cleanSaved.hideImported;
         cleanSaved.displayMode = Filters.normalizeDisplayMode(cleanSaved.displayMode);
         state.filters = { ...Filters.DEFAULT_FILTERS, ...cleanSaved };
       }
@@ -157,6 +191,7 @@
           autoCny: typeof prefs.autoCny === "boolean" ? prefs.autoCny : null,
         };
       }
+      setFavoritesList(stored[FAVORITES_STORAGE_KEY]);
     } catch {}
     syncNativeFiltersFromCurrentUrl();
   }
@@ -347,20 +382,13 @@
     if (!res || !res.ok) return;
     state.connectionMode = res.mode || res.settings?.connectionMode || "desktop";
     state.erpBaseUrl = res.settings?.erpBaseUrl || state.erpBaseUrl;
-    state.fetchDetailOnImport = res.settings?.fetchDetailOnImport !== false;
     state.erpConnected = Boolean(res.session?.reachable);
     state.erpPaired = res.session?.paired !== false;
     state.erpAuthenticated = Boolean(res.session?.authenticated);
     state.desktopAppName = res.desktop?.appName || "gongluErp";
     state.desktopPort = Number(res.desktop?.port || 0);
     state.erpUser = res.session?.user || null;
-    if (res.imported?.ok) {
-      state.importedSkus = new Set((res.imported.skus || []).map(String));
-      state.importedUrls = new Set((res.imported.urls || []).map(String));
-    }
     renderPanelHeaderAndStats();
-    refreshAllCardBadges();
-    if (isProductDetailPage()) renderDetailSection();
   }
 
   function ingestWidgetStates(widgetStates, sourceUrl = "") {
@@ -469,11 +497,16 @@
     return bySku;
   }
 
-  function isProductImported(product) {
-    if (!product) return false;
-    if (product.sku && state.importedSkus.has(String(product.sku))) return true;
-    const identity = Parser.canonicalProductUrl(product.url || "").replace(/\/+$/, "");
-    return Boolean(identity && state.importedUrls.has(identity));
+  function getFavoriteRecord(productOrSku) {
+    const sku =
+      typeof productOrSku === "string"
+        ? productOrSku
+        : String(productOrSku?.sku || Parser.extractSkuFromUrl(productOrSku?.url || "") || "");
+    return sku ? state.favoriteBySku.get(sku) || null : null;
+  }
+
+  function isProductFavorited(productOrSku) {
+    return Boolean(getFavoriteRecord(productOrSku));
   }
 
   function buildDetailProductFromDomFallback() {
@@ -523,25 +556,26 @@
     };
   }
 
-  async function fetchProductDetailInBrowser(product) {
-    if (!product?.url) return product;
-    try {
-      const parsed = new URL(product.url, window.location.origin);
-      const apiUrl = `${window.location.origin}/api/entrypoint-api.bx/page/json/v2?url=${encodeURIComponent(parsed.pathname)}`;
-      const response = await fetch(apiUrl, { credentials: "include" });
-      if (!response.ok) return product;
-      const json = await response.json();
-      if (!json || !json.widgetStates) return product;
-      const detail = Parser.parseDetailWidgetStates(json.widgetStates, {
-        sku: product.sku,
-        url: product.url,
-        origin: window.location.origin,
-        pageIsGlobal: product.origin === "china_global",
-      });
-      return detail ? Parser.mergeProductData(product, detail) : product;
-    } catch {
-      return product;
-    }
+  function buildOzonSearchRef(product, searchType, searchQuery = "") {
+    if (!product) return null;
+    const sku = String(product.sku || Parser.extractSkuFromUrl(product.url || "") || "").trim();
+    const price = product.price ?? product.priceRub ?? null;
+    const currency = String(product.currency || getActiveCurrency() || "RUB").toUpperCase();
+    return {
+      sku,
+      url: Parser.canonicalProductUrl(product.url || (sku ? `https://www.ozon.ru/product/${sku}/` : "")),
+      title: Parser.cleanSpaces(product.title || (sku ? `Ozon 商品 ${sku}` : "")),
+      price,
+      currency,
+      priceLabel: Parser.formatPrice(price, currency),
+      mainImage: Parser.upgradeImageUrl(product.mainImage || (product.images && product.images[0]) || ""),
+      originLabel: String(product.originLabel || ""),
+      rating: product.rating ?? null,
+      reviewsCount: product.reviewsCount ?? null,
+      searchType,
+      searchQuery: String(searchQuery || "").trim(),
+      openedAt: Date.now(),
+    };
   }
 
   async function handleImageSearch1688(product) {
@@ -570,106 +604,150 @@
         }
       }
     } catch {}
-    await sendBackground({ action: "OPEN_1688_SEARCH", imageUrl: imgUrl, keyword: product.title || "" });
-    showToast("已打开 1688 图搜（主图已复制，如需可直接粘贴搜索）", "success");
+    const keyword = Parser.build1688TitleQuery(product.title || "");
+    await sendBackground({
+      action: "OPEN_1688_IMAGE_SEARCH",
+      imageUrl: imgUrl,
+      keyword,
+      ozonRef: buildOzonSearchRef(product, "image", keyword),
+    });
+    showToast("已打开 1688 图搜（主图已复制，可在 1688 页直接采集入箱）", "success");
   }
 
-  async function importProductManually(product, options = {}) {
-    if (!product || !product.sku) return { ok: false, error: "商品信息不完整" };
-    const sku = String(product.sku);
-    if (state.importingSkus.has(sku)) return { ok: false, error: "正在导入中" };
-    state.importingSkus.add(sku);
-    updateCardBadge(sku);
-    if (state.activeTab === "matched") renderMatchedListView();
-    if (isProductDetailPage()) renderDetailSection();
-
-    try {
-      let enriched = product;
-      if (options.enrichDetail !== false && state.fetchDetailOnImport && !isProductDetailPage()) {
-        enriched = await fetchProductDetailInBrowser(product);
-      }
-      const snapshot = Parser.buildErpSnapshot(enriched);
-      const res = await sendBackground({ action: "PUSH_TO_ERP", snapshot });
-      if (res?.ok) {
-        state.importedSkus.add(sku);
-        const identity = Parser.canonicalProductUrl(snapshot.source_url).replace(/\/+$/, "");
-        if (identity) state.importedUrls.add(identity);
-        state.selectedSkus.delete(sku);
-        if (!options.silent) {
-          const verb = res.already_existed ? "已更新采集箱" : "已加入采集箱";
-          const imgTip = res.downloaded_image_count
-            ? `（已入池 ${res.downloaded_image_count}/${res.image_count} 张图）`
-            : "";
-          showToast(`${verb}：${enriched.title.slice(0, 26)}${imgTip}`, "success");
-        }
-        return res;
-      }
-      if (!options.silent) {
-        showToast(res?.error || "加入采集箱失败", "error");
-      }
-      return res || { ok: false, error: "加入采集箱失败" };
-    } finally {
-      state.importingSkus.delete(sku);
-      updateCardBadge(sku);
-      renderPanelHeaderAndStats();
-      if (state.activeTab === "matched") renderMatchedListView();
-      if (isProductDetailPage()) renderDetailSection();
-    }
-  }
-
-  async function importSelectedBatch() {
-    if (state.batchRunning) return;
-    const skus = Array.from(state.selectedSkus).filter((sku) => state.cardRecords.has(sku));
-    if (!skus.length) {
-      showToast("请先手动勾选要加入采集箱的商品", "warn");
+  async function handleTitleSearch1688(product, customQuery = "") {
+    const rawInput = Parser.cleanSpaces(customQuery);
+    const query = rawInput || Parser.build1688TitleQuery(product?.title || "");
+    if (!query) {
+      showToast("未识别到商品标题，无法在 1688 搜索", "warn");
       return;
     }
-    state.batchRunning = true;
-    let success = 0;
-    let failed = 0;
-    let lastError = "";
-    try {
-      for (let idx = 0; idx < skus.length; idx += 1) {
-        const sku = skus[idx];
-        const record = state.cardRecords.get(sku);
-        if (!record) continue;
-        state.batchProgress = `正在加入 ${idx + 1}/${skus.length}（防风控节流）...`;
-        renderPanelHeaderAndStats();
-        const res = await importProductManually(record.product, { silent: true });
-        if (res?.ok) {
-          success += 1;
-        } else {
-          failed += 1;
-          lastError = res?.error || "未知错误";
-          if (
-            res?.code === "UNAUTHENTICATED" ||
-            res?.code === "ERP_UNREACHABLE" ||
-            res?.code === "DESKTOP_NOT_RUNNING" ||
-            res?.code === "BRIDGE_PAIRING_REQUIRED" ||
-            res?.code === "DESKTOP_UNAUTHENTICATED"
-          ) {
-            break;
-          }
-        }
-        if (idx < skus.length - 1) {
-          // 防风控随机间隔：拉取详情时采用 900~1500ms 模拟人工节奏，避免触发 Ozon 限流
-          const delayMs = state.fetchDetailOnImport
-            ? 900 + Math.floor(Math.random() * 600)
-            : 450 + Math.floor(Math.random() * 250);
-          await new Promise((r) => setTimeout(r, delayMs));
-        }
-      }
-      if (failed === 0) {
-        showToast(`批量完成：成功加入 ${success} 件商品到 ERP 采集箱`, "success");
-      } else {
-        showToast(`批量完成：成功 ${success} 件，失败 ${failed} 件（${lastError}）`, "warn");
-      }
-    } finally {
-      state.batchRunning = false;
-      state.batchProgress = "";
-      renderPanelHeaderAndStats();
-      refreshAllCardBadges();
+    await sendBackground({
+      action: "OPEN_1688_TITLE_SEARCH",
+      keyword: query,
+      ozonRef: buildOzonSearchRef(product, "title", query),
+    });
+    if (Parser.isMostlyCyrillic(query)) {
+      showToast("已打开 1688 标题搜索（当前为俄文标题，建议开启顶部「中文」开关后再搜）", "warn");
+    } else {
+      showToast(`已在 1688 搜索：${query.slice(0, 26)}`, "success");
     }
+  }
+
+  async function toggleFavoriteProduct(product) {
+    if (!product) return { ok: false };
+    const sku = String(product.sku || Parser.extractSkuFromUrl(product.url || "") || "").trim();
+    if (!sku) {
+      showToast("未识别到商品 SKU，无法收藏", "warn");
+      return { ok: false };
+    }
+    const existing = state.favoriteBySku.get(sku);
+    if (existing) {
+      await saveFavoritesList(state.favorites.filter((item) => item.sku !== sku));
+      showToast(`已取消收藏：${(existing.title || sku).slice(0, 24)}`, "info");
+    } else {
+      const record = Parser.buildFavoriteRecord(
+        { ...product, sku, currency: product.currency || getActiveCurrency() },
+        null
+      );
+      await saveFavoritesList([record, ...state.favorites]);
+      state.selectedSkus.delete(sku);
+      showToast(`已收藏：${record.title.slice(0, 26)}`, "success");
+    }
+    refreshAllCardBadges();
+    renderFavoritesView();
+    if (isProductDetailPage()) renderDetailSection();
+    return { ok: true, favorited: !existing };
+  }
+
+  async function removeFavoriteBySku(sku) {
+    const cleanSku = String(sku || "").trim();
+    if (!cleanSku) return;
+    const existing = state.favoriteBySku.get(cleanSku);
+    if (!existing) return;
+    await saveFavoritesList(state.favorites.filter((item) => item.sku !== cleanSku));
+    showToast(`已移除收藏：${(existing.title || cleanSku).slice(0, 24)}`, "info");
+    refreshAllCardBadges();
+    renderFavoritesView();
+    if (isProductDetailPage()) renderDetailSection();
+  }
+
+  async function favoriteSelectedBatch() {
+    const skus = Array.from(state.selectedSkus).filter((sku) => state.cardRecords.has(sku));
+    if (!skus.length) {
+      showToast("请先手动勾选要收藏的商品", "warn");
+      return;
+    }
+    const nextBySku = new Map(state.favoriteBySku);
+    let added = 0;
+    let updated = 0;
+    const nowBase = Date.now();
+    skus.forEach((sku, idx) => {
+      const record = state.cardRecords.get(sku);
+      if (!record) return;
+      const existing = nextBySku.get(sku) || null;
+      const built = Parser.buildFavoriteRecord(
+        { ...record.product, sku, currency: record.product.currency || getActiveCurrency() },
+        existing
+      );
+      if (!existing) {
+        built.savedAt = nowBase + (skus.length - idx);
+        added += 1;
+      } else {
+        updated += 1;
+      }
+      nextBySku.set(sku, built);
+      state.selectedSkus.delete(sku);
+    });
+    await saveFavoritesList(Array.from(nextBySku.values()));
+    refreshAllCardBadges();
+    renderFavoritesView();
+    const tip = updated > 0
+      ? `批量收藏完成：新增 ${added} 件，刷新 ${updated} 件`
+      : `批量收藏完成：已收藏 ${added} 件 Ozon 商品`;
+    showToast(tip, "success");
+  }
+
+  function exportFavoritesJson() {
+    if (!state.favorites.length) {
+      showToast("当前没有可导出的收藏商品", "warn");
+      return;
+    }
+    const blob = new Blob([JSON.stringify(state.favorites, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `ozon-favorites-${stamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`已导出 ${state.favorites.length} 条收藏记录`, "success");
+  }
+
+  async function handleClearAllFavorites() {
+    if (!state.favorites.length) {
+      showToast("收藏夹已是空的", "info");
+      return;
+    }
+    if (!state.clearFavArmed) {
+      state.clearFavArmed = true;
+      renderFavoritesView();
+      if (state.clearFavConfirmTimer) clearTimeout(state.clearFavConfirmTimer);
+      state.clearFavConfirmTimer = setTimeout(() => {
+        state.clearFavArmed = false;
+        renderFavoritesView();
+      }, 3500);
+      showToast("再次点击「确认清空」将清空全部本地收藏", "warn");
+      return;
+    }
+    state.clearFavArmed = false;
+    if (state.clearFavConfirmTimer) clearTimeout(state.clearFavConfirmTimer);
+    await saveFavoritesList([]);
+    refreshAllCardBadges();
+    renderFavoritesView();
+    if (isProductDetailPage()) renderDetailSection();
+    showToast("已清空全部 Ozon 收藏", "info");
   }
 
   /**
@@ -744,13 +822,14 @@
       el.appendChild(strip);
     }
 
-    const imported = isProductImported(product);
-    const importing = state.importingSkus.has(sku);
+    const favRecord = getFavoriteRecord(sku);
+    const favorited = Boolean(favRecord);
+    const matched1688Count = Array.isArray(favRecord?.matchedOffers) ? favRecord.matchedOffers.length : 0;
     const checked = state.selectedSkus.has(sku);
     const priceLabel = Parser.formatPrice(product.price ?? product.priceRub, product.currency || getActiveCurrency());
     const renderKey = [
-      imported ? 1 : 0,
-      importing ? 1 : 0,
+      favorited ? 1 : 0,
+      matched1688Count,
       checked ? 1 : 0,
       product.origin || "",
       product.originReason || "",
@@ -781,30 +860,35 @@
     const adBadge = product.isAd
       ? `<span style="padding:1px 4px;border-radius:3px;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;white-space:nowrap;">广告</span>`
       : "";
+    const matched1688Badge = matched1688Count > 0
+      ? `<span style="padding:1px 4px;border-radius:3px;background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;white-space:nowrap;" title="已关联 ${matched1688Count} 个 1688 已采集货源">已采1688</span>`
+      : "";
     const ratingBits = [];
     if (product.rating !== null && product.rating !== undefined) ratingBits.push(`★${product.rating}`);
     if (product.reviewsCount !== null && product.reviewsCount !== undefined) ratingBits.push(`${product.reviewsCount}评`);
-    const importBtnStyle = imported
-      ? "background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;"
+    const favBtnStyle = favorited
+      ? "background:#fffbeb;color:#b45309;border:1px solid #fcd34d;"
       : "background:#16a34a;color:#ffffff;border:1px solid #16a34a;";
 
     strip.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;min-width:0;">
-          <input type="checkbox" data-ce-check="1" ${checked ? "checked" : ""} ${importing ? "disabled" : ""} style="margin:0;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" title="手动勾选用于批量加入采集箱" />
+          <input type="checkbox" data-ce-check="1" ${checked ? "checked" : ""} style="margin:0;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" title="手动勾选用于批量收藏" />
           <span style="padding:1px 5px;border-radius:3px;font-weight:600;white-space:nowrap;background:${palette.bg};color:${palette.fg};border:1px solid ${palette.border};" title="${escapeHtml(product.originReason || "")}">${escapeHtml(product.originLabel || "未明确")}</span>
           ${deliveryBadge}
           ${adBadge}
+          ${matched1688Badge}
         </div>
         ${priceBadge}
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;color:#71717a;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">SKU ${escapeHtml(sku)}${ratingBits.length ? " · " + escapeHtml(ratingBits.join(" ")) : ""}</span>
       </div>
-      <div style="display:flex;gap:4px;">
-        <button type="button" data-ce-search="1" style="flex:0 0 auto;padding:4px 6px;border-radius:6px;border:1px solid #d4d4d8;background:#ffffff;color:#3f3f46;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;">1688图搜</button>
-        <button type="button" data-ce-import="1" ${importing ? "disabled" : ""} style="flex:1;min-width:0;padding:4px 6px;border-radius:6px;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:${importing ? "wait" : "pointer"};${importBtnStyle}">
-          ${importing ? "导入中..." : imported ? "已在采集箱 ✓" : "加入采集箱"}
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:3px;">
+        <button type="button" data-ce-img-search="1" title="复制主图并打开 1688 图搜" style="padding:4px 3px;border-radius:6px;border:1px solid #d4d4d8;background:#ffffff;color:#3f3f46;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">图搜</button>
+        <button type="button" data-ce-title-search="1" title="用商品标题在 1688 搜索同款" style="padding:4px 3px;border-radius:6px;border:1px solid #d4d4d8;background:#ffffff;color:#3f3f46;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">标题搜</button>
+        <button type="button" data-ce-fav="1" title="${favorited ? "点击取消收藏" : "收藏到插件本地选品夹"}" style="padding:4px 3px;border-radius:6px;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;${favBtnStyle}">
+          ${favorited ? "★已收藏" : "☆收藏"}
         </button>
       </div>
     `;
@@ -819,27 +903,35 @@
         if (state.activeTab === "matched") renderMatchedListView();
       });
     }
-    const searchBtn = strip.querySelector("[data-ce-search]");
-    if (searchBtn) {
-      searchBtn.addEventListener("click", (e) => {
+    const imgSearchBtn = strip.querySelector("[data-ce-img-search]");
+    if (imgSearchBtn) {
+      imgSearchBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
         handleImageSearch1688(product);
       });
     }
-    const importBtn = strip.querySelector("[data-ce-import]");
-    if (importBtn) {
-      importBtn.addEventListener("click", (e) => {
+    const titleSearchBtn = strip.querySelector("[data-ce-title-search]");
+    if (titleSearchBtn) {
+      titleSearchBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        importProductManually(product);
+        handleTitleSearch1688(product);
+      });
+    }
+    const favBtn = strip.querySelector("[data-ce-fav]");
+    if (favBtn) {
+      favBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFavoriteProduct(product);
       });
     }
   }
 
   function refreshAllCardBadges() {
     const context = {
-      importedSkus: state.importedSkus,
+      favoriteSkus: new Set(state.favoriteBySku.keys()),
     };
     const evalFilters = getEffectiveEvalFilters();
     for (const [sku, record] of state.cardRecords.entries()) {
@@ -875,7 +967,7 @@
     const pageCurrency = getActiveCurrency();
     const cards = discoverCatalogCards();
     const evalContext = {
-      importedSkus: state.importedSkus,
+      favoriteSkus: new Set(state.favoriteBySku.keys()),
     };
     const evalFilters = getEffectiveEvalFilters();
 
@@ -1151,13 +1243,50 @@
 
         .ce-tabs {
           display: grid;
-          grid-template-columns: 1fr 1fr;
+          grid-template-columns: repeat(3, 1fr);
           gap: 3px;
           background: var(--ce-surface-page);
           border: 1px solid var(--ce-border);
           padding: 2px;
           border-radius: var(--ce-radius-control);
         }
+        .ce-tabs.two {
+          grid-template-columns: 1fr 1fr;
+        }
+        .ce-btn.fav-active {
+          background: var(--ce-warn-bg);
+          border-color: #fcd34d;
+          color: var(--ce-warn-text);
+        }
+        .ce-btn.fav-active:hover:not(:disabled) {
+          background: #fef3c7;
+          color: #92400e;
+        }
+        .ce-btn.danger-soft {
+          background: var(--ce-danger-bg);
+          border-color: #fecdd3;
+          color: var(--ce-danger-text);
+        }
+        .ce-fav-links {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 4px;
+          margin-top: 2px;
+        }
+        .ce-fav-offer-link {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          padding: 1px 6px;
+          border-radius: var(--ce-radius-badge);
+          background: var(--ce-primary-50);
+          border: 1px solid var(--ce-primary-200);
+          color: var(--ce-primary-700);
+          font-size: 10px;
+          font-weight: 600;
+          text-decoration: none;
+        }
+        .ce-fav-offer-link:hover { background: var(--ce-primary-100); }
         .ce-tabs button {
           border: none;
           background: transparent;
@@ -1451,8 +1580,16 @@
             </div>
 
             <div class="ce-tabs">
-              <button type="button" id="ce-tab-filters" class="active">筛选控制</button>
-              <button type="button" id="ce-tab-matched">筛出清单 (<span id="ce-tab-matched-count">0</span>)</button>
+              <button type="button" id="ce-tab-filters" class="active">筛选</button>
+              <button type="button" id="ce-tab-matched">筛出 (<span id="ce-tab-matched-count">0</span>)</button>
+              <button type="button" id="ce-tab-favorites">收藏 (<span id="ce-tab-fav-count">0</span>)</button>
+            </div>
+          </div>
+
+          <div id="ce-detail-top" style="display:none;">
+            <div class="ce-tabs two">
+              <button type="button" id="ce-dtab-product" class="active">当前商品</button>
+              <button type="button" id="ce-dtab-favorites">我的收藏 (<span id="ce-dtab-fav-count">0</span>)</button>
             </div>
           </div>
         </div>
@@ -1544,7 +1681,7 @@
 
                 <div class="ce-checks">
                   <label><input type="checkbox" id="ce-hide-ads" /> 过滤广告</label>
-                  <label><input type="checkbox" id="ce-hide-imported" /> 过滤已入采集箱</label>
+                  <label><input type="checkbox" id="ce-hide-favorited" /> 过滤已收藏</label>
                   <label>
                     不匹配:
                     <select id="ce-display-mode" class="ce-select compact" style="padding:2px 5px;font-size:11px;">
@@ -1553,13 +1690,16 @@
                     </select>
                   </label>
                 </div>
-                <div class="ce-subnote">防风控：保留卡片高度不塌缩，不会触发 Ozon 自动连刷翻页；想紧排看结果可点上方「筛出清单」。</div>
+                <div class="ce-subnote">防风控：保留卡片高度不塌缩；Ozon 页仅收藏与 1688 找货，进入 1688 页面后再直接采集入 ERP 采集箱。</div>
               </div>
             </div>
 
             <!-- 视图 B：紧凑筛出清单（与外层共用唯一滚动条） -->
             <div id="ce-matched-view" class="ce-matched-list"></div>
           </div>
+
+          <!-- 视图 C：本地收藏夹（列表页与详情页共用） -->
+          <div id="ce-favorites-view" class="ce-matched-list"></div>
         </div>
 
         <!-- 吸底固定批量操作栏 -->
@@ -1571,7 +1711,7 @@
               <button type="button" id="ce-clear-selected" class="ce-btn" style="padding:3px 7px;font-size:11px;">清空</button>
             </div>
           </div>
-          <button type="button" id="ce-batch-import" class="ce-btn primary" disabled>手动批量加入 ERP 采集箱</button>
+          <button type="button" id="ce-batch-fav" class="ce-btn primary" disabled>批量收藏到插件 (0)</button>
         </div>
       </div>
 
@@ -1584,7 +1724,7 @@
     syncDisplaySwitchesUi();
     applyCollapsedState();
     renderPanelMode();
-    applyActiveTab();
+    applyActiveTab({ resetScroll: false, rerender: false });
   }
 
   function applyCollapsedState() {
@@ -1595,20 +1735,178 @@
     if (fab) fab.classList.toggle("visible", state.collapsed);
   }
 
-  function applyActiveTab() {
+  function applyActiveTab(options = {}) {
+    const resetScroll = options.resetScroll !== false;
+    const rerenderList = options.rerender !== false;
     if (!shadowRoot) return;
-    const isMatched = state.activeTab === "matched";
+    const detailMode = isProductDetailPage();
+    const isMatched = !detailMode && state.activeTab === "matched";
+    const isFavorites = detailMode ? state.detailShowFavorites : state.activeTab === "favorites";
     const tabFilters = shadowRoot.getElementById("ce-tab-filters");
     const tabMatched = shadowRoot.getElementById("ce-tab-matched");
+    const tabFav = shadowRoot.getElementById("ce-tab-favorites");
+    const dtabProduct = shadowRoot.getElementById("ce-dtab-product");
+    const dtabFav = shadowRoot.getElementById("ce-dtab-favorites");
     const viewFilters = shadowRoot.getElementById("ce-filters-view");
     const viewMatched = shadowRoot.getElementById("ce-matched-view");
+    const viewFav = shadowRoot.getElementById("ce-favorites-view");
+    const detailSec = shadowRoot.getElementById("ce-detail-section");
+    const listSec = shadowRoot.getElementById("ce-list-section");
+    const listFooter = shadowRoot.getElementById("ce-list-footer");
     const scrollBody = shadowRoot.getElementById("ce-scroll-body");
-    if (tabFilters) tabFilters.classList.toggle("active", !isMatched);
-    if (tabMatched) tabMatched.classList.toggle("active", isMatched);
-    if (viewFilters) viewFilters.style.display = isMatched ? "none" : "flex";
-    if (viewMatched) viewMatched.style.display = isMatched ? "flex" : "none";
-    if (scrollBody) scrollBody.scrollTop = 0;
-    if (isMatched) renderMatchedListView();
+
+    if (tabFilters) tabFilters.classList.toggle("active", state.activeTab === "filters");
+    if (tabMatched) tabMatched.classList.toggle("active", state.activeTab === "matched");
+    if (tabFav) tabFav.classList.toggle("active", state.activeTab === "favorites");
+    if (dtabProduct) dtabProduct.classList.toggle("active", !state.detailShowFavorites);
+    if (dtabFav) dtabFav.classList.toggle("active", state.detailShowFavorites);
+
+    if (detailMode) {
+      if (detailSec) detailSec.style.display = isFavorites ? "none" : "flex";
+      if (listSec) listSec.style.display = "none";
+      if (listFooter) listFooter.style.display = "none";
+    } else {
+      if (detailSec) detailSec.style.display = "none";
+      if (listSec) listSec.style.display = isFavorites ? "none" : "flex";
+      if (viewFilters) viewFilters.style.display = !isMatched && !isFavorites ? "flex" : "none";
+      if (viewMatched) viewMatched.style.display = isMatched ? "flex" : "none";
+      if (listFooter) listFooter.style.display = isFavorites ? "none" : "flex";
+    }
+    if (viewFav) viewFav.style.display = isFavorites ? "flex" : "none";
+    if (resetScroll && scrollBody) scrollBody.scrollTop = 0;
+    if (rerenderList && isMatched) renderMatchedListView();
+    if (rerenderList && isFavorites) renderFavoritesView();
+  }
+
+  function renderFavoritesView() {
+    if (!shadowRoot) return;
+    const container = shadowRoot.getElementById("ce-favorites-view");
+    if (!container) return;
+
+    const term = Parser.cleanSpaces(state.favoriteSearch).toLowerCase();
+    const filtered = state.favorites.filter((item) => {
+      if (!term) return true;
+      return (
+        String(item.title || "").toLowerCase().includes(term) ||
+        String(item.sku || "").toLowerCase().includes(term)
+      );
+    });
+
+    const toolbar = `
+      <div class="ce-card" style="padding:7px 8px;gap:6px;">
+        <div class="ce-row">
+          <input id="ce-fav-search" class="ce-input" type="text" placeholder="搜索收藏标题 / SKU..." value="${escapeHtml(state.favoriteSearch)}" />
+        </div>
+        <div class="ce-row" style="justify-content:space-between;">
+          <span class="ce-subnote">本地保存共 ${state.favorites.length} 件</span>
+          <div class="ce-row" style="gap:4px;">
+            <button type="button" id="ce-fav-export" class="ce-btn" style="padding:2px 7px;font-size:10.5px;" ${state.favorites.length ? "" : "disabled"}>导出 JSON</button>
+            <button type="button" id="ce-fav-clear" class="ce-btn ${state.clearFavArmed ? "danger-soft" : ""}" style="padding:2px 7px;font-size:10.5px;" ${state.favorites.length ? "" : "disabled"}>${state.clearFavArmed ? "确认清空" : "清空"}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    let bodyHtml = "";
+    if (!state.favorites.length) {
+      bodyHtml = `<div style="padding:18px 10px;text-align:center;color:var(--ce-text-muted);background:var(--ce-surface-card);border:1px dashed var(--ce-border-strong);border-radius:var(--ce-radius-panel);line-height:1.5;">暂无收藏商品。<br/>在 Ozon 卡片或详情页点击「☆收藏」即可暂存，再去 1688 找同款采入 ERP 采集箱。</div>`;
+    } else if (!filtered.length) {
+      bodyHtml = `<div style="padding:16px 10px;text-align:center;color:var(--ce-text-muted);background:var(--ce-surface-card);border:1px dashed var(--ce-border-strong);border-radius:var(--ce-radius-panel);">没有匹配「${escapeHtml(state.favoriteSearch)}」的收藏商品。</div>`;
+    } else {
+      bodyHtml = filtered
+        .map((p) => {
+          const sku = String(p.sku);
+          const priceLabel = Parser.formatPrice(p.price, p.currency || "RUB") || "-";
+          const daysText =
+            p.deliveryDays !== null && p.deliveryDays !== undefined
+              ? (p.deliveryDays === 0 ? "今日达" : p.deliveryDays === 1 ? "明日达" : `约${p.deliveryDays}天`)
+              : "";
+          const ratingText = p.rating !== null && p.rating !== undefined ? `★${p.rating}` : "";
+          const reviewsText = p.reviewsCount !== null && p.reviewsCount !== undefined ? `${p.reviewsCount}评` : "";
+          const offers = Array.isArray(p.matchedOffers) ? p.matchedOffers : [];
+          const offersHtml = offers.length
+            ? `<div class="ce-fav-links">${offers
+                .slice(0, 3)
+                .map(
+                  (o) => `<a class="ce-fav-offer-link" href="${escapeHtml(o.url || `https://detail.1688.com/offer/${o.offerId}.html`)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(o.title || "")}">已采 1688 #${escapeHtml(o.offerId)}${o.price ? ` ¥${escapeHtml(o.price)}` : ""} →</a>`
+                )
+                .join("")}</div>`
+            : "";
+          return `
+            <div class="ce-matched-item" data-fav-sku="${escapeHtml(sku)}">
+              <img class="ce-matched-thumb" data-fav-open="${escapeHtml(sku)}" src="${escapeHtml(p.mainImage || "")}" alt="" title="点击打开 Ozon 商品页" />
+              <div class="ce-matched-info">
+                <div class="ce-matched-title" data-fav-open="${escapeHtml(sku)}" title="点击打开 Ozon 商品页">${escapeHtml(p.title)}</div>
+                <div class="ce-matched-meta">
+                  <b style="color:var(--ce-primary-700);">${escapeHtml(priceLabel)}</b>
+                  <span>${escapeHtml(p.originLabel || "")}</span>
+                  ${daysText ? `<span>${escapeHtml(daysText)}</span>` : ""}
+                  ${ratingText ? `<span>${escapeHtml(ratingText)} ${escapeHtml(reviewsText)}</span>` : ""}
+                </div>
+                ${offersHtml}
+                <div class="ce-row" style="margin-top:2px;gap:4px;">
+                  <button type="button" data-fav-img="${escapeHtml(sku)}" class="ce-btn" style="flex:1;padding:3px 5px;font-size:10.5px;">1688图搜</button>
+                  <button type="button" data-fav-title="${escapeHtml(sku)}" class="ce-btn" style="flex:1;padding:3px 5px;font-size:10.5px;">标题搜</button>
+                  <button type="button" data-fav-del="${escapeHtml(sku)}" class="ce-btn fav-active" style="flex:0 0 auto;padding:3px 6px;font-size:10.5px;">移除</button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    container.innerHTML = toolbar + bodyHtml;
+
+    const searchEl = container.querySelector("#ce-fav-search");
+    if (searchEl) {
+      searchEl.addEventListener("input", () => {
+        const pos = searchEl.selectionStart || 0;
+        state.favoriteSearch = searchEl.value;
+        renderFavoritesView();
+        const nextInput = container.querySelector("#ce-fav-search");
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
+    const exportBtn = container.querySelector("#ce-fav-export");
+    if (exportBtn) exportBtn.addEventListener("click", exportFavoritesJson);
+    const clearBtn = container.querySelector("#ce-fav-clear");
+    if (clearBtn) clearBtn.addEventListener("click", handleClearAllFavorites);
+
+    for (const el of container.querySelectorAll("[data-fav-open]")) {
+      el.addEventListener("click", () => {
+        const sku = el.getAttribute("data-fav-open");
+        const fav = state.favoriteBySku.get(sku);
+        const rec = state.cardRecords.get(sku);
+        if (rec?.el?.isConnected) {
+          rec.el.scrollIntoView({ behavior: "smooth", block: "center" });
+          rec.el.style.outline = "2px solid #16a34a";
+          setTimeout(() => applyVisualFilterToCard(rec), 1500);
+        } else if (fav?.url) {
+          window.open(fav.url, "_blank", "noopener,noreferrer");
+        }
+      });
+    }
+    for (const btn of container.querySelectorAll("[data-fav-img]")) {
+      btn.addEventListener("click", () => {
+        const fav = state.favoriteBySku.get(btn.getAttribute("data-fav-img"));
+        if (fav) handleImageSearch1688(fav);
+      });
+    }
+    for (const btn of container.querySelectorAll("[data-fav-title]")) {
+      btn.addEventListener("click", () => {
+        const fav = state.favoriteBySku.get(btn.getAttribute("data-fav-title"));
+        if (fav) handleTitleSearch1688(fav);
+      });
+    }
+    for (const btn of container.querySelectorAll("[data-fav-del]")) {
+      btn.addEventListener("click", () => {
+        removeFavoriteBySku(btn.getAttribute("data-fav-del"));
+      });
+    }
   }
 
   function renderMatchedListView() {
@@ -1632,8 +1930,7 @@
       .map((rec) => {
         const p = rec.product;
         const sku = String(p.sku);
-        const imported = isProductImported(p);
-        const importing = state.importingSkus.has(sku);
+        const favorited = isProductFavorited(sku);
         const checked = state.selectedSkus.has(sku);
         const priceLabel = Parser.formatPrice(p.price ?? p.priceRub, p.currency || getActiveCurrency()) || "-";
         const daysText =
@@ -1644,7 +1941,7 @@
         const reviewsText = p.reviewsCount !== null && p.reviewsCount !== undefined ? `${p.reviewsCount}评` : "";
         return `
           <div class="ce-matched-item" data-list-sku="${escapeHtml(sku)}">
-            <input type="checkbox" data-list-check="${escapeHtml(sku)}" ${checked ? "checked" : ""} ${importing ? "disabled" : ""} style="margin-top:3px;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" />
+            <input type="checkbox" data-list-check="${escapeHtml(sku)}" ${checked ? "checked" : ""} style="margin-top:3px;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" />
             <img class="ce-matched-thumb" data-list-locate="${escapeHtml(sku)}" src="${escapeHtml(p.mainImage || "")}" alt="" />
             <div class="ce-matched-info">
               <div class="ce-matched-title" data-list-locate="${escapeHtml(sku)}" title="点击定位到页面卡片">${escapeHtml(p.title)}</div>
@@ -1654,10 +1951,11 @@
                 ${daysText ? `<span>${escapeHtml(daysText)}</span>` : ""}
                 ${ratingText ? `<span>${escapeHtml(ratingText)} ${escapeHtml(reviewsText)}</span>` : ""}
               </div>
-              <div class="ce-row" style="margin-top:2px;">
-                <button type="button" data-list-1688="${escapeHtml(sku)}" class="ce-btn" style="padding:3px 7px;font-size:10.5px;">1688图搜</button>
-                <button type="button" data-list-import="${escapeHtml(sku)}" class="ce-btn ${imported ? "soft" : "primary"}" ${importing ? "disabled" : ""} style="flex:1;padding:3px 7px;font-size:10.5px;">
-                  ${importing ? "导入中..." : imported ? "已在采集箱 ✓" : "加入采集箱"}
+              <div class="ce-row" style="margin-top:2px;gap:4px;">
+                <button type="button" data-list-img="${escapeHtml(sku)}" class="ce-btn" style="flex:1;padding:3px 5px;font-size:10.5px;">1688图搜</button>
+                <button type="button" data-list-title="${escapeHtml(sku)}" class="ce-btn" style="flex:1;padding:3px 5px;font-size:10.5px;">标题搜</button>
+                <button type="button" data-list-fav="${escapeHtml(sku)}" class="ce-btn ${favorited ? "fav-active" : "primary"}" style="flex:0 0 auto;padding:3px 7px;font-size:10.5px;">
+                  ${favorited ? "★已收藏" : "☆收藏"}
                 </button>
               </div>
             </div>
@@ -1686,16 +1984,22 @@
         renderPanelHeaderAndStats();
       });
     }
-    for (const btn of container.querySelectorAll("[data-list-1688]")) {
+    for (const btn of container.querySelectorAll("[data-list-img]")) {
       btn.addEventListener("click", () => {
-        const rec = state.cardRecords.get(btn.getAttribute("data-list-1688"));
+        const rec = state.cardRecords.get(btn.getAttribute("data-list-img"));
         if (rec) handleImageSearch1688(rec.product);
       });
     }
-    for (const btn of container.querySelectorAll("[data-list-import]")) {
+    for (const btn of container.querySelectorAll("[data-list-title]")) {
       btn.addEventListener("click", () => {
-        const rec = state.cardRecords.get(btn.getAttribute("data-list-import"));
-        if (rec) importProductManually(rec.product);
+        const rec = state.cardRecords.get(btn.getAttribute("data-list-title"));
+        if (rec) handleTitleSearch1688(rec.product);
+      });
+    }
+    for (const btn of container.querySelectorAll("[data-list-fav]")) {
+      btn.addEventListener("click", () => {
+        const rec = state.cardRecords.get(btn.getAttribute("data-list-fav"));
+        if (rec) toggleFavoriteProduct(rec.product);
       });
     }
   }
@@ -1703,22 +2007,20 @@
   function renderPanelMode() {
     if (!shadowRoot) return;
     const detailMode = isProductDetailPage();
-    const detailSec = shadowRoot.getElementById("ce-detail-section");
     const listTop = shadowRoot.getElementById("ce-list-top");
-    const listSec = shadowRoot.getElementById("ce-list-section");
-    const listFooter = shadowRoot.getElementById("ce-list-footer");
+    const detailTop = shadowRoot.getElementById("ce-detail-top");
     const homeGuide = shadowRoot.getElementById("ce-home-guide");
-    if (detailSec) detailSec.style.display = detailMode ? "flex" : "none";
     if (listTop) listTop.style.display = detailMode ? "none" : "flex";
-    if (listSec) listSec.style.display = detailMode ? "none" : "flex";
-    if (listFooter) listFooter.style.display = detailMode ? "none" : "flex";
+    if (detailTop) detailTop.style.display = detailMode ? "block" : "none";
     if (homeGuide) {
       homeGuide.style.display = !detailMode && !Filters.supportsNativeFilterUrl(window.location.href) ? "flex" : "none";
     }
+    applyActiveTab({ resetScroll: false, rerender: false });
   }
 
   function renderDetailSection() {
     if (!shadowRoot || !isProductDetailPage()) return;
+    if (shadowRoot.activeElement && shadowRoot.activeElement.id === "ce-detail-query") return;
     const sec = shadowRoot.getElementById("ce-detail-section");
     if (!sec) return;
     const p = state.detailProduct;
@@ -1726,9 +2028,17 @@
       sec.innerHTML = `<div style="color:var(--ce-text-muted);">正在解析当前 Ozon 商品详情...</div>`;
       return;
     }
+    const sku = String(p.sku || "");
+    if (state.detailSearchSku !== sku) {
+      state.detailSearchSku = sku;
+      state.detailSearchDraft = Parser.build1688TitleQuery(p.title || "");
+    } else if (!state.detailSearchDraft && p.title) {
+      state.detailSearchDraft = Parser.build1688TitleQuery(p.title);
+    }
+
     const priceDisplay = Parser.formatPrice(p.price ?? p.priceRub, p.currency || getActiveCurrency()) || "未知";
-    const imported = isProductImported(p);
-    const importing = state.importingSkus.has(String(p.sku));
+    const favRecord = getFavoriteRecord(sku);
+    const favorited = Boolean(favRecord);
     const dimParts = [p.dimensions?.length_cm, p.dimensions?.width_cm, p.dimensions?.height_cm].filter(Boolean);
     const dimText = dimParts.length === 3 ? `${dimParts.join("×")} cm` : "未识别";
     const weightText = p.weight_kg ? `${p.weight_kg} kg` : "未识别";
@@ -1736,6 +2046,17 @@
       p.otherSellersCount !== null && p.otherSellersCount !== undefined
         ? `${p.otherSellersCount} 个其他卖家`
         : p.sellerName || "未识别";
+    const offers = Array.isArray(favRecord?.matchedOffers) ? favRecord.matchedOffers : [];
+    const offersHtml = offers.length
+      ? `<div class="ce-group">
+          <div class="ce-label"><span>已采入 ERP 的关联 1688 货源</span></div>
+          <div class="ce-fav-links">${offers
+            .map(
+              (o) => `<a class="ce-fav-offer-link" href="${escapeHtml(o.url || `https://detail.1688.com/offer/${o.offerId}.html`)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(o.title || "")}">1688 #${escapeHtml(o.offerId)}${o.price ? ` ¥${escapeHtml(o.price)}` : ""} →</a>`
+            )
+            .join("")}</div>
+        </div>`
+      : "";
 
     sec.innerHTML = `
       <div style="font-weight:700;font-size:12px;line-height:1.4;color:var(--ce-text-primary);">${escapeHtml(p.title)}</div>
@@ -1747,18 +2068,48 @@
         <div class="ce-detail-kv"><span>预估重量 / 尺寸</span><b>${escapeHtml(weightText)} · ${escapeHtml(dimText)}</b></div>
         <div class="ce-detail-kv"><span>已识别图片 / 参数</span><b>${(p.images || []).length} 张 · ${Object.keys(p.attributes || {}).length} 项</b></div>
       </div>
+      <div class="ce-group">
+        <div class="ce-label">
+          <span>1688 标题搜索词（可微调）</span>
+          ${Parser.isMostlyCyrillic(state.detailSearchDraft) ? `<span style="color:var(--ce-warn-text);font-size:10px;">建议先开「中文」</span>` : ""}
+        </div>
+        <div class="ce-row">
+          <input id="ce-detail-query" class="ce-input" type="text" value="${escapeHtml(state.detailSearchDraft)}" placeholder="输入 1688 搜索关键词..." />
+          <button type="button" id="ce-detail-title-1688" class="ce-btn" style="flex:0 0 auto;padding:5px 8px;">标题搜</button>
+        </div>
+      </div>
       <div class="ce-row">
-        <button type="button" id="ce-detail-1688" class="ce-btn" style="flex:0 0 auto;">1688 图搜</button>
-        <button type="button" id="ce-detail-import" class="ce-btn ${imported ? "soft" : "primary"}" style="flex:1;" ${importing ? "disabled" : ""}>
-          ${importing ? "正在加入采集箱..." : imported ? "已在 ERP 采集箱 ✓（点击更新）" : "手动加入 ERP 采集箱"}
+        <button type="button" id="ce-detail-img-1688" class="ce-btn" style="flex:1;">1688 图搜</button>
+        <button type="button" id="ce-detail-fav" class="ce-btn ${favorited ? "fav-active" : "primary"}" style="flex:1;">
+          ${favorited ? "★ 已收藏（取消）" : "☆ 收藏此 Ozon 商品"}
         </button>
       </div>
+      ${offersHtml}
+      <div class="ce-subnote">Ozon 商品不直接入采集箱；请在打开的 1688 页面点击「采集入 ERP 采集箱」。</div>
     `;
 
-    const btn1688 = sec.querySelector("#ce-detail-1688");
-    if (btn1688) btn1688.addEventListener("click", () => handleImageSearch1688(p));
-    const btnImport = sec.querySelector("#ce-detail-import");
-    if (btnImport) btnImport.addEventListener("click", () => importProductManually(p, { enrichDetail: false }));
+    const queryInput = sec.querySelector("#ce-detail-query");
+    if (queryInput) {
+      queryInput.addEventListener("input", () => {
+        state.detailSearchDraft = queryInput.value;
+      });
+      queryInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          handleTitleSearch1688(p, queryInput.value);
+        }
+      });
+    }
+    const btnTitle1688 = sec.querySelector("#ce-detail-title-1688");
+    if (btnTitle1688) {
+      btnTitle1688.addEventListener("click", () => {
+        handleTitleSearch1688(p, queryInput ? queryInput.value : state.detailSearchDraft);
+      });
+    }
+    const btnImg1688 = sec.querySelector("#ce-detail-img-1688");
+    if (btnImg1688) btnImg1688.addEventListener("click", () => handleImageSearch1688(p));
+    const btnFav = sec.querySelector("#ce-detail-fav");
+    if (btnFav) btnFav.addEventListener("click", () => toggleFavoriteProduct(p));
   }
 
   function renderNativeSyncButton() {
@@ -1832,6 +2183,8 @@
     setText("ce-stat-china", china);
     setText("ce-stat-local", local);
     setText("ce-tab-matched-count", matched);
+    setText("ce-tab-fav-count", state.favorites.length);
+    setText("ce-dtab-fav-count", state.favorites.length);
 
     const conflictEl = shadowRoot.getElementById("ce-filter-conflict");
     if (conflictEl) {
@@ -1847,13 +2200,11 @@
     renderNativeSyncButton();
 
     const selectedCount = Array.from(state.selectedSkus).filter((sku) => state.cardRecords.has(sku)).length;
-    setText("ce-selected-label", state.batchProgress || `手动已选 ${selectedCount} 件`);
-    const batchBtn = shadowRoot.getElementById("ce-batch-import");
+    setText("ce-selected-label", `手动已选 ${selectedCount} 件`);
+    const batchBtn = shadowRoot.getElementById("ce-batch-fav");
     if (batchBtn) {
-      batchBtn.disabled = state.batchRunning || selectedCount === 0;
-      batchBtn.textContent = state.batchRunning
-        ? state.batchProgress || "批量导入中..."
-        : `手动批量加入 ERP 采集箱 (${selectedCount})`;
+      batchBtn.disabled = selectedCount === 0;
+      batchBtn.textContent = `批量收藏到插件 (${selectedCount})`;
     }
   }
 
@@ -1886,8 +2237,8 @@
     if (cc) cc.checked = Boolean(n.chinaCountry);
     const ads = shadowRoot.getElementById("ce-hide-ads");
     if (ads) ads.checked = Boolean(f.hideAds);
-    const imp = shadowRoot.getElementById("ce-hide-imported");
-    if (imp) imp.checked = Boolean(f.hideImported);
+    const fav = shadowRoot.getElementById("ce-hide-favorited");
+    if (fav) fav.checked = Boolean(f.hideFavorited);
     renderNativeSyncButton();
   }
 
@@ -1928,6 +2279,18 @@
     });
     shadowRoot.getElementById("ce-tab-matched").addEventListener("click", () => {
       state.activeTab = "matched";
+      applyActiveTab();
+    });
+    shadowRoot.getElementById("ce-tab-favorites").addEventListener("click", () => {
+      state.activeTab = "favorites";
+      applyActiveTab();
+    });
+    shadowRoot.getElementById("ce-dtab-product").addEventListener("click", () => {
+      state.detailShowFavorites = false;
+      applyActiveTab();
+    });
+    shadowRoot.getElementById("ce-dtab-favorites").addEventListener("click", () => {
+      state.detailShowFavorites = true;
       applyActiveTab();
     });
 
@@ -2009,8 +2372,8 @@
     shadowRoot.getElementById("ce-hide-ads").addEventListener("change", (e) => {
       updateFilter({ hideAds: e.target.checked });
     });
-    shadowRoot.getElementById("ce-hide-imported").addEventListener("change", (e) => {
-      updateFilter({ hideImported: e.target.checked });
+    shadowRoot.getElementById("ce-hide-favorited").addEventListener("change", (e) => {
+      updateFilter({ hideFavorited: e.target.checked });
     });
 
     shadowRoot.getElementById("ce-reset-filters").addEventListener("click", () => {
@@ -2073,13 +2436,13 @@
     shadowRoot.getElementById("ce-select-matched").addEventListener("click", () => {
       let added = 0;
       for (const [sku, record] of state.cardRecords.entries()) {
-        if (record.matched && !isProductImported(record.product)) {
+        if (record.matched && !isProductFavorited(sku)) {
           state.selectedSkus.add(sku);
           added += 1;
         }
       }
       refreshAllCardBadges();
-      showToast(`已勾选当前页 ${added} 件未入库且符合条件的商品（点击下方按钮才会入库）`, "info");
+      showToast(`已勾选当前页 ${added} 件未收藏且符合条件的商品`, "info");
     });
 
     shadowRoot.getElementById("ce-clear-selected").addEventListener("click", () => {
@@ -2087,8 +2450,8 @@
       refreshAllCardBadges();
     });
 
-    shadowRoot.getElementById("ce-batch-import").addEventListener("click", () => {
-      importSelectedBatch();
+    shadowRoot.getElementById("ce-batch-fav").addEventListener("click", () => {
+      favoriteSelectedBatch();
     });
   }
 
@@ -2117,6 +2480,9 @@
       if (window.location.href !== state.currentUrl) {
         state.currentUrl = window.location.href;
         state.detailProduct = null;
+        state.detailSearchSku = "";
+        state.detailSearchDraft = "";
+        state.detailShowFavorites = false;
         state.selectedSkus.clear();
         state.cardRecords.clear();
         syncNativeFiltersFromCurrentUrl();
@@ -2130,6 +2496,14 @@
       if (area !== "local") return;
       if (changes.championOzonSettings || changes.gongluOzonBridgeTokens) {
         syncErpContext(true);
+      }
+      if (changes[FAVORITES_STORAGE_KEY]) {
+        setFavoritesList(changes[FAVORITES_STORAGE_KEY].newValue);
+        refreshAllCardBadges();
+        if (state.activeTab === "favorites" || state.detailShowFavorites) {
+          renderFavoritesView();
+        }
+        if (isProductDetailPage()) renderDetailSection();
       }
       if (changes[DISPLAY_PREFS_KEY]?.newValue) {
         const prefs = changes[DISPLAY_PREFS_KEY].newValue;

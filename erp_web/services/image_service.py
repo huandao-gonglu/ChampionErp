@@ -321,8 +321,11 @@ def download_remote_image(app_dir: Path | str, url: str, product_id: str = "", i
         return {}
     referer = f"{parsed.scheme}://{parsed.netloc}/"
     hostname = (parsed.hostname or "").lower()
-    if hostname == "ozone.ru" or hostname.endswith(".ozone.ru") or hostname == "ozon.ru" or hostname.endswith(".ozon.ru"):
-        referer = "https://www.ozon.ru/"
+    if any(
+        hostname == domain or hostname.endswith(f".{domain}")
+        for domain in ("1688.com", "alicdn.com", "tmall.com", "taobao.com", "tbcdn.cn", "taobaocdn.com")
+    ):
+        referer = "https://detail.1688.com/"
     request = urllib.request.Request(
         url,
         headers={

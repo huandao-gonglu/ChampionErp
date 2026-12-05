@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "gongluErp · Ozon 选品助手",
-  "version": "1.0.1",
-  "description": "在 Ozon 页面筛选中国馆/俄区本土、卢布/人民币价格区间、评分、评论与送达天数，支持 1688 图搜并手动加入 gongluErp 采集箱。",
+  "name": "gongluErp · Ozon 选品 & 1688 采集助手",
+  "version": "1.1.0",
+  "description": "在 Ozon 页面筛选中国馆/俄区本土商品，支持本地收藏与 1688 图搜/标题搜索；在 1688 页面直接采集商品入 gongluErp 采集箱。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "gongluErp · Ozon 选品助手",
+    "default_title": "gongluErp · Ozon 选品 & 1688 采集助手",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
@@ -27,7 +27,10 @@
     "https://*.ozon.ru/*",
     "https://*.ozone.ru/*",
     "https://*.ozon.by/*",
-    "https://*.ozon.kz/*"
+    "https://*.ozon.kz/*",
+    "https://*.1688.com/*",
+    "https://itemcdn.tmall.com/*",
+    "https://desc.alicdn.com/*"
   ],
   "optional_host_permissions": [
     "https://*/*",
@@ -42,7 +45,8 @@
         "https://www.ozon.ru/*",
         "https://ozon.ru/*",
         "https://www.ozon.by/*",
-        "https://www.ozon.kz/*"
+        "https://www.ozon.kz/*",
+        "https://*.1688.com/*"
       ]
     }
   ],
@@ -75,6 +79,21 @@
         "src/ozon-parser.js",
         "src/filters.js",
         "src/content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.1688.com/*"
+      ],
+      "exclude_matches": [
+        "https://login.1688.com/*",
+        "https://slide.1688.com/*",
+        "https://captcha.1688.com/*"
+      ],
+      "js": [
+        "src/1688-parser.js",
+        "src/1688-content.js"
       ],
       "run_at": "document_idle"
     }

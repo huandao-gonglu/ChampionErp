@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>gongluErp · Ozon 选品助手</title>
+  <title>gongluErp · Ozon 选品 &amp; 1688 采集助手</title>
   <style>
     :root {
       --primary-50: #f0fdf4;
@@ -287,10 +287,7 @@
           </span>
         </label>
       </div>
-      <label class="check">
-        <input id="fetch-detail" type="checkbox" checked />
-        列表页点“加入采集箱”时自动补全详情多图与重量尺寸
-      </label>
+      <div class="hint">Ozon 页面仅提供收藏与 1688 图搜/标题搜；打开 1688 页面后可直接采集入 ERP 采集箱（不走 API）。</div>
     </div>
 
     <div class="card">
@@ -338,10 +335,10 @@
 
     <div class="card">
       <div class="meta">
-        <div class="kv"><span>当前 Ozon 显示</span><b id="cur-display">-</b></div>
-        <div class="kv"><span>今日手动入库</span><b id="today-count">0</b></div>
-        <div class="kv"><span>采集箱商品总数</span><b id="inbox-total">-</b></div>
-        <div class="kv"><span>其中 Ozon 来源</span><b id="inbox-ozon">-</b></div>
+        <div class="kv"><span>当前页面状态</span><b id="cur-display">-</b></div>
+        <div class="kv"><span>Ozon 本地收藏</span><b id="fav-count">0 件</b></div>
+        <div class="kv"><span>今日采入 1688</span><b id="today-count">0 件</b></div>
+        <div class="kv"><span>采集箱 (1688/总)</span><b id="inbox-summary">-</b></div>
       </div>
       <div class="row">
         <button type="button" id="refresh-btn" class="btn" style="flex:1;">刷新状态</button>

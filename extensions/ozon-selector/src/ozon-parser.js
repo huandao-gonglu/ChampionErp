@@ -1192,55 +1192,101 @@
     return widgetStates;
   }
 
-  function buildErpSnapshot(product) {
-    const attributes = { ...(product.attributes || {}) };
-    if (product.sku) attributes["Ozon SKU"] = String(product.sku);
-    if (product.originLabel && product.originLabel !== "未明确") {
-      attributes["发货地"] = product.originReason
-        ? `${product.originLabel} (${product.originReason})`
-        : product.originLabel;
-    }
-    if (product.deliveryDays !== null && product.deliveryDays !== undefined) {
-      attributes["预计送达天数"] = String(product.deliveryDays);
-    }
-    if (product.rating !== null && product.rating !== undefined) {
-      attributes["Ozon 评分"] = String(product.rating);
-    }
-    if (product.reviewsCount !== null && product.reviewsCount !== undefined) {
-      attributes["Ozon 评论数"] = String(product.reviewsCount);
-    }
-    if (product.sellerName) {
-      attributes["Ozon 卖家"] = product.sellerName;
-    }
-    if (product.otherSellersCount !== null && product.otherSellersCount !== undefined) {
-      attributes["跟卖/其他卖家数"] = String(product.otherSellersCount);
+  function isMostlyCyrillic(text) {
+    const raw = String(text || "");
+    const cyrillic = (raw.match(/[\u0400-\u04ff]/g) || []).length;
+    const cjk = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
+    return cyrillic >= 3 && cjk < 2;
+  }
+
+  function build1688TitleQuery(title, maxCjkLength = 36, maxLatinLength = 64) {
+    const original = cleanSpaces(title);
+    if (!original) return "";
+
+    let cleaned = original
+      .replace(/[【\[][^【\[\]】]{1,18}[】\]]/g, " ")
+      .replace(/[（(][^()（）]{0,16}(?:特价|促销|热卖|包邮|新款|爆款|正品|直邮|现货|акция|хит|скидка)[^()（）]{0,16}[）)]/gi, " ")
+      .replace(/[,，、;；|/\\!！?？·•~〜—–]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!cleaned) cleaned = original;
+
+    const cjkCount = (cleaned.match(/[\u4e00-\u9fff]/g) || []).length;
+    if (cjkCount >= 2 && cleaned.length > maxCjkLength) {
+      // 中文标题较长时移除常见尾部数量/电压/尺寸噪声，提升 1688 召回率
+      const trimmedUnits = cleaned
+        .replace(/(?:^|\s)\d+(?:[.,]\d+)?\s*(?:个|件|只|片|支|把|套|张|颗|卷|袋|盒|瓶|ml|l|毫升|升|g|kg|克|千克|公斤|cm|mm|厘米|毫米|米|v|w|mah)(?=\s|$)/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (trimmedUnits.length >= 4) {
+        cleaned = trimmedUnits;
+      }
     }
 
+    const limit = cjkCount >= 2 ? maxCjkLength : maxLatinLength;
+    if (cleaned.length <= limit) return cleaned;
+
+    const sliced = cleaned.slice(0, limit);
+    if (cjkCount < 2) {
+      const lastSpace = sliced.lastIndexOf(" ");
+      if (lastSpace >= Math.floor(limit * 0.55)) {
+        return sliced.slice(0, lastSpace).trim();
+      }
+    } else if (/[A-Za-z0-9]$/.test(sliced) && /^[A-Za-z0-9]/.test(cleaned.slice(limit))) {
+      const safe = sliced.replace(/[A-Za-z0-9]+$/, "").trim();
+      if (safe.length >= 4) return safe;
+    }
+    return sliced.trim();
+  }
+
+  function buildFavoriteRecord(product, existing = null) {
+    const sku = String(product?.sku || existing?.sku || extractSkuFromUrl(product?.url || existing?.url || "") || "").trim();
     const images = [];
-    for (const rawImg of [product.mainImage, ...(product.images || [])]) {
+    for (const rawImg of [
+      product?.mainImage,
+      ...(Array.isArray(product?.images) ? product.images : []),
+      existing?.mainImage,
+      ...(Array.isArray(existing?.images) ? existing.images : []),
+    ]) {
       const upgraded = upgradeImageUrl(rawImg);
       if (upgraded && !images.includes(upgraded)) images.push(upgraded);
+      if (images.length >= 8) break;
     }
 
-    const effectivePrice = product.price ?? product.priceRub ?? null;
-    const effectiveOrig = product.originalPrice ?? product.originalPriceRub ?? null;
+    const effectivePrice = product?.price ?? product?.priceRub ?? existing?.price ?? null;
+    const effectiveOrig = product?.originalPrice ?? product?.originalPriceRub ?? existing?.originalPrice ?? null;
+    const matchedOffers = Array.isArray(existing?.matchedOffers) ? existing.matchedOffers : [];
+    const now = Date.now();
 
     return {
-      source_url: canonicalProductUrl(product.url),
-      platform: "ozon",
-      title: cleanSpaces(product.title || `Ozon 商品 ${product.sku || ""}`),
-      price: effectivePrice !== null && effectivePrice !== undefined ? String(effectivePrice) : "",
-      original_price: effectiveOrig ? String(effectiveOrig) : "",
-      currency: product.currency || "RUB",
-      sku: String(product.sku || extractSkuFromUrl(product.url) || ""),
-      brand: String(product.brand || ""),
-      model: String(product.model || ""),
-      material: String(product.material || ""),
-      weight_kg: String(product.weight_kg || ""),
-      dimensions: product.dimensions || {},
+      sku,
+      url: canonicalProductUrl(product?.url || existing?.url || (sku ? `https://www.ozon.ru/product/${sku}/` : "")),
+      title: cleanSpaces(product?.title || existing?.title || (sku ? `Ozon 商品 ${sku}` : "Ozon 商品")),
+      price: effectivePrice,
+      originalPrice: effectiveOrig && effectivePrice && effectiveOrig > effectivePrice ? effectiveOrig : null,
+      currency: String(product?.currency || existing?.currency || "RUB").toUpperCase(),
+      rating: product?.rating ?? existing?.rating ?? null,
+      reviewsCount: product?.reviewsCount ?? existing?.reviewsCount ?? null,
+      origin: product?.origin || existing?.origin || "unknown",
+      originLabel: product?.originLabel || existing?.originLabel || "未明确",
+      originReason: product?.originReason || existing?.originReason || "",
+      deliveryDays: product?.deliveryDays ?? existing?.deliveryDays ?? null,
+      mainImage: images[0] || "",
       images,
-      attributes,
-      claim_platforms: [],
+      sellerName: String(product?.sellerName || existing?.sellerName || ""),
+      otherSellersCount: product?.otherSellersCount ?? existing?.otherSellersCount ?? null,
+      weight_kg: String(product?.weight_kg || existing?.weight_kg || ""),
+      dimensions:
+        product?.dimensions && Object.keys(product.dimensions).length
+          ? { ...product.dimensions }
+          : existing?.dimensions && Object.keys(existing.dimensions).length
+            ? { ...existing.dimensions }
+            : {},
+      note: String(existing?.note || ""),
+      savedAt: Number(existing?.savedAt || now),
+      updatedAt: now,
+      matchedOffers,
     };
   }
 
@@ -1267,7 +1313,9 @@
     parseCardFromDom,
     extractSsrWidgetStates,
     mergeProductData,
-    buildErpSnapshot,
+    isMostlyCyrillic,
+    build1688TitleQuery,
+    buildFavoriteRecord,
   };
 
   globalScope.ChampionOzonParser = api;

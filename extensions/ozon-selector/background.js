@@ -1,8 +1,11 @@
+import "./src/1688-parser.js";
+
+const Parser1688 = globalThis.Champion1688Parser;
+
 const DEFAULT_SETTINGS = {
   connectionMode: "desktop", // desktop（优先本地桌面端免登录桥接）| direct（直连后端）
   desktopTarget: "auto", // auto | "18923" | "18924"
   erpBaseUrl: "http://127.0.0.1:5050",
-  fetchDetailOnImport: true,
 };
 
 const DESKTOP_BRIDGE_PORTS = [18923, 18924];
@@ -11,13 +14,26 @@ const LOCAL_PROBE_URLS = [
   "http://127.0.0.1:3000",
   "http://127.0.0.1:5000",
 ];
+const COLLECT_TIMEOUT_MS = 120000;
+const DETAIL_FETCH_TIMEOUT_MS = 18000;
+const MAX_DETAIL_HTML_CHARS = 9_000_000;
+const MAX_TAB_REFS = 40;
 
 const STORAGE_KEYS = {
   SETTINGS: "championOzonSettings",
   BRIDGE_TOKENS: "gongluOzonBridgeTokens",
-  IMPORTED_CACHE: "championOzonImportedCache",
+  IMPORTED_CACHE: "gonglu1688ImportedCache",
   TODAY_STATS: "championOzonTodayStats",
-  DISPLAY_PREFS: "championOzonDisplayPrefs",
+  FAVORITES: "gongluOzonFavorites",
+  TAB_OZON_REFS: "gongluTabOzonRefs",
+};
+
+const EMPTY_IMPORTED = {
+  ok: false,
+  urls: [],
+  offerIds: [],
+  total: 0,
+  alibabaCount: 0,
 };
 
 function normalizeBaseUrl(raw) {
@@ -43,6 +59,10 @@ function isLoopbackUrl(urlString) {
   }
 }
 
+function normalizeUrlIdentity(url) {
+  return String(url || "").split("?")[0].split("#")[0].replace(/\/+$/, "");
+}
+
 async function getSettings() {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);
   const saved = stored[STORAGE_KEYS.SETTINGS] || {};
@@ -54,7 +74,6 @@ async function getSettings() {
     connectionMode,
     desktopTarget,
     erpBaseUrl: normalizeBaseUrl(saved.erpBaseUrl || DEFAULT_SETTINGS.erpBaseUrl),
-    fetchDetailOnImport: saved.fetchDetailOnImport !== false,
   };
 }
 
@@ -72,9 +91,6 @@ async function saveSettings(partial) {
     connectionMode,
     desktopTarget,
     erpBaseUrl: normalizeBaseUrl(partial.erpBaseUrl ?? current.erpBaseUrl),
-    fetchDetailOnImport: partial.fetchDetailOnImport !== undefined
-      ? Boolean(partial.fetchDetailOnImport)
-      : current.fetchDetailOnImport,
   };
   await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
   return next;
@@ -119,6 +135,99 @@ async function getTodayStats() {
   };
 }
 
+async function getFavoritesCount() {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.FAVORITES);
+  return Array.isArray(stored[STORAGE_KEYS.FAVORITES]) ? stored[STORAGE_KEYS.FAVORITES].length : 0;
+}
+
+async function attachMatchedOfferToOzonFavorite(ozonSku, offerInfo) {
+  const cleanSku = String(ozonSku || "").trim();
+  const offerId = String(offerInfo?.offerId || "").trim();
+  if (!cleanSku || !offerId) return;
+  try {
+    const stored = await chrome.storage.local.get(STORAGE_KEYS.FAVORITES);
+    const list = Array.isArray(stored[STORAGE_KEYS.FAVORITES]) ? stored[STORAGE_KEYS.FAVORITES] : [];
+    const idx = list.findIndex((item) => item && String(item.sku) === cleanSku);
+    if (idx < 0) return;
+    const target = list[idx];
+    const prevOffers = Array.isArray(target.matchedOffers) ? target.matchedOffers : [];
+    const entry = {
+      offerId,
+      url: String(offerInfo.url || Parser1688.canonical1688OfferUrl(offerId)),
+      title: String(offerInfo.title || "").slice(0, 120),
+      price: String(offerInfo.price || ""),
+      productId: String(offerInfo.productId || ""),
+      collectedAt: Date.now(),
+    };
+    const nextOffers = [entry, ...prevOffers.filter((item) => String(item?.offerId || "") !== offerId)].slice(0, 10);
+    const nextList = [...list];
+    nextList[idx] = { ...target, matchedOffers: nextOffers, updatedAt: Date.now() };
+    await chrome.storage.local.set({ [STORAGE_KEYS.FAVORITES]: nextList });
+  } catch {}
+}
+
+// -----------------------------------------------------------------------------
+// Ozon -> 1688 标签页找货参考上下文（跨 tab 继承，方便比价与回写收藏）
+// -----------------------------------------------------------------------------
+
+function refStorageArea() {
+  return chrome.storage.session || chrome.storage.local;
+}
+
+async function readTabOzonRefs() {
+  try {
+    const stored = await refStorageArea().get(STORAGE_KEYS.TAB_OZON_REFS);
+    const map = stored[STORAGE_KEYS.TAB_OZON_REFS];
+    return map && typeof map === "object" && !Array.isArray(map) ? { ...map } : {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeTabOzonRefs(map) {
+  const entries = Object.entries(map || {}).sort(
+    (a, b) => Number(b[1]?.openedAt || 0) - Number(a[1]?.openedAt || 0)
+  );
+  const trimmed = Object.fromEntries(entries.slice(0, MAX_TAB_REFS));
+  try {
+    await refStorageArea().set({ [STORAGE_KEYS.TAB_OZON_REFS]: trimmed });
+  } catch {}
+}
+
+async function bindTabOzonRef(tabId, ozonRef) {
+  if (!tabId || !ozonRef || typeof ozonRef !== "object") return;
+  const map = await readTabOzonRefs();
+  map[String(tabId)] = { ...ozonRef, openedAt: Number(ozonRef.openedAt || Date.now()) };
+  await writeTabOzonRefs(map);
+}
+
+async function resolveTabOzonRef(tab) {
+  const tabId = tab?.id;
+  if (!tabId) return null;
+  const map = await readTabOzonRefs();
+  if (map[String(tabId)]) return map[String(tabId)];
+  const openerId = tab?.openerTabId;
+  if (openerId && map[String(openerId)]) {
+    const inherited = { ...map[String(openerId)] };
+    map[String(tabId)] = inherited;
+    await writeTabOzonRefs(map);
+    return inherited;
+  }
+  return null;
+}
+
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void (async () => {
+      const map = await readTabOzonRefs();
+      if (map[String(tabId)]) {
+        delete map[String(tabId)];
+        await writeTabOzonRefs(map);
+      }
+    })();
+  });
+}
+
 // -----------------------------------------------------------------------------
 // 桌面端免登录桥接通道（POST 确保浏览器始终携带不可伪造的 Origin: chrome-extension://<id>）
 // -----------------------------------------------------------------------------
@@ -143,7 +252,12 @@ async function bridgePost(port, path, { token = "", body = {}, timeoutMs = 15000
     }
     return { ok: response.ok, status: response.status, data };
   } catch (err) {
-    return { ok: false, status: 0, data: null, error: err?.message || "连接超时" };
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err?.name === "AbortError" ? "请求超时，请稍后重试或检查采集箱。" : err?.message || "连接超时",
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -187,10 +301,46 @@ function pickDesktopBridge(detected, target = "auto") {
   return scored[0] || null;
 }
 
+function normalizeImportedPayload(raw) {
+  if (!raw || !raw.ok) return { ...EMPTY_IMPORTED };
+  const urls = Array.isArray(raw.urls) ? raw.urls.map(String) : [];
+  const seenOfferIds = new Set();
+  const offerIds = [];
+  if (Array.isArray(raw.offerIds)) {
+    for (const id of raw.offerIds) {
+      const clean = String(id || "").replace(/\D/g, "");
+      if (clean && !seenOfferIds.has(clean)) {
+        seenOfferIds.add(clean);
+        offerIds.push(clean);
+      }
+    }
+  } else {
+    // 兼容尚未重启的旧桌面端仅返回 urls 的情况，直接从 urls 中提取 1688 offerId
+    for (const u of urls) {
+      if (!Parser1688.is1688Url(u)) continue;
+      const id = Parser1688.extract1688OfferId(u);
+      if (id && !seenOfferIds.has(id)) {
+        seenOfferIds.add(id);
+        offerIds.push(id);
+      }
+    }
+  }
+  return {
+    ok: true,
+    urls,
+    offerIds,
+    total: Number(raw.total || 0),
+    alibabaCount: typeof raw.alibabaCount === "number" ? raw.alibabaCount : offerIds.length,
+  };
+}
+
 async function getDesktopBridgeContext(settings, forceRefresh = false) {
-  const detected = await discoverDesktopBridges();
+  const [detected, today, favoritesCount] = await Promise.all([
+    discoverDesktopBridges(),
+    getTodayStats(),
+    getFavoritesCount(),
+  ]);
   const active = pickDesktopBridge(detected, settings.desktopTarget);
-  const today = await getTodayStats();
 
   if (!active) {
     return {
@@ -206,8 +356,9 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: "未检测到运行中的 gongluErp 桌面端（请打开桌面端，或切换到「直连后端」模式）。",
       },
-      imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
+      imported: { ...EMPTY_IMPORTED },
       today,
+      favoritesCount,
     };
   }
 
@@ -225,8 +376,9 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: `检测到本地 ${active.appName}，请点击「一键配对」授权后即可免登录使用。`,
       },
-      imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
+      imported: { ...EMPTY_IMPORTED },
       today,
+      favoritesCount,
     };
   }
 
@@ -253,8 +405,9 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: "本机配对凭证已失效，请重新点击「一键配对」。",
       },
-      imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
+      imported: { ...EMPTY_IMPORTED },
       today,
+      favoritesCount,
     };
   }
 
@@ -272,15 +425,14 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: ctxRes.data?.error || "桌面端暂时无法连接业务服务器。",
       },
-      imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
+      imported: { ...EMPTY_IMPORTED },
       today,
+      favoritesCount,
     };
   }
 
   const data = ctxRes.data;
-  const imported = data.imported && data.imported.ok
-    ? data.imported
-    : { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 };
+  const imported = normalizeImportedPayload(data.imported);
 
   return {
     ok: true,
@@ -301,6 +453,7 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
     },
     imported,
     today,
+    favoritesCount,
   };
 }
 
@@ -315,7 +468,7 @@ async function pairDesktopBridge(settings, preferredPort = 0) {
   const tokens = await getBridgeTokens();
   const res = await bridgePost(target.port, "/bridge/pair", {
     token: tokens[String(target.port)] || "",
-    body: { name: "gongluErp · Ozon 选品助手" },
+    body: { name: "gongluErp · 选品采集助手" },
     timeoutMs: 65000,
   });
   if (!res.ok || !res.data?.ok || !res.data?.token) {
@@ -355,20 +508,29 @@ async function pushSnapshotViaDesktop(settings, snapshot) {
   const res = await bridgePost(target.port, "/bridge/collect-snapshot", {
     token,
     body: snapshot,
-    timeoutMs: 45000,
+    timeoutMs: COLLECT_TIMEOUT_MS,
   });
   if (res.status === 401 && res.data?.error_code === "BRIDGE_PAIRING_REQUIRED") {
     await saveBridgeToken(target.port, "");
   }
-  if (!res.ok || !res.data?.ok) {
+  if (!res.data) {
     return {
       ok: false,
-      code: res.data?.error_code || `HTTP_${res.status}`,
-      error: res.data?.error || `桌面端推送失败 (HTTP ${res.status})`,
+      code: `HTTP_${res.status}`,
+      error: res.error || `桌面端推送失败 (HTTP ${res.status})`,
     };
   }
-  await incrementTodayImported(1);
-  return { ok: true, ...res.data };
+  if (!res.ok && !res.data.partial) {
+    return {
+      ok: false,
+      partial: false,
+      status: res.data.status || "",
+      verification_reason: res.data.verification_reason || "",
+      code: res.data.error_code || `HTTP_${res.status}`,
+      error: res.data.error || `桌面端推送失败 (HTTP ${res.status})`,
+    };
+  }
+  return { ...res.data };
 }
 
 async function openLibraryViaDesktop(settings) {
@@ -398,19 +560,33 @@ async function erpFetch(baseUrl, path, options = {}) {
   if (options.body !== undefined && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
-  const response = await fetch(url, {
-    method: options.method || "GET",
-    credentials: "include",
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  let data = null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Number(options.timeoutMs || 20000));
   try {
-    data = await response.json();
-  } catch {
-    data = { ok: false, error: `HTTP ${response.status}` };
+    const response = await fetch(url, {
+      method: options.method || "GET",
+      credentials: "include",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = { ok: false, error: `HTTP ${response.status}` };
+    }
+    return { ok: response.ok, status: response.status, data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: err?.name === "AbortError" ? "请求 gongluErp 超时。" : err?.message || "连接失败",
+    };
+  } finally {
+    clearTimeout(timer);
   }
-  return { ok: response.ok, status: response.status, data };
 }
 
 async function fetchDirectSession(baseUrl) {
@@ -421,7 +597,7 @@ async function fetchDirectSession(baseUrl) {
       const hint =
         res.status === 403 && baseUrl.endsWith(":5000")
           ? "5000 端口通常被 macOS 隔空播放占用，请改用 http://127.0.0.1:5050"
-          : res.data?.error || `无法连接 gongluErp (HTTP ${res.status})`;
+          : res.data?.error || res.error || `无法连接 gongluErp (HTTP ${res.status})`;
       return {
         reachable: false,
         paired: true,
@@ -479,66 +655,63 @@ async function loginDirectErp(baseUrl, email, password) {
     body: { email: String(email || "").trim(), password: String(password || "") },
   });
   if (!res.ok || !res.data?.ok) {
-    return { ok: false, error: res.data?.error || `登录失败 (HTTP ${res.status})` };
+    return { ok: false, error: res.data?.error || res.error || `登录失败 (HTTP ${res.status})` };
   }
   return { ok: true, user: res.data.user || null, csrfToken: String(res.data.csrf_token || "") };
-}
-
-function extractOzonSkuFromUrl(url) {
-  const match = String(url || "").match(/\/product\/(?:[^/?#]*-)?(\d{4,})(?:\/|$|\?)/);
-  return match ? match[1] : "";
-}
-
-function normalizeUrlIdentity(url) {
-  return String(url || "").split("?")[0].split("#")[0].replace(/\/+$/, "");
 }
 
 async function fetchDirectImportedIndex(settings) {
   try {
     const res = await erpFetch(settings.erpBaseUrl, "/api/products-index?view=list");
     if (!res.ok || !res.data?.ok || !Array.isArray(res.data.items)) {
-      return { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 };
+      return { ...EMPTY_IMPORTED };
     }
     const urls = [];
-    const skus = [];
+    const offerIds = [];
     const seenUrls = new Set();
-    const seenSkus = new Set();
+    const seenOfferIds = new Set();
     for (const item of res.data.items) {
-      const sourceUrl = normalizeUrlIdentity(item.source_url || item.sourceUrl || "");
+      const rawUrl = String(item.source_url || item.sourceUrl || "");
+      const sourceUrl = normalizeUrlIdentity(rawUrl);
       if (sourceUrl && !seenUrls.has(sourceUrl)) {
         seenUrls.add(sourceUrl);
         urls.push(sourceUrl);
       }
-      const sku = extractOzonSkuFromUrl(sourceUrl);
-      if (sku && !seenSkus.has(sku)) {
-        seenSkus.add(sku);
-        skus.push(sku);
+      if (Parser1688.is1688Url(rawUrl)) {
+        const offerId = Parser1688.extract1688OfferId(rawUrl);
+        if (offerId && !seenOfferIds.has(offerId)) {
+          seenOfferIds.add(offerId);
+          offerIds.push(offerId);
+        }
       }
     }
     const snapshot = {
       ok: true,
       urls,
-      skus,
+      offerIds,
       total: res.data.items.length,
-      ozonCount: skus.length,
+      alibabaCount: offerIds.length,
       fetchedAt: Date.now(),
     };
     await chrome.storage.local.set({ [STORAGE_KEYS.IMPORTED_CACHE]: snapshot });
     return snapshot;
   } catch {
-    return { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 };
+    return { ...EMPTY_IMPORTED };
   }
 }
 
 async function getDirectContext(settings) {
-  const [resolved, detectedDesktops, today] = await Promise.all([
+  const [resolved, detectedDesktops, today, favoritesCount] = await Promise.all([
     resolveDirectSessionAndSettings(settings),
     discoverDesktopBridges(),
     getTodayStats(),
+    getFavoritesCount(),
   ]);
   const activeSettings = resolved.settings;
   const session = resolved.session;
-  const imported = await fetchDirectImportedIndex(activeSettings);
+  const imported = session.authenticated
+    ? await fetchDirectImportedIndex(activeSettings)
+    : { ...EMPTY_IMPORTED };
   return {
     ok: true,
     mode: "direct",
@@ -548,6 +721,7 @@ async function getDirectContext(settings) {
     session,
     imported,
     today,
+    favoritesCount,
   };
 }
 
@@ -569,20 +743,197 @@ async function pushSnapshotViaDirect(settings, snapshot) {
     method: "POST",
     headers: { "X-CSRF-Token": session.csrfToken },
     body: snapshot,
+    timeoutMs: COLLECT_TIMEOUT_MS,
   });
-  if (!res.ok || !res.data?.ok) {
+  if (!res.data) {
     return {
       ok: false,
-      code: res.data?.error_code || `HTTP_${res.status}`,
-      error: res.data?.error || `导入失败 (HTTP ${res.status})`,
+      code: `HTTP_${res.status}`,
+      error: res.error || `采集失败 (HTTP ${res.status})`,
     };
   }
-  await incrementTodayImported(1);
-  return { ok: true, ...res.data };
+  if (!res.ok && !res.data.partial) {
+    return {
+      ok: false,
+      partial: false,
+      status: res.data.status || "",
+      verification_reason: res.data.verification_reason || "",
+      code: res.data.error_code || `HTTP_${res.status}`,
+      error: res.data.error || `采集失败 (HTTP ${res.status})`,
+    };
+  }
+  return { ...res.data };
 }
 
 // -----------------------------------------------------------------------------
-// 图片与 1688 图搜
+// 1688 网页直采（当前已打开页 / 浏览器登录态拉取商详 HTML + 详情图）
+// -----------------------------------------------------------------------------
+
+async function fetch1688DetailHtml(rawDetailUrl) {
+  const detailUrl = Parser1688.validated1688DetailUrl(rawDetailUrl);
+  if (!detailUrl) return "";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DETAIL_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(detailUrl, {
+      method: "GET",
+      credentials: "include",
+      signal: controller.signal,
+    });
+    if (!response.ok) return "";
+    const text = await response.text();
+    if (!text || text.length > MAX_DETAIL_HTML_CHARS) return "";
+    return Parser1688.hasValid1688DetailPayload(text) ? text : "";
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function verificationFriendlyMessage(issue) {
+  if (issue === "LOGIN") {
+    return "当前 1688 未登录买家账号，请在 1688 商详页登录后采集。";
+  }
+  if (issue === "SLIDER") {
+    return "1688 触发了滑块验证，请打开商详页完成验证后采集。";
+  }
+  if (issue === "REDIRECTED") {
+    return "1688 页面发生跳转或需要验证，请打开商详页确认后采集。";
+  }
+  return "1688 触发了安全验证，请打开商详页完成验证后采集。";
+}
+
+async function submit1688Snapshot(settings, snapshot, { detailUrl = "", ozonSku = "" } = {}) {
+  const offerId = Parser1688.extract1688OfferId(snapshot?.source_url || "");
+  if (!offerId || !Parser1688.is1688Url(snapshot?.source_url || "")) {
+    return {
+      ok: false,
+      code: "INVALID_EXTENSION_SNAPSHOT",
+      error: "浏览器插件采集箱仅支持 1688 商品页链接。",
+    };
+  }
+  const canonicalUrl = Parser1688.canonical1688OfferUrl(offerId);
+  const payload = {
+    source_url: canonicalUrl,
+    final_url: String(snapshot.final_url || canonicalUrl),
+    platform: "1688",
+    title: String(snapshot.title || ""),
+    html: String(snapshot.html || ""),
+    text: String(snapshot.text || ""),
+    image_urls: Array.isArray(snapshot.image_urls) ? snapshot.image_urls : [],
+    frame_reason: String(snapshot.frame_reason || ""),
+  };
+
+  const targetDetailUrl =
+    detailUrl || Parser1688.extract1688ContextPreview(payload.html, canonicalUrl, payload.title).detailUrl;
+  if (!snapshot.detail_html && targetDetailUrl) {
+    const fetchedDetail = await fetch1688DetailHtml(targetDetailUrl);
+    if (fetchedDetail) {
+      payload.detail_html = fetchedDetail;
+    }
+  } else if (typeof snapshot.detail_html === "string" && snapshot.detail_html.trim()) {
+    payload.detail_html = snapshot.detail_html;
+  }
+
+  const result =
+    settings.connectionMode === "direct"
+      ? await pushSnapshotViaDirect(settings, payload)
+      : await pushSnapshotViaDesktop(settings, payload);
+
+  if (result?.ok || result?.partial) {
+    const stats = await incrementTodayImported(1);
+    if (ozonSku) {
+      await attachMatchedOfferToOzonFavorite(ozonSku, {
+        offerId: result.offer_id || offerId,
+        url: result.source_url || canonicalUrl,
+        title: result.title || payload.title,
+        price: result.price || "",
+        productId: result.product_id || "",
+      });
+    }
+    return { ...result, todayImported: stats.imported };
+  }
+  return result;
+}
+
+async function collect1688OfferByUrl(settings, { offerId = "", url = "", titleHint = "", ozonSku = "" } = {}) {
+  const resolvedOfferId = Parser1688.extract1688OfferId(offerId || url);
+  if (!resolvedOfferId) {
+    return { ok: false, code: "INVALID_EXTENSION_SNAPSHOT", error: "未识别到有效的 1688 商品编号。" };
+  }
+  const canonicalUrl = Parser1688.canonical1688OfferUrl(resolvedOfferId);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DETAIL_FETCH_TIMEOUT_MS);
+  let html = "";
+  let finalUrl = canonicalUrl;
+  try {
+    const response = await fetch(canonicalUrl, {
+      method: "GET",
+      credentials: "include",
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    finalUrl = response.url || canonicalUrl;
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status === 403 || response.status === 429 ? "verification_required" : "",
+        code: `HTTP_${response.status}`,
+        error: `读取 1688 商详页失败 (HTTP ${response.status})`,
+      };
+    }
+    html = await response.text();
+  } catch (err) {
+    return {
+      ok: false,
+      code: "FETCH_1688_FAILED",
+      error: err?.name === "AbortError" ? "读取 1688 商详页超时，请打开商详页直接采集。" : err?.message || "读取 1688 商详页失败",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const pageTitle = titleMatch ? Parser1688.cleanSpaces(titleMatch[1]) : String(titleHint || "");
+  const issue = Parser1688.detect1688PageIssue({
+    url: finalUrl,
+    expectedUrl: canonicalUrl,
+    html,
+    title: pageTitle,
+  });
+  if (issue) {
+    return {
+      ok: false,
+      partial: false,
+      status: "verification_required",
+      verification_reason: issue,
+      code: issue === "LOGIN" ? "1688_LOGIN_REQUIRED" : issue === "SLIDER" ? "1688_SLIDER_REQUIRED" : "1688_CAPTCHA_REQUIRED",
+      error: verificationFriendlyMessage(issue),
+      offer_id: resolvedOfferId,
+      source_url: canonicalUrl,
+    };
+  }
+
+  const preview = Parser1688.extract1688ContextPreview(html, canonicalUrl, pageTitle);
+  return await submit1688Snapshot(
+    settings,
+    {
+      source_url: canonicalUrl,
+      final_url: finalUrl,
+      platform: "1688",
+      title: pageTitle || preview.title || titleHint,
+      html,
+      text: "",
+      image_urls: preview.mainImages,
+      frame_reason: "",
+    },
+    { detailUrl: preview.detailUrl, ozonSku }
+  );
+}
+
+// -----------------------------------------------------------------------------
+// 图片读取与 1688 搜索跳转
 // -----------------------------------------------------------------------------
 
 async function fetchImageAsBase64(imageUrl) {
@@ -607,16 +958,23 @@ async function fetchImageAsBase64(imageUrl) {
   }
 }
 
-async function open1688ImageSearch(imageUrl, keyword = "") {
-  const cleanUrl = String(imageUrl || "").trim();
-  let targetUrl = "https://www.1688.com/";
-  if (cleanUrl) {
-    targetUrl = `https://s.1688.com/youyuan/index.htm?tab=imageSearch&imageAddress=${encodeURIComponent(cleanUrl)}`;
-  } else if (keyword) {
-    targetUrl = `https://s.1688.com/selloffer/offer_search.htm?keywords=${encodeURIComponent(keyword)}`;
+async function open1688Tab(url, ozonRef = null) {
+  const created = await chrome.tabs.create({ url });
+  if (created?.id && ozonRef) {
+    await bindTabOzonRef(created.id, ozonRef);
   }
-  await chrome.tabs.create({ url: targetUrl });
-  return { ok: true, url: targetUrl };
+  return { ok: true, url, tabId: created?.id || null };
+}
+
+function sanitizeTitleKeyword(rawKeyword) {
+  const clean = Parser1688.cleanSpaces(rawKeyword);
+  if (!clean) return "";
+  return clean
+    .replace(/[【\[][^【\[\]】]{1,18}[】\]]/g, " ")
+    .replace(/[,，、;；|/\\!！?？·•~〜—–]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
 }
 
 // -----------------------------------------------------------------------------
@@ -630,7 +988,7 @@ async function getActiveContext(settings, forceRefresh = false) {
   return await getDesktopBridgeContext(settings, forceRefresh);
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const action = message?.action;
   (async () => {
     const settings = await getSettings();
@@ -656,19 +1014,46 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return await getDirectContext(saved);
     }
 
-    if (action === "PUSH_TO_ERP") {
-      if (settings.connectionMode === "direct") {
-        return await pushSnapshotViaDirect(settings, message.snapshot || {});
-      }
-      return await pushSnapshotViaDesktop(settings, message.snapshot || {});
+    if (action === "COLLECT_1688_PAGE_SNAPSHOT") {
+      return await submit1688Snapshot(settings, message.snapshot || {}, {
+        detailUrl: String(message.detailUrl || ""),
+        ozonSku: String(message.ozonSku || ""),
+      });
+    }
+
+    if (action === "COLLECT_1688_OFFER_BY_URL") {
+      return await collect1688OfferByUrl(settings, {
+        offerId: message.offerId,
+        url: message.url,
+        titleHint: message.titleHint,
+        ozonSku: message.ozonSku,
+      });
     }
 
     if (action === "FETCH_IMAGE_BASE64") {
       return await fetchImageAsBase64(message.imageUrl);
     }
 
-    if (action === "OPEN_1688_SEARCH") {
-      return await open1688ImageSearch(message.imageUrl, message.keyword);
+    if (action === "OPEN_1688_IMAGE_SEARCH") {
+      const targetUrl = Parser1688.build1688ImageSearchUrl(message.imageUrl);
+      return await open1688Tab(targetUrl, message.ozonRef || null);
+    }
+
+    if (action === "OPEN_1688_TITLE_SEARCH") {
+      const kw = sanitizeTitleKeyword(message.keyword || "");
+      const targetUrl = Parser1688.build1688TitleSearchUrl(kw);
+      return await open1688Tab(targetUrl, message.ozonRef ? { ...message.ozonRef, searchQuery: kw } : null);
+    }
+
+    if (action === "OPEN_1688_OFFER_TAB") {
+      const targetUrl = Parser1688.canonical1688OfferUrl(message.url || message.offerId || "");
+      if (!targetUrl) return { ok: false, error: "无效的 1688 商品链接" };
+      return await open1688Tab(targetUrl, message.ozonRef || null);
+    }
+
+    if (action === "GET_TAB_OZON_REF") {
+      const ozonRef = await resolveTabOzonRef(sender?.tab);
+      return { ok: true, ozonRef };
     }
 
     if (action === "OPEN_ERP_LIBRARY") {

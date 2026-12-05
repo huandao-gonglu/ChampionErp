@@ -40,7 +40,7 @@
     includeKeywords: "",
     excludeKeywords: "",
     hideAds: false,
-    hideImported: false,
+    hideFavorited: false,
     // dim（置灰弱化）| placeholder（visibility:hidden 占位隐藏，严禁 display:none 导致虚拟列表塌缩触发风控）
     displayMode: "dim",
   };
@@ -72,7 +72,7 @@
 
   function evaluateProduct(product, filters, context = {}) {
     const f = { ...DEFAULT_FILTERS, ...(filters || {}) };
-    const importedSkus = context.importedSkus instanceof Set ? context.importedSkus : new Set();
+    const favoriteSkus = context.favoriteSkus instanceof Set ? context.favoriteSkus : new Set();
     const reasons = [];
 
     // 1. 发货地筛选（全部 / 中国馆·海外 / 俄区本土）
@@ -142,12 +142,12 @@
       }
     }
 
-    // 7. 广告位与已入采集箱过滤
+    // 7. 广告位与已收藏过滤
     if (f.hideAds && product.isAd) {
       reasons.push("广告位");
     }
-    if (f.hideImported && product.sku && importedSkus.has(String(product.sku))) {
-      reasons.push("已在采集箱");
+    if (f.hideFavorited && product.sku && favoriteSkus.has(String(product.sku))) {
+      reasons.push("已收藏");
     }
 
     return {
@@ -169,7 +169,7 @@
       String(f.includeKeywords || "").trim() !== "" ||
       String(f.excludeKeywords || "").trim() !== "" ||
       Boolean(f.hideAds) ||
-      Boolean(f.hideImported)
+      Boolean(f.hideFavorited)
     );
   }
 

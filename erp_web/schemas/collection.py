@@ -105,28 +105,28 @@ class CollectionLinkEvent(TypedDict):
     code: str
 
 
+_EXTENSION_VERIFICATION_REASONS = frozenset({"", "LOGIN", "CAPTCHA", "SLIDER", "SECURITY", "ROBOT"})
+
+
+def _is_1688_host(host: str | None) -> bool:
+    normalized = str(host or "").strip().lower().rstrip(".")
+    return normalized == "1688.com" or normalized.endswith(".1688.com")
+
+
 class ExtensionSnapshotInput(BaseModel):
-    """浏览器选品插件手动推送入采集箱的商品快照契约。"""
+    """浏览器插件直接推送 1688 商品页 HTML 快照入采集箱的契约。"""
 
     model_config = ConfigDict(extra="ignore")
 
     source_url: str = Field(min_length=1, max_length=2048)
-    title: str = Field(min_length=1, max_length=1000)
-    platform: str = Field(default="", max_length=64)
-    price: str = Field(default="", max_length=64)
-    original_price: str = Field(default="", max_length=64)
-    currency: str = Field(default="RUB", max_length=16)
-    sku: str = Field(default="", max_length=128)
-    brand: str = Field(default="", max_length=256)
-    model: str = Field(default="", max_length=256)
-    material: str = Field(default="", max_length=512)
-    weight_kg: str = Field(default="", max_length=32)
-    dimensions: dict[str, str] = Field(default_factory=dict)
-    images: list[str] = Field(default_factory=list)
-    attributes: dict[str, Any] = Field(default_factory=dict)
-    package_contents: list[str] = Field(default_factory=list)
-    skus: list[dict[str, Any]] = Field(default_factory=list)
-    variants: list[dict[str, Any]] = Field(default_factory=list)
+    final_url: str = Field(default="", max_length=2048)
+    platform: Literal["1688"] = "1688"
+    title: str = Field(default="", max_length=1000)
+    html: str = Field(min_length=1, max_length=20_000_000)
+    text: str = Field(default="", max_length=500_000)
+    detail_html: str = Field(default="", max_length=10_000_000)
+    image_urls: list[str] = Field(default_factory=list)
+    frame_reason: str = Field(default="", max_length=32)
     claim_platforms: list[str] = Field(default_factory=list)
 
     @field_validator("source_url")
@@ -136,43 +136,59 @@ class ExtensionSnapshotInput(BaseModel):
         parsed = AnyHttpUrl(raw)
         if parsed.username or parsed.password or "\\" in raw or any(ch.isspace() for ch in raw):
             raise ValueError("仅支持不含账号密码的 HTTP / HTTPS 商品链接。")
+        if not _is_1688_host(parsed.host):
+            raise ValueError("浏览器插件采集箱仅支持 1688 商品页，Ozon 商品请在插件内收藏后跳转 1688 找货源。")
         return str(parsed).partition("#")[0]
 
-    @field_validator("title", "platform", "sku", "brand", "model", "material", "weight_kg", mode="before")
+    @field_validator("final_url", mode="before")
     @classmethod
-    def coerce_text(cls, value: Any) -> str:
+    def validate_final_url(cls, value: Any) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        parsed = AnyHttpUrl(raw)
+        if parsed.username or parsed.password or "\\" in raw or any(ch.isspace() for ch in raw):
+            raise ValueError("页面最终地址格式无效。")
+        return str(parsed).partition("#")[0]
+
+    @field_validator("platform", mode="before")
+    @classmethod
+    def normalize_platform(cls, value: Any) -> str:
+        text = str(value or "1688").strip().lower()
+        if text != "1688":
+            raise ValueError("浏览器插件采集箱仅支持 1688 商品页，Ozon 商品请在插件内收藏后跳转 1688 找货源。")
+        return "1688"
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def coerce_title(cls, value: Any) -> str:
         if value is None:
             return ""
         return str(value).strip()
 
-    @field_validator("price", "original_price", mode="before")
+    @field_validator("html")
     @classmethod
-    def coerce_price(cls, value: Any) -> str:
+    def require_non_blank_html(cls, value: str) -> str:
+        if not str(value or "").strip():
+            raise ValueError("缺少 1688 商品页 HTML 快照内容。")
+        return value
+
+    @field_validator("text", "detail_html", mode="before")
+    @classmethod
+    def coerce_optional_body(cls, value: Any) -> str:
         if value is None:
             return ""
-        return str(value).strip()
+        return str(value)
 
-    @field_validator("currency", mode="before")
+    @field_validator("frame_reason", mode="before")
     @classmethod
-    def normalize_currency(cls, value: Any) -> str:
-        text = str(value or "RUB").strip().upper()
-        return text or "RUB"
+    def normalize_frame_reason(cls, value: Any) -> str:
+        reason = str(value or "").strip().upper()
+        return reason if reason in _EXTENSION_VERIFICATION_REASONS else ""
 
-    @field_validator("dimensions", mode="before")
+    @field_validator("image_urls", mode="before")
     @classmethod
-    def normalize_dimensions(cls, value: Any) -> dict[str, str]:
-        if not isinstance(value, dict):
-            return {}
-        out: dict[str, str] = {}
-        for key in ("length_cm", "width_cm", "height_cm"):
-            raw = value.get(key)
-            if raw not in (None, ""):
-                out[key] = str(raw).strip()
-        return out
-
-    @field_validator("images", mode="before")
-    @classmethod
-    def validate_images(cls, value: Any) -> list[str]:
+    def validate_image_urls(cls, value: Any) -> list[str]:
         if not isinstance(value, list):
             return []
         cleaned: list[str] = []
@@ -192,31 +208,11 @@ class ExtensionSnapshotInput(BaseModel):
                 continue
             seen.add(normalized)
             cleaned.append(normalized)
-            if len(cleaned) >= 24:
+            if len(cleaned) >= 120:
                 break
         return cleaned
 
-    @field_validator("attributes", mode="before")
-    @classmethod
-    def normalize_attributes(cls, value: Any) -> dict[str, Any]:
-        if not isinstance(value, dict):
-            return {}
-        out: dict[str, Any] = {}
-        for key, raw in value.items():
-            name = str(key or "").strip()
-            if not name or raw in (None, "", [], {}):
-                continue
-            if isinstance(raw, (str, int, float, bool)):
-                out[name] = str(raw).strip() if isinstance(raw, str) else raw
-            elif isinstance(raw, list):
-                items = [str(v).strip() for v in raw if str(v or "").strip()]
-                if items:
-                    out[name] = ", ".join(items)
-            if len(out) >= 120:
-                break
-        return out
-
-    @field_validator("package_contents", "claim_platforms", mode="before")
+    @field_validator("claim_platforms", mode="before")
     @classmethod
     def normalize_string_list(cls, value: Any) -> list[str]:
         if not isinstance(value, list):
