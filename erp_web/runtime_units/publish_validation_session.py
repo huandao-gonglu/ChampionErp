@@ -17,7 +17,7 @@ class PublishValidationSession:
     logistics_errors: dict[str, str] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
     _shared_values: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-    _platform_sku_index: dict[str, tuple[dict[str, set[str]], set[str]]] = field(
+    _platform_sku_index: dict[tuple[str, str], tuple[dict[str, set[str]], set[str]]] = field(
         default_factory=dict, repr=False, compare=False,
     )
     _yandex_ancestors_by_key: dict[tuple[str, str], tuple[str, ...]] = field(
@@ -165,11 +165,15 @@ class PublishValidationSession:
             return "草稿指定的 Yandex 发布仓库或物流方式在当前账号不可用，请重新选择或重算核价"
         return ""
 
-    def _load_platform_sku_index(self, platform: str) -> tuple[dict[str, set[str]], set[str]]:
+    def _load_platform_sku_index(
+        self, platform: str, account_id: str = ""
+    ) -> tuple[dict[str, set[str]], set[str]]:
         key = str(platform or "").strip().lower()
+        acct = str(account_id or "").strip()
+        cache_key = (key, acct)
         with self._lock:
-            if key in self._platform_sku_index:
-                return self._platform_sku_index[key]
+            if cache_key in self._platform_sku_index:
+                return self._platform_sku_index[cache_key]
         draft_skus: dict[str, set[str]] = {}
         online_skus: set[str] = set()
         try:
@@ -212,11 +216,18 @@ class PublishValidationSession:
                             code = str(item.get("sku") or "").strip()
                             if code:
                                 draft_skus.setdefault(code, set()).add(draft_id)
-                online_rows = conn.execute(
-                    "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
-                    "FROM online_listings WHERE platform = ?",
-                    (key,),
-                ).fetchall()
+                if acct:
+                    online_rows = conn.execute(
+                        "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
+                        "FROM online_listings WHERE platform = ? AND account_id = ?",
+                        (key, acct),
+                    ).fetchall()
+                else:
+                    online_rows = conn.execute(
+                        "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
+                        "FROM online_listings WHERE platform = ?",
+                        (key,),
+                    ).fetchall()
                 for row in online_rows:
                     code = str(row["seller_sku"] or "").strip()
                     if code:
@@ -225,13 +236,14 @@ class PublishValidationSession:
             pass
         result = (draft_skus, online_skus)
         with self._lock:
-            return self._platform_sku_index.setdefault(key, result)
+            return self._platform_sku_index.setdefault(cache_key, result)
 
     def local_sku_conflict(
         self,
         platform: str,
         seller_sku: str,
         *,
+        account_id: str = "",
         exclude_draft_id: str = "",
         already_published: bool = False,
     ) -> str:
@@ -239,7 +251,7 @@ class PublishValidationSession:
         code = str(seller_sku or "").strip()
         if not code:
             return ""
-        draft_skus, online_skus = self._load_platform_sku_index(platform)
+        draft_skus, online_skus = self._load_platform_sku_index(platform, account_id=account_id)
         other_drafts = sorted(
             did for did in draft_skus.get(code, set())
             if did and did != str(exclude_draft_id or "").strip()

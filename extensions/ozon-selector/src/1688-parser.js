@@ -483,10 +483,68 @@
     return `https://s.1688.com/selloffer/offer_search.htm?keywords=${encodeURIComponent(clean)}&charset=utf8`;
   }
 
-  function build1688ImageSearchUrl(imageUrl) {
-    const clean = String(imageUrl || "").trim();
-    if (!clean) return "https://s.1688.com/youyuan/index.htm?tab=imageSearch";
-    return `https://s.1688.com/youyuan/index.htm?tab=imageSearch&imageAddress=${encodeURIComponent(clean)}`;
+  function build1688ImageSearchUrl() {
+    // 不再拼接外部 imageAddress（1688 服务端无法拉取 Ozon 外链图片，会导致 0/6 空结果）；
+    // 统一打开干净的图搜页，由 1688-content.js 将插件本地拉取并转码的 JPEG 自动注入页面上传控件获取 imageId。
+    return "https://s.1688.com/youyuan/index.htm?tab=imageSearch";
+  }
+
+  function is1688ImageSearchPage(url) {
+    try {
+      const parsed = new URL(String(url || "").trim());
+      if (!is1688Host(parsed.hostname)) return false;
+      if (/\/youyuan\/index\.htm$/i.test(parsed.pathname)) return true;
+      return parsed.searchParams.get("tab") === "imageSearch";
+    } catch {
+      return false;
+    }
+  }
+
+  function has1688ImageSearchResultId(url) {
+    try {
+      const parsed = new URL(String(url || "").trim());
+      return Boolean(
+        String(parsed.searchParams.get("imageId") || "").trim() ||
+        String(parsed.searchParams.get("imageIdList") || "").trim()
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function scoreImageSearchFileInput(meta) {
+    if (!meta || meta.disabled) return -1000;
+    let score = 0;
+    const accept = String(meta.accept || "").toLowerCase();
+    const context = String(meta.contextText || "").toLowerCase();
+    const attrs = String(meta.attrText || "").toLowerCase();
+
+    if (accept) {
+      if (/(?:image\/|\.(?:jpg|jpeg|png|webp|bmp))/i.test(accept)) score += 12;
+      else if (/(?:video\/|audio\/|\.pdf|\.csv|\.xlsx?|\.zip)/i.test(accept)) score -= 80;
+    } else {
+      score += 4;
+    }
+    if (/(?:上传图片|多选|拖拽图片|拖到此处)/.test(context)) score += 35;
+    if (/(?:以图搜款|以图搜货|搜同款|图搜)/.test(context)) score += 22;
+    if (/(?:image|img|pic|photo|search|upload|youyuan)/.test(attrs)) score += 8;
+    if (/(?:头像|avatar|反馈|feedback|举报|资质|发票)/.test(context)) score -= 60;
+    if (meta.multiple) score += 6;
+    if (meta.visibleContainer) score += 5;
+    return score;
+  }
+
+  function rankImageSearchFileInputs(candidates) {
+    if (!Array.isArray(candidates)) return [];
+    return candidates
+      .map((item, index) => ({
+        item,
+        index,
+        score: scoreImageSearchFileInput(item),
+      }))
+      .filter((entry) => entry.score > -50)
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+      .map((entry) => entry.item);
   }
 
   const api = {
@@ -512,6 +570,10 @@
     parse1688SearchCardFromDom,
     build1688TitleSearchUrl,
     build1688ImageSearchUrl,
+    is1688ImageSearchPage,
+    has1688ImageSearchResultId,
+    scoreImageSearchFileInput,
+    rankImageSearchFileInputs,
   };
 
   globalScope.Champion1688Parser = api;

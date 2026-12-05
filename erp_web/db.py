@@ -13,6 +13,7 @@ import hashlib
 from datetime import datetime, timezone
 import json
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -127,7 +128,8 @@ CREATE TABLE IF NOT EXISTS products (
     source_json TEXT NOT NULL DEFAULT '{}',
     product_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    in_library INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS platform_drafts (
@@ -208,7 +210,8 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
     error TEXT NOT NULL DEFAULT '',
     payload_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL DEFAULT '',
+    platform_summary_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS research_runs (
@@ -329,6 +332,15 @@ def _execute_schema_statements(conn: sqlite3.Connection) -> None:
             conn.execute(sql)
 
 
+def _normalize_schema_sql(sql: str) -> str:
+    """归一化 SQLite DDL 标点周边空白，消除 ALTER TABLE ADD COLUMN 的空格格式差异，同时严格保留全部列与约束。"""
+    collapsed = " ".join(str(sql or "").split())
+    collapsed = re.sub(r"\s*,\s*", ", ", collapsed)
+    collapsed = re.sub(r"\(\s+", "(", collapsed)
+    collapsed = re.sub(r"\s+\)", ")", collapsed)
+    return collapsed
+
+
 def _schema_signature(
     conn: sqlite3.Connection,
 ) -> tuple[tuple[str, str, str, str], ...]:
@@ -352,7 +364,7 @@ def _schema_signature(
             str(row[0]),
             str(row[1]),
             str(row[2]),
-            " ".join(str(row[3] or "").split()),
+            _normalize_schema_sql(str(row[3] or "")),
         )
         for row in rows
     )
@@ -371,25 +383,61 @@ def _current_schema_signature() -> tuple[tuple[str, str, str, str], ...]:
         conn.close()
 
 
-@lru_cache(maxsize=1)
-def _legacy_schema_signature_without_draft_list_summary() -> tuple[tuple[str, str, str, str], ...]:
-    """用于识别同版本仅缺可重建派生列 platform_drafts.list_summary_json 的已有库。"""
-
-    legacy_sql = _SCHEMA_SQL.replace(
+_REBUILDABLE_DERIVED_COLUMNS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "platform_drafts",
+        "list_summary_json",
         "    list_summary_json TEXT NOT NULL DEFAULT '',\n",
-        "",
-        1,
-    )
-    conn = sqlite3.connect(":memory:")
-    try:
-        conn.execute("BEGIN")
-        for statement in legacy_sql.split(";"):
-            sql = statement.strip()
-            if sql:
-                conn.execute(sql)
-        return _schema_signature(conn)
-    finally:
-        conn.close()
+        "ALTER TABLE platform_drafts ADD COLUMN list_summary_json TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "products",
+        "in_library",
+        ",\n    in_library INTEGER NOT NULL DEFAULT 1\n",
+        "ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1",
+    ),
+    (
+        "publish_jobs",
+        "platform_summary_json",
+        ",\n    platform_summary_json TEXT NOT NULL DEFAULT ''\n",
+        "ALTER TABLE publish_jobs ADD COLUMN platform_summary_json TEXT NOT NULL DEFAULT ''",
+    ),
+)
+
+
+@lru_cache(maxsize=1)
+def _legacy_derived_column_upgrade_map() -> dict[
+    tuple[tuple[str, str, str, str], ...],
+    tuple[tuple[str, str, str], ...],
+]:
+    """仅识别同版本缺少一个或多个可重建派生列的已有库，映射至需补齐的 ALTER 语句。"""
+    upgrades: dict[
+        tuple[tuple[str, str, str, str], ...],
+        tuple[tuple[str, str, str], ...],
+    ] = {}
+    total = len(_REBUILDABLE_DERIVED_COLUMNS)
+    for mask in range(1, 1 << total):
+        legacy_sql = _SCHEMA_SQL
+        missing: list[tuple[str, str, str]] = []
+        for idx, (table_name, col_name, snippet, alter_sql) in enumerate(_REBUILDABLE_DERIVED_COLUMNS):
+            if mask & (1 << idx):
+                replacement = "\n" if snippet.startswith(",\n") else ""
+                if snippet not in legacy_sql:
+                    raise RuntimeError(f"未能定位派生列建表片段：{table_name}.{col_name}")
+                legacy_sql = legacy_sql.replace(snippet, replacement, 1)
+                missing.append((table_name, col_name, alter_sql))
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("BEGIN")
+            for statement in legacy_sql.split(";"):
+                sql = statement.strip()
+                if sql:
+                    conn.execute(sql)
+            sig = _schema_signature(conn)
+        finally:
+            conn.close()
+        upgrades[sig] = tuple(missing)
+    return upgrades
 
 
 def utc_now() -> str:
@@ -882,6 +930,58 @@ def _draft_list_summary_json(
     )
 
 
+_PUBLISH_JOB_SUMMARY_VERSION = 1
+
+
+def build_publish_job_platform_summary(
+    state: dict[str, Any],
+    *,
+    fallback_draft_id: str = "",
+    fallback_platform: str = "",
+) -> dict[str, Any]:
+    """构建发布任务的轻量平台状态投影，避免列表查询扫描数 MB 的 payload_json。"""
+    data = _dict(state)
+    raw_platforms = data.get("platforms")
+    default_draft_id = str(fallback_draft_id or data.get("draft_id") or "").strip()
+    default_platform = str(fallback_platform or "").strip().lower()
+    entries: list[dict[str, str]] = []
+    has_platforms = isinstance(raw_platforms, dict)
+    if has_platforms:
+        for plat_key, item in raw_platforms.items():
+            if not isinstance(item, dict):
+                continue
+            entry_draft_id = str(item.get("draft_id") or "").strip() or default_draft_id
+            entry_platform = (str(plat_key or "").strip() or default_platform).lower()
+            entry_status = str(item.get("status") or "").strip()
+            entries.append(
+                {
+                    "draft_id": entry_draft_id,
+                    "platform": entry_platform,
+                    "status": entry_status,
+                }
+            )
+    return {
+        "v": _PUBLISH_JOB_SUMMARY_VERSION,
+        "has_platforms": has_platforms,
+        "entries": entries,
+    }
+
+
+def _publish_job_platform_summary_json(
+    state: dict[str, Any],
+    *,
+    fallback_draft_id: str = "",
+    fallback_platform: str = "",
+) -> str:
+    return json_dumps(
+        build_publish_job_platform_summary(
+            state,
+            fallback_draft_id=fallback_draft_id,
+            fallback_platform=fallback_platform,
+        )
+    )
+
+
 def _draft_storage_payload(draft: dict[str, Any]) -> dict[str, Any]:
     """Persist only fields not canonically represented by draft table columns."""
     return {
@@ -1076,19 +1176,30 @@ class ErpDatabase:
             inspected_version == SCHEMA_VERSION
             and inspected_schema == _current_schema_signature()
         )
-        needs_draft_list_summary_column = (
-            inspected_version == SCHEMA_VERSION
-            and inspected_schema == _legacy_schema_signature_without_draft_list_summary()
+        pending_derived_columns = (
+            _legacy_derived_column_upgrade_map().get(inspected_schema)
+            if inspected_version == SCHEMA_VERSION and not is_current_database
+            else None
         )
-        if needs_draft_list_summary_column:
+        if pending_derived_columns:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    conn.execute(
-                        "ALTER TABLE platform_drafts ADD COLUMN list_summary_json TEXT NOT NULL DEFAULT ''"
-                    )
+                    added_in_library = False
+                    for table_name, col_name, alter_sql in pending_derived_columns:
+                        conn.execute(alter_sql)
+                        if table_name == "products" and col_name == "in_library":
+                            added_in_library = True
+                    if added_in_library:
+                        conn.execute(
+                            """
+                            UPDATE products
+                            SET in_library = 0
+                            WHERE COALESCE(json_extract(product_json, '$.in_library'), 1) = 0
+                            """
+                        )
                     if _schema_signature(conn) != _current_schema_signature():
-                        raise RuntimeError("补齐 platform_drafts.list_summary_json 后 schema 签名不一致")
+                        raise RuntimeError("补齐可重建派生列后 schema 签名不一致")
                     conn.commit()
                 except BaseException:
                     conn.rollback()
@@ -1195,14 +1306,15 @@ class ErpDatabase:
             product["in_library"] = False
         product["product_id"] = product_id
         stored_product["product_id"] = product_id
+        in_library_flag = 0 if stored_product.get("in_library") is False else 1
         conn.execute(
             """
             INSERT INTO products (
                 product_id, source_platform, source_url, title, brand, model,
                 collect_status, purchase_price, purchase_currency,
                 dimensions_json, weight_kg, source_json, product_json,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                created_at, updated_at, in_library
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(product_id) DO UPDATE SET
                 source_platform=excluded.source_platform,
                 source_url=excluded.source_url,
@@ -1216,7 +1328,8 @@ class ErpDatabase:
                 weight_kg=excluded.weight_kg,
                 source_json=excluded.source_json,
                 product_json=excluded.product_json,
-                updated_at=excluded.updated_at
+                updated_at=excluded.updated_at,
+                in_library=excluded.in_library
             """,
             (
                 product_id,
@@ -1236,6 +1349,7 @@ class ErpDatabase:
                 json_dumps(stored_product),
                 str(product.get("created_at") or source.get("created_at") or now),
                 now,
+                in_library_flag,
             ),
         )
         self._upsert_drafts(conn, product_id, product, now)
@@ -1557,6 +1671,30 @@ class ErpDatabase:
             product["current_draft_id"] = draft.get("draft_id")
             product["current_draft_platform"] = platform
         return product
+
+    def published_sku_ids_for_product(self, product_id: str) -> set[str]:
+        """返回该商品在任意平台草稿中已有非空 publications（已发布/待确认）的 sku_id 集合。"""
+        cleaned = _slug(str(product_id or "").strip())
+        if not cleaned:
+            return set()
+        published: set[str] = set()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT draft_json FROM platform_drafts WHERE product_id = ?",
+                (cleaned,),
+            ).fetchall()
+        for row in rows:
+            draft = json_loads(row["draft_json"], {})
+            if not isinstance(draft, dict):
+                continue
+            for item in _list(draft.get("sku_items")):
+                if not isinstance(item, dict):
+                    continue
+                sku_id = str(item.get("sku_id") or "").strip()
+                pubs = item.get("publications")
+                if sku_id and isinstance(pubs, dict) and any(bool(v) for v in pubs.values()):
+                    published.add(sku_id)
+        return published
 
     def draft_product_ids(self, draft_ids: Iterable[str]) -> dict[str, str]:
         """批量查询草稿对应的 product_id，避免为获取归属而读取完整 draft_json。"""
@@ -1974,70 +2112,144 @@ class ErpDatabase:
             states[str(row["draft_id"])] = publish_state
         return states
 
+    def _backfill_missing_publish_job_summaries(
+        self,
+        conn: sqlite3.Connection,
+        missing_rows: list[tuple[str, str, str]],
+    ) -> dict[str, dict[str, Any]]:
+        """仅对存量空摘要 publish_jobs 按需从 payload_json 惰性计算并回填（不改 updated_at）。"""
+        if not missing_rows:
+            return {}
+        meta_by_id = {
+            job_id: (draft_id, platform)
+            for job_id, draft_id, platform in missing_rows
+        }
+        placeholders = ",".join("?" for _ in meta_by_id)
+        raw_records = conn.execute(
+            f"SELECT job_id, payload_json FROM publish_jobs WHERE job_id IN ({placeholders})",
+            tuple(meta_by_id.keys()),
+        ).fetchall()
+        summaries: dict[str, dict[str, Any]] = {}
+        updates: list[tuple[str, str]] = []
+        for record in raw_records:
+            job_id = str(record["job_id"] or "")
+            fallback_draft_id, fallback_platform = meta_by_id[job_id]
+            state_obj = json_loads(record["payload_json"], {})
+            summary = build_publish_job_platform_summary(
+                state_obj,
+                fallback_draft_id=fallback_draft_id,
+                fallback_platform=fallback_platform,
+            )
+            summaries[job_id] = summary
+            updates.append((json_dumps(summary), job_id))
+        if updates:
+            try:
+                with self._write_lock:
+                    with self._connect() as write_conn:
+                        write_conn.execute("BEGIN IMMEDIATE")
+                        write_conn.executemany(
+                            "UPDATE publish_jobs SET platform_summary_json = ? WHERE job_id = ?",
+                            updates,
+                        )
+                        write_conn.commit()
+            except Exception:
+                # 懒回填写库失败不影响本次只读响应。
+                pass
+        return summaries
+
+    def _load_publish_job_summaries(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        product_ids: list[str] | None = None,
+    ) -> list[tuple[sqlite3.Row, dict[str, Any]]]:
+        """按时间倒序读取 publish_jobs 轻量列与 platform_summary_json（绝不扫描 payload_json）。"""
+        if product_ids is not None:
+            unique_pids = list(dict.fromkeys(str(item or "").strip() for item in product_ids if str(item or "").strip()))
+            if not unique_pids:
+                return []
+            rows = conn.execute(
+                """
+                SELECT job_id, product_id, draft_id, platform, status, platform_summary_json
+                FROM publish_jobs
+                WHERE product_id IN (SELECT value FROM json_each(?))
+                ORDER BY updated_at DESC, created_at DESC, rowid DESC
+                """,
+                (json_dumps(unique_pids),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT job_id, product_id, draft_id, platform, status, platform_summary_json
+                FROM publish_jobs
+                ORDER BY updated_at DESC, created_at DESC, rowid DESC
+                """
+            ).fetchall()
+        if not rows:
+            return []
+        parsed: dict[str, dict[str, Any]] = {}
+        missing: list[tuple[str, str, str]] = []
+        for row in rows:
+            job_id = str(row["job_id"] or "")
+            raw_summary = str(row["platform_summary_json"] or "").strip()
+            summary = json_loads(raw_summary, None) if raw_summary else None
+            if (
+                isinstance(summary, dict)
+                and summary.get("v") == _PUBLISH_JOB_SUMMARY_VERSION
+                and isinstance(summary.get("entries"), list)
+            ):
+                parsed[job_id] = summary
+            else:
+                missing.append(
+                    (job_id, str(row["draft_id"] or ""), str(row["platform"] or ""))
+                )
+        if missing:
+            parsed.update(self._backfill_missing_publish_job_summaries(conn, missing))
+        return [(row, parsed.get(str(row["job_id"] or ""), {})) for row in rows]
+
     def _load_draft_publish_jobs_map(
         self,
         conn: sqlite3.Connection,
         draft_ids: list[str] | None = None,
+        *,
+        preloaded_jobs: list[tuple[sqlite3.Row, dict[str, Any]]] | None = None,
     ) -> dict[str, list[tuple[str, str]]]:
         """按时间倒序读取草稿关联的发布任务平台状态（同时覆盖单平台与多平台合批任务）。"""
-        filter_clause = ""
-        params: tuple[Any, ...] = ()
+        draft_id_set: set[str] | None = None
         if draft_ids is not None:
-            unique_ids = list(dict.fromkeys(str(item or "").strip() for item in draft_ids if str(item or "").strip()))
+            unique_ids = [str(item or "").strip() for item in draft_ids if str(item or "").strip()]
             if not unique_ids:
                 return {}
-            filter_clause = "WHERE entry_draft_id IN (SELECT value FROM json_each(?))"
-            params = (json_dumps(unique_ids),)
-        rows = conn.execute(
-            f"""
-            WITH job_entries AS (
-                SELECT
-                    coalesce(
-                        nullif(json_extract(p.value, '$.draft_id'), ''),
-                        nullif(j.draft_id, '')
-                    ) AS entry_draft_id,
-                    lower(coalesce(nullif(p.key, ''), j.platform, '')) AS entry_platform,
-                    coalesce(json_extract(p.value, '$.status'), '') AS entry_platform_status,
-                    j.status AS entry_job_status,
-                    j.updated_at AS sort_updated,
-                    j.created_at AS sort_created,
-                    j.rowid AS sort_rowid
-                FROM publish_jobs j
-                JOIN json_each(j.payload_json, '$.platforms') p
-                WHERE json_type(j.payload_json, '$.platforms') = 'object'
-                  AND p.type = 'object'
-                UNION ALL
-                SELECT
-                    j.draft_id AS entry_draft_id,
-                    lower(coalesce(j.platform, '')) AS entry_platform,
-                    '' AS entry_platform_status,
-                    j.status AS entry_job_status,
-                    j.updated_at AS sort_updated,
-                    j.created_at AS sort_created,
-                    j.rowid AS sort_rowid
-                FROM publish_jobs j
-                WHERE j.draft_id != ''
-                  AND coalesce(json_type(j.payload_json, '$.platforms'), '') != 'object'
-            )
-            SELECT entry_draft_id, entry_platform, entry_platform_status, entry_job_status
-            FROM job_entries
-            {filter_clause}
-            ORDER BY sort_updated DESC, sort_created DESC, sort_rowid DESC
-            """,
-            params,
-        ).fetchall()
+            draft_id_set = set(unique_ids)
+        job_rows = preloaded_jobs if preloaded_jobs is not None else self._load_publish_job_summaries(conn)
         result: dict[str, list[tuple[str, str]]] = {}
-        for row in rows:
-            entry_draft_id = str(row["entry_draft_id"] or "").strip()
-            if not entry_draft_id:
-                continue
-            status_val = _normalize_platform_job_status(
-                row["entry_platform_status"],
-                row["entry_job_status"],
-            )
-            if not status_val:
-                continue
-            result.setdefault(entry_draft_id, []).append((str(row["entry_platform"] or ""), status_val))
+        for row, summary in job_rows:
+            row_draft_id = str(row["draft_id"] or "").strip()
+            row_platform = str(row["platform"] or "").strip().lower()
+            row_status = str(row["status"] or "")
+            has_platforms = bool(summary.get("has_platforms"))
+            entries = summary.get("entries") if isinstance(summary.get("entries"), list) else []
+            if has_platforms:
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_draft_id = str(entry.get("draft_id") or row_draft_id or "").strip()
+                    if not entry_draft_id:
+                        continue
+                    if draft_id_set is not None and entry_draft_id not in draft_id_set:
+                        continue
+                    entry_platform = str(entry.get("platform") or row_platform or "").strip().lower()
+                    status_val = _normalize_platform_job_status(entry.get("status"), row_status)
+                    if not status_val:
+                        continue
+                    result.setdefault(entry_draft_id, []).append((entry_platform, status_val))
+            elif row_draft_id:
+                if draft_id_set is not None and row_draft_id not in draft_id_set:
+                    continue
+                status_val = _normalize_platform_job_status("", row_status)
+                if not status_val:
+                    continue
+                result.setdefault(row_draft_id, []).append((row_platform, status_val))
         return result
 
     def list_product_records(self, limit: int = 2000, *, list_only: bool = False) -> list[dict[str, Any]]:
@@ -2054,7 +2266,7 @@ class ErpDatabase:
                          LIMIT 1
                        ) AS main_image
                 FROM products p
-                WHERE COALESCE(json_extract(p.product_json, '$.in_library'), 1) != 0
+                WHERE p.in_library != 0
                 ORDER BY p.updated_at DESC
                 LIMIT ?
                 """,
@@ -2064,24 +2276,41 @@ class ErpDatabase:
                 product_ids = [row["product_id"] for row in rows]
                 draft_summary_rows = conn.execute(
                     """
-                    SELECT d.draft_id, d.product_id, d.platform, d.site, d.status,
-                           json_extract(d.draft_json, '$.publish_status') AS publish_status,
-                           (SELECT json_group_array(json_object(
-                               'platform', json_extract(t.value, '$.platform'),
-                               'site', coalesce(json_extract(t.value, '$.site'), json_extract(t.value, '$.site_id')),
-                               'status', json_extract(t.value, '$.status'),
-                               'publish_status', coalesce(nullif(json_extract(t.value, '$.publish_status'), ''), json_extract(t.value, '$.publishStatus'))
-                            )) FROM json_each(d.draft_json, CASE WHEN json_type(d.draft_json, '$.target_sites') = 'array'
-                                     THEN '$.target_sites' ELSE '$.targetSites' END) t WHERE t.type = 'object') AS markets
+                    SELECT d.draft_id, d.product_id, d.platform, d.site, d.status, d.list_summary_json
                     FROM platform_drafts d
                     WHERE d.product_id IN (SELECT value FROM json_each(?))
                     """,
                     (json_dumps(product_ids),),
                 ).fetchall() if product_ids else []
+                parsed_draft_summaries: dict[str, dict[str, Any]] = {}
+                missing_draft_summaries: list[tuple[str, str, str, str]] = []
+                for drow in draft_summary_rows:
+                    draft_id = str(drow["draft_id"] or "")
+                    raw_summary = str(drow["list_summary_json"] or "").strip()
+                    summary_obj = json_loads(raw_summary, None) if raw_summary else None
+                    if isinstance(summary_obj, dict) and summary_obj.get("v") == _DRAFT_LIST_SUMMARY_VERSION:
+                        parsed_draft_summaries[draft_id] = summary_obj
+                    else:
+                        missing_draft_summaries.append(
+                            (
+                                draft_id,
+                                str(drow["platform"] or ""),
+                                str(drow["site"] or ""),
+                                str(drow["status"] or ""),
+                            )
+                        )
+                if missing_draft_summaries:
+                    parsed_draft_summaries.update(
+                        self._backfill_missing_draft_summaries(conn, missing_draft_summaries)
+                    )
+                # 单次轻量读取 publish_jobs 摘要：同时服务草稿发布态与历史已发布平台统计（绝不扫描 payload_json）。
+                all_job_summaries = self._load_publish_job_summaries(conn) if product_ids else []
                 jobs_by_draft = self._load_draft_publish_jobs_map(
                     conn,
                     [row["draft_id"] for row in draft_summary_rows],
+                    preloaded_jobs=all_job_summaries,
                 )
+                product_id_set = set(product_ids)
                 product_summary: dict[str, dict[str, Any]] = {}
                 for drow in draft_summary_rows:
                     pid = str(drow["product_id"] or "")
@@ -2097,17 +2326,29 @@ class ErpDatabase:
                         },
                     )
                     info["draft_count"] += 1
-                    targets = json_loads(drow["markets"], []) or [{"platform": drow["platform"], "site": drow["site"]}]
+                    draft_id = str(drow["draft_id"] or "")
+                    draft_summary = parsed_draft_summaries.get(draft_id) or {}
+                    raw_targets = draft_summary.get("targets") if isinstance(draft_summary.get("targets"), list) else []
+                    targets = [
+                        {
+                            "platform": t.get("platform"),
+                            "site": t.get("site"),
+                            "status": t.get("status"),
+                            "publish_status": t.get("publish_status"),
+                        }
+                        for t in raw_targets
+                        if isinstance(t, dict)
+                    ] or [{"platform": drow["platform"], "site": drow["site"]}]
                     draft_platforms = _draft_platforms({"target_sites": targets}, drow["platform"])
                     for plat in draft_platforms:
                         if plat not in info["platforms"]:
                             info["platforms"].append(plat)
                     publish_state, _, _ = _resolve_draft_publish_state(
                         draft_status=drow["status"],
-                        draft_publish_status=drow["publish_status"],
+                        draft_publish_status=draft_summary.get("publish_status"),
                         primary_platform=drow["platform"],
                         targets=targets,
-                        job_entries=jobs_by_draft.get(drow["draft_id"], []),
+                        job_entries=jobs_by_draft.get(draft_id, []),
                     )
                     if publish_state == "published":
                         info["published_count"] += 1
@@ -2119,38 +2360,42 @@ class ErpDatabase:
                     elif publish_state == "publish_failed":
                         info["failed_count"] += 1
                 # 同步查历史成功发布任务：即使已发布草稿被删，采集箱仍记住已发布平台，避免退回“未推草稿”导致重复铺货。
-                published_job_rows = conn.execute(
-                    """
-                    SELECT j.product_id,
-                           lower(coalesce(nullif(p.key, ''), j.platform, '')) AS job_platform,
-                           lower(coalesce(json_extract(p.value, '$.status'), '')) AS platform_status,
-                           lower(coalesce(j.status, '')) AS job_status
-                    FROM publish_jobs j
-                    LEFT JOIN json_each(j.payload_json, '$.platforms') p
-                      ON json_type(j.payload_json, '$.platforms') = 'object' AND p.type = 'object'
-                    WHERE j.product_id IN (SELECT value FROM json_each(?))
-                    """,
-                    (json_dumps(product_ids),),
-                ).fetchall() if product_ids else []
-                for jrow in published_job_rows:
+                for jrow, jsummary in all_job_summaries:
                     pid = str(jrow["product_id"] or "")
-                    plat = str(jrow["job_platform"] or "").strip().lower()
-                    status_val = _normalize_platform_job_status(jrow["platform_status"], jrow["job_status"])
-                    if not pid or not plat or status_val not in _PUBLISH_SUCCESS_STATUSES:
+                    if not pid or pid not in product_id_set:
                         continue
-                    info = product_summary.setdefault(
-                        pid,
-                        {
-                            "draft_count": 0,
-                            "platforms": [],
-                            "published_platforms": [],
-                            "published_count": 0,
-                            "publishing_count": 0,
-                            "failed_count": 0,
-                        },
+                    row_platform = str(jrow["platform"] or "").strip().lower()
+                    row_status = str(jrow["status"] or "")
+                    entries = jsummary.get("entries") if isinstance(jsummary.get("entries"), list) else []
+                    candidates = (
+                        [
+                            (
+                                str(entry.get("platform") or row_platform or "").strip().lower(),
+                                str(entry.get("status") or ""),
+                            )
+                            for entry in entries
+                            if isinstance(entry, dict)
+                        ]
+                        if (jsummary.get("has_platforms") and entries)
+                        else [(row_platform, "")]
                     )
-                    if plat not in info["published_platforms"]:
-                        info["published_platforms"].append(plat)
+                    for plat, plat_status in candidates:
+                        status_val = _normalize_platform_job_status(plat_status, row_status)
+                        if not plat or status_val not in _PUBLISH_SUCCESS_STATUSES:
+                            continue
+                        info = product_summary.setdefault(
+                            pid,
+                            {
+                                "draft_count": 0,
+                                "platforms": [],
+                                "published_platforms": [],
+                                "published_count": 0,
+                                "publishing_count": 0,
+                                "failed_count": 0,
+                            },
+                        )
+                        if plat not in info["published_platforms"]:
+                            info["published_platforms"].append(plat)
                 result_rows: list[dict[str, Any]] = []
                 for row in rows:
                     summary = product_summary.get(row["product_id"]) or {
@@ -2214,32 +2459,38 @@ class ErpDatabase:
             drafts_by_product.setdefault(draft["product_id"], {})[platform] = summary
         return [_record_from_row(row, drafts_by_product.get(row["product_id"], {})) for row in rows]
 
-    def draft_list_version_tokens(self) -> tuple[Any, ...]:
-        """O(1) 轻量聚合令牌（不扫描 draft_json），供草稿列表强校验 ETag 使用。"""
+    def catalog_list_version_tokens(self) -> tuple[Any, ...]:
+        """O(1) 轻量聚合令牌（绝不扫描 draft_json / product_json / payload_json），供采集箱与草稿箱强校验 ETag 共用。"""
         with self._connect() as conn:
             d_row = conn.execute(
                 "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(length(list_summary_json)), 0) FROM platform_drafts"
             ).fetchone()
             p_row = conn.execute(
-                "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM products"
+                "SELECT COUNT(*), COALESCE(SUM(in_library), 0), COALESCE(MAX(updated_at), '') FROM products"
             ).fetchone()
             m_row = conn.execute(
                 "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM media_assets"
             ).fetchone()
             j_row = conn.execute(
-                "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM publish_jobs"
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(length(platform_summary_json)), 0) FROM publish_jobs"
             ).fetchone()
         return (
             int(d_row[0] or 0),
             str(d_row[1] or ""),
             int(d_row[2] or 0),
             int(p_row[0] or 0),
-            str(p_row[1] or ""),
+            int(p_row[1] or 0),
+            str(p_row[2] or ""),
             int(m_row[0] or 0),
             str(m_row[1] or ""),
             int(j_row[0] or 0),
             str(j_row[1] or ""),
+            int(j_row[2] or 0),
         )
+
+    def draft_list_version_tokens(self) -> tuple[Any, ...]:
+        """兼容入口：返回与采集箱共用的 O(1) 轻量聚合令牌。"""
+        return self.catalog_list_version_tokens()
 
     def _backfill_missing_draft_summaries(
         self,
@@ -2677,6 +2928,7 @@ class ErpDatabase:
                                     THEN json_set(product_json, '$.in_library', json('false'))
                                     ELSE json_object('in_library', json('false'))
                                 END,
+                                in_library = 0,
                                 updated_at = ?
                             WHERE product_id IN (SELECT value FROM json_each(?))
                             """,
@@ -3189,12 +3441,13 @@ class ErpDatabase:
                 error = str(item.get("error") or "")
             attempts = max(attempts, int(item.get("attempts") or 0))
 
+        platform_text = ",".join(sorted(str(key) for key in platforms))
         return {
             "job_id": job_id,
             "idempotency_key": idempotency_key,
             "product_id": str(product.get("product_id") or ""),
             "draft_id": draft_id,
-            "platform": ",".join(sorted(str(key) for key in platforms)),
+            "platform": platform_text,
             "status": str(state.get("status") or ""),
             "stage": stage,
             "attempts": attempts,
@@ -3202,6 +3455,11 @@ class ErpDatabase:
             "payload_json": json_dumps(state),
             "created_at": str(state.get("created_at") or "") or utc_now(),
             "updated_at": str(state.get("updated_at") or "") or utc_now(),
+            "platform_summary_json": _publish_job_platform_summary_json(
+                state,
+                fallback_draft_id=draft_id,
+                fallback_platform=platform_text,
+            ),
         }
 
     def create_publish_job(
@@ -3272,11 +3530,11 @@ class ErpDatabase:
                         INSERT INTO publish_jobs (
                             job_id, idempotency_key, product_id, draft_id,
                             platform, status, stage, attempts, error,
-                            payload_json, created_at, updated_at
+                            payload_json, created_at, updated_at, platform_summary_json
                         ) VALUES (
                             :job_id, :idempotency_key, :product_id, :draft_id,
                             :platform, :status, :stage, :attempts, :error,
-                            :payload_json, :created_at, :updated_at
+                            :payload_json, :created_at, :updated_at, :platform_summary_json
                         )
                         """,
                         record,
@@ -3305,7 +3563,8 @@ class ErpDatabase:
                             attempts = :attempts,
                             error = :error,
                             payload_json = :payload_json,
-                            updated_at = :updated_at
+                            updated_at = :updated_at,
+                            platform_summary_json = :platform_summary_json
                         WHERE job_id = :job_id
                           AND idempotency_key = :idempotency_key
                         """,

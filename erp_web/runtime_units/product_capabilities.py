@@ -728,17 +728,40 @@ def _read_draft_attributes(
             missing_package_sku_count += 1
     items = []
     if request.scope == "sku":
+        from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+
         key = f"{target_facts[0].platform}:{target_facts[0].site}".lower()
         stop = request.offset + request.limit if request.limit is not None else None
         for source, row in selected[request.offset:stop]:
             fact = effective_sku(source, row)
-            items.append({"sku_id": row["sku_id"], "sku": row.get("sku", ""), "barcode": fact.get("barcode", ""), "name": fact.get("name", ""),
-                          "options": deepcopy(fact.get("options") or {}),
-                          "package_dimensions": deepcopy(fact.get("package_dimensions") or {}),
-                          "cost_cny": _text(fact.get("cost_cny")),
-                          "cost_source": "product_sku",
-                          "stock": _text(row.get("stock")),
-                          "attributes": deepcopy(row.get("attributes_by_target", {}).get(key, {}))})
+            sku_entry: dict[str, Any] = {
+                "sku_id": row["sku_id"], "sku": row.get("sku", ""), "barcode": fact.get("barcode", ""), "name": fact.get("name", ""),
+                "options": deepcopy(fact.get("options") or {}),
+                "package_dimensions": deepcopy(fact.get("package_dimensions") or {}),
+                "cost_cny": _text(fact.get("cost_cny")),
+                "cost_source": "bundle_components" if is_bundle_sku(fact) else "product_sku",
+                "stock": _text(row.get("stock")),
+                "attributes": deepcopy(row.get("attributes_by_target", {}).get(key, {})),
+            }
+            if is_bundle_sku(fact):
+                basis = build_bundle_basis(product, fact, compact=False)
+                sku_entry["is_bundle"] = True
+                sku_entry["total_units"] = basis["total_units"]
+                sku_entry["weight_override"] = bool(basis.get("weight_override"))
+                sku_entry["bundle_components"] = [
+                    {
+                        "sku_id": comp["sku_id"],
+                        "name": comp["name"],
+                        "options": comp.get("options") or {},
+                        "quantity": comp["quantity"],
+                        "active": bool(comp.get("active", True)),
+                        "unit_cost_cny": comp.get("unit_cost_cny", ""),
+                        "image_asset_id": comp.get("image_asset_id", ""),
+                        "package_dimensions": comp.get("package_dimensions") or {},
+                    }
+                    for comp in basis.get("components") or []
+                ]
+            items.append(sku_entry)
     end = request.offset + len(items)
     return DraftAttributesReadResult(
         draft_id=request.draft_id, updated_at=_text(draft.get("updated_at")), product=_product_facts(product), targets=target_facts,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { deadline, orderProcessingProgress } from '../orderPresentation'
-import type { OrderSnapshot } from '@/types/orders'
+import { deadline, orderProcessingProgress, procurementProgress } from '../orderPresentation'
+import type { OrderSnapshot, ProcurementLine } from '@/types/orders'
 import type { FulfillmentSummary } from '@/types/fulfillment'
 import type { BackendPurchasePackageStatus } from '@/types/workflow.generated'
 const now = Date.parse('2026-10-13T08:00:00Z')
@@ -74,10 +74,31 @@ const purchaseOrder: OrderSnapshot = {
   },
 }
 describe('采购到报单的状态衔接', () => {
-  it.each(['unpurchased', 'partial'])('直接录入运单后不受采购状态 %s 阻挡', procurement_status => {
-    expect(orderProcessingProgress({ ...order, procurement_status }, { ...facts, has_domestic_waybill: true })).toMatchObject({
-      label: '待报单', target: 'fulfillment', note: expect.stringContaining('核对包裹清单'),
+  it('仅有国内运单但采购未完成时，不提前显示待报单以免掩盖漏采', () => {
+    expect(orderProcessingProgress({ ...order, procurement_status: 'unpurchased' }, { ...facts, has_domestic_waybill: true })).toMatchObject({
+      label: '待采购登记', target: 'procurement', note: expect.stringContaining('已有国内运单'),
     })
+    expect(orderProcessingProgress({ ...order, procurement_status: 'partial' }, { ...facts, has_domestic_waybill: true })).toMatchObject({
+      label: '采购登记中', target: 'procurement', note: expect.stringContaining('已有部分国内运单'),
+    })
+  })
+  it('组合 SKU 采购进度按所有子件齐套判定', () => {
+    const makeBundleLine = (aPurchased: number, bPurchased: number): ProcurementLine => ({
+      product_id: 'prod-1',
+      line: { title: '套装', sku: 'SET-1', quantity: 1, remote_id: 'r1', variant_id: '', amount: '', currency: 'RUB', image_url: '' },
+      selection: { line_key: 'lk-1', status: 'confirmed', revision: 1, reason: '', candidates: [], source: null },
+      purchased_quantity: Math.min(aPurchased, Math.floor(bPurchased / 2)),
+      remaining_quantity: 1 - Math.min(aPurchased, Math.floor(bPurchased / 2)),
+      is_bundle: true,
+      components: [
+        { component_key: 'c1', unit_quantity: 1, required_quantity: 1, purchased_quantity: aPurchased, remaining_quantity: Math.max(0, 1 - aPurchased), source: { supplier: '', source_platform: '1688', product_url: '', source_sku_id: '1', specification: '红', sku_url: '', sku_url_verified: false } },
+        { component_key: 'c2', unit_quantity: 2, required_quantity: 2, purchased_quantity: bPurchased, remaining_quantity: Math.max(0, 2 - bPurchased), source: { supplier: '', source_platform: '1688', product_url: '', source_sku_id: '2', specification: '蓝', sku_url: '', sku_url_verified: false } },
+      ],
+    })
+    expect(procurementProgress([makeBundleLine(0, 0)])).toBe('unpurchased')
+    expect(procurementProgress([makeBundleLine(1, 0)])).toBe('partial')
+    expect(procurementProgress([makeBundleLine(1, 1)])).toBe('partial')
+    expect(procurementProgress([makeBundleLine(1, 2)])).toBe('purchased')
   })
   it('没有运单时显示采购订单状态，不被面单错误遮挡', () => {
     expect(orderProcessingProgress(purchaseOrder, { ...facts, label_error: '面单失败' }).label).toBe('等待买家付款')

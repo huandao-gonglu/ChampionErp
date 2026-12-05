@@ -205,6 +205,7 @@ _WRITE_CAPABILITIES = frozenset(
         "draft_duplicate",
         "draft_sku_selection_update",
         "product_sku_facts_update",
+        "draft_bundle_sku_save",
         "draft_package_estimates_confirm",
         "draft_changes_apply",
         "draft_pricing_apply",

@@ -10,6 +10,7 @@ import {
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import {
+  bindSkuBundleSource,
   bindSkuSource,
   linkMasterSku,
   querySkuSources,
@@ -55,7 +56,9 @@ const error = ref('')
 const notice = ref('')
 const urlInput = ref('')
 const resolved = ref<ResolvedAlibabaProduct | null>(null)
+const bindMode = ref<'single' | 'bundle'>('single')
 const selectedSkuId = ref('')
+const bundleQuantities = ref<Record<string, number>>({})
 const skuSearch = ref('')
 
 const platformNames: Record<OrderPlatform, string> = {
@@ -76,6 +79,45 @@ const filteredResolvedSkus = computed(() => {
 const selectedResolvedSku = computed(() =>
   (resolved.value?.skus || []).find((sku) => sku.source_sku_id === selectedSkuId.value) || null,
 )
+
+const bundleItems = computed(() => {
+  const validIds = new Set((resolved.value?.skus || []).filter(sku => sku.can_auto_purchase).map(sku => sku.source_sku_id))
+  return Object.entries(bundleQuantities.value)
+    .filter(([id]) => validIds.has(id))
+    .map(([source_sku_id, quantity]) => ({ source_sku_id, quantity: Number(quantity) }))
+})
+
+const bundleTotalUnits = computed(() => bundleItems.value.reduce((sum, item) => sum + (Number.isInteger(item.quantity) && item.quantity > 0 ? item.quantity : 0), 0))
+
+const canSaveBinding = computed(() => {
+  if (!resolved.value || busy.value) return false
+  if (bindMode.value === 'bundle') {
+    return bundleItems.value.length > 0 && bundleTotalUnits.value >= 2 && bundleItems.value.every(item => Number.isInteger(item.quantity) && item.quantity >= 1)
+  }
+  return Boolean(selectedResolvedSku.value && selectedResolvedSku.value.can_auto_purchase)
+})
+
+function toggleBundleSku(skuId: string, checked: boolean) {
+  const next = { ...bundleQuantities.value }
+  if (checked) next[skuId] = next[skuId] && next[skuId] >= 1 ? next[skuId] : 1
+  else delete next[skuId]
+  bundleQuantities.value = next
+}
+
+function setBundleQty(skuId: string, raw: string) {
+  const parsed = Number(raw)
+  bundleQuantities.value = {
+    ...bundleQuantities.value,
+    [skuId]: Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : 1,
+  }
+}
+
+function bindingBundleSummary(binding: SalesSkuBinding) {
+  if (!binding.bundle_components?.length) return ''
+  return binding.bundle_components
+    .map(comp => `${comp.source.specification || comp.source.source_sku_id}×${comp.quantity}`)
+    .join(' + ')
+}
 
 function defaultBindingId() {
   const explicit = bindings.value.find((item) => item.is_default)
@@ -126,9 +168,11 @@ async function resolveLink() {
     skuSearch.value = ''
     const firstValid = data.skus.find((sku) => sku.can_auto_purchase)
     selectedSkuId.value = firstValid ? firstValid.source_sku_id : ''
+    bundleQuantities.value = {}
   } catch (exc) {
     resolved.value = null
     selectedSkuId.value = ''
+    bundleQuantities.value = {}
     error.value = exc instanceof Error ? exc.message : '解析 1688 商品失败，请检查链接或 1688 授权'
   } finally {
     resolving.value = false
@@ -136,26 +180,28 @@ async function resolveLink() {
 }
 
 async function saveBinding(setDefault: boolean) {
-  if (!resolved.value || !selectedResolvedSku.value || !selectedResolvedSku.value.can_auto_purchase || busy.value) return
+  if (!canSaveBinding.value || !resolved.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
-    const res = await bindSkuSource({
+    const common = {
       platform: props.platform,
       account_id: props.accountId || '',
       seller_sku: props.sellerSku,
       remote_id: props.remoteId || '',
       variant_id: props.variantId || '',
       resolve_id: resolved.value.resolve_id,
-      source_sku_id: selectedResolvedSku.value.source_sku_id,
       set_default: setDefault,
       shared_across_platforms: sharedAcrossPlatforms.value,
       master_sku: masterSku.value,
       ...(props.orderId && props.lineKey && setDefault
         ? { order_id: props.orderId, line_key: props.lineKey, revision: props.revision }
         : {}),
-    })
+    }
+    const res = bindMode.value === 'bundle'
+      ? await bindSkuBundleSource({ ...common, items: bundleItems.value })
+      : await bindSkuSource({ ...common, source_sku_id: selectedResolvedSku.value!.source_sku_id })
     bindings.value = res.bindings || []
     if (res.master_sku) masterSku.value = res.master_sku
     notice.value = setDefault
@@ -165,6 +211,7 @@ async function saveBinding(setDefault: boolean) {
       : '已添加为备选采购源。'
     resolved.value = null
     selectedSkuId.value = ''
+    bundleQuantities.value = {}
     urlInput.value = ''
     emit('updated', { bindings: bindings.value, orderDetail: res.order_detail })
   } catch (exc) {
@@ -373,12 +420,22 @@ onMounted(() => {
                   >
                     {{ binding.scope === 'master' ? '全平台共享' : '仅本店铺' }}
                   </span>
+                  <span
+                    v-if="binding.bundle_components?.length"
+                    data-testid="sku-source-bundle-badge"
+                    class="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
+                  >
+                    组合货源
+                  </span>
                   <span v-if="binding.source.supplier" class="truncate text-xs text-accent-500 dark:text-accent-400">
                     {{ binding.source.supplier }}
                   </span>
                 </div>
                 <p class="break-words font-medium text-accent-950 dark:text-white">
                   {{ binding.source.specification }}
+                </p>
+                <p v-if="bindingBundleSummary(binding)" class="text-xs text-accent-600 dark:text-accent-300" data-testid="sku-source-bundle-summary">
+                  子件：{{ bindingBundleSummary(binding) }}
                 </p>
                 <div class="flex flex-wrap items-center gap-3 text-xs text-accent-500 dark:text-accent-400">
                   <span v-if="binding.source.source_offer_id" class="font-mono">Offer {{ binding.source.source_offer_id }}</span>
@@ -467,6 +524,37 @@ onMounted(() => {
             </div>
           </div>
 
+          <div class="grid grid-cols-2 gap-1 rounded-lg border border-accent-200 bg-accent-50 p-0.5 text-xs dark:border-dark-700 dark:bg-dark-800" role="tablist" aria-label="绑定模式">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="bindMode === 'single'"
+              data-testid="sku-source-mode-single"
+              class="rounded-md py-1.5 font-medium transition"
+              :class="bindMode === 'single' ? 'bg-white text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
+              :disabled="busy"
+              @click="bindMode = 'single'"
+            >
+              单品绑定（单选）
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="bindMode === 'bundle'"
+              data-testid="sku-source-mode-bundle"
+              class="rounded-md py-1.5 font-medium transition"
+              :class="bindMode === 'bundle' ? 'bg-white text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
+              :disabled="busy"
+              @click="bindMode = 'bundle'"
+            >
+              组合绑定（多选 + 数量）
+            </button>
+          </div>
+
+          <p v-if="bindMode === 'bundle'" class="text-xs text-accent-600 dark:text-accent-300">
+            勾选该套装包含的同商品 1688 规格并填写每套数量（总件数须 ≥ 2；已选 {{ bundleItems.length }} 项，共 {{ bundleTotalUnits }} 件）。
+          </p>
+
           <div v-if="resolved.skus.length > 6" class="relative">
             <PhMagnifyingGlass :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-accent-400" aria-hidden="true" />
             <input
@@ -477,7 +565,7 @@ onMounted(() => {
             />
           </div>
 
-          <div class="max-h-60 space-y-1.5 overflow-y-auto pr-1" role="radiogroup" aria-label="选择 1688 规格">
+          <div v-if="bindMode === 'single'" class="max-h-60 space-y-1.5 overflow-y-auto pr-1" role="radiogroup" aria-label="选择 1688 规格">
             <label
               v-for="sku in filteredResolvedSkus"
               :key="sku.source_sku_id"
@@ -518,6 +606,57 @@ onMounted(() => {
             </label>
           </div>
 
+          <div v-else class="max-h-60 space-y-1.5 overflow-y-auto pr-1" role="group" aria-label="选择 1688 组合规格">
+            <div
+              v-for="sku in filteredResolvedSkus"
+              :key="sku.source_sku_id"
+              class="flex items-center gap-3 rounded-xl border p-2.5 transition"
+              :class="!sku.can_auto_purchase
+                ? 'cursor-not-allowed border-accent-200/70 bg-accent-50/70 opacity-60 dark:border-dark-700 dark:bg-dark-800/50'
+                : bundleQuantities[sku.source_sku_id] !== undefined
+                  ? 'border-primary-500 bg-primary-50/50 dark:border-primary-400 dark:bg-primary-500/15'
+                  : 'border-accent-200/80 hover:border-accent-300 dark:border-dark-700 dark:hover:border-dark-600'"
+            >
+              <input
+                type="checkbox"
+                :checked="bundleQuantities[sku.source_sku_id] !== undefined"
+                :disabled="!sku.can_auto_purchase || busy"
+                :aria-label="`组合包含 ${sku.specification}`"
+                class="size-4 accent-primary-600"
+                @change="toggleBundleSku(sku.source_sku_id, ($event.target as HTMLInputElement).checked)"
+              />
+              <img
+                v-if="sku.image_url"
+                :src="sku.image_url"
+                referrerpolicy="no-referrer"
+                alt=""
+                class="size-10 shrink-0 rounded-lg border border-accent-200 object-cover dark:border-dark-700"
+              />
+              <div class="min-w-0 flex-1">
+                <p class="break-words text-xs font-semibold text-accent-900 dark:text-white">{{ sku.specification }}</p>
+                <p class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-accent-500 dark:text-accent-400">
+                  <span class="font-mono">SKU {{ sku.source_sku_id }}</span>
+                  <span v-if="sku.price" class="font-medium text-accent-700 dark:text-accent-200">¥{{ sku.price }}</span>
+                  <span v-if="sku.stock">库存 {{ sku.stock }}</span>
+                  <span v-if="!sku.can_auto_purchase" class="text-rose-600 dark:text-rose-300">{{ sku.block_reason }}</span>
+                </p>
+              </div>
+              <label v-if="bundleQuantities[sku.source_sku_id] !== undefined" class="flex shrink-0 items-center gap-1 text-xs">
+                <span class="text-accent-500">×</span>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  class="input h-8 w-16 !px-2 !py-0 text-xs"
+                  :value="bundleQuantities[sku.source_sku_id]"
+                  :disabled="busy"
+                  :aria-label="`${sku.specification} 每套数量`"
+                  @input="setBundleQty(sku.source_sku_id, ($event.target as HTMLInputElement).value)"
+                />
+              </label>
+            </div>
+          </div>
+
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
             <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs text-accent-700 dark:text-accent-200">
               <input
@@ -534,7 +673,7 @@ onMounted(() => {
                 type="button"
                 data-testid="sku-source-save-backup"
                 class="btn btn-outline !min-h-9 !rounded-xl !px-3 text-xs"
-                :disabled="busy || !selectedResolvedSku || !selectedResolvedSku.can_auto_purchase"
+                :disabled="!canSaveBinding"
                 @click="saveBinding(false)"
               >
                 仅存为备选货源
@@ -543,7 +682,7 @@ onMounted(() => {
                 type="button"
                 data-testid="sku-source-save-default"
                 class="btn btn-primary !min-h-9 !rounded-xl !px-3.5 text-xs"
-                :disabled="busy || !selectedResolvedSku || !selectedResolvedSku.can_auto_purchase"
+                :disabled="!canSaveBinding"
                 @click="saveBinding(true)"
               >
                 {{ busy ? '保存中…' : '绑定并设为默认货源' }}

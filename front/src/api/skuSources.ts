@@ -56,6 +56,24 @@ export async function bindSkuSource(body: {
   return (await apiClient.post<SkuSourceMutationResponse>('/api/sku-sources/bind', body, { timeout: 15000 })).data
 }
 
+export async function bindSkuBundleSource(body: {
+  platform: OrderPlatform
+  account_id?: string
+  seller_sku: string
+  remote_id?: string
+  variant_id?: string
+  resolve_id: string
+  items: { source_sku_id: string; quantity: number }[]
+  set_default?: boolean
+  shared_across_platforms?: boolean
+  master_sku?: string
+  order_id?: string
+  line_key?: string
+  revision?: number
+}): Promise<SkuSourceMutationResponse> {
+  return (await apiClient.post<SkuSourceMutationResponse>('/api/sku-sources/bind-bundle', body, { timeout: 15000 })).data
+}
+
 export async function setDefaultSkuSource(body: {
   platform: OrderPlatform
   account_id?: string

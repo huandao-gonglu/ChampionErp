@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
             for line in getattr(self, "_headers_buffer", [])
         )
         if not req_path.startswith("/assets/") and not (
-            req_path in {"/file", "/api/drafts-index"} and has_cache_control
+            req_path in {"/file", "/api/drafts-index", "/api/products-index"} and has_cache_control
         ):
             self._headers_buffer = [line for line in getattr(self, "_headers_buffer", []) if not line.lower().startswith(b"cache-control:")]
             self.send_header("Cache-Control", "no-store")

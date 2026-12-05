@@ -88,6 +88,11 @@ export const useWorkflowStore = defineStore('workflow', () => {
       return
     }
     if (key === 'library') {
+      if (combined.libraryLoaded.value) {
+        // 已有采集箱列表缓存时立即渲染，后台按短冷却窗口静默 SWR 校验（命中 304 零重绘）。
+        void combined.refreshProductsIndex('list', { silent: true, minIntervalMs: 3000 })
+        return
+      }
       await combined.refreshProductsIndex('list')
       return
     }
@@ -106,6 +111,11 @@ export const useWorkflowStore = defineStore('workflow', () => {
   function prefetchDraftsIndex() {
     if (combined.draftsLoaded.value) return
     void combined.refreshDraftsIndex('all', { silent: true })
+  }
+
+  function prefetchLibraryRows() {
+    if (combined.libraryLoaded.value) return
+    void combined.refreshProductsIndex('list', { silent: true })
   }
 
   return {
@@ -178,11 +188,13 @@ export const useWorkflowStore = defineStore('workflow', () => {
     clearCollectedProduct: combined.clearCollectedProduct,
     saveCollectSettings: combined.saveCollectSettings,
     productsRefreshing: combined.productsRefreshing,
+    libraryLoaded: combined.libraryLoaded,
     draftsRefreshing: combined.draftsRefreshing,
     draftsLoaded: combined.draftsLoaded,
     refreshProductsIndex: combined.refreshProductsIndex,
     refreshDraftsIndex: combined.refreshDraftsIndex,
     prefetchDraftsIndex,
+    prefetchLibraryRows,
     loadProduct: combined.loadProduct,
     loadDraft: combined.loadDraft,
     acceptLoadedDraft: combined.acceptLoadedDraft,

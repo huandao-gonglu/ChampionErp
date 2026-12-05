@@ -7,12 +7,15 @@ from collections import Counter
 from erp_web.schemas.order_procurement import (
     CancelPurchaseRequest,
     OrderDetail,
+    ProcurementComponent,
+    ProcurementComponentProgress,
     ProcurementLine,
     ProcurementSource,
     RecordPurchaseRequest,
     SelectSourceRequest,
     SourceSelection,
     order_line_key,
+    summarize_bundle_source,
 )
 from erp_web.schemas.orders import OrderView
 from erp_web.stores.order_procurement_store import OrderProcurementStore, line_signature
@@ -93,43 +96,105 @@ class OrderProcurementService:
             result.append(order.model_copy(update={"items": lines, "purchase_tracking": tracking.get(order.id)}))
         return result
 
+    def line_components_for_orders(self, orders: list[OrderView]) -> dict[str, dict[str, list[ProcurementComponent]]]:
+        """批量解析订单各行的组合子件构成（优先已确认快照，其次默认绑定），供列表与筛选计算齐套进度。"""
+        if not orders:
+            return {}
+        saved_map = self.store.saved_sources_many(orders)
+        skus_by_scope: dict[tuple[str, str], set[str]] = {}
+        for order in orders:
+            for line in order.items:
+                if line.sku:
+                    skus_by_scope.setdefault((order.platform, order.account_id), set()).add(line.sku)
+        bindings_by_scope: dict[tuple[str, str], dict[str, list]] = {}
+        for (platform, account_id), skus in skus_by_scope.items():
+            identity = self.identities_for(platform, account_id)
+            bindings_by_scope[(platform, account_id)] = (
+                self.store.list_sku_bindings_batch(platform, identity, sorted(skus))
+                if identity
+                else {}
+            )
+        result: dict[str, dict[str, list[ProcurementComponent]]] = {}
+        for order in orders:
+            counts = Counter(order_line_key(line) for line in order.items)
+            order_comps: dict[str, list[ProcurementComponent]] = {}
+            scoped_bindings = bindings_by_scope.get((order.platform, order.account_id), {})
+            for line in order.items:
+                key = order_line_key(line)
+                if not key or counts[key] != 1:
+                    continue
+                selection = resolve_source_selection(
+                    line,
+                    key,
+                    line_signature(line),
+                    saved_map.get((order.id, key)),
+                    scoped_bindings.get(line.sku, []),
+                )
+                if selection.components:
+                    order_comps[key] = selection.components
+            if order_comps:
+                result[order.id] = order_comps
+        return result
+
     def detail(self, order_id: str) -> dict:
         accounts = self.accounts_provider()
         order = self.present_orders([self.store.order(order_id, accounts)])[0]
+        records = self.store.records(order_id, accounts)
+        quantities, _ = self.store.purchased_quantities_for_records(records)
         counts = Counter(order_line_key(line) for line in order.items)
         lines = []
         identity = self.identities_for(order.platform, order.account_id)
         for line in order.items:
             key = order_line_key(line)
+            sig = line_signature(line)
             selection = SourceSelection(line_key=key)
             purchased = 0
+            comp_progress: list[ProcurementComponentProgress] = []
             candidates = []
             if not key or counts[key] != 1:
                 selection.reason = "平台订单行缺少唯一身份，暂不能关联或记录采购"
             else:
-                saved, purchased = self.store.line_state(
-                    order_id, key, accounts
-                )
+                saved, _ = self.store.line_state(order_id, key, accounts)
                 candidates = (
                     self.store.candidates(order.platform, identity, line)
                     if identity
                     else []
                 )
-                selection = resolve_source_selection(line, key, line_signature(line), saved, candidates)
+                selection = resolve_source_selection(line, key, sig, saved, candidates)
+                if selection.components:
+                    for comp in selection.components:
+                        req_qty = line.quantity * comp.quantity
+                        bought = quantities[key, sig, comp.component_key]
+                        comp_progress.append(
+                            ProcurementComponentProgress(
+                                component_key=comp.component_key,
+                                source=comp.source,
+                                unit_quantity=comp.quantity,
+                                required_quantity=req_qty,
+                                purchased_quantity=bought,
+                                remaining_quantity=max(0, req_qty - bought),
+                            )
+                        )
+                    purchased = min(cp.purchased_quantity // cp.unit_quantity for cp in comp_progress)
+                else:
+                    purchased = quantities[key, sig, ""]
             lines.append(
                 ProcurementLine(
                     line=line,
                     selection=selection,
                     product_id=next(iter({c.product_id for c in candidates})) if len({c.product_id for c in candidates}) == 1 else "",
+                    is_bundle=bool(comp_progress),
+                    components=comp_progress,
                     purchased_quantity=purchased,
                     remaining_quantity=max(0, line.quantity - purchased),
                 )
             )
-        return OrderDetail(order=order, lines=lines, purchases=self.store.records(order_id, accounts)).model_dump(mode="json")
+        return OrderDetail(order=order, lines=lines, purchases=records).model_dump(mode="json")
 
     def select_source(self, body):
         request = SelectSourceRequest.model_validate(body)
         source = request.source
+        components = request.components
         if request.candidate_id:
             detail = self.detail(request.order_id)
             line = next(
@@ -151,7 +216,11 @@ class OrderProcurementService:
             if not candidate:
                 raise ValueError("该来源不属于当前订单规格，请刷新后选择")
             source = ProcurementSource.model_validate(candidate["source"])
-        self.store.select(request, source, self.accounts_provider())
+            raw_comps = candidate.get("bundle_components") or []
+            components = [ProcurementComponent.model_validate(c) for c in raw_comps] if raw_comps else None
+        elif components is not None:
+            source = summarize_bundle_source(components)
+        self.store.select(request, source, self.accounts_provider(), components=components)
         return self.detail(request.order_id)
 
     def record_purchase(self, body):

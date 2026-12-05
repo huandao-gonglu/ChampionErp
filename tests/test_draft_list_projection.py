@@ -409,9 +409,247 @@ def test_drafts_index_http_etag_304_and_invalidation_on_all_dependencies(app_dir
 def test_nginx_cloudflare_config_passthroughs_drafts_index_cache_headers() -> None:
     root = Path(__file__).resolve().parents[1]
     cf_conf = (root / "deploy/nginx/champion-cloudflare.conf").read_text(encoding="utf-8")
-    assert "location = /api/drafts-index {" in cf_conf
-    idx = cf_conf.index("location = /api/drafts-index {")
-    end_idx = cf_conf.index("}", idx)
-    block = cf_conf[idx:end_idx]
-    assert "no-store" not in block
-    assert "proxy_pass http://127.0.0.1:5050;" in block
+    for loc in ("location = /api/drafts-index {", "location = /api/products-index {"):
+        assert loc in cf_conf
+        idx = cf_conf.index(loc)
+        end_idx = cf_conf.index("}", idx)
+        block = cf_conf[idx:end_idx]
+        assert "no-store" not in block
+        assert "proxy_pass http://127.0.0.1:5050;" in block
+
+
+def test_library_list_and_publish_jobs_projection_zero_big_json_scan_and_legacy_upgrade(
+    app_dir: Path, tmp_path: Path
+) -> None:
+    ctx = get_context()
+    product_id, draft_id = _seed_rich_draft(ctx)
+
+    # 1) products.in_library 与 publish_jobs.platform_summary_json 写时同步
+    with ctx.db._connect() as conn:
+        in_lib = conn.execute(
+            "SELECT in_library FROM products WHERE product_id = ?", (product_id,)
+        ).fetchone()["in_library"]
+    assert in_lib == 1
+
+    big_payload = {"blob": "x" * (200 * 1024)}
+    job_state = {
+        "job_id": "job-summary-1",
+        "idempotency_key": "idem-summary-1",
+        "status": "completed",
+        "product": {"product_id": product_id, "current_draft_id": draft_id, **big_payload},
+        "platforms": {
+            "yandex": {"draft_id": draft_id, "status": "published"},
+            "ozon": {"draft_id": "other-draft", "status": "failed"},
+        },
+        "created_at": "2026-12-05T00:00:00Z",
+        "updated_at": "2026-12-05T00:00:05Z",
+    }
+    ctx.db.create_publish_job(job_state)
+    with ctx.db._connect() as conn:
+        jrow = conn.execute(
+            "SELECT updated_at, platform_summary_json FROM publish_jobs WHERE job_id = ?",
+            ("job-summary-1",),
+        ).fetchone()
+    assert jrow["platform_summary_json"]
+    parsed_job_summary = json_loads(jrow["platform_summary_json"], {})
+    assert parsed_job_summary["v"] == 1
+    assert parsed_job_summary["has_platforms"] is True
+    assert len(jrow["platform_summary_json"]) < 300
+
+    rows = ctx.products.load_product_list_rows()
+    assert len(rows) == 1
+    assert rows[0]["product_id"] == product_id
+    assert rows[0]["library_stage"] == "published"
+    assert rows[0]["published_platforms"] == ["yandex"]
+    assert rows[0]["draft_count"] == 1
+
+    # 2) 清空 publish_jobs.platform_summary_json 与 platform_drafts.list_summary_json 模拟旧库行 -> 惰性回填且不改 updated_at
+    orig_job_updated = jrow["updated_at"]
+    with ctx.db._connect() as conn:
+        conn.execute("UPDATE publish_jobs SET platform_summary_json = '' WHERE job_id = ?", ("job-summary-1",))
+        conn.execute("UPDATE platform_drafts SET list_summary_json = '' WHERE draft_id = ?", (draft_id,))
+        conn.commit()
+    rows_after_backfill = ctx.products.load_product_list_rows()
+    assert rows_after_backfill[0]["library_stage"] == "published"
+    assert rows_after_backfill[0]["published_platforms"] == ["yandex"]
+    with ctx.db._connect() as conn:
+        jrow_after = conn.execute(
+            "SELECT updated_at, platform_summary_json FROM publish_jobs WHERE job_id = ?",
+            ("job-summary-1",),
+        ).fetchone()
+    assert jrow_after["updated_at"] == orig_job_updated
+    assert json_loads(jrow_after["platform_summary_json"], {}).get("v") == 1
+
+    # 3) 即使删除已发布草稿，采集箱仍通过 publish_jobs 轻量摘要记住已发布平台
+    ctx.db.delete_draft_model(draft_id)
+    rows_after_delete_draft = ctx.products.load_product_list_rows()
+    assert rows_after_delete_draft[0]["draft_count"] == 0
+    assert rows_after_delete_draft[0]["library_stage"] == "published"
+    assert rows_after_delete_draft[0]["published_platforms"] == ["yandex"]
+
+    # 4) 验证主查询零扫描 product_json / draft_json / payload_json
+    with ctx.db._connect() as conn:
+        original_connect = ctx.db._connect
+        executed_sqls: list[str] = []
+
+        class _TracingConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args, **kwargs):
+                executed_sqls.append(str(sql))
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def _traced_connect():
+            with original_connect() as inner:
+                yield _TracingConn(inner)
+
+        ctx.db._connect = _traced_connect  # type: ignore[method-assign]
+        try:
+            ctx.db.list_product_records(list_only=True)
+        finally:
+            ctx.db._connect = original_connect  # type: ignore[method-assign]
+
+    joined_sql = "\n".join(executed_sqls).lower()
+    assert "product_json" not in joined_sql
+    assert "draft_json" not in joined_sql
+    assert "payload_json" not in joined_sql
+
+    # 5) 移出采集箱同步更新 in_library=0（有关联草稿时 detach）
+    draft2 = {
+        "draft_id": "d_detach_check",
+        "product_id": product_id,
+        "platform": "yandex",
+        "site": "global",
+        "title": "草稿",
+    }
+    ctx.db.upsert_draft_model(product_id, "yandex", draft2)
+    outcome = ctx.db.remove_product_from_library(product_id)
+    assert outcome["mode"] == "detached"
+    assert ctx.products.load_product_list_rows() == []
+    with ctx.db._connect() as conn:
+        assert conn.execute(
+            "SELECT in_library FROM products WHERE product_id = ?", (product_id,)
+        ).fetchone()["in_library"] == 0
+
+    # 6) 构造缺少三列派生列的同版本旧库，ErpDatabase 打开时无损补列并回填历史 in_library=false 行
+    legacy_db_path = tmp_path / "legacy_v17_all_missing.sqlite3"
+    from erp_web.db import _REBUILDABLE_DERIVED_COLUMNS, _SCHEMA_SQL
+
+    legacy_sql = _SCHEMA_SQL
+    for _, _, snippet, _ in _REBUILDABLE_DERIVED_COLUMNS:
+        legacy_sql = legacy_sql.replace(snippet, "\n" if snippet.startswith(",\n") else "", 1)
+    raw_conn = sqlite3.connect(legacy_db_path)
+    try:
+        raw_conn.execute("BEGIN")
+        for stmt in legacy_sql.split(";"):
+            if stmt.strip():
+                raw_conn.execute(stmt.strip())
+        raw_conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        raw_conn.execute(
+            "INSERT INTO products (product_id, title, product_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("p-in", "在库商品", json.dumps({"in_library": True}), "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"),
+        )
+        raw_conn.execute(
+            "INSERT INTO products (product_id, title, product_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("p-out", "已移出商品", json.dumps({"in_library": False}), "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"),
+        )
+        raw_conn.commit()
+    finally:
+        raw_conn.close()
+
+    upgraded = ErpDatabase(legacy_db_path)
+    upgraded_rows = upgraded.list_product_records(list_only=True)
+    assert [row["product_id"] for row in upgraded_rows] == ["p-in"]
+
+
+def test_products_index_http_etag_304_and_invalidation(app_dir: Path, monkeypatch) -> None:
+    ctx = get_context()
+    product_id, draft_id = _seed_rich_draft(ctx)
+
+    load_calls = 0
+    real_loader = ctx.products.load_product_list_rows
+
+    def counted_load():
+        nonlocal load_calls
+        load_calls += 1
+        return real_loader()
+
+    monkeypatch.setattr(ctx.products, "load_product_list_rows", counted_load)
+
+    class _TestProductsHandler(Handler):
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            if business_query_routes.handle_get(self, parsed):
+                return
+            self.send_json({"ok": True})
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _TestProductsHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    url = f"{base}/api/products-index?view=list"
+    try:
+        # 1) 首次请求 -> 200 + ETag + private, no-cache
+        with urllib.request.urlopen(url) as resp:
+            assert resp.status == 200
+            assert resp.headers["Cache-Control"] == "private, no-cache"
+            etag1 = resp.headers["ETag"]
+            assert etag1.startswith('"products-')
+            body1 = json.loads(resp.read().decode("utf-8"))
+        assert body1["ok"] is True and len(body1["items"]) == 1
+        assert load_calls == 1
+
+        # 2) 带匹配 If-None-Match -> 304，跳过列表组装
+        req_304 = urllib.request.Request(url, headers={"If-None-Match": etag1})
+        with pytest.raises(urllib.error.HTTPError) as err_304:
+            urllib.request.urlopen(req_304)
+        assert err_304.value.code == 304
+        assert err_304.value.headers["ETag"] == etag1
+        assert err_304.value.headers["Cache-Control"] == "private, no-cache"
+        assert load_calls == 1
+
+        # 3) 新增发布任务 -> ETag 立即失效
+        ctx.db.create_publish_job(
+            {
+                "job_id": "job-p-etag-1",
+                "idempotency_key": "idem-p-etag-1",
+                "status": "running",
+                "product": {"product_id": product_id, "current_draft_id": draft_id},
+                "platforms": {"yandex": {"draft_id": draft_id, "status": "running"}},
+                "created_at": "2026-12-05T00:00:00Z",
+                "updated_at": "2026-12-05T00:00:02Z",
+            }
+        )
+        etag2 = ctx.products.product_list_etag()
+        assert etag2 != etag1
+
+        # 4) 切换共享 S3 目标 -> ETag 立即失效
+        profile_id = ctx.config.save_image_hosting_profile(
+            {k: v for k, v in make_s3_profile().items() if k != "id"}
+        )
+        ctx.config.set_image_hosting_default(profile_id)
+        etag3 = ctx.products.product_list_etag()
+        assert etag3 != etag2
+
+        # 5) 移出采集箱 -> ETag 立即失效，带旧 ETag 重新请求返回 200 空列表
+        ctx.db.remove_product_from_library(product_id)
+        req_after_detach = urllib.request.Request(url, headers={"If-None-Match": etag3})
+        with urllib.request.urlopen(req_after_detach) as resp:
+            assert resp.status == 200
+            etag4 = resp.headers["ETag"]
+            assert etag4 != etag3
+            body4 = json.loads(resp.read().decode("utf-8"))
+        assert body4["items"] == []
+    finally:
+        server.shutdown()
+        server.server_close()

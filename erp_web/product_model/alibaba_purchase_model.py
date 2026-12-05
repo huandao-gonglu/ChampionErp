@@ -50,3 +50,56 @@ def frozen_purchase_identity(product: dict, fact: dict, platform: str) -> dict:
         reason = ""
     result["purchase_block_reason"] = reason
     return result
+
+
+def frozen_bundle_purchase_identity(product: dict, fact: dict, platform: str) -> dict:
+    """上架时冻结同商品组合 SKU 的各子件 1688 采购身份与阻断原因。"""
+    facts = {
+        str(row.get("id") or ""): row
+        for row in (product.get("sku_items") or [])
+        if isinstance(row, dict) and row.get("id")
+    }
+    components = []
+    block_reasons: list[str] = []
+    for comp in fact.get("bundle_components") or []:
+        if not isinstance(comp, dict):
+            continue
+        child_id = str(comp.get("sku_id") or "").strip()
+        qty = int(comp.get("quantity") or 0)
+        child = facts.get(child_id)
+        if not child or qty < 1:
+            reason = f"组合子 SKU「{child_id or '未知'}」缺失或数量无效"
+            block_reasons.append(reason)
+            components.append({
+                "sku_id": child_id,
+                "quantity": max(1, qty),
+                "source_sku_id": "",
+                "source_offer_id": "",
+                "source_spec_id": "",
+                "specification": child_id or "未知子件",
+                "purchase_block_reason": reason,
+            })
+            continue
+        identity = frozen_purchase_identity(product, child, platform)
+        options = child.get("options") or {}
+        spec = " / ".join(f"{k}：{v}" for k, v in options.items() if str(k).strip()) or str(child.get("name") or child_id)
+        if identity["purchase_block_reason"]:
+            block_reasons.append(f"{spec}：{identity['purchase_block_reason']}")
+        components.append({
+            "sku_id": child_id,
+            "quantity": qty,
+            "source_sku_id": str(child.get("source_sku_id") or ""),
+            "source_offer_id": identity["source_offer_id"],
+            "source_spec_id": identity["source_spec_id"],
+            "specification": spec,
+            "purchase_block_reason": identity["purchase_block_reason"],
+        })
+    if not components:
+        block_reasons.append("组合 SKU 缺少有效子件构成")
+    source_url = str((product.get("source") or {}).get("source_url") or "")
+    return {
+        "source_offer_id": alibaba_offer_id(source_url),
+        "source_spec_id": "",
+        "purchase_block_reason": block_reasons[0] if block_reasons else "",
+        "components": components,
+    }

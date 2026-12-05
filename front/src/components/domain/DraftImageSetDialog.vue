@@ -95,9 +95,16 @@ const skuGroups = computed(() => {
   const groups = new Map<string, SkuImageAssignment[]>()
   for (const sku of props.skus || []) {
     if (!sku.selected || !sku.imageAssetId) continue
-    groups.set(sku.imageAssetId, [...(groups.get(sku.imageAssetId) || []), sku])
+    const groupKey = sku.bundleKey ? `${sku.imageAssetId}|bundle:${sku.bundleKey}` : sku.imageAssetId
+    groups.set(groupKey, [...(groups.get(groupKey) || []), sku])
   }
-  return [...groups].map(([assetId, skus]) => ({ assetId, skus, image: byId.value.get(assetId) }))
+  return [...groups].map(([groupKey, skus]) => ({
+    groupKey,
+    assetId: skus[0]!.imageAssetId,
+    isBundle: Boolean(skus[0]!.isBundle),
+    skus,
+    image: byId.value.get(skus[0]!.imageAssetId),
+  }))
 })
 const availableSkuGroups = computed(() => skuGroups.value.filter(group => group.image))
 const missingWithFacts = computed(() => skuInspection.value?.missing_with_facts || [])
@@ -123,7 +130,7 @@ const scopeOptions = computed(() => {
 })
 
 const selectedGroups = computed(() =>
-  includeBoundSku.value ? availableSkuGroups.value.filter(group => skuSourceIds.value.includes(group.assetId)) : [],
+  includeBoundSku.value ? availableSkuGroups.value.filter(group => skuSourceIds.value.includes(group.groupKey)) : [],
 )
 const selectedMissingFactGroups = computed(() =>
   includeMissingSku.value ? missingWithFacts.value.filter(group => missingFactKeys.value.includes(group.group_key)) : [],
@@ -360,13 +367,17 @@ function summarizePlanMeta(target: ImageSetPlan | null | undefined) {
     strategyLabel = '仅 SKU 图'
   }
   const ratio = target.aspect_ratio && target.aspect_ratio !== 'auto' ? target.aspect_ratio : ''
+  const mainTextLabel = target.allow_main_image_text
+    ? '主图含组合文案'
+    : (typeof target.allow_main_image_text === 'boolean' && (presetLabel || strategyLabel || ratio) ? '主图纯实物' : '')
   const userPrompt = String(target.user_prompt || '').trim()
   return {
     presetLabel,
     strategyLabel,
     ratio,
+    mainTextLabel,
     userPrompt,
-    hasBadges: Boolean(presetLabel || strategyLabel || ratio),
+    hasBadges: Boolean(presetLabel || strategyLabel || ratio || mainTextLabel),
   }
 }
 
@@ -560,7 +571,7 @@ function resetSelection(preferredScope?: ImageSetDialogScope) {
   countTouched.value = false
   syncPresetDefaults(selectedPreset.value)
   sourceIds.value = candidates.value.slice(0, 8).map(image => image.id)
-  skuSourceIds.value = availableSkuGroups.value.map(group => group.assetId)
+  skuSourceIds.value = availableSkuGroups.value.map(group => group.groupKey)
   syncMissingDefaults()
   if (preferredScope === 'missing_only' && hasMissingTargets.value) {
     scope.value = 'missing_only'
@@ -689,6 +700,7 @@ defineExpose({ restoreAction })
                   <span v-if="resultPlanMeta.presetLabel" class="status-badge" data-tone="info">模板：{{ resultPlanMeta.presetLabel }}</span>
                   <span v-if="resultPlanMeta.strategyLabel" class="status-badge">{{ resultPlanMeta.strategyLabel }}</span>
                   <span v-if="resultPlanMeta.ratio" class="status-badge">{{ resultPlanMeta.ratio }}</span>
+                  <span v-if="resultPlanMeta.mainTextLabel" class="status-badge" :data-tone="resultPlan?.allow_main_image_text ? 'info' : undefined">{{ resultPlanMeta.mainTextLabel }}</span>
                 </div>
               </div>
               <p v-if="resultPlanMeta?.userPrompt" data-testid="image-set-result-user-prompt" class="truncate text-xs text-accent-700 dark:text-accent-200" :title="resultPlanMeta.userPrompt">
@@ -1070,6 +1082,7 @@ defineExpose({ restoreAction })
           <span v-if="previewPlanMeta.presetLabel" class="status-badge" data-tone="info">模板：{{ previewPlanMeta.presetLabel }}</span>
           <span v-if="previewPlanMeta.strategyLabel" class="status-badge">{{ previewPlanMeta.strategyLabel }}</span>
           <span v-if="previewPlanMeta.ratio" class="status-badge">{{ previewPlanMeta.ratio }}</span>
+          <span v-if="previewPlanMeta.mainTextLabel" class="status-badge" :data-tone="plan?.allow_main_image_text ? 'info' : undefined">{{ previewPlanMeta.mainTextLabel }}</span>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
           <label class="block text-xs font-semibold text-accent-700 dark:text-accent-200">
@@ -1180,6 +1193,7 @@ defineExpose({ restoreAction })
                   <div class="flex flex-wrap items-center gap-1.5">
                     <span class="truncate text-xs font-semibold text-accent-950 dark:text-white">{{ preset.name }}</span>
                     <span class="status-badge">{{ ratioLabel(preset.aspect_ratio) }}</span>
+                    <span v-if="preset.allow_main_image_text" class="status-badge" data-tone="info">主图含组合文案</span>
                     <span v-if="defaultPresetMap[draft.platform] === preset.id" class="status-badge" data-tone="success">平台默认</span>
                   </div>
                   <p class="line-clamp-2 text-xs leading-relaxed text-accent-500 dark:text-accent-300">{{ preset.description || preset.style_prompt }}</p>
@@ -1301,14 +1315,15 @@ defineExpose({ restoreAction })
               <div class="grid max-h-60 grid-cols-1 gap-2.5 overflow-y-auto sm:grid-cols-2">
                 <label
                   v-for="group in skuGroups"
-                  :key="group.assetId"
+                  :key="group.groupKey"
                   class="flex cursor-pointer items-center gap-3 rounded-lg border p-2 text-xs transition"
-                  :class="skuSourceIds.includes(group.assetId) ? 'border-primary-400 bg-primary-50/40 dark:border-primary-500/60 dark:bg-primary-500/10' : 'border-accent-200 dark:border-dark-700'"
+                  :class="skuSourceIds.includes(group.groupKey) ? 'border-primary-400 bg-primary-50/40 dark:border-primary-500/60 dark:bg-primary-500/10' : 'border-accent-200 dark:border-dark-700'"
                 >
-                  <input v-model="skuSourceIds" type="checkbox" class="h-4 w-4 accent-primary-600" :value="group.assetId" :disabled="!group.image" :aria-label="`生成 SKU 图 ${group.assetId}`" />
+                  <input v-model="skuSourceIds" type="checkbox" class="h-4 w-4 accent-primary-600" :value="group.groupKey" :disabled="!group.image" :aria-label="`生成 SKU 图 ${group.assetId}`" />
                   <img v-if="group.image" :src="imageThumbUrl(group.image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="SKU 原图" class="h-12 w-12 shrink-0 rounded border border-accent-200 bg-white object-contain dark:border-dark-700 dark:bg-dark-900" @error="handleImageFallback($event, imageFallbackUrl(group.image, 'thumb'))" />
                   <span class="min-w-0 flex-1 font-medium text-accent-900 dark:text-white">
                     <span class="line-clamp-2">{{ group.skus.map(sku => sku.name).join('、') }}</span>
+                    <span v-if="group.isBundle" class="mt-0.5 inline-block rounded bg-primary-50 px-1 py-0.5 text-[10px] font-medium text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">组合 SKU</span>
                     <span v-if="!group.image" class="block text-danger-600">素材缺失</span>
                   </span>
                 </label>

@@ -14,6 +14,42 @@ const basis = computed(() => pricingRecord(quote.value.calculation_basis))
 const returnLoss = computed(() => pricingRecord(quote.value.return_loss))
 const evidence = computed(() => pricingRecord(basis.value.shipping_evidence))
 const fulfillmentPlan = computed(() => pricingRecord(evidence.value.fulfillment_plan))
+const bundleBasis = computed(() => {
+  const raw = pricingRecord(basis.value.bundle_basis)
+  const items = Array.isArray(raw.components) ? raw.components.map(pricingRecord) : []
+  if (!items.length) return null
+  return {
+    items,
+    totalUnits: Number(raw.total_units || 0),
+    derivedCost: String(raw.derived_cost_cny ?? ''),
+    derivedWeight: String(raw.derived_weight_kg ?? ''),
+    weightOverride: raw.weight_override === true,
+  }
+})
+const bundleCostBreakdown = computed(() => {
+  if (!bundleBasis.value) return ''
+  return bundleBasis.value.items
+    .map(item => `${item.name || item.sku_id} ¥${item.unit_cost_cny || '—'}×${item.quantity}`)
+    .join(' + ')
+})
+const warehouseSelection = computed(() => pricingRecord(pricingRecord(evidence.value.decision).warehouse_selection))
+const displacedSkus = computed(() => {
+  const raw = warehouseSelection.value.displaced_skus
+  return Array.isArray(raw) ? raw.map(pricingRecord).filter(item => Number(item.delta_cny || 0) > 0) : []
+})
+const ownDisplaced = computed(() =>
+  displacedSkus.value.find(item => String(item.sku_id) === String(props.entry.row.sku_id)) || null,
+)
+const warehouseFailedDiagnostic = computed(() => {
+  if (warehouseSelection.value.warehouse_id !== null) return ''
+  const rows = Array.isArray(warehouseSelection.value.warehouses)
+    ? warehouseSelection.value.warehouses.map(pricingRecord)
+    : []
+  const parts = rows
+    .filter(w => Array.isArray(w.excluded_sku_ids) && w.excluded_sku_ids.length)
+    .map(w => `仓 ${w.warehouse_id} 排除 ${(w.excluded_sku_ids as string[]).join('、')}`)
+  return parts.join('；')
+})
 const commission = computed(() => pricingRecord(basis.value.commission_evidence))
 const commissionSource = computed(() => commission.value.source === 'official_tariff' ? 'Ozon 官方费率表' : commission.value.source === 'official_fee_page' ? 'Mercado 官方费率页' : `${marketName(props.entry.target)} 官方上架前试算`)
 const destinations = computed(() => (Array.isArray(quote.value.destination_results) ? quote.value.destination_results : []).map(pricingRecord))
@@ -64,10 +100,13 @@ function adjustPrice(multiplier: number) {
       <div class="mt-4 flex justify-center gap-5 text-sm" :class="entry.status === 'loss' ? 'text-rose-600 dark:text-rose-300' : ''"><span>利润 {{ money(quote.profit_cny) }}</span><span>利润率 {{ formatPercent(Number(quote.margin_percent || 0)) }}</span></div>
       <div v-if="quote.applied_net_proceeds" class="mt-4 border-t border-primary-200 pt-3 text-sm dark:border-primary-700"><p>Mercado 期望到账额 {{ price(quote.applied_net_proceeds) }}</p><p class="mt-1 text-xs">此金额不是买家看到的售价。</p></div>
     </div>
-    <div v-else class="pricing-inline-warning mt-5" role="status"><p>{{ loading ? '正在重新核价，旧报价已停用。' : stale ? '参数已改变，请点击「重新核价」。' : '本次核价尚未完成，请处理问题后重试。' }}</p><p v-if="entry.errors.length" class="mt-2">{{ entry.errors.join('；') }}</p><p v-if="entry.quote && commission.purpose !== 'prelisting'" class="mt-2">历史售价：{{ price(quote.applied_price) }}，请重新核价后应用。</p><div class="mt-3 flex gap-4"><button v-if="factIssues.length" type="button" class="underline" :disabled="loading" @click="emit('repair')">去商品补充{{ factIssues.join('、') }}</button><button type="button" class="underline" :disabled="loading" @click="emit('retry')">重新核价</button></div></div>
+    <div v-else class="pricing-inline-warning mt-5" role="status"><p>{{ loading ? '正在重新核价，旧报价已停用。' : stale ? '参数已改变，请点击「重新核价」。' : '本次核价尚未完成，请处理问题后重试。' }}</p><p v-if="entry.errors.length" class="mt-2">{{ entry.errors.join('；') }}</p><p v-if="warehouseFailedDiagnostic" class="mt-2 text-xs" data-testid="yandex-warehouse-excluded">分仓排除明细：{{ warehouseFailedDiagnostic }}</p><p v-if="entry.quote && commission.purpose !== 'prelisting'" class="mt-2">历史售价：{{ price(quote.applied_price) }}，请重新核价后应用。</p><div class="mt-3 flex gap-4"><button v-if="factIssues.length" type="button" class="underline" :disabled="loading" @click="emit('repair')">去商品补充{{ factIssues.join('、') }}</button><button type="button" class="underline" :disabled="loading" @click="emit('retry')">重新核价</button></div></div>
     <section v-if="fresh" class="pricing-detail-section">
       <div class="pricing-section-heading"><h4>费用明细</h4><span class="pricing-subtle">统一折算 CNY</span></div>
       <dl class="mt-4 space-y-3 text-sm"><div v-for="fee in fees" :key="fee.label" class="flex justify-between gap-4"><dt class="pricing-subtle">{{ fee.label }}</dt><dd>{{ money(fee.value) }}</dd></div><div class="flex justify-between gap-4 border-t border-accent-200 pt-3 font-semibold dark:border-dark-700"><dt>费用合计</dt><dd>{{ money(total) }}</dd></div></dl>
+      <p v-if="bundleBasis" class="pricing-subtle mt-3 rounded-lg bg-accent-50 px-2.5 py-2 text-xs dark:bg-dark-800/70" data-testid="bundle-basis-detail">
+        组合构成（共 {{ bundleBasis.totalUnits }} 件）：{{ bundleCostBreakdown }} = {{ bundleBasis.derivedCost ? money(bundleBasis.derivedCost) : '—' }} · 子件净重和 {{ bundleBasis.derivedWeight || '—' }} kg（{{ bundleBasis.weightOverride ? '已手动微调包装重' : '自动求和' }}）
+      </p>
       <p v-if="Number(returnLoss.return_rate_percent) > 0" class="pricing-subtle mt-3 text-xs" data-testid="return-loss-detail">货损为本地预估：退货率 {{ returnLoss.return_rate_percent }}%，{{ returnLoss.return_disposition === 'resell' ? '退回再售（采购成本完整回收）' : '弃货' }}，每次损失 {{ money(returnLoss.single_loss_cny) }}。分摊＝退货率 ÷（1－退货率）× 每次损失；利润已扣除分摊金额。</p>
       <p class="pricing-subtle mt-3 text-xs">盈亏平衡估算（按本次费率）：{{ price(quote.minimum_price) }}</p>
     </section>
@@ -82,6 +121,9 @@ function adjustPrice(multiplier: number) {
       <p class="mt-3 text-sm">发布仓库：{{ fulfillmentPlan.publish_warehouse_name }}（{{ fulfillmentPlan.publish_warehouse_id }}）</p>
       <p class="mt-2 text-sm">物流渠道：{{ fulfillmentPlan.route_name }}</p>
       <p class="pricing-subtle mt-3 text-xs">发布库存仅使用此仓库；方案配置变化后需要重新核价。</p>
+      <p v-if="displacedSkus.length" class="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200" data-testid="yandex-warehouse-displaced">
+        当前草稿统一选仓导致 {{ displacedSkus.length }} 个 SKU 运费增加<template v-if="ownDisplaced">（本 SKU 多出 {{ money(ownDisplaced.delta_cny) }}，最优仓 {{ ownDisplaced.preferred_warehouse_id }}）</template>；如同时包含组合 SKU 与轻小件单品，建议拆草稿发布。
+      </p>
     </section>
     <div v-if="fresh && destinations.length" class="pricing-inline-note mt-4"><div v-for="destination in destinations" :key="`${destination.site_id}:${destination.logistic_type}`" class="mb-3 last:mb-0"><p class="font-semibold">{{ destination.site_id }} · {{ destination.logistic_type }}</p><p class="mt-1">{{ destination.pricing_model === 'net_proceeds' ? 'Mercado 期望到账额' : '买家售价' }} {{ price(destination.pricing_model === 'net_proceeds' ? destination.net_proceeds : destination.price) }}</p><p v-if="destination.shipping_currency" class="mt-1">运费 {{ money(shippingCostCny({ usd_cny_rate: quote.usd_cny_rate, ...destination })) }} · 官方佣金 {{ destination.commission_percent ?? '—' }}%</p></div></div>
     <fieldset :disabled="loading" class="pricing-detail-section">

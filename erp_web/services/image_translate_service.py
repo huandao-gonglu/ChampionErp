@@ -173,10 +173,17 @@ def select_source_images(
     source = product.get("source") if isinstance(product.get("source"), dict) else {}
     pool = source.get("image_pool") if isinstance(source.get("image_pool"), list) else []
     items = image_service.normalize_pool(pool)
-    selected_ids = {str(item).strip() for item in (image_ids or []) if str(item).strip()}
-    if selected_ids:
-        # 显式选择就是完整范围，不再按素材池旧勾选或平台标签缩小批次。
-        return [item for item in items if str(item.get("id") or "") in selected_ids]
+    ordered_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for raw_id in image_ids or []:
+        cleaned = str(raw_id).strip()
+        if cleaned and cleaned not in seen_ids:
+            seen_ids.add(cleaned)
+            ordered_ids.append(cleaned)
+    if ordered_ids:
+        # 显式选择严格按调用方传入顺序返回，确保多参考图提示词中的“参考图 1/2”与实际顺序一致。
+        by_id = {str(item.get("id") or ""): item for item in items}
+        return [by_id[asset_id] for asset_id in ordered_ids if asset_id in by_id]
     platform_key = str(platform or "").strip().lower()
     if platform_key:
         platform_items = [

@@ -16,8 +16,12 @@ const LOCAL_PROBE_URLS = [
 ];
 const COLLECT_TIMEOUT_MS = 120000;
 const DETAIL_FETCH_TIMEOUT_MS = 18000;
+const IMAGE_FETCH_TIMEOUT_MS = 12000;
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_DETAIL_HTML_CHARS = 9_000_000;
 const MAX_TAB_REFS = 40;
+const MAX_PENDING_IMAGE_SEARCHES = 6;
+const PENDING_IMAGE_TTL_MS = 10 * 60 * 1000;
 
 const STORAGE_KEYS = {
   SETTINGS: "championOzonSettings",
@@ -26,7 +30,10 @@ const STORAGE_KEYS = {
   TODAY_STATS: "championOzonTodayStats",
   FAVORITES: "gongluOzonFavorites",
   TAB_OZON_REFS: "gongluTabOzonRefs",
+  PENDING_IMAGE_SEARCHES: "gongluPendingImageSearches",
 };
+
+const memoryPendingImages = new Map();
 
 const EMPTY_IMPORTED = {
   ok: false,
@@ -216,13 +223,94 @@ async function resolveTabOzonRef(tab) {
   return null;
 }
 
+async function savePendingImageSearch(tabId, entry) {
+  if (!tabId || !entry) return;
+  const record = {
+    imageUrl: String(entry.imageUrl || "").trim(),
+    imageDataUrl: typeof entry.imageDataUrl === "string" && entry.imageDataUrl.startsWith("data:image/")
+      ? entry.imageDataUrl
+      : "",
+    sku: String(entry.sku || "").trim(),
+    title: String(entry.title || "").slice(0, 120),
+    createdAt: Date.now(),
+  };
+  if (!record.imageUrl && !record.imageDataUrl) return;
+  if (chrome.storage.session) {
+    try {
+      const stored = await chrome.storage.session.get(STORAGE_KEYS.PENDING_IMAGE_SEARCHES);
+      const map = stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES] && typeof stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES] === "object"
+        ? { ...stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES] }
+        : {};
+      const now = Date.now();
+      for (const [key, val] of Object.entries(map)) {
+        if (!val || now - Number(val.createdAt || 0) > PENDING_IMAGE_TTL_MS) {
+          delete map[key];
+        }
+      }
+      map[String(tabId)] = record;
+      const trimmed = Object.fromEntries(
+        Object.entries(map)
+          .sort((a, b) => Number(b[1]?.createdAt || 0) - Number(a[1]?.createdAt || 0))
+          .slice(0, MAX_PENDING_IMAGE_SEARCHES)
+      );
+      await chrome.storage.session.set({ [STORAGE_KEYS.PENDING_IMAGE_SEARCHES]: trimmed });
+      return;
+    } catch {
+      // 若 session 存储受限（例如单图过大），剥离 dataUrl 改由目标页按 URL 现拉，同时保留内存副本
+      try {
+        const stored = await chrome.storage.session.get(STORAGE_KEYS.PENDING_IMAGE_SEARCHES);
+        const map = stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES] && typeof stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES] === "object"
+          ? { ...stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES] }
+          : {};
+        map[String(tabId)] = { ...record, imageDataUrl: "" };
+        await chrome.storage.session.set({ [STORAGE_KEYS.PENDING_IMAGE_SEARCHES]: map });
+      } catch {}
+    }
+  }
+  memoryPendingImages.set(String(tabId), record);
+}
+
+async function consumePendingImageSearch(tabId) {
+  if (!tabId) return null;
+  const key = String(tabId);
+  let found = memoryPendingImages.get(key) || null;
+  memoryPendingImages.delete(key);
+  if (chrome.storage.session) {
+    try {
+      const stored = await chrome.storage.session.get(STORAGE_KEYS.PENDING_IMAGE_SEARCHES);
+      const map = stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES];
+      if (map && typeof map === "object" && map[key]) {
+        if (!found) found = map[key];
+        const next = { ...map };
+        delete next[key];
+        await chrome.storage.session.set({ [STORAGE_KEYS.PENDING_IMAGE_SEARCHES]: next });
+      }
+    } catch {}
+  }
+  if (!found) return null;
+  if (Date.now() - Number(found.createdAt || 0) > PENDING_IMAGE_TTL_MS) return null;
+  return found;
+}
+
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
+    memoryPendingImages.delete(String(tabId));
     void (async () => {
       const map = await readTabOzonRefs();
       if (map[String(tabId)]) {
         delete map[String(tabId)];
         await writeTabOzonRefs(map);
+      }
+      if (chrome.storage.session) {
+        try {
+          const stored = await chrome.storage.session.get(STORAGE_KEYS.PENDING_IMAGE_SEARCHES);
+          const pending = stored[STORAGE_KEYS.PENDING_IMAGE_SEARCHES];
+          if (pending && typeof pending === "object" && pending[String(tabId)]) {
+            const next = { ...pending };
+            delete next[String(tabId)];
+            await chrome.storage.session.set({ [STORAGE_KEYS.PENDING_IMAGE_SEARCHES]: next });
+          }
+        } catch {}
       }
     })();
   });
@@ -941,20 +1029,36 @@ async function fetchImageAsBase64(imageUrl) {
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     return { ok: false, error: "图片地址无效" };
   }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "omit",
+      signal: controller.signal,
+    });
     if (!response.ok) return { ok: false, error: `图片下载失败 (HTTP ${response.status})` };
-    const contentType = response.headers.get("content-type") || "image/jpeg";
+    const contentType = String(response.headers.get("content-type") || "image/jpeg").split(";", 1)[0].trim().toLowerCase();
+    if (contentType && (contentType.startsWith("text/") || contentType.includes("json") || contentType.includes("xml"))) {
+      return { ok: false, error: `主图返回非图片内容 (${contentType})` };
+    }
     const buffer = await response.arrayBuffer();
+    if (!buffer.byteLength) return { ok: false, error: "图片内容为空" };
+    if (buffer.byteLength > MAX_IMAGE_BYTES) return { ok: false, error: "图片超过 15MB 限制" };
     const bytes = new Uint8Array(buffer);
     let binary = "";
     const chunkSize = 0x8000;
     for (let i = 0; i < bytes.length; i += chunkSize) {
       binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
     }
-    return { ok: true, contentType, base64: btoa(binary) };
+    return { ok: true, contentType: contentType || "image/jpeg", base64: btoa(binary) };
   } catch (err) {
-    return { ok: false, error: err?.message || "图片读取失败" };
+    return {
+      ok: false,
+      error: err?.name === "AbortError" ? "图片下载超时，请重试" : err?.message || "图片读取失败",
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1035,8 +1139,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (action === "OPEN_1688_IMAGE_SEARCH") {
-      const targetUrl = Parser1688.build1688ImageSearchUrl(message.imageUrl);
-      return await open1688Tab(targetUrl, message.ozonRef || null);
+      const targetUrl = Parser1688.build1688ImageSearchUrl();
+      const opened = await open1688Tab(targetUrl, message.ozonRef || null);
+      if (opened.tabId && (message.imageUrl || message.preparedImageDataUrl)) {
+        await savePendingImageSearch(opened.tabId, {
+          imageUrl: message.imageUrl || message.ozonRef?.mainImage || "",
+          imageDataUrl: message.preparedImageDataUrl || "",
+          sku: message.ozonRef?.sku || "",
+          title: message.ozonRef?.title || message.keyword || "",
+        });
+      }
+      return opened;
+    }
+
+    if (action === "CONSUME_PENDING_IMAGE_SEARCH") {
+      const pending = await consumePendingImageSearch(sender?.tab?.id);
+      return { ok: true, pending };
     }
 
     if (action === "OPEN_1688_TITLE_SEARCH") {

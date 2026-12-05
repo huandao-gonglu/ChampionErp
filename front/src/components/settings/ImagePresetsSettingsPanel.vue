@@ -71,6 +71,7 @@ function presetSignature(preset: ImageStylePreset): string {
     platforms: preset.platforms,
     aspect_ratio: preset.aspect_ratio,
     default_common_strategy: preset.default_common_strategy || 'preset_slots',
+    allow_main_image_text: Boolean(preset.allow_main_image_text),
     style_prompt: preset.style_prompt.trim(),
     main_page_prompt: preset.main_page_prompt.trim(),
     secondary_page_prompt: preset.secondary_page_prompt.trim(),
@@ -164,6 +165,7 @@ function addPreset() {
         platforms: ['mercadolibre', 'yandex', 'ozon'],
         aspect_ratio: 'auto',
         default_common_strategy: 'preset_slots',
+        allow_main_image_text: false,
         style_prompt: '干净明亮的商业影棚质感，色调统一、商品真实清晰。',
         main_page_prompt: '干净纯白背景标准商品正面主图，无文字和多余道具。',
         secondary_page_prompt: '统一风格的电商副图重绘，去除中文杂乱文字，使用目标语言简短标注。',
@@ -399,6 +401,23 @@ onMounted(load)
               </button>
             </div>
           </div>
+
+          <label class="flex items-start gap-2.5 rounded-lg border border-accent-200 bg-accent-50/60 px-3 py-2.5 text-xs dark:border-dark-700 dark:bg-dark-800/60">
+            <input
+              v-model="selected.allow_main_image_text"
+              type="checkbox"
+              class="mt-0.5 size-4 shrink-0 accent-primary-600"
+              :disabled="saving"
+              data-testid="preset-allow-main-text"
+              @change="notice = ''"
+            />
+            <span class="space-y-0.5">
+              <span class="block font-semibold text-accent-800 dark:text-accent-100">允许主图增加文案</span>
+              <span class="block font-normal leading-relaxed text-accent-500 dark:text-accent-400">
+                关闭时主图与 SKU 主图保持纯实物无文字；开启后在完整展示所有子 SKU 实物的基础上，允许添加简洁目标语言组合/件数标注（MercadoLibre 建议关闭）。
+              </span>
+            </span>
+          </label>
 
           <label class="block space-y-1 text-xs font-semibold text-accent-700 dark:text-accent-200">
             <span>简短说明 <span class="font-normal text-accent-500 dark:text-accent-400">（展示在套图弹窗的风格卡片上）</span></span>

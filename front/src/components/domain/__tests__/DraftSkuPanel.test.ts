@@ -144,4 +144,28 @@ describe('草稿 SKU 选品', () => {
     expect(picker.props('modelValue')).toBe('original')
     expect(draft.skuItems[0]!.pricing.applied).toBe(true)
   })
+
+  it('原地新增组合 SKU 不清空已有 SKU 的已应用核价，仅修改已有 SKU 费用覆盖时失效', async () => {
+    const draft = reactive(createEmptyDraftDetail('yandex'))
+    draft.draftId = 'draft-bundle'
+    draft.skuItems = [{ sku_id: 'red-s', sku: 'SELL-RED', selected: true, stock: '10', overrides: {}, pricing_overrides: {}, attributes_by_target: {}, pricing: { applied: true }, publications: {} }]
+    const skus: ProductSku[] = [facts[0]!]
+    const wrapper = mount(DraftSkuPanel, { props: { draft, skus, loading: false } })
+
+    const bundleSku: ProductSku = {
+      ...facts[0]!,
+      id: 'bundle-1',
+      name: '红色 2件装',
+      cost_cny: '40',
+      bundle_components: [{ sku_id: 'red-s', quantity: 2 }],
+    }
+    draft.skuItems.push({ sku_id: 'bundle-1', sku: 'SELL-BUNDLE', selected: true, stock: '5', overrides: {}, pricing_overrides: {}, attributes_by_target: {}, pricing: { applied: false }, publications: {} })
+    await wrapper.setProps({ skus: [...skus, bundleSku] })
+    expect(draft.skuItems[0]!.pricing.applied).toBe(true)
+    expect(draft.skuItems[1]!.pricing.applied).toBe(false)
+
+    draft.skuItems[0]!.pricing_overrides = { common: { domestic_freight_cny: '8' } }
+    await wrapper.vm.$nextTick()
+    expect(draft.skuItems[0]!.pricing.applied).toBe(false)
+  })
 })

@@ -5,11 +5,11 @@ export type SelfPurchaseOptions = BackendAlibabaSelfPurchaseOptions
 export type PurchaseAddressFields = BackendAlibabaPurchaseAddressFields
 export type PurchaseAddressSelection = { receiving_revision: number } | { address_id: string } | { address: PurchaseAddressFields; address_confirmed: true }
 
-export async function selfPurchaseAddresses(orderId: string, lineKey: string, refresh = false): Promise<BackendAlibabaPurchaseAddresses> {
-  return (await apiClient.get<BackendAlibabaPurchaseAddresses>('/api/orders/alibaba-purchase/addresses', { params: { order_id: orderId, line_key: lineKey, ...(refresh ? { refresh: '1' } : {}) }, timeout: 35000 })).data
+export async function selfPurchaseAddresses(orderId: string, lineKey = '', refresh = false): Promise<BackendAlibabaPurchaseAddresses> {
+  return (await apiClient.get<BackendAlibabaPurchaseAddresses>('/api/orders/alibaba-purchase/addresses', { params: { order_id: orderId, ...(lineKey ? { line_key: lineKey } : {}), ...(refresh ? { refresh: '1' } : {}) }, timeout: 35000 })).data
 }
 export async function parsePurchaseAddress(orderId: string, lineKey: string, text: string): Promise<BackendAlibabaParsedPurchaseAddress> {
-  return (await apiClient.post<BackendAlibabaParsedPurchaseAddress>('/api/orders/alibaba-purchase/parse-address', { order_id: orderId, line_key: lineKey, text })).data
+  return (await apiClient.post<BackendAlibabaParsedPurchaseAddress>('/api/orders/alibaba-purchase/parse-address', { order_id: orderId, ...(lineKey ? { line_key: lineKey } : {}), text })).data
 }
 
 export async function selfPurchaseOptions(orderId: string, lineKey: string): Promise<SelfPurchaseOptions> {
@@ -47,6 +47,9 @@ export type BatchPurchaseOptions = import('@/types/workflow.generated').BackendA
 export async function batchPurchaseOptions(orderId: string): Promise<BatchPurchaseOptions> {
   return (await apiClient.get<BatchPurchaseOptions>('/api/orders/alibaba-purchase/batch', { params: { order_id: orderId } })).data
 }
-export async function previewBatchPurchase(body: { order_id: string; receiving_revision: number; items: { line_key: string; candidate_id: string; quantity: number }[] }): Promise<SelfPurchaseRecord[]> {
+export async function previewBatchPurchase(body: {
+  order_id: string
+  items: { line_key: string; component_key?: string; candidate_id: string; quantity: number }[]
+} & PurchaseAddressSelection): Promise<SelfPurchaseRecord[]> {
   return (await apiClient.post<{ records: SelfPurchaseRecord[] }>('/api/orders/alibaba-purchase/batch-preview', body, { timeout: 110000 })).data.records
 }

@@ -154,10 +154,24 @@ def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[
         raise BusinessCapabilityError("PRICING_SKU_SCOPE_INVALID", str(exc)) from exc
     if not selected:
         raise BusinessCapabilityError("PRICING_SKU_SELECTION_REQUIRED", "请先勾选需要核价的 SKU。")
+    from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+
     items, errors = [], []
     for fact, row in selected:
         own = row.get("pricing_overrides") or {}
         sku_common = {**common, **(own.get("common") or {})}
+        if is_bundle_sku(fact):
+            full_basis = build_bundle_basis(product, fact, compact=False)
+            inactive_ids = full_basis.get("inactive_component_ids") or []
+            missing_ids = full_basis.get("missing_component_ids") or []
+            if missing_ids or inactive_ids:
+                bad = "、".join([*missing_ids, *inactive_ids])
+                errors.append({
+                    "sku_id": row["sku_id"],
+                    "field": "bundle_components",
+                    "message": f"组合 SKU {row['sku_id']} 包含已停用或不存在的子 SKU（{bad}），请先调整组合或启用子 SKU。",
+                })
+            sku_common["bundle_basis"] = build_bundle_basis(product, fact, compact=True)
         facts = {"cost_cny": fact.get("cost_cny"), "battery": fact.get("battery", False), "liquid": fact.get("liquid", False), **(fact.get("package_dimensions") or {})}
         for field in ("cost_cny", "length_cm", "width_cm", "height_cm", "weight_kg"):
             value = facts.get(field)

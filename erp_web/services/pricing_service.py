@@ -694,6 +694,8 @@ def _calculate_target_amounts(common: dict[str, Any], target: dict[str, Any], in
     if shipping_quote and shipping_quote.get('electronic_service'):
         calculation_basis['electronic_service'] = shipping_quote['electronic_service']
         calculation_basis['electronic_service_fee_cny'] = str(electronic_service_fee_cny)
+    if isinstance(source.get("bundle_basis"), dict) and source["bundle_basis"]:
+        calculation_basis["bundle_basis"] = deepcopy(source["bundle_basis"])
     calculation_fingerprint = pricing_calculation_fingerprint(calculation_basis)
     exposes_net_proceeds = any(
         destination["pricing_model"] == "net_proceeds"

@@ -343,6 +343,7 @@ export interface BackendAlibabaSelfPurchaseCandidate {
 
 export interface BackendAlibabaBatchPurchaseItem {
   line_key: string
+  component_key?: string
   title: string
   supplier: string
   candidate: BackendAlibabaSelfPurchaseCandidate
@@ -379,6 +380,20 @@ export interface BackendAlibabaSelfPurchaseRecord {
   purchase_record_id: string
 }
 
+export interface BackendAlibabaSelfPurchaseComponentOption {
+  component_key: string
+  specification: string
+  supplier: string
+  unit_quantity: number
+  required_quantity: number
+  purchased_quantity: number
+  remaining_quantity: number
+  can_purchase: boolean
+  blocked_reason: string
+  candidate: BackendAlibabaSelfPurchaseCandidate | null
+  records: Array<BackendAlibabaSelfPurchaseRecord>
+}
+
 export interface BackendAlibabaSelfPurchaseOptions {
   warehouse_required: boolean
   receiving_revision: number
@@ -388,12 +403,20 @@ export interface BackendAlibabaSelfPurchaseOptions {
   remaining_quantity: number
   can_purchase: boolean
   blocked_reason: string
+  is_bundle?: boolean
+  line_quantity?: number
+  components?: Array<BackendAlibabaSelfPurchaseComponentOption>
   candidates: Array<BackendAlibabaSelfPurchaseCandidate>
   records: Array<BackendAlibabaSelfPurchaseRecord>
 }
 
 export interface BackendAlibabaBatchPurchaseLine {
   line_key: string
+  component_key?: string
+  is_bundle?: boolean
+  unit_quantity?: number
+  line_quantity?: number
+  bundle_title?: string
   title: string
   sku: string
   supplier: string
@@ -402,6 +425,10 @@ export interface BackendAlibabaBatchPurchaseLine {
 
 export interface BackendAlibabaBatchPurchaseOptions {
   ok: boolean
+  warehouse_required?: boolean
+  receiving_revision?: number
+  warehouse_name?: string
+  receiving_address?: BackendAlibabaPurchaseAddressFields | null
   lines: Array<BackendAlibabaBatchPurchaseLine>
   records: Array<BackendAlibabaSelfPurchaseRecord>
 }
@@ -922,6 +949,7 @@ export interface BackendImageStylePresetPayload {
   platforms: Array<string>
   aspect_ratio: "auto" | "1:1" | "3:4" | "4:3"
   default_common_strategy?: "redraw_each" | "preset_slots"
+  allow_main_image_text?: boolean
   style_prompt: string
   main_page_prompt: string
   secondary_page_prompt: string
@@ -962,6 +990,7 @@ export interface BackendImageSetPlanPayload {
   preset_id?: string
   user_prompt?: string
   aspect_ratio?: "auto" | "1:1" | "3:4" | "4:3"
+  allow_main_image_text?: boolean
 }
 
 export interface BackendSkuVisualSpecPayload {
@@ -978,6 +1007,7 @@ export interface BackendMissingSkuGroupPayload {
   has_visual_facts: boolean
   auto_description: string
   candidate_reference_ids: Array<string>
+  is_bundle?: boolean
 }
 
 export interface BackendDraftSkuImageInspectionPayload {
@@ -1044,6 +1074,11 @@ export interface BackendConfirmedEdgeEstimate {
   basis: string
 }
 
+export interface BackendProductSkuBundleComponent {
+  sku_id: string
+  quantity: number
+}
+
 export interface BackendProductSku {
   id?: string
   master_sku?: string
@@ -1062,6 +1097,8 @@ export interface BackendProductSku {
   liquid?: boolean
   active?: boolean
   source_snapshot?: Record<string, unknown>
+  bundle_components?: Array<BackendProductSkuBundleComponent>
+  weight_override?: boolean
 }
 
 export interface BackendProductSource {

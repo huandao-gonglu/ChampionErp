@@ -13,6 +13,7 @@ constructed by ``AppContext`` and handed its database.
 import hashlib
 import json
 import re
+import uuid
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
@@ -21,7 +22,7 @@ from pydantic import ValidationError
 
 from erp_web.db import ErpDatabase, new_draft_id, product_identity
 from erp_web.schemas.product import ConfirmedEdgeEstimate
-from erp_web.schemas.product_facts import ProductSkuFactsUpdateRequest
+from erp_web.schemas.product_facts import DraftBundleSkuSaveRequest, ProductSkuFactsUpdateRequest
 from erp_web.stores.product_mutation import product_mutation, product_resource_locks
 from erp_web.marketplace_registry import marketplace_site
 from erp_web.product_model import (
@@ -39,6 +40,13 @@ from erp_web.product_model import (
     normalize_platform_draft,
     normalize_product_model,
     validate_product_root_fields,
+)
+from erp_web.product_model.bundle_model import (
+    bundle_components_equal,
+    bundle_total_units,
+    clear_bundle_edge_dimensions,
+    is_bundle_sku,
+    normalize_bundle_components,
 )
 from erp_web.product_model.common import normalize_list
 from erp_web.product_model.sku_image_model import replace_draft_sku_images
@@ -871,6 +879,7 @@ class ProductStore:
     def save_product_profile(
         self, data: dict[str, Any], *,
         estimate_updates: dict[str, dict[str, ConfirmedEdgeEstimate]] | None = None,
+        preserve_bundle_edges: set[str] | None = None,
     ) -> dict[str, Any]:
         product_data = dict(data or {})
         product_data.pop("drafts", None)
@@ -901,12 +910,40 @@ class ProductStore:
                 else {}
             )
             if "sku_items" in product_data:
-                incoming_ids = {row.get("id") for row in product_data["sku_items"]}
+                existing_rows = {row["id"]: row for row in existing.get("sku_items", []) if isinstance(row, dict) and row.get("id")}
+                incoming_ids = {row.get("id") for row in product_data["sku_items"] if isinstance(row, dict)}
                 if any(
-                    row["id"] not in incoming_ids
-                    for row in existing.get("sku_items", [])
+                    row_id not in incoming_ids
+                    for row_id in existing_rows
                 ):
                     raise ValueError("已有 SKU 请使用停用，不能删除其身份与历史关联")
+                published_ids: set[str] | None = None
+                updated_rows: list[dict[str, Any]] = []
+                for raw_row in product_data["sku_items"]:
+                    row = dict(raw_row) if isinstance(raw_row, dict) else raw_row
+                    if not isinstance(row, dict):
+                        updated_rows.append(row)
+                        continue
+                    old_row = existing_rows.get(str(row.get("id") or "").strip())
+                    if old_row is not None:
+                        old_bundle = old_row.get("bundle_components") or []
+                        new_bundle = normalize_bundle_components(row.get("bundle_components"))
+                        if not bundle_components_equal(old_bundle, new_bundle):
+                            if published_ids is None:
+                                published_ids = self._db.published_sku_ids_for_product(product_id)
+                            if old_row["id"] in published_ids:
+                                raise ValueError("该组合 SKU 已有平台发布记录，禁止修改包含的子 SKU，请停用后新建。")
+                            if new_bundle and old_row["id"] not in (preserve_bundle_edges or ()):
+                                old_dims = old_row.get("package_dimensions") if isinstance(old_row.get("package_dimensions"), dict) else {}
+                                new_dims = row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {}
+                                edges_unchanged = all(
+                                    str(new_dims.get(edge) or "").strip() == str(old_dims.get(edge) or "").strip()
+                                    for edge in ("length_cm", "width_cm", "height_cm")
+                                )
+                                if edges_unchanged:
+                                    clear_bundle_edge_dimensions(row)
+                    updated_rows.append(row)
+                product_data["sku_items"] = updated_rows
             product_data = {**existing, **product_data}
             if isinstance(patch_source.get("attributes"), dict):
                 old_attributes = existing_source.get("attributes") or {}
@@ -937,9 +974,12 @@ class ProductStore:
     # -- index views -------------------------------------------------------------
 
     def sanitize_products_index(
-        self, items: list[dict[str, Any]]
+        self,
+        items: list[dict[str, Any]],
+        *,
+        s3_profile: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        s3_profile = image_media_service.current_shared_s3_profile()
+        resolved_s3 = s3_profile if s3_profile is not None else self._load_shared_draft_list_context()[2]
         sanitized: list[dict[str, Any]] = []
         for item in items:
             if not isinstance(item, dict):
@@ -947,7 +987,7 @@ class ProductStore:
             record = dict(item)
             variants = _display_image_variants(
                 str(record.get("main_image") or ""),
-                s3_profile=s3_profile,
+                s3_profile=resolved_s3,
             )
             record["main_image"] = variants["thumb_url"]
             if variants["fallback_thumb_url"]:
@@ -962,6 +1002,23 @@ class ProductStore:
 
     def load_product_list_rows(self) -> list[dict[str, Any]]:
         return self.sanitize_products_index(self._db.list_product_records(list_only=True))
+
+    def product_list_etag(self) -> str:
+        """基于数据库 O(1) 轻量聚合令牌与共享 S3 目标生成采集箱列表强校验 ETag。"""
+        _, _, s3_profile = self._load_shared_draft_list_context()
+        s3_fp = s3_target_fingerprint(s3_profile)[:16] if s3_profile else ""
+        tokens = self._db.catalog_list_version_tokens()
+        seed = json.dumps(
+            {
+                "account_scope": self._account_scope or str(self._db.db_path),
+                "db": tokens,
+                "s3": s3_fp,
+                "sync_epoch": image_media_service.preview_sync_epoch(),
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return f'"products-{hashlib.sha256(seed).hexdigest()[:24]}"'
 
     def _forbidden_categories_map(self) -> dict[str, str] | None:
         if self._forbidden_categories_loader is None:
@@ -1279,8 +1336,17 @@ class ProductStore:
             if isinstance(source.get("dimensions"), dict)
             else {}
         )
+        sku_items = deepcopy(normalized.get("sku_items", []))
+        product_id = str(normalized.get("product_id") or "")
+        published_sku_ids = (
+            sorted(self._db.published_sku_ids_for_product(product_id))
+            if product_id and any(is_bundle_sku(item) for item in sku_items)
+            else []
+        )
         return {
-            "product_id": str(normalized.get("product_id") or ""),
+            "product_id": product_id,
+            "updated_at": str(normalized.get("updated_at") or ""),
+            "published_sku_ids": published_sku_ids,
             "source_product_id": str(
                 normalized.get("source_product_id")
                 or normalized.get("product_id")
@@ -1310,7 +1376,7 @@ class ProductStore:
                     dimensions.get("height_cm") or dimensions.get("heightCm") or ""
                 ),
             },
-            "sku_items": deepcopy(normalized.get("sku_items", [])),
+            "sku_items": sku_items,
             "image_pool": current_image_pool(normalized),
             "raw": normalized,
         }
@@ -1555,6 +1621,17 @@ class ProductStore:
         product = self._db.load_product_model(existing["product_id"])
         facts = {row["id"]: row for row in product.get("sku_items", [])}
         row_ids = {row["sku_id"] for row in rows}
+        missing_active = [
+            sku_id for sku_id in selected_sku_ids
+            if sku_id not in row_ids and sku_id in facts and facts[sku_id].get("active", True)
+        ]
+        for sku_id in missing_active:
+            rows.append({
+                "sku_id": sku_id,
+                "selected": True,
+                "stock": str(facts[sku_id].get("supplier_stock") or ""),
+            })
+            row_ids.add(sku_id)
         invalid = sorted(
             (selected - row_ids)
             | {
@@ -1567,7 +1644,7 @@ class ProductStore:
                 "error": "只能勾选当前草稿中存在且启用的 SKU：" + "、".join(invalid),
                 "error_code": "DRAFT_SKU_SELECTION_INVALID",
             }, 400
-        changed = any(
+        changed = bool(missing_active) or any(
             bool(row.get("selected")) != (row["sku_id"] in selected)
             for row in rows
         )
@@ -1603,9 +1680,13 @@ class ProductStore:
             row = rows[change.sku_id]
             before = deepcopy(row)
             patch = change.model_dump(exclude_unset=True, exclude={"sku_id"})
+            if is_bundle_sku(row) and "cost_cny" in patch:
+                raise ValueError("组合 SKU 的采购成本由子 SKU 自动求和派生，请修改子 SKU 成本。")
             for key, value in patch.items():
                 if key == "package_dimensions":
                     row[key] = {**row.get(key, {}), **{field: str(v) for field, v in value.items()}}
+                    if is_bundle_sku(row) and "weight_kg" in value:
+                        row["weight_override"] = True
                     # 明确提供的事实可以取代同值的估算。
                     origins = dict(row.get("package_estimates") or {})
                     for field in value:
@@ -1620,6 +1701,187 @@ class ProductStore:
         saved = self.save_product_profile(product, estimate_updates=estimate_updates) if changed else product
         return {"product_id": request.product_id, "changed_count": changed,
                 "updated_at": saved["updated_at"], "sku_ids": [item.sku_id for item in request.changes]}
+
+    @product_mutation("draft")
+    def save_draft_bundle_sku(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        """在商品锁内新建或修改同商品组合 SKU，并原子同步到当前草稿（不覆盖草稿其他字段）。"""
+        try:
+            request = DraftBundleSkuSaveRequest.model_validate(payload)
+        except ValidationError as exc:
+            msg = "; ".join(str(err.get("msg") or "参数无效") for err in exc.errors())
+            return {}, {"ok": False, "error": msg, "error_code": "BUNDLE_SKU_INVALID"}, 400
+
+        existing_draft = self._db.load_draft_model(request.draft_id)
+        if not existing_draft:
+            return {}, {"ok": False, "error": "草稿不存在", "error_code": "DRAFT_NOT_FOUND"}, 404
+        product_id = str(existing_draft.get("source_product_id") or existing_draft.get("product_id") or "").strip()
+        product = self.load_product_from_index(product_id)
+        if product.get("product_id") != product_id:
+            return {}, {"ok": False, "error": "商品不存在", "error_code": "PRODUCT_NOT_FOUND"}, 404
+        if str(product.get("updated_at") or "") != request.expected_product_updated_at:
+            return {}, {"ok": False, "error": "商品资料已更新，请刷新后重试。", "error_code": "PRODUCT_CHANGED"}, 409
+        if str(existing_draft.get("updated_at") or "") != request.expected_draft_updated_at:
+            return {}, {"ok": False, "error": "草稿已更新，请刷新后重试。", "error_code": "DRAFT_CHANGED"}, 409
+
+        sku_items = deepcopy(product.get("sku_items") or [])
+        by_id = {str(row.get("id") or "").strip(): row for row in sku_items if isinstance(row, dict)}
+        components = [{"sku_id": item.sku_id, "quantity": item.quantity} for item in request.bundle_components]
+        target_sku_id = str(request.sku_id or "").strip()
+        created = not target_sku_id
+        dimensions_cleared = False
+        explicit_edges_set = bool(
+            request.package_dimensions
+            and any(
+                field in request.package_dimensions.model_fields_set
+                for field in ("length_cm", "width_cm", "height_cm")
+            )
+        )
+        explicit_weight = (
+            request.weight_kg
+            if request.weight_kg is not None
+            else (request.package_dimensions.weight_kg if request.package_dimensions else None)
+        )
+        before_pricing_applied = False
+        for row in existing_draft.get("sku_items") or []:
+            if isinstance(row, dict) and row.get("sku_id") == target_sku_id:
+                before_pricing_applied = bool((row.get("pricing") or {}).get("applied"))
+                break
+
+        if created:
+            target_sku_id = uuid.uuid4().hex
+            dims = {"length_cm": "", "width_cm": "", "height_cm": "", "weight_kg": ""}
+            if request.package_dimensions:
+                for field, val in request.package_dimensions.model_dump(exclude_unset=True).items():
+                    dims[field] = str(val)
+            if request.weight_override and explicit_weight is not None:
+                dims["weight_kg"] = str(explicit_weight)
+            new_row: dict[str, Any] = {
+                "id": target_sku_id,
+                "source_sku_id": "",
+                "source_offer_id": "",
+                "source_spec_id": "",
+                "name": request.name,
+                "options": {str(k).strip(): str(v).strip() for k, v in request.options.items() if str(k).strip()},
+                "cost_cny": "",
+                "supplier_stock": "",
+                "image_asset_id": "",
+                "barcode": str(request.barcode or "").strip(),
+                "package_dimensions": dims,
+                "battery": False,
+                "liquid": False,
+                "active": request.active,
+                "source_snapshot": {},
+                "bundle_components": components,
+            }
+            if request.weight_override:
+                new_row["weight_override"] = True
+            sku_items.append(new_row)
+        else:
+            row = by_id.get(target_sku_id)
+            if not row:
+                return {}, {"ok": False, "error": "指定的组合 SKU 不存在。", "error_code": "SKU_NOT_FOUND"}, 404
+            if not is_bundle_sku(row):
+                return {}, {"ok": False, "error": "不能将普通单品 SKU 改为组合 SKU，请新建组合 SKU。", "error_code": "BUNDLE_SKU_INVALID"}, 400
+            components_changed = not bundle_components_equal(row.get("bundle_components"), components)
+            if components_changed and target_sku_id in self._db.published_sku_ids_for_product(product_id):
+                return {}, {
+                    "ok": False,
+                    "error": "该组合 SKU 已有平台发布记录，禁止修改包含的子 SKU，请停用后新建。",
+                    "error_code": "BUNDLE_SKU_PUBLISHED_LOCKED",
+                }, 409
+            row["name"] = request.name
+            row["options"] = {str(k).strip(): str(v).strip() for k, v in request.options.items() if str(k).strip()}
+            row["bundle_components"] = components
+            row["active"] = request.active
+            if request.barcode is not None:
+                row["barcode"] = str(request.barcode).strip()
+            if components_changed and not explicit_edges_set:
+                dimensions_cleared = clear_bundle_edge_dimensions(row)
+            dims = dict(row.get("package_dimensions") or {})
+            if request.package_dimensions:
+                for field, val in request.package_dimensions.model_dump(exclude_unset=True).items():
+                    dims[field] = str(val)
+            if request.weight_override and explicit_weight is not None:
+                row["weight_override"] = True
+                dims["weight_kg"] = str(explicit_weight)
+            else:
+                row.pop("weight_override", None)
+                dims["weight_kg"] = ""
+            row["package_dimensions"] = dims
+
+        product_patch = {
+            "product_id": product_id,
+            "updated_at": product["updated_at"],
+            "sku_items": sku_items,
+        }
+        try:
+            saved_product = self.save_product_profile(
+                product_patch,
+                preserve_bundle_edges={target_sku_id} if explicit_edges_set else None,
+            )
+        except ValueError as exc:
+            message = str(exc)
+            code = "BUNDLE_SKU_PUBLISHED_LOCKED" if "已有平台发布记录" in message else "BUNDLE_SKU_INVALID"
+            status_code = 409 if code == "BUNDLE_SKU_PUBLISHED_LOCKED" else 400
+            return {}, {"ok": False, "error": message, "error_code": code}, status_code
+
+        saved_fact = next(
+            (item for item in (saved_product.get("sku_items") or []) if item.get("id") == target_sku_id),
+            {},
+        )
+        refreshed_draft = self._db.load_draft_model(request.draft_id)
+        draft_rows = deepcopy(refreshed_draft.get("sku_items") or [])
+        desired_selected = bool(request.selected and request.active)
+        existing_row = next((item for item in draft_rows if item.get("sku_id") == target_sku_id), None)
+        if existing_row is None:
+            draft_rows.append({
+                "sku_id": target_sku_id,
+                "selected": desired_selected,
+                "stock": str(request.stock) if request.stock is not None else str(saved_fact.get("supplier_stock") or ""),
+            })
+        else:
+            existing_row["selected"] = desired_selected
+            if request.stock is not None:
+                existing_row["stock"] = str(request.stock)
+            elif not str(existing_row.get("stock") or "").strip():
+                existing_row["stock"] = str(saved_fact.get("supplier_stock") or "")
+
+        saved_draft_result, err, err_status = self.save_draft_content({
+            "draft_id": request.draft_id,
+            "updated_at": str(refreshed_draft.get("updated_at") or ""),
+            "sku_items": draft_rows,
+        })
+        if err is not None:
+            return {}, err, err_status
+
+        saved_draft = saved_draft_result["draft"]
+        saved_draft_row = next(
+            (item for item in (saved_draft.get("sku_items") or []) if item.get("sku_id") == target_sku_id),
+            {},
+        )
+        after_pricing_applied = bool((saved_draft_row.get("pricing") or {}).get("applied"))
+        return {
+            "ok": True,
+            "product_id": product_id,
+            "draft_id": request.draft_id,
+            "sku_id": target_sku_id,
+            "sku": str(saved_draft_row.get("sku") or ""),
+            "product_updated_at": str(saved_product.get("updated_at") or ""),
+            "draft_updated_at": str(saved_draft.get("updated_at") or ""),
+            "cost_cny": str(saved_fact.get("cost_cny") or ""),
+            "weight_kg": str((saved_fact.get("package_dimensions") or {}).get("weight_kg") or ""),
+            "total_units": bundle_total_units(saved_fact),
+            "created": created,
+            "dimensions_cleared": dimensions_cleared,
+            "pricing_invalidated": before_pricing_applied and not after_pricing_applied,
+            "active": bool(saved_fact.get("active", True)),
+            "selected": bool(saved_draft_row.get("selected")),
+            "sku_items": saved_product.get("sku_items") or [],
+            "draft_sku_row": saved_draft_row,
+            "draft_validation_errors": saved_draft.get("validation_errors") or [],
+        }, None, 200
 
     def save_draft_detail(
         self,

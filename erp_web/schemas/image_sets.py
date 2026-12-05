@@ -5,7 +5,7 @@ from typing import Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MAX_IMAGE_SET_REFERENCES = 12
-MAX_SYNTHESIZED_SKU_REFERENCES = 3
+MAX_SYNTHESIZED_SKU_REFERENCES = 6
 
 ImageSetRole = Literal["main", "detail", "scene", "selling_point", "material", "size", "package"]
 ImageSetCommonStrategy = Literal["redraw_each", "preset_slots"]
@@ -34,6 +34,7 @@ class ImageSetPlanPayload(TypedDict):
     preset_id: NotRequired[str]
     user_prompt: NotRequired[str]
     aspect_ratio: NotRequired[ImageSetAspectRatio]
+    allow_main_image_text: NotRequired[bool]
 
 
 class SkuVisualSpecPayload(TypedDict):
@@ -50,6 +51,7 @@ class MissingSkuGroupPayload(TypedDict):
     has_visual_facts: bool
     auto_description: str
     candidate_reference_ids: list[str]
+    is_bundle: NotRequired[bool]
 
 
 class DraftSkuImageInspectionPayload(TypedDict):
@@ -66,7 +68,7 @@ class SkuVisualSpec(BaseModel):
     reference_image_ids: list[str] = Field(
         min_length=1,
         max_length=MAX_SYNTHESIZED_SKU_REFERENCES,
-        description="同商品用于保持主体结构一致的基准参考图 ID（1 至 3 张）",
+        description=f"同商品用于保持主体结构一致的基准参考图 ID（1 至 {MAX_SYNTHESIZED_SKU_REFERENCES} 张）",
     )
     visual_description: str = Field(
         min_length=2,
@@ -117,6 +119,7 @@ class ImageSetPlan(BaseModel):
     preset_id: str = Field(default="", max_length=64)
     user_prompt: str = Field(default="", max_length=4000)
     aspect_ratio: ImageSetAspectRatio = "auto"
+    allow_main_image_text: bool = False
 
     @model_validator(mode="after")
     def coherent_pages(self) -> "ImageSetPlan":
@@ -136,7 +139,7 @@ class ImageSetPlan(BaseModel):
                     raise ValueError("SKU 图必须绑定规格，且角色为主图。")
                 if page.sku_source_mode == "synthesized":
                     if not (1 <= len(page.source_image_ids) <= MAX_SYNTHESIZED_SKU_REFERENCES):
-                        raise ValueError("缺图 SKU 合成需要 1 至 3 张同商品基准参考图。")
+                        raise ValueError(f"缺图/组合 SKU 合成需要 1 至 {MAX_SYNTHESIZED_SKU_REFERENCES} 张同商品基准参考图。")
                     if not page.visual_description.strip():
                         raise ValueError("缺图 SKU 合成必须提供明确的外观与规格事实描述。")
                 elif len(page.source_image_ids) != 1:

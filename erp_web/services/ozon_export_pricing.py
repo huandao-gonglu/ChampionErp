@@ -279,7 +279,7 @@ def _extract_pricing_defaults(app_config: dict[str, Any]) -> PricingDefaults:
         return Decimal(0)
 
     disposition = _text(ozon_target.get("return_disposition")).lower()
-    if disposition not in {"discard", "restock"}:
+    if disposition not in {"discard", "resell"}:
         disposition = "discard"
     return PricingDefaults(
         domestic_freight_cny=first_non_neg(
@@ -321,17 +321,37 @@ def _extract_sku_cost_fields(
     elif len(product_skus) == 1 and isinstance(product_skus[0], dict):
         product_sku = product_skus[0]
 
-    source = _record(product.get("source"))
-    source_cost = (
-        source.get("price")
-        if _text(source.get("currency")).upper() in {"", "CNY"}
-        else None
-    )
-    cost_cny = (
-        _try_positive_decimal(product_sku.get("cost_cny"))
-        or _try_positive_decimal(product.get("cost"))
-        or _try_positive_decimal(source_cost)
-    )
+    from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+
+    if is_bundle_sku(product_sku):
+        by_id = {
+            _text(item.get("id")): item
+            for item in product_skus
+            if isinstance(item, dict) and _text(item.get("id"))
+        }
+        basis = build_bundle_basis(product, product_sku, compact=False)
+        cost_cny = (
+            None
+            if basis.get("missing_component_ids")
+            else _try_positive_decimal(basis.get("derived_cost_cny"))
+        )
+        comp_rows = [by_id[comp["sku_id"]] for comp in basis.get("components") or [] if comp["sku_id"] in by_id]
+        battery = any(row.get("battery") is True for row in comp_rows)
+        liquid = any(row.get("liquid") is True for row in comp_rows)
+    else:
+        source = _record(product.get("source"))
+        source_cost = (
+            source.get("price")
+            if _text(source.get("currency")).upper() in {"", "CNY"}
+            else None
+        )
+        cost_cny = (
+            _try_positive_decimal(product_sku.get("cost_cny"))
+            or _try_positive_decimal(product.get("cost"))
+            or _try_positive_decimal(source_cost)
+        )
+        battery = product_sku.get("battery") is True
+        liquid = product_sku.get("liquid") is True
 
     draft_common = _record(_record(draft.get("pricing")).get("common"))
     sku_override_common = _record(_record(sku_row.get("pricing_overrides") if sku_row else {}).get("common"))
@@ -351,8 +371,8 @@ def _extract_sku_cost_fields(
     rub_hint = _try_positive_decimal(yandex_basis.get("rub_cny_rate"))
     return LocalSkuFacts(
         cost_cny=cost_cny,
-        battery=product_sku.get("battery") is True,
-        liquid=product_sku.get("liquid") is True,
+        battery=battery,
+        liquid=liquid,
         domestic_freight_cny=pick_cost("domestic_freight_cny"),
         packaging_cost_cny=pick_cost("packaging_cost_cny"),
         other_cost_cny=pick_cost("other_cost_cny"),

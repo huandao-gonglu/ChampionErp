@@ -69,7 +69,7 @@ def _deadline_matches(order, filters, now):
     return True
 
 
-def _logistics(records, value, tracking):
+def _logistics(records, value, tracking, *, procurement_status: str = ''):
     active = [record for record in records if record.status == 'purchased']
     # 复用采购 Store 对相同运单的去重和最近成功快照选择。
     parcels = [parcel for parcel in (tracking or {}).get('packages', [])
@@ -78,6 +78,15 @@ def _logistics(records, value, tracking):
     known = {parcel['tracking_number'].strip().upper(): parcel.get('status', '') for parcel in parcels}
     numbers = set(known) | {parcel['tracking_number'].strip().upper() for parcel in registered}
     statuses = {known.get(number, '') for number in numbers}
+    orders_with_waybill = {
+        number
+        for parcel in parcels
+        for number in (parcel.get('order_numbers') or [])
+    }
+    has_unshipped_order = any(
+        record.purchase_order_number not in orders_with_waybill
+        for record in active
+    )
     states = set()
     if 'WAITACCEPT' in statuses or (not numbers and any(
         (((record.progress or {}).get('data') or {}).get('order') or {}).get('status') == 'waitsellersend'
@@ -86,7 +95,8 @@ def _logistics(records, value, tracking):
         states.add('waiting')
     if statuses & {'ACCEPT', 'TRANSPORT', 'DELIVERING'}:
         states.add('in_transit')
-    if numbers and statuses == {'SIGN'}:
+    all_procured = (not procurement_status) or procurement_status == 'purchased'
+    if numbers and statuses == {'SIGN'} and all_procured and not has_unshipped_order:
         states.add('signed')
     if 'UNSIGN' in statuses:
         states.add('unsigned')
@@ -110,6 +120,25 @@ def _exception_types(records, value):
     return result
 
 
+def _line_components(order, saved, bindings):
+    comps_by_key = {}
+    counts = Counter(order_line_key(line) for line in order.items)
+    for line in order.items:
+        key = order_line_key(line)
+        if not key or counts[key] != 1:
+            continue
+        selection = resolve_source_selection(
+            line,
+            key,
+            line_signature(line),
+            saved.get((order.id, key)),
+            bindings.get((order.platform, order.account_id, line.sku), []),
+        )
+        if selection.components:
+            comps_by_key[key] = selection.components
+    return comps_by_key
+
+
 def _source_search_values(order, saved, bindings):
     values = []
     counts = Counter(order_line_key(line) for line in order.items)
@@ -121,8 +150,12 @@ def _source_search_values(order, saved, bindings):
             saved.get((order.id, key)), bindings.get((order.platform, order.account_id, line.sku), []))
         if selection.status == 'confirmed':
             values.extend(_source_values(selection.source))
+            for comp in selection.components:
+                values.extend(_source_values(comp.source))
         for candidate in selection.candidates:
             values.extend(_source_values(candidate.source))
+            for comp in candidate.bundle_components:
+                values.extend(_source_values(comp.source))
     return values
 
 
@@ -185,7 +218,9 @@ class OrderCenterQueryService:
         return result
 
     def _matches(self, order, records, value, receiving, saved, bindings, filters, term, now):
-        if filters.get('procurement_status') and self.procurement.store.progress_for_records(order, records) != filters['procurement_status']:
+        line_comps = _line_components(order, saved, bindings)
+        procurement_status = self.procurement.store.progress_for_records(order, records, line_components=line_comps)
+        if filters.get('procurement_status') and procurement_status != filters['procurement_status']:
             return False
         if filters.get('declaration_status') and _declaration_status(value) != filters['declaration_status']:
             return False
@@ -194,7 +229,9 @@ class OrderCenterQueryService:
                 return False
         if not _deadline_matches(order, filters, now):
             return False
-        active, parcels, registered, numbers, statuses = _logistics(records, value, order.purchase_tracking)
+        active, parcels, registered, numbers, statuses = _logistics(
+            records, value, order.purchase_tracking, procurement_status=procurement_status
+        )
         if filters.get('has_waybill') and bool(numbers) != (filters['has_waybill'] == 'yes'):
             return False
         if filters.get('domestic_status') and filters['domestic_status'] not in statuses:

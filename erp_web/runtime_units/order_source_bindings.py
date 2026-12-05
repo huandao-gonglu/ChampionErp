@@ -6,9 +6,17 @@ from urllib.parse import parse_qs, urlsplit
 
 from pydantic import ValidationError
 
-from erp_web.product_model.alibaba_purchase_model import frozen_purchase_identity
+from erp_web.product_model.alibaba_purchase_model import (
+    frozen_bundle_purchase_identity,
+    frozen_purchase_identity,
+)
+from erp_web.product_model.bundle_model import is_bundle_sku
 from erp_web.product_model.draft_image_model import normalize_draft_image_refs
-from erp_web.schemas.order_procurement import ProcurementSource, SalesSkuBinding
+from erp_web.schemas.order_procurement import (
+    ProcurementComponent,
+    ProcurementSource,
+    SalesSkuBinding,
+)
 
 
 def published_sku_image(product: dict, platform: str, fact: dict) -> str:
@@ -81,14 +89,47 @@ def bindings_from_publish_job(job: dict) -> list[SalesSkuBinding]:
             specification = " / ".join(f"{k}：{v}" for k, v in options.items()) or str(
                 fact.get("name") or ""
             )
+            bundle_components: list[ProcurementComponent] = []
             try:
-                origin = ProcurementSource(
-                    source_platform=str(source.get("source_platform") or ""),
-                    product_url=str(source.get("source_url") or ""),
-                    source_sku_id=str(fact.get("source_sku_id") or ""),
-                    specification=specification,
-                    **frozen_purchase_identity(product, fact, platform),
-                )
+                if is_bundle_sku(fact):
+                    frozen = frozen_bundle_purchase_identity(product, fact, platform)
+                    summary_parts: list[str] = []
+                    for comp in frozen["components"]:
+                        comp_source = ProcurementSource(
+                            source_platform=str(source.get("source_platform") or ""),
+                            product_url=str(source.get("source_url") or ""),
+                            source_sku_id=comp["source_sku_id"],
+                            source_offer_id=comp["source_offer_id"],
+                            source_spec_id=comp["source_spec_id"],
+                            purchase_block_reason=comp["purchase_block_reason"],
+                            specification=comp["specification"],
+                        )
+                        bundle_components.append(
+                            ProcurementComponent(source=comp_source, quantity=comp["quantity"])
+                        )
+                        summary_parts.append(f"{comp['specification']}×{comp['quantity']}")
+                    summary_spec = (
+                        f"组合：{' + '.join(summary_parts)}"
+                        if summary_parts
+                        else specification
+                    )[:1000]
+                    origin = ProcurementSource(
+                        source_platform=str(source.get("source_platform") or ""),
+                        product_url=str(source.get("source_url") or ""),
+                        source_sku_id="",
+                        source_offer_id=frozen["source_offer_id"],
+                        source_spec_id="",
+                        purchase_block_reason=frozen["purchase_block_reason"],
+                        specification=summary_spec,
+                    )
+                else:
+                    origin = ProcurementSource(
+                        source_platform=str(source.get("source_platform") or ""),
+                        product_url=str(source.get("source_url") or ""),
+                        source_sku_id=str(fact.get("source_sku_id") or ""),
+                        specification=specification,
+                        **frozen_purchase_identity(product, fact, platform),
+                    )
             except (ValidationError, ValueError):
                 # 发布不因采购来源缺失而失败，但不能生成猜测的采购映射。
                 continue
@@ -120,6 +161,7 @@ def bindings_from_publish_job(job: dict) -> list[SalesSkuBinding]:
                         draft_id=str(item.get("draft_id") or ""),
                         sku_id=state["sku_id"],
                         source=origin,
+                        bundle_components=bundle_components,
                         publication_id=str(job.get("job_id") or ""),
                         image_url=published_sku_image(product, platform, fact),
                     )

@@ -31,8 +31,16 @@ def _purchase_snapshot(request, scope, *, payment):
     if payment and request.confirmed_total_fen != view["total_fen"]:
         raise BusinessCapabilityError("ORDER_PAYMENT_AMOUNT_CHANGED", "确认金额与冻结预览不同。")
     products = view.get("items") or [{"candidate": view["candidate"], "quantity": view["quantity"]}]
-    items = [{"商品": item["candidate"]["offer_id"], "规格": item["candidate"]["specification"],
-              "SKU": item["candidate"]["sku_id"], "数量": item["quantity"]} for item in products]
+    aggregated: dict[tuple[str, str, str], dict] = {}
+    for item in products:
+        cand = item["candidate"]
+        key = (str(cand["offer_id"]), str(cand["sku_id"]), str(cand["specification"]))
+        entry = aggregated.get(key)
+        if entry is None:
+            entry = {"商品": key[0], "规格": key[2], "SKU": key[1], "数量": 0}
+            aggregated[key] = entry
+        entry["数量"] += int(item["quantity"])
+    items = list(aggregated.values())
     action = "支付（支付宝直接扣款）" if payment and channel == "alipay" else "支付（先采后付）" if payment else "创建采购订单（本次不付款）"
     summary = (f"{action}；销售订单：{facts['binding']['order_id']}，状态：{facts['sales_order']['order']['state']}；1688 单号：{', '.join(record['order_numbers']) or '尚未创建'}；"
                f"渠道：{channel}；商品 {view['goods_fen']} 分 + 运费 {view['shipping_fen']} 分，合计人民币 {view['total_fen']} 分；"

@@ -61,6 +61,8 @@ const invalid = computed(() => selected.value.find(id => {
       maxValue: definition.max_value, valueType: definition.value_type}, row.value) || !row.value.trim() || ((definition.is_dictionary || definition.value_type === 'enum') && !definition.allow_custom_values && !row.valueId)
     || (definition.unit_options.length > 0 && !row.unitId))
 }))
+const KIT_ATTRIBUTE_IDS = new Set(['14805583', '33663230', '16382542'])
+const editingKitAttribute = computed(() => selected.value.some(id => KIT_ATTRIBUTE_IDS.has(String(id))))
 watch([selected, values, loading, error, invalid], () => {
   emit('change', selected.value.flatMap(id => values.value[id] || []))
   emit('validity', !selected.value.length || (!loading.value && !error.value && !invalid.value))
@@ -75,6 +77,9 @@ watch([selected, values, loading, error, invalid], () => {
     <p v-if="error" role="alert" class="mt-3 text-rose-600">{{ error }} <button type="button" class="underline" @click="load">重新读取</button></p>
     <input v-if="definitions.length" v-model="query" type="search" class="input mt-3" aria-label="搜索商品属性" placeholder="搜索属性名称或编号" />
     <p v-if="invalid" role="alert" class="mt-2 text-rose-600">请修正已勾选属性的值、单位或平台限制错误。</p>
+    <p v-if="editingKitAttribute" role="note" data-testid="yandex-kit-attr-notice" class="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+      正在修改包装件数 / 套装构成相关属性，请确认与本地组合 SKU 定义及实际发货件数保持一致。
+    </p>
     <div class="mt-4 grid gap-4 sm:grid-cols-2">
       <div v-for="attribute in visible" :key="attribute.id" class="rounded-lg border border-accent-200 p-3 dark:border-dark-700" :data-attribute-id="attribute.id">
         <label class="flex items-center gap-2"><input v-model="selected" type="checkbox" :value="attribute.id" :disabled="!writable(attribute) || loading" :aria-label="`修改 ${attribute.name}`" /><span>{{ attribute.name }}</span><span v-if="attribute.required" class="text-xs text-rose-600">{{ missing(attribute.id) ? '必填 · 未填写' : '必填' }}</span></label>

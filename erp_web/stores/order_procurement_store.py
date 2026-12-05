@@ -9,11 +9,16 @@ from uuid import uuid4
 from datetime import datetime
 
 from erp_web.schemas.order_procurement import (
+    ProcurementComponent,
     ProcurementSource,
+    PurchaseAllocation,
     PurchaseRecord,
     PurchaseItem,
     SalesSkuBinding,
     order_line_key,
+    parse_saved_source_json,
+    requirement_key,
+    serialize_saved_source_json,
 )
 from erp_web.schemas.orders import account_in_scope, account_pairs, OrderSnapshot, OrderView, utc_iso
 from erp_web.stores.order_notification_store import OrderNotificationStore
@@ -71,8 +76,12 @@ def _binding_sort_key(binding: SalesSkuBinding):
     )
 
 
-def _master_source_id(master_sku: str, source: ProcurementSource) -> str:
-    payload = {
+def _master_source_id(
+    master_sku: str,
+    source: ProcurementSource,
+    bundle_components: list[ProcurementComponent] | tuple[ProcurementComponent, ...] = (),
+) -> str:
+    payload: dict[str, object] = {
         "master_sku": master_sku,
         "product_url": source.product_url,
         "source_sku_id": source.source_sku_id,
@@ -80,6 +89,17 @@ def _master_source_id(master_sku: str, source: ProcurementSource) -> str:
         "source_spec_id": source.source_spec_id,
         "specification": source.specification,
     }
+    if bundle_components:
+        payload["bundle_components"] = sorted(
+            [
+                c.source.product_url,
+                c.source.source_offer_id,
+                c.source.source_sku_id,
+                c.source.source_spec_id,
+                c.quantity,
+            ]
+            for c in bundle_components
+        )
     return "ms:" + hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:32]
 
 
@@ -211,12 +231,45 @@ class OrderProcurementStore:
         return result
 
     @staticmethod
-    def _purchased(conn, order_id, key, signature):
-        return conn.execute("""SELECT COALESCE(SUM(json_extract(i.value,'$.quantity')),0)
-            FROM order_purchases p, json_each(p.record_json,'$.items') i
-            WHERE p.order_id=? AND p.status='purchased'
-            AND json_extract(i.value,'$.line_key')=? AND json_extract(i.value,'$.line_signature')=?""",
-            (order_id, key, signature)).fetchone()[0]
+    def purchased_quantities_for_records(records) -> tuple[Counter, set[tuple[str, str]]]:
+        """统计有效采购单按 (line_key, line_signature, component_key) 的已采数量及存在分摊冲突的行。"""
+        quantities: Counter = Counter()
+        mismatched_lines: set[tuple[str, str]] = set()
+        for record in records:
+            if record.status != "purchased":
+                continue
+            for item in record.items:
+                if item.allocations:
+                    for alloc in item.allocations:
+                        quantities[alloc.line_key, alloc.line_signature, alloc.component_key] += alloc.quantity
+                        if item.allocation_mismatch:
+                            mismatched_lines.add((alloc.line_key, alloc.line_signature))
+                elif item.line_key:
+                    quantities[item.line_key, item.line_signature, item.component_key] += item.quantity
+                    if item.allocation_mismatch:
+                        mismatched_lines.add((item.line_key, item.line_signature))
+        return quantities, mismatched_lines
+
+    @classmethod
+    def _purchased(cls, conn, order_id, key, signature, component_key: str = ""):
+        rows = conn.execute(
+            "SELECT record_json FROM order_purchases WHERE order_id=? AND status='purchased'",
+            (order_id,),
+        ).fetchall()
+        records = [PurchaseRecord.model_validate_json(row[0]) for row in rows]
+        quantities, _ = cls.purchased_quantities_for_records(records)
+        return quantities[key, signature, component_key]
+
+    def saved_sources_many(self, orders) -> dict[tuple[str, str], dict]:
+        order_ids = list(dict.fromkeys(order.id for order in orders))
+        if not order_ids:
+            return {}
+        with self.orders.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM order_sources WHERE order_id IN (SELECT value FROM json_each(?))",
+                (json.dumps(order_ids, ensure_ascii=False),),
+            ).fetchall()
+        return {(row["order_id"], row["line_key"]): dict(row) for row in rows}
 
     def meta(self, key: str) -> str:
         with self.orders.connect() as conn:
@@ -267,12 +320,15 @@ class OrderProcurementStore:
         seller_sku: str,
     ) -> SalesSkuBinding:
         data = json.loads(raw_json)
+        raw_components = data.get("bundle_components") or []
+        bundle_components = [ProcurementComponent.model_validate(item) for item in raw_components]
         return SalesSkuBinding(
             id=row_id,
             platform=platform,
             store_identity=store_identity,
             seller_sku=seller_sku,
             source=ProcurementSource.model_validate(data["source"]),
+            bundle_components=bundle_components,
             image_url=str(data.get("image_url") or ""),
             origin=data.get("origin") or "alibaba_api",
             scope="master",
@@ -432,6 +488,7 @@ class OrderProcurementStore:
         master_sku: str,
         source: ProcurementSource,
         *,
+        bundle_components: list[ProcurementComponent] | tuple[ProcurementComponent, ...] = (),
         image_url: str = "",
         origin: str = "alibaba_api",
         set_default: bool = True,
@@ -440,7 +497,8 @@ class OrderProcurementStore:
         seller_sku: str = "",
     ) -> SalesSkuBinding:
         now = utc_iso()
-        row_id = _master_source_id(master_sku, source)
+        comps = list(bundle_components or ())
+        row_id = _master_source_id(master_sku, source, comps)
         scope_ids = _identity_list(store_identities)
         with self.orders.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -468,6 +526,7 @@ class OrderProcurementStore:
             prev_img = str(json.loads(old_row["binding_json"]).get("image_url") or "") if old_row else ""
             payload = {
                 "source": source.model_dump(mode="json"),
+                **({"bundle_components": [c.model_dump(mode="json") for c in comps]} if comps else {}),
                 "image_url": image_url or prev_img,
                 "origin": origin,
                 "is_default": set_default,
@@ -680,8 +739,8 @@ class OrderProcurementStore:
     def progress(self, order):
         return self.progress_for_records(order, self.records_many([order])[order.id])
 
-    @staticmethod
-    def progress_for_records(order, records):
+    @classmethod
+    def progress_for_records(cls, order, records, *, line_components=None):
         keys = [order_line_key(line) for line in order.items]
         if (
             not keys
@@ -690,12 +749,22 @@ class OrderProcurementStore:
             or any(line.quantity <= 0 for line in order.items)
         ):
             return "unknown"
-        active = [record for record in records if record.status == 'purchased']
-        quantities = Counter()
-        for record in active:
-            for item in record.items:
-                quantities[item.line_key, item.line_signature] += item.quantity
-        if all(quantities[key, line_signature(line)] >= line.quantity for key, line in zip(keys, order.items)):
+        active = [record for record in records if record.status == "purchased"]
+        quantities, mismatched = cls.purchased_quantities_for_records(active)
+
+        def _line_complete(key, line) -> bool:
+            sig = line_signature(line)
+            if (key, sig) in mismatched:
+                return False
+            comps = (line_components or {}).get(key) or []
+            if comps:
+                return all(
+                    quantities[key, sig, comp.component_key] >= line.quantity * comp.quantity
+                    for comp in comps
+                )
+            return quantities[key, sig, ""] >= line.quantity
+
+        if all(_line_complete(key, line) for key, line in zip(keys, order.items)):
             return "purchased"
         return "partial" if active else "unpurchased"
 
@@ -755,14 +824,14 @@ class OrderProcurementStore:
             summary['packages'] = sorted(values, key=lambda p: (-_tracking_time(p['updated_at']), p['id']))
         return result
 
-    def select(self, request, source: ProcurementSource, accounts):
+    def select(self, request, source: ProcurementSource, accounts, *, components: list[ProcurementComponent] | None = None):
         with self.orders.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             order = self._order(conn, request.order_id, accounts)
             line = self._line(order, request.line_key)
             if order.state in {"cancelled", "delivered"}:
                 raise ValueError("已取消或已送达订单不能更改采购来源")
-            if self._reserved(conn, request.order_id, request.line_key):
+            if self._reserved_for_line(conn, request.order_id, request.line_key):
                 raise ValueError("1688 采购正在提交或等待核验，暂不能修改来源")
             row = conn.execute(
                 "SELECT revision FROM order_sources WHERE order_id=? AND line_key=?",
@@ -777,7 +846,7 @@ class OrderProcurementStore:
                     request.line_key,
                     request.revision + 1,
                     line_signature(line),
-                    source.model_dump_json(),
+                    serialize_saved_source_json(source, components),
                     utc_iso(),
                 ),
             )
@@ -812,8 +881,22 @@ class OrderProcurementStore:
             items = []
             for item in request.items:
                 line = self._line(order, item.line_key) if item.line_key else None
-                items.append(PurchaseItem(**item.model_dump(), id=uuid4().hex,
-                                          line_signature=line_signature(line) if line else ""))
+                sig = line_signature(line) if line else ""
+                dump = item.model_dump()
+                if dump.get("allocations"):
+                    resolved_allocs = []
+                    for alloc in dump["allocations"]:
+                        alloc_line = self._line(order, alloc["line_key"])
+                        resolved_allocs.append({**alloc, "line_signature": line_signature(alloc_line)})
+                    dump["allocations"] = resolved_allocs
+                elif line is not None:
+                    dump["allocations"] = [{
+                        "line_key": item.line_key,
+                        "line_signature": sig,
+                        "component_key": item.component_key,
+                        "quantity": item.quantity,
+                    }]
+                items.append(PurchaseItem(**dump, id=uuid4().hex, line_signature=sig))
             record = PurchaseRecord(id=uuid4().hex, request_id=request.request_id,
                 source_platform=platform, purchase_order_number=request.purchase_order_number,
                 items=items, note=request.note, created_at=utc_iso(), receiving_warehouse=request.receiving_warehouse)
@@ -838,8 +921,19 @@ class OrderProcurementStore:
             conn.commit()
 
     @staticmethod
-    def _reserved(conn, order_id, line_key):
-        return conn.execute("SELECT COALESCE(SUM(quantity),0) FROM order_purchase_reservations WHERE order_id=? AND line_key=? AND state='reserved'", (order_id, line_key)).fetchone()[0]
+    def _reserved(conn, order_id, req_key):
+        return conn.execute(
+            "SELECT COALESCE(SUM(quantity),0) FROM order_purchase_reservations WHERE order_id=? AND line_key=? AND state='reserved'",
+            (order_id, req_key),
+        ).fetchone()[0]
+
+    @staticmethod
+    def _reserved_for_line(conn, order_id, line_key):
+        """检查该销售订单行及其任意组合子件是否存在在途占位。"""
+        return conn.execute(
+            "SELECT COALESCE(SUM(quantity),0) FROM order_purchase_reservations WHERE order_id=? AND state='reserved' AND (line_key=? OR line_key LIKE ?)",
+            (order_id, line_key, f"{line_key}#%"),
+        ).fetchone()[0]
 
     def reserve_purchase(self, ident, binding, quantity, accounts):
         with self.orders.connect() as conn:
@@ -850,20 +944,29 @@ class OrderProcurementStore:
 
     def _reserve_purchase(self, conn, ident, binding, quantity, accounts):
         order = self._order(conn, binding["order_id"], accounts)
-        line = self._line(order, binding["line_key"])
-        source = conn.execute("SELECT * FROM order_sources WHERE order_id=? AND line_key=?", (order.id, binding["line_key"])).fetchone()
+        raw_line_key = binding["line_key"]
+        comp_key = str(binding.get("component_key") or "").strip()
+        line = self._line(order, raw_line_key)
+        source = conn.execute("SELECT * FROM order_sources WHERE order_id=? AND line_key=?", (order.id, raw_line_key)).fetchone()
         if order.state != "pending_shipment" or not source or source["revision"] != binding["revision"] or source["line_signature"] != line_signature(line):
             raise ValueError("订单状态或采购来源已变化，请重新预览")
-        if json.loads(source["source_json"]) != binding["source"]:
-            raise ValueError("采购来源已变化，请重新预览")
-        if self._reserved(conn, order.id, binding["line_key"]):
+        saved_source, saved_components = parse_saved_source_json(source["source_json"])
+        if comp_key:
+            matched_comp = next((c for c in saved_components if c.component_key == comp_key), None)
+            if not matched_comp or matched_comp.source.model_dump(mode="json") != binding["source"]:
+                raise ValueError("采购来源已变化，请重新预览")
+        else:
+            if saved_components or saved_source.model_dump(mode="json") != binding["source"]:
+                raise ValueError("采购来源已变化，请重新预览")
+        req_key = requirement_key(raw_line_key, comp_key)
+        if self._reserved(conn, order.id, req_key):
             raise ValueError("本商品存在正在提交或待核验的采购，请先处理原请求")
         if order.platform == "yandex":
             if not binding.get('receiving_warehouse'):
                 raise ValueError('请先确定采购收货仓库并重新预览')
             self.receiving.validate(conn, order, binding['receiving_warehouse'])
-        frozen = {**binding, "line_signature": line_signature(line)}
-        conn.execute("INSERT INTO order_purchase_reservations VALUES (?,?,?,?,?,'reserved')", (ident, order.id, binding["line_key"], quantity, json.dumps(frozen, ensure_ascii=False)))
+        frozen = {**binding, "component_key": comp_key, "line_signature": line_signature(line)}
+        conn.execute("INSERT INTO order_purchase_reservations VALUES (?,?,?,?,?,'reserved')", (ident, order.id, req_key, quantity, json.dumps(frozen, ensure_ascii=False)))
 
     def validate_reserved_purchase(self, ident, accounts):
         with self.orders.connect() as conn:
@@ -878,7 +981,8 @@ class OrderProcurementStore:
             raise ValueError("采购数量预留不存在，请重新预览")
         binding = json.loads(reservation["binding_json"])
         order = self._order(conn, reservation["order_id"], accounts)
-        line = self._line(order, reservation["line_key"])
+        raw_line_key = binding.get("line_key") or reservation["line_key"].split("#", 1)[0]
+        line = self._line(order, raw_line_key)
         if order.state != "pending_shipment" or binding["line_signature"] != line_signature(line):
             raise ValueError("销售订单状态或商品已变化，不能继续采购")
         if order.platform == "yandex":
@@ -912,9 +1016,26 @@ class OrderProcurementStore:
             if value.status == "cancelled" and not cancelled:
                 raise ValueError("原采购登记已作废，请核对采购结果")
             source = ProcurementSource.model_validate(binding["source"])
-            value.items.append(PurchaseItem(id=ident, line_key=reservation["line_key"],
-                line_signature=binding["line_signature"], quantity=reservation["quantity"], source=source,
-                product_id=source.source_offer_id, sku=source.source_sku_id, title=source.specification))
+            raw_line_key = binding.get("line_key") or reservation["line_key"].split("#", 1)[0]
+            comp_key = str(binding.get("component_key") or "").strip()
+            alloc = PurchaseAllocation(
+                line_key=raw_line_key,
+                line_signature=binding["line_signature"],
+                component_key=comp_key,
+                quantity=reservation["quantity"],
+            )
+            value.items.append(PurchaseItem(
+                id=ident,
+                line_key=raw_line_key,
+                component_key=comp_key,
+                line_signature=binding["line_signature"],
+                quantity=reservation["quantity"],
+                source=source,
+                product_id=source.source_offer_id,
+                sku=source.source_sku_id,
+                title=source.specification,
+                allocations=[alloc],
+            ))
         if cancelled:
             value.status, value.cancelled_at = "cancelled", utc_iso()
         self._save_record(conn, reservation["order_id"], value)

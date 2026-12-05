@@ -123,44 +123,67 @@ class AlibabaSelfPurchaseService:
             logger.exception("万邦采购付款额度入账失败")
 
     @staticmethod
-    def _target(order_id, line_key):
-        return "order:" + json.dumps([order_id, line_key], ensure_ascii=False)
+    def _target(order_id, line_key, component_key: str = ""):
+        parts = [order_id, line_key, component_key] if component_key else [order_id, line_key]
+        return "order:" + json.dumps(parts, ensure_ascii=False)
 
-    def _binding(self, order_id, line_key):
+    def _binding(self, order_id, line_key, component_key: str = ""):
         detail = self.procurement.detail(order_id)
         matches = [r for r in detail["lines"] if r["selection"]["line_key"] == line_key]
         if not line_key or len(matches) != 1:
             raise ValueError("请选择销售订单中的唯一商品行")
         item = matches[0]
         selection = item["selection"]
-        binding = {"order_id": order_id, "line_key": line_key, "revision": selection["revision"], "source": selection["source"]}
+        comp_key = str(component_key or "").strip()
+        if comp_key:
+            comp = next(
+                (c for c in (selection.get("components") or []) if c.get("component_key") == comp_key),
+                None,
+            )
+            if not comp:
+                raise ValueError("组合 SKU 子件来源已变化，请刷新后重试")
+            binding = {
+                "order_id": order_id,
+                "line_key": line_key,
+                "component_key": comp_key,
+                "revision": selection["revision"],
+                "source": comp["source"],
+            }
+        else:
+            binding = {
+                "order_id": order_id,
+                "line_key": line_key,
+                "revision": selection["revision"],
+                "source": selection["source"],
+            }
         return detail, item, binding
 
-    def _purchase_source(self, item):
-        selection = item["selection"]
-        source = selection["source"]
-        if selection["status"] != "confirmed" or not source:
-            return None, "请先确认当前订单商品的采购来源"
+    def _verify_trusted_source(self, source: dict, trusted_sources: list[dict], candidate_id: str):
         try:
             offer = offer_id(source["product_url"])
         except ValueError as exc:
             return None, str(exc)
         if not source["source_sku_id"].isascii() or not source["source_sku_id"].isdigit():
             return None, "采购来源缺少有效的 1688 SKU 编号"
-        # 必须命中当前店铺、销售 SKU 的可信绑定（采集上架记录或经 1688 API 核验绑定的规格）。
-        matches = [c["source"] for c in selection["candidates"]
-                   if c["source"]["product_url"] == source["product_url"]
-                   and c["source"]["source_sku_id"] == source["source_sku_id"]
-                   and c["source"]["specification"] == source["specification"]]
+        matches = [
+            c for c in trusted_sources
+            if c["product_url"] == source["product_url"]
+            and c["source_sku_id"] == source["source_sku_id"]
+            and c["specification"] == source["specification"]
+        ]
         if not matches:
             return None, "当前采购来源尚未通过采集上架或 1688 规格核验，请先选择已有货源或粘贴 1688 链接绑定规格"
-        # 同一商品重新采集或更换货源后，使用用户确认的那份完整规格依据；不混用旧版缺失值。
-        selected = [c for c in matches
-                    if c.get("source_offer_id", "") == source.get("source_offer_id", "")
-                    and c.get("source_spec_id", "") == source.get("source_spec_id", "")]
+        selected = [
+            c for c in matches
+            if c.get("source_offer_id", "") == source.get("source_offer_id", "")
+            and c.get("source_spec_id", "") == source.get("source_spec_id", "")
+        ]
         if not selected:
             return None, "已确认来源与绑定货源的规格标识不一致，请重新确认采购来源"
-        identities = {(c.get("source_offer_id", ""), c.get("source_spec_id", ""), c.get("purchase_block_reason", "")) for c in selected}
+        identities = {
+            (c.get("source_offer_id", ""), c.get("source_spec_id", ""), c.get("purchase_block_reason", ""))
+            for c in selected
+        }
         if len(identities) != 1:
             return None, "同一销售 SKU 对应多个不同的采购规格，无法确定本次下单规格"
         saved_offer, spec, reason = next(iter(identities))
@@ -172,29 +195,174 @@ class AlibabaSelfPurchaseService:
             return None, "采集商品编号与采购链接不一致，请核对来源"
         if source.get("source_offer_id") != saved_offer or source.get("source_spec_id") != spec:
             return None, "已确认来源与绑定货源的规格标识不一致，请重新确认采购来源"
-        return {"candidate": {"id": str(selection["revision"]), "offer_id": offer,
-                "sku_id": source["source_sku_id"], "specification": source["specification"],
-                "product_url": source["product_url"]}, "spec_id": spec}, ""
+        return {
+            "candidate": {
+                "id": candidate_id,
+                "offer_id": offer,
+                "sku_id": source["source_sku_id"],
+                "specification": source["specification"],
+                "product_url": source["product_url"],
+            },
+            "spec_id": spec,
+        }, ""
 
-    def options(self, order_id, line_key):
-        detail, item, binding = self._binding(order_id, line_key)
-        resolved, reason = self._purchase_source(item)
-        if not reason and detail["order"]["state"] != "pending_shipment":
-            reason = "只有待发货的销售订单可以自动采购"
+    def _purchase_source(self, item):
+        selection = item["selection"]
+        source = selection["source"]
+        if selection["status"] != "confirmed" or not source:
+            return None, "请先确认当前订单商品的采购来源"
+        if selection.get("components"):
+            return None, "组合 SKU 请按子件合单采购"
+        trusted = [c["source"] for c in selection["candidates"] if not c.get("bundle_components")]
+        return self._verify_trusted_source(source, trusted, str(selection["revision"]))
+
+    def _purchase_component_source(self, item, comp: dict):
+        selection = item["selection"]
+        if selection["status"] != "confirmed":
+            return None, "请先确认当前订单商品的采购来源"
+        comp_key = str(comp.get("component_key") or "").strip()
+        trusted = [
+            bc["source"]
+            for c in selection["candidates"]
+            for bc in (c.get("bundle_components") or [])
+            if isinstance(bc, dict) and isinstance(bc.get("source"), dict)
+        ]
+        return self._verify_trusted_source(comp["source"], trusted, f"{selection['revision']}:{comp_key}")
+
+    def _warehouse_context(self, detail: dict):
+        order_id = detail["order"]["id"]
+        required = detail["order"]["platform"] == "yandex"
         warehouse = None
-        required = detail['order']['platform'] == 'yandex'
+        warehouse_error = ""
         if required:
             try:
                 warehouse = self.receiving.checked(order_id)
             except ValueError as exc:
-                reason = reason or str(exc)
+                warehouse_error = str(exc)
+        return required, warehouse, warehouse_error
+
+    def _resolve_purchase_address(self, detail: dict, req, config: dict):
+        receiving = self.receiving.checked(detail["order"]["id"]) if detail["order"]["platform"] == "yandex" else None
+        if receiving:
+            if req.address is not None or req.address_id or req.receiving_revision != receiving["revision"]:
+                raise ValueError("请使用已确定采购收货仓的当前地址重新预览")
+            return receiving, receiving["address"]
+        if req.receiving_revision:
+            raise ValueError("当前平台订单不使用 Yandex 收货仓版本，请选择收货地址")
+        if req.address is not None:
+            return None, req.address.model_dump()
+        saved = self._load_saved_addresses(config, refresh=False)
+        matches = [(candidate, fields) for candidate, fields in saved if candidate["id"] == req.address_id]
+        if len(matches) != 1 and self.read_cache is not None:
+            saved = self._load_saved_addresses(config, refresh=True)
+            matches = [(candidate, fields) for candidate, fields in saved if candidate["id"] == req.address_id]
+        if len(matches) != 1:
+            raise ValueError("收货地址已变化，请刷新地址列表并重新选择")
+        selected, address = matches[0]
+        if selected["blocked_reason"]:
+            raise ValueError(selected["blocked_reason"])
+        return None, address
+
+    def _line_bundle_records(self, order_id: str, line_key: str, scope: str, component_key: str = ""):
+        rows = self.store.batch_records(order_id, scope)
+        matched = []
+        for row in rows:
+            preview_items = (row.get("payload") or {}).get("view", {}).get("items") or []
+            if any(
+                it.get("line_key") == line_key
+                and (not component_key or it.get("component_key", "") == component_key)
+                for it in preview_items
+            ):
+                matched.append(public_record(row))
+        return matched
+
+    def options(self, order_id, line_key, *, component_key: str = ""):
+        detail, item, _ = self._binding(order_id, line_key)
+        required, warehouse, warehouse_error = self._warehouse_context(detail)
         scope = account_scope(self.config_provider())
-        return {"warehouse_required": required, "receiving_revision": warehouse['revision'] if warehouse else 0,
-                "warehouse_name": warehouse['warehouse_name'] if warehouse else '', "receiving_address": warehouse['address'] if warehouse else None,
-                "ok": True, "candidates": [resolved["candidate"]] if resolved else [],
-                "remaining_quantity": item["remaining_quantity"], "can_purchase": not reason,
-                "blocked_reason": reason,
-                "records": [public_record(r) for r in self.store.records(self._target(order_id, line_key), scope)]}
+        selection = item["selection"]
+        sel_components = selection.get("components") or []
+        state_error = "" if detail["order"]["state"] == "pending_shipment" else "只有待发货的销售订单可以自动采购"
+
+        if sel_components:
+            progress_by_key = {cp["component_key"]: cp for cp in (item.get("components") or [])}
+            comp_options = []
+            for comp in sel_components:
+                ck = comp["component_key"]
+                resolved, reason = self._purchase_component_source(item, comp)
+                reason = reason or state_error or warehouse_error
+                prog = progress_by_key.get(ck) or {}
+                unit_qty = int(comp["quantity"])
+                req_qty = int(prog.get("required_quantity", item["line"]["quantity"] * unit_qty))
+                bought_qty = int(prog.get("purchased_quantity", 0))
+                rem_qty = int(prog.get("remaining_quantity", max(0, req_qty - bought_qty)))
+                comp_options.append({
+                    "component_key": ck,
+                    "specification": comp["source"]["specification"],
+                    "supplier": comp["source"].get("supplier", ""),
+                    "unit_quantity": unit_qty,
+                    "required_quantity": req_qty,
+                    "purchased_quantity": bought_qty,
+                    "remaining_quantity": rem_qty,
+                    "can_purchase": not reason,
+                    "blocked_reason": reason,
+                    "candidate": resolved["candidate"] if resolved else None,
+                    "records": self._line_bundle_records(order_id, line_key, scope, ck),
+                })
+            if component_key:
+                chosen = next((c for c in comp_options if c["component_key"] == component_key), None)
+                if not chosen:
+                    raise ValueError("组合 SKU 子件来源已变化，请刷新后重试")
+                return {
+                    "warehouse_required": required,
+                    "receiving_revision": warehouse["revision"] if warehouse else 0,
+                    "warehouse_name": warehouse["warehouse_name"] if warehouse else "",
+                    "receiving_address": warehouse["address"] if warehouse else None,
+                    "ok": True,
+                    "is_bundle": True,
+                    "line_quantity": item["line"]["quantity"],
+                    "candidates": [chosen["candidate"]] if chosen["candidate"] else [],
+                    "remaining_quantity": chosen["remaining_quantity"],
+                    "can_purchase": chosen["can_purchase"],
+                    "blocked_reason": chosen["blocked_reason"],
+                    "records": chosen["records"],
+                }
+            first_error = next((c["blocked_reason"] for c in comp_options if c["blocked_reason"]), "")
+            any_ok = any(c["can_purchase"] for c in comp_options)
+            return {
+                "warehouse_required": required,
+                "receiving_revision": warehouse["revision"] if warehouse else 0,
+                "warehouse_name": warehouse["warehouse_name"] if warehouse else "",
+                "receiving_address": warehouse["address"] if warehouse else None,
+                "ok": True,
+                "is_bundle": True,
+                "line_quantity": item["line"]["quantity"],
+                "components": comp_options,
+                "candidates": [c["candidate"] for c in comp_options if c["candidate"]],
+                "remaining_quantity": item["remaining_quantity"],
+                "can_purchase": any_ok and not first_error,
+                "blocked_reason": "" if (any_ok and not first_error) else first_error,
+                "records": self._line_bundle_records(order_id, line_key, scope),
+            }
+
+        if component_key:
+            raise ValueError("采购来源已变化，请刷新后重试")
+        resolved, reason = self._purchase_source(item)
+        reason = reason or state_error or warehouse_error
+        return {
+            "warehouse_required": required,
+            "receiving_revision": warehouse["revision"] if warehouse else 0,
+            "warehouse_name": warehouse["warehouse_name"] if warehouse else "",
+            "receiving_address": warehouse["address"] if warehouse else None,
+            "ok": True,
+            "is_bundle": False,
+            "line_quantity": item["line"]["quantity"],
+            "candidates": [resolved["candidate"]] if resolved else [],
+            "remaining_quantity": item["remaining_quantity"],
+            "can_purchase": not reason,
+            "blocked_reason": reason,
+            "records": [public_record(r) for r in self.store.records(self._target(order_id, line_key), scope)],
+        }
 
     @staticmethod
     def _reservation_ids(row):
@@ -204,62 +372,139 @@ class AlibabaSelfPurchaseService:
 
     def batch_options(self, order_id):
         detail = self.procurement.detail(order_id)
-        if detail['order']['platform'] != 'yandex':
-            raise ValueError('批量采购目前仅支持 Yandex 订单')
+        required, warehouse, _ = self._warehouse_context(detail)
         lines = []
-        for item in detail['lines']:
-            key = item['selection']['line_key']
-            lines.append({'line_key': key, 'title': item['line']['title'], 'sku': item['line']['sku'],
-                          'supplier': (item['selection']['source'] or {}).get('supplier', ''),
-                          'options': self.options(order_id, key)})
-        return {'ok': True, 'lines': lines, 'records': [public_record(row) for row in
-                self.store.batch_records(order_id, account_scope(self.config_provider()))]}
+        for item in detail["lines"]:
+            key = item["selection"]["line_key"]
+            sel_components = item["selection"].get("components") or []
+            if sel_components:
+                line_opts = self.options(order_id, key)
+                for comp_opt in line_opts.get("components") or []:
+                    ck = comp_opt["component_key"]
+                    lines.append({
+                        "line_key": key,
+                        "component_key": ck,
+                        "is_bundle": True,
+                        "unit_quantity": comp_opt["unit_quantity"],
+                        "line_quantity": item["line"]["quantity"],
+                        "bundle_title": item["line"]["title"],
+                        "title": f"{item['line']['title']} · {comp_opt['specification']}（每套×{comp_opt['unit_quantity']}）",
+                        "sku": item["line"]["sku"],
+                        "supplier": comp_opt["supplier"],
+                        "options": {
+                            "warehouse_required": required,
+                            "receiving_revision": warehouse["revision"] if warehouse else 0,
+                            "warehouse_name": warehouse["warehouse_name"] if warehouse else "",
+                            "receiving_address": warehouse["address"] if warehouse else None,
+                            "ok": True,
+                            "is_bundle": True,
+                            "line_quantity": item["line"]["quantity"],
+                            "candidates": [comp_opt["candidate"]] if comp_opt["candidate"] else [],
+                            "remaining_quantity": comp_opt["remaining_quantity"],
+                            "can_purchase": comp_opt["can_purchase"],
+                            "blocked_reason": comp_opt["blocked_reason"],
+                            "records": comp_opt["records"],
+                        },
+                    })
+            else:
+                lines.append({
+                    "line_key": key,
+                    "component_key": "",
+                    "is_bundle": False,
+                    "title": item["line"]["title"],
+                    "sku": item["line"]["sku"],
+                    "supplier": (item["selection"]["source"] or {}).get("supplier", ""),
+                    "options": self.options(order_id, key),
+                })
+        return {
+            "ok": True,
+            "warehouse_required": required,
+            "receiving_revision": warehouse["revision"] if warehouse else 0,
+            "warehouse_name": warehouse["warehouse_name"] if warehouse else "",
+            "receiving_address": warehouse["address"] if warehouse else None,
+            "lines": lines,
+            "records": [
+                public_record(row)
+                for row in self.store.batch_records(order_id, account_scope(self.config_provider()))
+            ],
+        }
 
     def _check_batch_items(self, items):
         for item in items:
-            binding = item['binding']
-            candidate = self._candidate(binding['order_id'], binding['line_key'], item['candidate']['id'], item['quantity'])
-            current = self._binding(binding['order_id'], binding['line_key'])[2]
-            if candidate != item['candidate'] or any(current[k] != binding[k] for k in current):
-                raise ValueError('采购来源已变化，请重新预览')
+            binding = item["binding"]
+            comp_key = str(binding.get("component_key") or "").strip()
+            candidate = self._candidate(
+                binding["order_id"],
+                binding["line_key"],
+                item["candidate"]["id"],
+                item["quantity"],
+                component_key=comp_key,
+            )
+            current = self._binding(binding["order_id"], binding["line_key"], component_key=comp_key)[2]
+            if candidate != item["candidate"] or any(current[k] != binding.get(k) for k in current):
+                raise ValueError("采购来源已变化，请重新预览")
 
     def batch_preview(self, body):
         req = BatchPurchasePreviewRequest.model_validate(body)
         detail = self.procurement.detail(req.order_id)
-        if detail['order']['platform'] != 'yandex':
-            raise ValueError('批量采购目前仅支持 Yandex 订单')
-        receiving = self.receiving.checked(req.order_id)
-        if receiving['revision'] != req.receiving_revision:
-            raise ValueError('收货仓已变化，请刷新后重新预览')
         config = self.config_provider()
+        receiving, address = self._resolve_purchase_address(detail, req, config)
         items = []
         for entry in req.items:
-            candidate = self._candidate(req.order_id, entry.line_key, entry.candidate_id, entry.quantity)
-            _, line, binding = self._binding(req.order_id, entry.line_key)
-            binding['receiving_warehouse'] = receiving
-            items.append({'candidate': candidate, 'binding': binding, 'quantity': entry.quantity,
-                          'spec_id': binding['source']['source_spec_id'], 'title': line['line']['title'],
-                          'supplier': binding['source']['supplier']})
-        address = receiving['address']
+            comp_key = str(entry.component_key or "").strip()
+            candidate = self._candidate(
+                req.order_id,
+                entry.line_key,
+                entry.candidate_id,
+                entry.quantity,
+                component_key=comp_key,
+            )
+            _, line, binding = self._binding(req.order_id, entry.line_key, component_key=comp_key)
+            if receiving:
+                binding["receiving_warehouse"] = receiving
+            title = (
+                f"{line['line']['title']} · {binding['source']['specification']}"
+                if comp_key
+                else line["line"]["title"]
+            )
+            items.append({
+                "candidate": candidate,
+                "binding": binding,
+                "quantity": entry.quantity,
+                "spec_id": binding["source"]["source_spec_id"],
+                "title": title,
+                "supplier": binding["source"]["supplier"],
+            })
         cargo = group_cargo(items)
         # 供应商展示名不是身份，按 1688 预览的实际分单结果构造提交组。
         groups = preview_groups(self.client_factory(config).preview_order(address, cargo), items, address)
         self._check_batch_items(items)
-        if account_scope(config) != account_scope(self.config_provider()) or self.receiving.checked(req.order_id) != receiving:
-            raise ValueError('授权或收货仓已变化，请重新预览')
+        if account_scope(config) != account_scope(self.config_provider()):
+            raise ValueError("授权已变化，请重新预览")
+        if receiving and self.receiving.checked(req.order_id) != receiving:
+            raise ValueError("收货仓已变化，请重新预览")
         records = []
         previewed_at = time.time()
         for group, view in groups:
-            targets = [self._target(req.order_id, item['binding']['line_key']) for item in group]
-            target = 'batch:' + hashlib.sha256(json.dumps(targets).encode()).hexdigest()
-            payload = {'binding': {'order_id': req.order_id, 'receiving_warehouse': receiving}, 'items': group,
-                       'targets': targets, 'purchase': {'address': address, 'cargo': group_cargo(group)}, 'view': view,
-                       'previewed_at': previewed_at}
+            targets = [
+                self._target(req.order_id, item["binding"]["line_key"], item["binding"].get("component_key", ""))
+                for item in group
+            ]
+            target = "batch:" + hashlib.sha256(json.dumps(targets).encode()).hexdigest()
+            payload = {
+                "binding": {"order_id": req.order_id, "receiving_warehouse": receiving},
+                "items": group,
+                "targets": targets,
+                "purchase": {"address": address, "cargo": group_cargo(group)},
+                "view": view,
+                "previewed_at": previewed_at,
+            }
             records.append(public_record(self.store.preview(target, account_scope(config), payload)))
-        return {'ok': True, 'records': records}
+        return {"ok": True, "records": records}
 
-    def addresses(self, order_id, line_key, *, refresh=False):
-        self._binding(order_id, line_key)
+    def addresses(self, order_id, line_key="", *, refresh=False):
+        if str(line_key or "").strip():
+            self._binding(order_id, line_key)
         accounts = self.procurement.accounts_provider()
         order = self.procurement.store.order(order_id, accounts)
         items = order_addresses(order, self.address_notes, accounts)
@@ -274,11 +519,14 @@ class AlibabaSelfPurchaseService:
 
     def parse_address(self, body):
         req = ParsePurchaseAddressRequest.model_validate(body)
-        self._binding(req.order_id, req.line_key)
+        if req.line_key:
+            self._binding(req.order_id, req.line_key)
+        else:
+            self.procurement.store.order(req.order_id, self.procurement.accounts_provider())
         return parse_address(req.text)
 
-    def _candidate(self, order_id, line_key, candidate_id, quantity):
-        options = self.options(order_id, line_key)
+    def _candidate(self, order_id, line_key, candidate_id, quantity, *, component_key: str = ""):
+        options = self.options(order_id, line_key, component_key=component_key)
         if options["blocked_reason"]:
             raise ValueError("不能自动采购：" + options["blocked_reason"])
         matches = [c for c in options["candidates"] if c["id"] == candidate_id]
@@ -309,26 +557,7 @@ class AlibabaSelfPurchaseService:
         config = self.config_provider()
         client = self.client_factory(config)
         spec = binding["source"]["source_spec_id"]
-        receiving = self.receiving.checked(req.order_id) if detail['order']['platform'] == 'yandex' else None
-        if receiving:
-            if req.address is not None or req.address_id or req.receiving_revision != receiving['revision']:
-                raise ValueError('请使用已确定采购收货仓的当前地址重新预览')
-            address = receiving['address']
-        elif req.address is not None:
-            address = req.address.model_dump()
-        else:
-            saved = self._load_saved_addresses(config, refresh=False)
-            matches = [(candidate, fields) for candidate, fields in saved
-                       if candidate["id"] == req.address_id]
-            if len(matches) != 1 and self.read_cache is not None:
-                saved = self._load_saved_addresses(config, refresh=True)
-                matches = [(candidate, fields) for candidate, fields in saved
-                           if candidate["id"] == req.address_id]
-            if len(matches) != 1:
-                raise ValueError("收货地址已变化，请刷新地址列表并重新选择")
-            selected, address = matches[0]
-            if selected["blocked_reason"]:
-                raise ValueError(selected["blocked_reason"])
+        receiving, address = self._resolve_purchase_address(detail, req, config)
         cargo = [{"offer_id": candidate["offer_id"], "spec_id": spec, "quantity": req.quantity}]
         view = normalized_preview(client.preview_order(address, cargo), candidate, address, req.quantity, spec)
         if self._candidate(req.order_id, req.line_key, req.candidate_id, req.quantity) != candidate or account_scope(config) != account_scope(self.config_provider()):

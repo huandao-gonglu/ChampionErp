@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchOrderDetail, procurementCommand } from '@/api/orders'
 import { setDefaultSkuSource } from '@/api/skuSources'
-import type { OrderDetail, OrderSnapshot, ProcurementLine, SalesSkuBinding } from '@/types/orders'
+import type { OrderDetail, OrderSnapshot, ProcurementLine, PurchaseRecord, SalesSkuBinding } from '@/types/orders'
 import OrderSourceDialog from './OrderSourceDialog.vue'
 import SkuSourceManagerDialog from './SkuSourceManagerDialog.vue'
 import OrderAmountDetails from './OrderAmountDetails.vue'
@@ -11,6 +11,7 @@ import AlibabaSelfPurchaseDialog from './AlibabaSelfPurchaseDialog.vue'
 const props = defineProps<{
   item: ProcurementLine
   order: OrderSnapshot
+  purchases?: PurchaseRecord[]
 }>()
 const emit = defineEmits<{
   updated: [detail: OrderDetail]
@@ -24,6 +25,20 @@ const skuSourceManagerOpen = ref(false)
 const alibabaPurchaseOpen = ref(false)
 const expanded = ref(false)
 const selection = computed(() => props.item.selection)
+const bundleComponents = computed(() => (props.item.is_bundle && props.item.components?.length ? props.item.components : []))
+const hasAllocationMismatch = computed(() => {
+  const lineKey = selection.value.line_key
+  if (!lineKey || !props.purchases?.length) return false
+  return props.purchases.some(
+    record =>
+      record.status !== 'cancelled' &&
+      record.items.some(
+        entry =>
+          entry.allocation_mismatch === true &&
+          (entry.line_key === lineKey || entry.allocations?.some(alloc => alloc.line_key === lineKey)),
+      ),
+  )
+})
 const editable = computed(
   () =>
     !['cancelled', 'delivered'].includes(props.order.state) &&
@@ -111,10 +126,25 @@ defineExpose({ showSource: () => { expanded.value = true } })
   <article class="order-procurement-line">
     <div class="procurement-sku-row" role="row">
       <div role="cell" class="sku-specification" data-label="规格">
-        <strong :title="item.line.sku">{{ selection.source?.specification || item.line.sku || '规格未提供' }}</strong>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <strong :title="item.line.sku">{{ selection.source?.specification || item.line.sku || '规格未提供' }}</strong>
+          <span
+            v-if="bundleComponents.length"
+            data-testid="order-line-bundle-badge"
+            class="inline-flex items-center rounded bg-primary-50 px-1.5 py-0.5 text-[11px] font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300"
+          >组合 SKU</span>
+        </div>
         <span class="order-muted" :title="item.line.sku">
           {{ item.line.sku || '销售 SKU 未提供' }}
         </span>
+        <ul v-if="bundleComponents.length" class="mt-1 space-y-0.5 text-xs text-accent-600 dark:text-accent-300" data-testid="order-line-bundle-components">
+          <li v-for="comp in bundleComponents" :key="comp.component_key">
+            {{ comp.source.specification || comp.component_key }} · 每套×{{ comp.unit_quantity }} · 已采 {{ comp.purchased_quantity }} / {{ comp.required_quantity }}
+          </li>
+        </ul>
+        <p v-if="hasAllocationMismatch" role="alert" data-testid="allocation-mismatch-warning" class="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+          合并采购数量与 1688 实际回执不一致，请人工核对分摊数量。
+        </p>
       </div>
       <div role="cell" class="sku-number" data-label="需求">
         {{ item.line.quantity }}
@@ -204,6 +234,17 @@ defineExpose({ showSource: () => { expanded.value = true } })
           <div><dt>采购规格</dt><dd>{{ selection.source.specification }}</dd></div>
           <div><dt>来源 SKU</dt><dd>{{ selection.source.source_sku_id || '未提供，请核对规格' }}</dd></div>
         </dl>
+        <div v-if="bundleComponents.length" class="mb-3 rounded-lg border border-accent-200/80 bg-white/80 p-2.5 text-xs dark:border-dark-700 dark:bg-dark-900/50">
+          <p class="font-semibold text-accent-800 dark:text-accent-100">组合子件清单（按 {{ item.line.quantity }} 套展开）</p>
+          <ul class="mt-1.5 space-y-1">
+            <li v-for="comp in bundleComponents" :key="comp.component_key" class="flex flex-wrap items-center justify-between gap-2">
+              <span>{{ comp.source.specification || comp.component_key }}（SKU {{ comp.source.source_sku_id || '—' }}）· 每套×{{ comp.unit_quantity }}</span>
+              <span :class="comp.remaining_quantity === 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'">
+                已采 {{ comp.purchased_quantity }} / {{ comp.required_quantity }}
+              </span>
+            </li>
+          </ul>
+        </div>
         <div class="order-actions">
           <a
             class="order-button"

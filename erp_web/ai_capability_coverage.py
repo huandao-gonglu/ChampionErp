@@ -189,6 +189,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         "/api/sku-sources/resolve-1688",
         "/api/sku-sources/query",
         "/api/sku-sources/bind",
+        "/api/sku-sources/bind-bundle",
         "/api/sku-sources/set-default",
         "/api/sku-sources/remove",
         "/api/sku-sources/link-master",
@@ -589,6 +590,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         business_domain="商品与草稿",
         disposition="capability",
         capability_names=("draft_save",),
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST",
+        path="/api/drafts/bundle-sku",
+        business_domain="商品与草稿",
+        disposition="capability",
+        capability_names=("draft_bundle_sku_save",),
     ),
     AiCapabilityCoverageEntry(
         method="POST",

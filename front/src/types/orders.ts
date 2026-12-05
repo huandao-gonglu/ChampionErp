@@ -136,6 +136,25 @@ export interface ProcurementSource {
   sku_url: string
   sku_url_verified: boolean
 }
+export interface ProcurementComponent {
+  component_key: string
+  source: ProcurementSource
+  quantity: number
+}
+export interface ProcurementComponentProgress {
+  component_key: string
+  source: ProcurementSource
+  unit_quantity: number
+  required_quantity: number
+  purchased_quantity: number
+  remaining_quantity: number
+}
+export interface PurchaseAllocation {
+  line_key: string
+  line_signature?: string
+  component_key?: string
+  quantity: number
+}
 export interface SalesSkuBinding {
   id: string
   platform?: OrderPlatform
@@ -154,6 +173,7 @@ export interface SalesSkuBinding {
   is_default?: boolean
   updated_at?: string
   source: ProcurementSource
+  bundle_components?: ProcurementComponent[]
 }
 export interface ResolvedAlibabaSku {
   source_sku_id: string
@@ -192,6 +212,7 @@ export interface SkuSourceSummary extends SkuSourceTarget {
 export interface PurchaseItem {
   id: string
   line_key: string
+  component_key?: string
   line_signature: string
   product_id: string
   sku: string
@@ -199,6 +220,8 @@ export interface PurchaseItem {
   quantity: number
   source: ProcurementSource | null
   image_url: string
+  allocations?: PurchaseAllocation[]
+  allocation_mismatch?: boolean
 }
 export interface PurchaseRecord {
   receiving_warehouse?: import('@/api/receivingWarehouse').ReceivingWarehouse | null
@@ -220,10 +243,13 @@ export interface ProcurementLine {
     revision: number
     status: 'unmatched' | 'matched' | 'ambiguous' | 'confirmed'
     source: ProcurementSource | null
+    components?: ProcurementComponent[]
     candidates: SalesSkuBinding[]
     reason: string
   }
   product_id: string
+  is_bundle?: boolean
+  components?: ProcurementComponentProgress[]
   purchased_quantity: number
   remaining_quantity: number
 }

@@ -122,6 +122,10 @@ def handle_sku_source_bind(handler):
     _sku_source_command(handler, "bind")
 
 
+def handle_sku_source_bind_bundle(handler):
+    _sku_source_command(handler, "bind-bundle")
+
+
 def handle_sku_source_set_default(handler):
     _sku_source_command(handler, "set-default")
 
@@ -255,6 +259,7 @@ POST_HANDLERS = {
     "/api/sku-sources/resolve-1688": handle_sku_source_resolve_1688,
     "/api/sku-sources/query": handle_sku_source_query,
     "/api/sku-sources/bind": handle_sku_source_bind,
+    "/api/sku-sources/bind-bundle": handle_sku_source_bind_bundle,
     "/api/sku-sources/set-default": handle_sku_source_set_default,
     "/api/sku-sources/remove": handle_sku_source_remove,
     "/api/sku-sources/link-master": handle_sku_source_link_master,

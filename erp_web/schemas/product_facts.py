@@ -60,3 +60,58 @@ class ProductSkuFactsUpdateResult(BaseModel):
     updated_at: Identity
     changed_count: int = Field(ge=0)
     sku_ids: list[Identity]
+
+
+class BundleComponentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    sku_id: Identity
+    quantity: Annotated[int, Field(ge=1, le=1000, strict=True)]
+
+
+class DraftBundleSkuSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    draft_id: Identity
+    expected_product_updated_at: Identity
+    expected_draft_updated_at: Identity
+    sku_id: str = Field(default="", max_length=160)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    options: dict[str, str] = Field(default_factory=dict)
+    bundle_components: list[BundleComponentInput] = Field(min_length=1, max_length=20)
+    weight_kg: Measurement | None = None
+    weight_override: bool = False
+    package_dimensions: PackageDimensionsPatch | None = None
+    barcode: str | None = Field(default=None, max_length=128)
+    active: bool = True
+    selected: bool = True
+    stock: Annotated[int, Field(ge=0, strict=True)] | None = None
+
+    @model_validator(mode="after")
+    def validate_bundle(self):
+        ids = [item.sku_id for item in self.bundle_components]
+        if len(set(ids)) != len(ids):
+            raise ValueError("组合 SKU 不能重复包含同一子 SKU。")
+        if sum(item.quantity for item in self.bundle_components) < 2:
+            raise ValueError("组合 SKU 总件数至少为 2 件（多件装或 2 个以上子 SKU 组合）。")
+        if self.weight_override and self.weight_kg is None and (
+            self.package_dimensions is None or self.package_dimensions.weight_kg is None
+        ):
+            raise ValueError("手动微调重量时必须提供大于 0 的重量（kg）。")
+        return self
+
+
+class DraftBundleSkuSaveResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    product_id: Identity
+    draft_id: Identity
+    sku_id: Identity
+    sku: str
+    product_updated_at: Identity
+    draft_updated_at: Identity
+    cost_cny: str
+    weight_kg: str
+    total_units: int = Field(ge=2)
+    created: bool
+    dimensions_cleared: bool
+    pricing_invalidated: bool
+    active: bool
+    selected: bool

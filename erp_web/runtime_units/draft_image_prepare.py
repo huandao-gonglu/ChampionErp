@@ -121,6 +121,7 @@ def _reusable_batch_items(store, product, draft_id: str, fingerprint: str, plan)
         or prev_plan.user_prompt != plan.user_prompt
         or prev_plan.preset_id != plan.preset_id
         or prev_plan.aspect_ratio != plan.aspect_ratio
+        or bool(prev_plan.allow_main_image_text) != bool(plan.allow_main_image_text)
     ):
         return {}
     pool_ids = {item["id"] for item in product.get("source", {}).get("image_pool", []) if item.get("id")}

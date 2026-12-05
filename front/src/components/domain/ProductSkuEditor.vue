@@ -9,6 +9,7 @@ import {
   PhProhibit,
   PhWarningCircle,
 } from '@phosphor-icons/vue'
+import BundleSkuDialog, { type BundleSkuFormResult } from './BundleSkuDialog.vue'
 import ProductAttributesEditor from './ProductAttributesEditor.vue'
 import SkuImagePicker from './SkuImagePicker.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
@@ -28,6 +29,109 @@ const emit = defineEmits<{ assignUpc: [] }>()
 const expanded = ref('')
 const skuFilter = ref<'all' | 'missing' | 'inactive'>('all')
 const preview = ref<{ url: string; name: string } | null>(null)
+const bundleDialogOpen = ref(false)
+const editingBundleId = ref('')
+const editingBundleSku = computed(() =>
+  editingBundleId.value ? rows.value.find(r => r.id === editingBundleId.value) || null : null,
+)
+
+function isBundleRow(row: ProductSku) {
+  return Boolean(row.bundle_components && row.bundle_components.length > 0)
+}
+
+function bundleUnits(row: ProductSku) {
+  return (row.bundle_components || []).reduce((sum, c) => sum + (c.quantity || 0), 0)
+}
+
+function bundleSummary(row: ProductSku) {
+  return (row.bundle_components || []).map(c => {
+    const child = rows.value.find(item => item.id === c.sku_id)
+    return `${child?.name || c.sku_id}×${c.quantity}`
+  }).join(' + ')
+}
+
+function formatDerived(val: number): string {
+  const s = val.toFixed(4).replace(/\.?0+$/, '')
+  return s === '' || s === '-0' ? '0' : s
+}
+
+function applyBundleForm(form: BundleSkuFormResult) {
+  const byId = new Map(rows.value.map(item => [item.id, item]))
+  let costSum = 0
+  let costOk = true
+  let weightSum = 0
+  let weightOk = true
+  let minStock = Infinity
+  let stockOk = true
+  let battery = false
+  let liquid = false
+  for (const comp of form.bundle_components) {
+    const child = byId.get(comp.sku_id)
+    if (!child) { costOk = false; weightOk = false; stockOk = false; continue }
+    const c = Number(child.cost_cny)
+    if (String(child.cost_cny || '').trim() === '' || !Number.isFinite(c) || c < 0) costOk = false
+    else costSum += c * comp.quantity
+    const w = Number(child.package_dimensions?.weight_kg)
+    if (!String(child.package_dimensions?.weight_kg || '').trim() || !Number.isFinite(w) || w <= 0) weightOk = false
+    else weightSum += w * comp.quantity
+    const st = String(child.supplier_stock || '').trim()
+    if (!/^\d+$/.test(st)) stockOk = false
+    else minStock = Math.min(minStock, Math.floor(Number(st) / comp.quantity))
+    if (child.battery) battery = true
+    if (child.liquid) liquid = true
+  }
+  const weightText = form.weight_override && form.weight_kg !== undefined
+    ? String(form.weight_kg)
+    : (weightOk ? formatDerived(weightSum) : '')
+  if (form.sku_id) {
+    const target = rows.value.find(item => item.id === form.sku_id)
+    if (target) {
+      target.name = form.name
+      target.bundle_components = form.bundle_components
+      target.weight_override = form.weight_override || undefined
+      target.cost_cny = costOk ? formatDerived(costSum) : ''
+      target.supplier_stock = stockOk && Number.isFinite(minStock) ? String(minStock) : ''
+      target.battery = battery
+      target.liquid = liquid
+      target.barcode = form.barcode
+      target.active = form.active
+      target.package_dimensions = {
+        length_cm: form.package_dimensions?.length_cm !== undefined ? String(form.package_dimensions.length_cm) : '',
+        width_cm: form.package_dimensions?.width_cm !== undefined ? String(form.package_dimensions.width_cm) : '',
+        height_cm: form.package_dimensions?.height_cm !== undefined ? String(form.package_dimensions.height_cm) : '',
+        weight_kg: weightText,
+      }
+    }
+  } else {
+    const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `bundle_${Date.now()}`
+    rows.value.push({
+      id,
+      source_sku_id: '',
+      name: form.name,
+      options: {},
+      cost_cny: costOk ? formatDerived(costSum) : '',
+      supplier_stock: stockOk && Number.isFinite(minStock) ? String(minStock) : '',
+      image_asset_id: '',
+      barcode: form.barcode,
+      package_dimensions: {
+        length_cm: form.package_dimensions?.length_cm !== undefined ? String(form.package_dimensions.length_cm) : '',
+        width_cm: form.package_dimensions?.width_cm !== undefined ? String(form.package_dimensions.width_cm) : '',
+        height_cm: form.package_dimensions?.height_cm !== undefined ? String(form.package_dimensions.height_cm) : '',
+        weight_kg: weightText,
+      },
+      battery,
+      liquid,
+      active: form.active,
+      source_snapshot: {},
+      bundle_components: form.bundle_components,
+      ...(form.weight_override ? { weight_override: true } : {}),
+    })
+    expanded.value = id
+  }
+  bundleDialogOpen.value = false
+}
 const failedImages = ref(new Set<string>())
 const skuImageUrls = computed(() => new Map((props.images || []).map(image => [image.id, imageUrl(image)])))
 function skuImageUrl(row: ProductSku) { return skuImageUrls.value.get(row.image_asset_id) || '' }
@@ -188,6 +292,14 @@ function add() {
         <button
           type="button"
           class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1 text-xs"
+          :disabled="disabled || !rows.some(r => !isBundleRow(r))"
+          @click="editingBundleId = ''; bundleDialogOpen = true"
+        >
+          <PhPlus :size="14" weight="bold" aria-hidden="true" />添加组合 SKU
+        </button>
+        <button
+          type="button"
+          class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1 text-xs"
           :disabled="disabled"
           @click="add"
         >
@@ -310,6 +422,8 @@ function add() {
               <td class="min-w-48 px-2 py-2">
                 <input v-model="row.name" class="input h-8 !rounded-lg !py-0 text-xs font-medium" aria-label="SKU 名称" :disabled="disabled" />
                 <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-accent-500 dark:text-accent-400">
+                  <span v-if="isBundleRow(row)" class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">组合 · {{ bundleUnits(row) }} 件</span>
+                  <span v-if="isBundleRow(row)" class="truncate text-primary-700/80 dark:text-primary-300/80" :title="bundleSummary(row)">含：{{ bundleSummary(row) }}</span>
                   <span v-if="Object.values(row.options || {}).length" class="truncate">{{ Object.values(row.options || {}).join(' / ') }}</span>
                   <span v-if="!row.active" class="rounded bg-accent-200 px-1.5 py-0.5 text-[10px] font-semibold text-accent-700 dark:bg-dark-700 dark:text-accent-300">已停用</span>
                   <span
@@ -330,7 +444,8 @@ function add() {
                   min="0"
                   step="0.01"
                   aria-label="采购成本 CNY"
-                  :disabled="disabled"
+                  :title="isBundleRow(row) ? `由子 SKU 自动求和派生：${bundleSummary(row)}` : undefined"
+                  :disabled="disabled || isBundleRow(row)"
                 />
               </td>
               <td class="w-24 px-1.5 py-2">
@@ -346,7 +461,14 @@ function add() {
                   step="any"
                   :aria-label="field[1]"
                   :disabled="disabled"
+                  @input="() => { if (isBundleRow(row) && field[0] === 'weight_kg') row.weight_override = true }"
                 />
+                <small
+                  v-if="isBundleRow(row) && field[0] === 'weight_kg'"
+                  class="mt-0.5 block text-[10px] leading-tight text-accent-500 dark:text-accent-400"
+                >
+                  {{ row.weight_override ? '手动微调' : '自动求和' }}
+                </small>
                 <small
                   v-if="row.package_estimates?.[field[0]] && Number(row.package_dimensions[field[0]]) === row.package_estimates[field[0]].suggested"
                   class="mt-0.5 block text-[10px] leading-tight text-accent-500 dark:text-accent-400"
@@ -357,6 +479,15 @@ function add() {
               </td>
               <td class="whitespace-nowrap px-2 py-2 text-right">
                 <div class="inline-flex items-center gap-1">
+                  <button
+                    v-if="isBundleRow(row)"
+                    type="button"
+                    class="btn btn-outline !h-7 !rounded-lg !px-2 !py-0 text-[11px]"
+                    :disabled="disabled"
+                    @click="editingBundleId = row.id; bundleDialogOpen = true"
+                  >
+                    配比
+                  </button>
                   <button
                     type="button"
                     class="grid size-7 place-items-center rounded-lg border border-accent-200 bg-white text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-800 dark:text-accent-300 dark:hover:bg-dark-700"
@@ -423,6 +554,16 @@ function add() {
   <WorkspaceDialog :open="Boolean(preview)" title="SKU 图片预览" @close="preview = null">
     <img v-if="preview" :src="preview.url" referrerpolicy="no-referrer" :alt="`${preview.name} 的图片完整预览`" class="mx-auto max-h-[70dvh] max-w-full object-contain" />
   </WorkspaceDialog>
+
+  <BundleSkuDialog
+    :open="bundleDialogOpen"
+    :skus="rows"
+    :images="images"
+    :editing-sku="editingBundleSku"
+    :show-selected-toggle="false"
+    @close="bundleDialogOpen = false"
+    @submit="applyBundleForm"
+  />
 </template>
 
 <style scoped>

@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import AlibabaPurchaseAddressPicker from './AlibabaPurchaseAddressPicker.vue'
 import AlibabaPaymentAgreement from './AlibabaPaymentAgreement.vue'
 import AlibabaPurchasePayment from './AlibabaPurchasePayment.vue'
-import { selfPurchaseOptions, previewSelfPurchase, createSelfPurchase, reconcileSelfPurchase, selfPurchaseCashier, paySelfPurchase } from '@/api/alibabaSelfPurchase'
+import { selfPurchaseOptions, previewSelfPurchase, previewBatchPurchase, createSelfPurchase, reconcileSelfPurchase, selfPurchaseCashier, paySelfPurchase } from '@/api/alibabaSelfPurchase'
 import type { SelfPurchaseOptions, SelfPurchaseRecord, PurchaseAddressSelection } from '@/api/alibabaSelfPurchase'
 
 const props = defineProps<{ orderId: string; lineKey: string; title: string }>()
 const emit = defineEmits<{ close: []; updated: [] }>()
 const options = ref<SelfPurchaseOptions | null>(null)
 const candidateId = ref(''), quantity = ref(1)
+const bundleSets = ref(1)
+const bundleSelected = ref<string[]>([])
+const bundleQuantities = reactive<Record<string, number>>({})
 const record = ref<SelfPurchaseRecord | null>(null)
 const addressSelection = ref<PurchaseAddressSelection | null>(null)
 const payChannel = ref(''), cashierUrl = ref(''), error = ref('')
@@ -18,15 +21,35 @@ const busy = ref(false), confirmed = ref(false), submissionUncertain = ref(false
 const labels: Record<string, string> = { preview: '待确认', expired: '预览已失效', submitting: '提交中／待核验', unknown: '创建结果待核验', created: '已创建', failed: '创建失败', closed: '已结束' }
 const paymentLabels: Record<string, string> = { alipay: '支付宝（免密直接扣款）', shegou: '先采后付（免密支付）' }
 const paymentReady = ref(false)
+const isBundle = computed(() => Boolean(options.value?.is_bundle && options.value?.components?.length))
+const bundleComponents = computed(() => options.value?.components || [])
+const purchasableComponents = computed(() => bundleComponents.value.filter(comp => comp.can_purchase && comp.candidate))
+const bundleValid = computed(() =>
+  bundleSelected.value.length > 0 &&
+  bundleSelected.value.every(key => {
+    const comp = purchasableComponents.value.find(item => item.component_key === key)
+    const qty = bundleQuantities[key] || 0
+    return Boolean(comp && Number.isInteger(qty) && qty >= 1)
+  }),
+)
 const pending = computed(() => options.value?.records.some(r => (['submitting', 'unknown'].includes(r.state) || (r.state === 'created' && !r.purchase_record_id))))
 const canSubmit = computed(() => record.value?.state === 'preview' && !!options.value?.can_purchase && !submissionUncertain.value && confirmed.value && !!payChannel.value && paymentReady.value && !busy.value)
 const money = (fen: number) => `¥${(fen / 100).toFixed(2)}`
 
-watch([candidateId, quantity, addressSelection], () => {
+watch([candidateId, quantity, addressSelection, bundleSelected, bundleQuantities], () => {
   if (record.value?.state === 'preview' && !!options.value?.can_purchase && !submissionUncertain.value) record.value = null
   confirmed.value = false
-})
+}, { deep: true })
 watch(payChannel, () => { confirmed.value = false; paymentReady.value = false })
+
+function applyBundleSets(nextSets: number) {
+  const sets = Math.floor(Number(nextSets || 0))
+  bundleSets.value = nextSets
+  if (!Number.isFinite(sets) || sets < 1) return
+  for (const comp of purchasableComponents.value) {
+    bundleQuantities[comp.component_key] = Math.max(1, sets * Math.max(1, comp.unit_quantity))
+  }
+}
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
@@ -38,7 +61,22 @@ async function run(action: () => Promise<void>) {
 async function load() {
   const firstLoad = !options.value
   options.value = await selfPurchaseOptions(props.orderId, props.lineKey)
-  if (firstLoad) quantity.value = Math.max(1, options.value.remaining_quantity)
+  if (firstLoad) {
+    quantity.value = Math.max(1, options.value.remaining_quantity)
+    bundleSets.value = Math.max(1, options.value.remaining_quantity || options.value.line_quantity || 1)
+    if (options.value.is_bundle && options.value.components?.length) {
+      const defaults: string[] = []
+      for (const comp of options.value.components) {
+        bundleQuantities[comp.component_key] = Math.max(1, comp.remaining_quantity || comp.unit_quantity)
+        if (comp.can_purchase && comp.candidate && comp.remaining_quantity > 0) {
+          defaults.push(comp.component_key)
+        }
+      }
+      bundleSelected.value = defaults.length
+        ? defaults
+        : options.value.components.filter(c => c.can_purchase && c.candidate).map(c => c.component_key)
+    }
+  }
   if (!candidateId.value && options.value.candidates.length === 1) candidateId.value = options.value.candidates[0]!.id
   if (record.value) {
     record.value = options.value.records.find(r => r.id === record.value!.id) || record.value
@@ -50,7 +88,24 @@ async function preview() {
   const address = options.value?.warehouse_required ? { receiving_revision: options.value.receiving_revision } : addressSelection.value
   if (!address) return
   await run(async () => {
-    record.value = await previewSelfPurchase({ order_id: props.orderId, line_key: props.lineKey, candidate_id: candidateId.value, quantity: quantity.value, ...address })
+    if (isBundle.value) {
+      const items = bundleSelected.value.map(key => {
+        const comp = purchasableComponents.value.find(item => item.component_key === key)!
+        return {
+          line_key: props.lineKey,
+          component_key: comp.component_key,
+          candidate_id: comp.candidate!.id,
+          quantity: bundleQuantities[key]!,
+        }
+      })
+      const groups = await previewBatchPurchase({ order_id: props.orderId, items, ...address })
+      record.value = groups[0] || null
+      if (groups.length > 1) {
+        error.value = '当前子件属于多个供应商，已显示第 1 组预览；如需一次提交全部请使用「1688 批量采购」。'
+      }
+    } else {
+      record.value = await previewSelfPurchase({ order_id: props.orderId, line_key: props.lineKey, candidate_id: candidateId.value, quantity: quantity.value, ...address })
+    }
     payChannel.value = ''; confirmed.value = false; submissionUncertain.value = false
     await load()
   })
@@ -106,7 +161,65 @@ onMounted(() => { void run(load) })
           <p class="font-semibold">不能自动采购</p>
           <p class="mt-1">{{ options.blocked_reason }}</p>
         </div>
-        <fieldset v-if="options.candidates.length" class="space-y-3" :disabled="busy || pending || submissionUncertain || !options.can_purchase">
+        <fieldset v-if="isBundle" class="space-y-3" :disabled="busy || pending || submissionUncertain || !options.can_purchase" data-testid="self-purchase-bundle">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200 bg-primary-50/60 px-3 py-2 text-xs dark:border-primary-500/30 dark:bg-primary-500/10">
+            <span class="font-semibold text-primary-900 dark:text-primary-200">组合 SKU 合并下单（同店子件自动合为一笔 1688 订单）</span>
+            <label class="inline-flex items-center gap-1.5">
+              <span>采购套数</span>
+              <input
+                :value="bundleSets"
+                type="number"
+                min="1"
+                step="1"
+                class="input h-7 w-16 !px-2 !py-0 text-xs"
+                aria-label="采购套数"
+                @input="applyBundleSets(Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+          </div>
+          <div class="space-y-2">
+            <div
+              v-for="comp in bundleComponents"
+              :key="comp.component_key"
+              class="flex items-start gap-3 rounded-lg border border-accent-200 p-2.5 text-sm dark:border-dark-600"
+            >
+              <input
+                v-model="bundleSelected"
+                :value="comp.component_key"
+                type="checkbox"
+                class="mt-1 size-4 accent-primary-600"
+                :disabled="!comp.can_purchase || !comp.candidate"
+                :aria-label="`选择子件 ${comp.specification}`"
+              />
+              <div class="min-w-0 flex-1">
+                <p class="font-medium">{{ comp.specification }}</p>
+                <p class="text-xs text-accent-500 dark:text-accent-400">
+                  每套×{{ comp.unit_quantity }} · 已采 {{ comp.purchased_quantity }} / {{ comp.required_quantity }}（还需 {{ comp.remaining_quantity }} 件）
+                </p>
+                <p v-if="comp.blocked_reason" class="mt-0.5 text-xs text-amber-700 dark:text-amber-300">{{ comp.blocked_reason }}</p>
+              </div>
+              <label class="text-xs">数量
+                <input
+                  v-model.number="bundleQuantities[comp.component_key]"
+                  type="number"
+                  min="1"
+                  step="1"
+                  class="input mt-0.5 w-20 text-sm"
+                  :disabled="!comp.can_purchase || !comp.candidate"
+                  :aria-label="`${comp.specification} 采购数量`"
+                />
+              </label>
+            </div>
+          </div>
+          <section v-if="options.warehouse_required && options.receiving_address" aria-label="采购收货仓" class="space-y-2 text-sm">
+            <p>收货仓：{{ options.warehouse_name }}</p>
+            <p>{{ options.receiving_address.fullName }} · {{ options.receiving_address.mobile || options.receiving_address.phone }}</p>
+            <p>{{ [options.receiving_address.provinceText, options.receiving_address.cityText, options.receiving_address.areaText, options.receiving_address.townText, options.receiving_address.address].filter(Boolean).join(' ') }}</p>
+          </section>
+          <AlibabaPurchaseAddressPicker v-if="options.can_purchase && !options.warehouse_required" :order-id="orderId" :line-key="lineKey" :disabled="busy || !!pending || submissionUncertain" @change="addressSelection = $event" />
+          <button class="btn btn-outline" :disabled="(options.warehouse_required ? !options.receiving_revision : !addressSelection) || !bundleValid" @click="preview">合并预览 1688 订单</button>
+        </fieldset>
+        <fieldset v-else-if="options.candidates.length" class="space-y-3" :disabled="busy || pending || submissionUncertain || !options.can_purchase">
           <label class="block text-sm">采购规格
             <select v-model="candidateId" class="input mt-1" aria-label="采购规格">
               <option value="" disabled>请选择</option>
@@ -127,7 +240,12 @@ onMounted(() => { void run(load) })
         <section v-if="record" class="space-y-3 rounded-xl border border-accent-200 p-4 dark:border-dark-600" aria-label="采购结果">
           <h3 class="font-semibold">{{ record.state === 'preview' ? '订单预览' : '采购结果' }}</h3>
           <div class="flex justify-between gap-3"><b>{{ labels[record.state] || record.state }}</b><span>{{ record.preview.quantity }} 件</span></div>
-          <p class="text-sm">{{ record.preview.candidate.specification }}</p>
+          <ul v-if="record.preview.items?.length" class="space-y-1 text-sm">
+            <li v-for="item in record.preview.items" :key="`${item.line_key}#${item.component_key || ''}`">
+              {{ item.candidate.specification }} × {{ item.quantity }}
+            </li>
+          </ul>
+          <p v-else class="text-sm">{{ record.preview.candidate.specification }}</p>
           <p class="text-sm">收货人：{{ record.preview.recipient }} · {{ record.preview.phone }}</p>
           <p class="text-sm">{{ record.preview.address }}</p>
           <dl class="grid grid-cols-2 gap-2 text-sm">

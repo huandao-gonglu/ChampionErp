@@ -115,4 +115,41 @@ describe('ImagePresetsSettingsPanel', () => {
     const slotInputs = wrapper.findAll('input[placeholder="槽位标题"]').map(i => (i.element as HTMLInputElement).value)
     expect(slotInputs).toEqual(['主图', '细节', '卖点'])
   })
+
+  it('切换内置预设的允许主图增加文案开关可触发已修改并随保存提交', async () => {
+    vi.mocked(fetchImagePresets).mockResolvedValue(structuredClone(sampleView))
+    vi.mocked(saveImagePresets).mockReset()
+    vi.mocked(saveImagePresets).mockImplementation(async payload => ({
+      default_preset_by_platform: payload.default_preset_by_platform,
+      presets: payload.custom_presets,
+      builtin_presets: [structuredClone(builtinPreset)],
+      builtin_system_prompt: sampleView.builtin_system_prompt,
+    }))
+
+    let saveActionRef: ReturnType<typeof providePageSaveAction>['action']
+    const Host = defineComponent({
+      setup() {
+        const { action } = providePageSaveAction()
+        saveActionRef = action
+        return () => h(ImagePresetsSettingsPanel)
+      },
+    })
+    const wrapper = mount(Host)
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-testid="preset-allow-main-text"]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    await toggle.setValue(true)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已修改')
+    expect(saveActionRef!.value?.disabled).toBe(false)
+    await saveActionRef!.value?.onClick?.()
+    await flushPromises()
+
+    expect(saveImagePresets).toHaveBeenCalledOnce()
+    const saved = vi.mocked(saveImagePresets).mock.calls[0]![0]
+    expect(saved.custom_presets).toHaveLength(1)
+    expect(saved.custom_presets[0]!.allow_main_image_text).toBe(true)
+  })
 })

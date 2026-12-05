@@ -26,6 +26,7 @@ class ImageStylePresetPayload(TypedDict):
     platforms: list[str]
     aspect_ratio: ImageAspectRatio
     default_common_strategy: NotRequired[ImageSetCommonStrategy]
+    allow_main_image_text: NotRequired[bool]
     style_prompt: str
     main_page_prompt: str
     secondary_page_prompt: str
@@ -65,6 +66,7 @@ class ImageStylePreset(BaseModel):
     platforms: list[ImagePresetPlatform] = Field(default_factory=lambda: list(ALLOWED_PRESET_PLATFORMS))
     aspect_ratio: ImageAspectRatio = "auto"
     default_common_strategy: ImageSetCommonStrategy = "preset_slots"
+    allow_main_image_text: bool = False
     style_prompt: str = Field(min_length=1, max_length=2000)
     main_page_prompt: str = Field(min_length=1, max_length=2000)
     secondary_page_prompt: str = Field(min_length=1, max_length=2000)

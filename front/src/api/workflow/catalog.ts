@@ -82,6 +82,56 @@ export async function saveDraft(draft: DraftDetail): Promise<DraftMutationRespon
   return normalizeDraftMutation(response.data)
 }
 
+export interface SaveDraftBundleSkuPayload {
+  draft_id: string
+  expected_product_updated_at: string
+  expected_draft_updated_at: string
+  sku_id?: string
+  name: string
+  options?: Record<string, string>
+  bundle_components: { sku_id: string; quantity: number }[]
+  weight_kg?: number
+  weight_override?: boolean
+  package_dimensions?: {
+    length_cm?: number
+    width_cm?: number
+    height_cm?: number
+    weight_kg?: number
+  }
+  barcode?: string
+  active?: boolean
+  selected?: boolean
+  stock?: number
+}
+
+export interface SaveDraftBundleSkuResponse {
+  ok: boolean
+  product_id: string
+  draft_id: string
+  sku_id: string
+  sku: string
+  product_updated_at: string
+  draft_updated_at: string
+  cost_cny: string
+  weight_kg: string
+  total_units: number
+  created: boolean
+  dimensions_cleared: boolean
+  pricing_invalidated: boolean
+  active: boolean
+  selected: boolean
+  sku_items: import('@/types/workflow').ProductSku[]
+  draft_sku_row: import('@/types/workflow').DraftSku
+  draft_validation_errors?: unknown[]
+}
+
+export async function saveDraftBundleSku(payload: SaveDraftBundleSkuPayload): Promise<SaveDraftBundleSkuResponse> {
+  const response = await apiClient.post<SaveDraftBundleSkuResponse>('/api/drafts/bundle-sku', payload)
+  const data = asRecord(response.data)
+  ensureOk(data, '保存组合 SKU 失败')
+  return response.data
+}
+
 export async function deleteDraft(draftIds: string | string[]): Promise<ProductMutationResponse> {
   const payload = Array.isArray(draftIds) ? { draft_ids: draftIds } : { draft_id: draftIds }
   const response = await apiClient.post('/api/delete-draft', payload)

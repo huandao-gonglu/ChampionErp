@@ -32,8 +32,16 @@ export function procurementProgress(lines: ProcurementLine[]) {
   if (!lines.length || keys.some(key => !key) || new Set(keys).size !== keys.length ||
       lines.some(line => !Number.isInteger(line.line.quantity) || line.line.quantity <= 0))
     return 'unknown'
-  if (lines.every(line => line.purchased_quantity >= line.line.quantity)) return 'purchased'
-  return lines.some(line => line.purchased_quantity > 0) ? 'partial' : 'unpurchased'
+  const lineComplete = (line: ProcurementLine) =>
+    line.components?.length
+      ? line.components.every(comp => comp.purchased_quantity >= comp.required_quantity)
+      : line.purchased_quantity >= line.line.quantity
+  const lineStarted = (line: ProcurementLine) =>
+    line.components?.length
+      ? line.components.some(comp => comp.purchased_quantity > 0)
+      : line.purchased_quantity > 0
+  if (lines.every(lineComplete)) return 'purchased'
+  return lines.some(lineStarted) ? 'partial' : 'unpurchased'
 }
 
 export type OrderDetailTab = 'procurement' | 'fulfillment'
@@ -80,9 +88,25 @@ export function orderProcessingProgress(order: OrderSnapshot, facts: Fulfillment
   if (facts?.busy && facts.operation === 'fetch-label') return progress('正在获取面单', '获取成功后继续准备预报')
   if (facts?.error_message || status === 'EXCEPTION') return progress('预报异常', '进入详情处理后重试', 'red')
   if (facts?.label_error) return progress('面单获取异常', '进入详情处理或人工补充', 'red')
+  if (order.procurement_status === 'unpurchased') {
+    return progress(
+      '待采购登记',
+      facts?.has_domestic_waybill ? '已有国内运单，但尚未登记采购明细' : '在详情中登记实际采购',
+      'amber',
+      'erp',
+      'procurement',
+    )
+  }
+  if (order.procurement_status === 'partial') {
+    return progress(
+      '采购登记中',
+      facts?.has_domestic_waybill ? '已有部分国内运单，但仍有商品/子件未采购完成' : '尚未覆盖全部商品数量',
+      'amber',
+      'erp',
+      'procurement',
+    )
+  }
   if (facts?.has_domestic_waybill) return progress('待报单', '已有国内运单，请核对包裹清单、件数、面单与服务方案后报单')
-  if (order.procurement_status === 'unpurchased') return progress('待采购登记', '在详情中登记实际采购', 'amber', 'erp', 'procurement')
-  if (order.procurement_status === 'partial') return progress('采购登记中', '尚未覆盖全部商品数量', 'amber', 'erp', 'procurement')
   if (order.procurement_status === 'purchased') return progress('待报单', '已有国内运单，请核对包裹清单、件数、面单与服务方案后报单')
   return progress('采购待核对', '核对商品明细与采购数量', 'amber', 'erp', 'procurement')
 }

@@ -16,6 +16,11 @@ class ConfirmedEdgeEstimate(TypedDict):
     basis: str
 
 
+class ProductSkuBundleComponent(TypedDict):
+    sku_id: str
+    quantity: int
+
+
 class ProductSku(TypedDict, total=False):
     """商品规格的默认图片仅引用商品图片池资产，采集地址保留在 source.skus。"""
 
@@ -36,6 +41,8 @@ class ProductSku(TypedDict, total=False):
     liquid: bool
     active: bool
     source_snapshot: dict[str, Any]
+    bundle_components: list[ProductSkuBundleComponent]
+    weight_override: bool
 
 
 class ProductSource(TypedDict, total=False):
@@ -196,6 +203,7 @@ __all__ = [
     "PlatformDraft",
     "Product",
     "ProductSku",
+    "ProductSkuBundleComponent",
     "ConfirmedEdgeEstimate",
     "ProductSource",
 ]

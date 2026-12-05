@@ -838,7 +838,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                 <span class="filter-label">形态</span>
                 <select v-model="groupKind" class="filter-select" aria-label="商品形态" data-testid="filter-kind" @change="filter">
                   <option value="">全部形态</option>
-                  <option value="group">组合商品</option>
+                  <option value="group">合卡商品</option>
                   <option value="single">单品</option>
                 </select>
               </label>
@@ -870,7 +870,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                     <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked, group.id)" />
                   </td>
                   <td>
-                    <button type="button" class="group flex max-w-md items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}组合商品：${group.title}`" @click="toggleGroup(group.id)">
+                    <button type="button" class="group flex max-w-md items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}合卡商品：${group.title}`" @click="toggleGroup(group.id)">
                       <span aria-hidden="true" class="flex size-6 shrink-0 items-center justify-center rounded-md border border-primary-200 bg-white text-primary-700 transition-colors group-hover:border-primary-400 group-hover:bg-primary-50 dark:border-primary-500/35 dark:bg-dark-800 dark:text-primary-300 dark:group-hover:bg-primary-500/20">
                         <PhCaretRight :size="13" weight="bold" class="transition-transform motion-reduce:transition-none" :class="{'rotate-90': expandedGroups.has(group.id)}" />
                       </span>
@@ -878,7 +878,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       <span v-else class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
                       <span class="min-w-0">
                         <span class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
-                        <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">组合商品 · {{ group.total_count }} 个 SKU</span>
+                        <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">合卡商品 · {{ group.total_count }} 个 SKU</span>
                       </span>
                     </button>
                   </td>
@@ -899,7 +899,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
                       <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-[11px] text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
                       <div v-if="group.feedback_summary?.affected_sku_count" class="flex flex-wrap items-center gap-1.5 text-xs" data-testid="group-feedback">
-                        <span class="text-accent-600 dark:text-accent-300">整个组合：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
+                        <span class="text-accent-600 dark:text-accent-300">整个合卡：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
                         <span v-if="group.feedback_summary.error_count" class="rounded-sm bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
                         <span v-if="group.feedback_summary.warning_count" class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
                       </div>

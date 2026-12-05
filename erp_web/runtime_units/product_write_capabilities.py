@@ -16,7 +16,12 @@ from erp_web.runtime_units.draft_category_resolution import (
     resolve_draft_category_pairs,
 )
 from erp_web.schemas.ai_tools import ToolApprovalSnapshot
-from erp_web.schemas.product_facts import ProductSkuFactsUpdateRequest, ProductSkuFactsUpdateResult
+from erp_web.schemas.product_facts import (
+    DraftBundleSkuSaveRequest,
+    DraftBundleSkuSaveResult,
+    ProductSkuFactsUpdateRequest,
+    ProductSkuFactsUpdateResult,
+)
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.product_write_capabilities import (
     DraftDeleteRequest,
@@ -40,6 +45,10 @@ from erp_web.services.tool_approval import verify_execution_approval
 
 class ProductDraftWriteStore(Protocol):
     def save_product_profile(self, data: dict[str, Any]) -> dict[str, Any]: ...
+
+    def save_draft_bundle_sku(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
     def delete_products_from_index(
         self,
@@ -720,11 +729,38 @@ def product_sku_facts_update(request: ProductSkuFactsUpdateRequest,
         raise BusinessCapabilityError("PRODUCT_FACTS_UPDATE_FAILED", str(exc)) from exc
 
 
+@ai_tool(
+    name="draft_bundle_sku_save",
+    description="在当前草稿中新建或修改同商品组合 SKU（打包出售，如多件装或 2 个以上原子 SKU 混搭）。先读取商品与草稿版本，传 expected_product_updated_at、expected_draft_updated_at 与 bundle_components=[{sku_id, quantity}]（总件数 ≥ 2，不能嵌套组合）。采购成本、参考库存与带电/液体自动按子 SKU 派生，重量默认按子 SKU 求和（仅人工微调时传 weight_override=true 与 weight_kg）。已发布组合 SKU 禁止改构成；未发布改构成时若未同时传新长宽高，将自动清空旧三边尺寸待估算。保存会落回商品主档并同步勾选进当前草稿，不覆盖草稿标题、描述或其他属性。",
+    permission="product.write", side_effect="write", approval_required=False,
+    idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual", version="1",
+)
+def draft_bundle_sku_save(
+    request: DraftBundleSkuSaveRequest,
+    scope: Annotated[ProductWriteCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> DraftBundleSkuSaveResult:
+    execution.bounded_timeout_seconds()
+    result, error, _ = scope.products.save_draft_bundle_sku(
+        request.model_dump(exclude_unset=True)
+    )
+    if error is not None:
+        raise BusinessCapabilityError(
+            str(error.get("error_code") or "BUNDLE_SKU_SAVE_FAILED"),
+            str(error.get("error") or "保存组合 SKU 失败"),
+        )
+    return DraftBundleSkuSaveResult.model_validate({
+        key: result[key]
+        for key in DraftBundleSkuSaveResult.model_fields
+    })
+
+
 PRODUCT_WRITE_AI_CAPABILITIES = (
     product_save,
     product_delete,
     product_profile_patch,
     product_sku_facts_update,
+    draft_bundle_sku_save,
 )
 
 DRAFT_WRITE_AI_CAPABILITIES = (
@@ -745,6 +781,7 @@ __all__ = [
     "PRODUCT_WRITE_AI_CAPABILITIES",
     "ProductDraftWriteStore",
     "ProductWriteCapabilityScope",
+    "draft_bundle_sku_save",
     "draft_delete",
     "draft_read",
     "draft_save",

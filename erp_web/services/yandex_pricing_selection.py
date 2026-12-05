@@ -31,18 +31,9 @@ def unify_yandex_warehouse(session, items, results):
         return results
     if any(not quotes or any(not quote.get('ok') for quote in quotes) for _, _, quotes in entries):
         return results
-    warehouse = common_warehouse([quote for _, _, quotes in entries for quote in quotes])
-    if warehouse is None:
-        message = '所选 SKU 没有共同可用的发布仓库，不能拆仓核价'
-        for index, _, quotes in entries:
-            for quote in quotes:
-                quote.update(ok=False, errors=[*quote.get('errors', []), {'field': 'shipping', 'message': message}])
-            results[index].update(ok=False, error=message, error_code='YANDEX_NO_COMMON_WAREHOUSE')
-        return results
-    originals = {(index, quote.get('target_key') or quote.get('site', '')): deepcopy(quote)
-                 for index, _, quotes in entries for quote in quotes}
-    costs_by_quote = []
-    for _, _, quotes in entries:
+    costs_by_entry = []
+    for index, _, quotes in entries:
+        sku_id = str(items[index].get('sku_id') or '')
         for quote in quotes:
             costs = {}
             for candidate in quote.get('shipping_candidates', []):
@@ -50,13 +41,64 @@ def unify_yandex_warehouse(session, items, results):
                 if key is not None:
                     amount = Decimal(candidate['amount_cny'])
                     costs[key] = min(costs.get(key, amount), amount)
-            costs_by_quote.append(costs)
+            costs_by_entry.append((sku_id, costs))
+    costs_by_quote = [costs for _, costs in costs_by_entry]
+    all_warehouses = sorted({key for costs in costs_by_quote for key in costs})
+    warehouse = common_warehouse([quote for _, _, quotes in entries for quote in quotes])
+    if warehouse is None:
+        has_bundle = any(bool(items[index]['input'].get('bundle_basis')) for index, _, _ in entries)
+        message = (
+            '所选 SKU 没有共同可用的发布仓库，不能拆仓核价；若组合 SKU 与轻小件单品混放，建议拆草稿单独发布'
+            if has_bundle
+            else '所选 SKU 没有共同可用的发布仓库，不能拆仓核价'
+        )
+        failed_selection = {
+            'basis': 'all_selected_skus_one_each',
+            'warehouse_id': None,
+            'quote_count': len(costs_by_quote),
+            'warehouses': [
+                {
+                    'warehouse_id': key,
+                    'eligible_quote_count': sum(key in costs for costs in costs_by_quote),
+                    'excluded_sku_ids': sorted({sku_id for sku_id, costs in costs_by_entry if key not in costs and sku_id}),
+                    'total_cny': None,
+                }
+                for key in all_warehouses
+            ],
+        }
+        for index, _, quotes in entries:
+            for quote in quotes:
+                evidence = quote.get('calculation_basis', {}).get('shipping_evidence')
+                if isinstance(evidence, dict):
+                    decision = evidence.setdefault('decision', {})
+                    if isinstance(decision, dict):
+                        decision['warehouse_selection'] = deepcopy(failed_selection)
+                quote.update(ok=False, errors=[*quote.get('errors', []), {'field': 'shipping', 'message': message}])
+            results[index].update(ok=False, error=message, error_code='YANDEX_NO_COMMON_WAREHOUSE')
+        return results
+    originals = {(index, quote.get('target_key') or quote.get('site', '')): deepcopy(quote)
+                 for index, _, quotes in entries for quote in quotes}
+    displaced_skus = []
+    for sku_id, costs in costs_by_entry:
+        if not costs or warehouse not in costs:
+            continue
+        preferred = min(costs, key=lambda key: (costs[key], key))
+        if preferred != warehouse and costs[warehouse] > costs[preferred]:
+            displaced_skus.append({
+                'sku_id': sku_id,
+                'preferred_warehouse_id': preferred,
+                'preferred_amount_cny': str(costs[preferred]),
+                'selected_amount_cny': str(costs[warehouse]),
+                'delta_cny': str(costs[warehouse] - costs[preferred]),
+            })
     warehouse_selection = {
         'basis': 'all_selected_skus_one_each', 'warehouse_id': warehouse, 'quote_count': len(costs_by_quote),
         'warehouses': [{'warehouse_id': key, 'eligible_quote_count': sum(key in costs for costs in costs_by_quote),
                         'total_cny': str(sum(costs[key] for costs in costs_by_quote)) if all(key in costs for costs in costs_by_quote) else None}
-                       for key in sorted({key for costs in costs_by_quote for key in costs})],
+                       for key in all_warehouses],
     }
+    if displaced_skus:
+        warehouse_selection['displaced_skus'] = displaced_skus
     original_plans = session.shipping.yandex_plans
     session.shipping.yandex_plans = [plan for plan in original_plans if plan['publish_warehouse_id'] == warehouse]
     try:

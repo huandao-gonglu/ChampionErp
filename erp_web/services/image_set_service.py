@@ -8,6 +8,12 @@ from pathlib import Path
 import re
 from typing import Any
 
+from erp_web.product_model.bundle_model import (
+    build_bundle_basis,
+    bundle_signature,
+    format_bundle_label,
+    is_bundle_sku,
+)
 from erp_web.schemas.image_sets import (
     CustomImageSetPageSpec,
     ImageSetCommonStrategy,
@@ -15,6 +21,7 @@ from erp_web.schemas.image_sets import (
     ImageSetPlan,
     ImageSetRole,
     MAX_IMAGE_SET_REFERENCES,
+    MAX_SYNTHESIZED_SKU_REFERENCES,
     SkuVisualSpec,
 )
 from . import (
@@ -123,6 +130,18 @@ def visual_facts(product: dict[str, Any], draft: dict[str, Any], sku_ids: list[s
             }
             if extra_options:
                 entry["选项"] = extra_options
+        if is_bundle_sku(row):
+            basis = build_bundle_basis(product, row)
+            entry["是否组合"] = True
+            entry["总件数"] = basis["total_units"]
+            entry["组合明细"] = [
+                {
+                    "名称": comp["name"] or comp["sku_id"],
+                    **({"选项": comp["options"]} if comp.get("options") else {}),
+                    "数量": comp["quantity"],
+                }
+                for comp in basis.get("components") or []
+            ]
         skus.append(entry)
     raw_attrs = source.get("attributes") if isinstance(source.get("attributes"), dict) else {}
     draft_attrs = draft.get("attributes") if isinstance(draft.get("attributes"), dict) else {}
@@ -215,7 +234,9 @@ def sku_image_targets(
         if not source_id:
             continue
         sha = _source_content_sha256(pool.get(source_id), app_dir=app_dir, hash_cache=hash_cache)
-        group_key = f"sha:{sha}" if sha else f"id:{source_id}"
+        base_key = f"sha:{sha}" if sha else f"id:{source_id}"
+        b_sig = bundle_signature(sku)
+        group_key = f"{base_key}|bundle:{b_sig}" if b_sig else base_key
         group = groups.setdefault(group_key, {"source_id": source_id, "sku_ids": [], "names": []})
         group["sku_ids"].append(sku_id)
         group["names"].append(str(sku.get("name") or row.get("sku") or sku_id))
@@ -324,8 +345,45 @@ def _candidate_benchmark_references(app_dir, product: dict[str, Any], draft: dic
     return candidates[:MAX_IMAGE_SET_REFERENCES]
 
 
+def _bundle_component_references(
+    app_dir,
+    product: dict[str, Any],
+    draft: dict[str, Any],
+    sku: dict[str, Any],
+    pool: dict[str, dict[str, Any]],
+) -> tuple[list[str], list[str], list[str]]:
+    """按组合构成顺序收集去重保序的子 SKU 有效参考图 ID、逐项对应描述和缺图子件名称。"""
+    draft_overrides = {
+        str(r.get("sku_id") or ""): str((r.get("overrides") or {}).get("image_asset_id") or "").strip()
+        for r in draft.get("sku_items", [])
+        if isinstance(r, dict)
+    }
+    basis = build_bundle_basis(product, sku)
+    ref_ids: list[str] = []
+    ref_index: dict[str, int] = {}
+    ref_lines: list[str] = []
+    missing_names: list[str] = []
+    for comp in basis.get("components") or []:
+        cid = comp["sku_id"]
+        cname = comp["name"] or cid
+        qty = int(comp["quantity"] or 1)
+        asset_id = str(comp.get("image_asset_id") or "").strip() or draft_overrides.get(cid, "")
+        item = pool.get(asset_id) if asset_id else None
+        path = reference_path(app_dir, item) if item else None
+        if not asset_id or path is None or not (0 < path.stat().st_size <= image_translate_service.MAX_PROVIDER_IMAGE_BYTES):
+            missing_names.append(cname)
+            continue
+        if asset_id not in ref_index:
+            ref_ids.append(asset_id)
+            ref_index[asset_id] = len(ref_ids)
+        opt_text = "、".join(f"{k}:{v}" for k, v in (comp.get("options") or {}).items() if v)
+        detail = f"{cname}（{opt_text}）" if opt_text and opt_text != cname else cname
+        ref_lines.append(f"参考图{ref_index[asset_id]} 对应「{detail}」× {qty} 件")
+    return ref_ids, ref_lines, missing_names
+
+
 def inspect_draft_sku_images(app_dir, product: dict[str, Any], draft: dict[str, Any]) -> dict[str, Any]:
-    """检查草稿全部已选 SKU 图片：区分已有原图、缺图但事实明确（视觉去重）、缺图且外观模糊。"""
+    """检查草稿全部已选 SKU 图片：区分已有原图、缺图/组合但事实明确、缺图且外观模糊。"""
     pool = {item["id"]: item for item in product.get("source", {}).get("image_pool", [])}
     products = {row["id"]: row for row in product.get("sku_items", []) if row.get("active", True)}
     candidates = _candidate_benchmark_references(app_dir, product, draft)
@@ -347,6 +405,35 @@ def inspect_draft_sku_images(app_dir, product: dict[str, Any], draft: dict[str, 
         if source_id and path is not None and 0 < path.stat().st_size <= image_translate_service.MAX_PROVIDER_IMAGE_BYTES:
             bound_count += 1
             continue
+        if is_bundle_sku(sku):
+            ref_ids, ref_lines, missing_names = _bundle_component_references(app_dir, product, draft, sku, pool)
+            label = format_bundle_label(product, sku)
+            total_units = sum(int(c.get("quantity") or 0) for c in sku.get("bundle_components") or [])
+            has_facts = bool(ref_ids) and not missing_names and len(ref_ids) <= MAX_SYNTHESIZED_SKU_REFERENCES
+            b_sig = bundle_signature(sku)
+            group_hash = hashlib.sha256(f"bundle:{'facts' if has_facts else 'ambiguous'}:{b_sig}:{sku_id}".encode()).hexdigest()[:16]
+            if missing_names:
+                summary = f"组合套装：{label}（缺少子 SKU 原图：{'、'.join(missing_names)}）"
+            elif len(ref_ids) > MAX_SYNTHESIZED_SKU_REFERENCES:
+                summary = f"组合套装：{label}（不同子件参考图超过 {MAX_SYNTHESIZED_SKU_REFERENCES} 张，请手动挑选参考图）"
+            else:
+                summary = f"组合套装（共 {total_units} 件）：{label}"
+            auto_desc = (
+                f"目标组合套装：{sku_name}（共 {total_units} 件，包含：{label}）。"
+                f"必须将所有子 SKU 按精确数量同时完整画入同一画面中，比例自然协调、清晰分离、不漏件、不多画："
+                f"{'；'.join(ref_lines)}。"
+            ) if has_facts else ""
+            missing_groups[group_hash] = {
+                "group_key": f"missing_{group_hash}",
+                "sku_ids": [sku_id],
+                "names": [sku_name],
+                "options_summary": summary,
+                "has_visual_facts": has_facts,
+                "auto_description": auto_desc,
+                "candidate_reference_ids": ref_ids[:MAX_SYNTHESIZED_SKU_REFERENCES] if ref_ids else candidates[:3],
+                "is_bundle": True,
+            }
+            continue
         visual_key, tokens, summary = _visual_sku_parts(sku, sku_name)
         has_facts = bool(candidates) and _has_concrete_visual_facts(tokens, summary)
         group_hash = hashlib.sha256(f"{'facts' if has_facts else 'ambiguous'}:{visual_key}".encode()).hexdigest()[:16]
@@ -367,12 +454,13 @@ def inspect_draft_sku_images(app_dir, product: dict[str, Any], draft: dict[str, 
     missing_needs_visual_fact: list[dict[str, Any]] = []
     for group in missing_groups.values():
         if group["has_visual_facts"]:
-            others = [name for name in all_selected_names if name not in group["names"]][:4]
-            contrast = f"；不要画成其他款式（如 {'、'.join(others)}）" if others else ""
-            group["auto_description"] = (
-                f"目标规格：{group['options_summary']}（对应 SKU：{'、'.join(group['names'][:4])}）。"
-                f"以所附基准参考图的商品主体结构与真实材质为基础，准确呈现该规格的颜色、数量或配置组合{contrast}。"
-            )
+            if not group.get("is_bundle"):
+                others = [name for name in all_selected_names if name not in group["names"]][:4]
+                contrast = f"；不要画成其他款式（如 {'、'.join(others)}）" if others else ""
+                group["auto_description"] = (
+                    f"目标规格：{group['options_summary']}（对应 SKU：{'、'.join(group['names'][:4])}）。"
+                    f"以所附基准参考图的商品主体结构与真实材质为基础，准确呈现该规格的颜色、数量或配置组合{contrast}。"
+                )
             missing_with_facts.append(group)
         else:
             missing_needs_visual_fact.append(group)
@@ -400,6 +488,7 @@ def assemble_image_set(
     aspect_ratio: str = "auto",
     mode: str = "preset_direct",
     common_strategy: ImageSetCommonStrategy | None = None,
+    allow_main_image_text: bool = False,
 ) -> ImageSetPlan:
     pages = list(common_plan.pages) if common_plan else []
     style = common_plan.style if common_plan else "统一背景、光线与留白，清晰展示各规格的真实外观。"
@@ -409,6 +498,9 @@ def assemble_image_set(
     effective_mode = (common_plan.mode if common_plan else mode)
     effective_common_strategy = (
         common_plan.common_strategy if common_plan and common_plan.common_strategy is not None else common_strategy
+    )
+    effective_allow_main_text = bool(
+        common_plan.allow_main_image_text if common_plan is not None else allow_main_image_text
     )
     default_sku_prompt = sku_prompt or (
         "沿用整套图片的视觉风格与主图构图语言，为绑定 SKU 重新设计一张独立规格主图。"
@@ -441,6 +533,7 @@ def assemble_image_set(
         preset_id=effective_preset_id,
         user_prompt=effective_user_prompt,
         aspect_ratio=effective_ratio,
+        allow_main_image_text=effective_allow_main_text,
     )
 
 
@@ -509,15 +602,17 @@ def _build_missing_sku_pages(
         group_ids = [sid for sid in group["sku_ids"] if sid in remaining_set]
         if not group_ids:
             continue
-        refs = group["candidate_reference_ids"][:2]
+        ref_limit = MAX_SYNTHESIZED_SKU_REFERENCES if group.get("is_bundle") else 2
+        refs = group["candidate_reference_ids"][:ref_limit]
         if not refs:
             raise ValueError("当前商品缺少可用的基准参考图，无法为缺图 SKU 合成主图。")
         reference_content(app_dir, [pool[rid] for rid in refs if rid in pool])
         names = [sku_names.get(sid, sid) for sid in group_ids]
         key = _sku_page_key("sku_syn_", [sorted(group_ids), refs])
+        title_prefix = "组合 SKU 合成图 · " if group.get("is_bundle") else "SKU 合成图 · "
         pages.append(ImageSetPage(
             key=key,
-            title=("SKU 合成图 · " + "、".join(names))[:100],
+            title=(title_prefix + "、".join(names))[:100],
             role="main",
             scope="sku",
             sku_ids=group_ids,
@@ -685,6 +780,7 @@ def build_preset_image_set(
         preset_id=preset.id,
         user_prompt=user_prompt,
         aspect_ratio=preset.aspect_ratio,
+        allow_main_image_text=bool(preset.allow_main_image_text),
     ) if common_pages else None
 
     sku_prompt = preset.sku_page_prompt
@@ -698,6 +794,7 @@ def build_preset_image_set(
         aspect_ratio=preset.aspect_ratio,
         mode="preset_direct",
         common_strategy=effective_strategy if common_pages else None,
+        allow_main_image_text=bool(preset.allow_main_image_text),
     )
     if not common_plan:
         plan = plan.model_copy(update={"style": preset.style_prompt})
@@ -767,6 +864,7 @@ def build_custom_image_set(
         preset_id=preset.id,
         user_prompt=str(prompt or "").strip(),
         aspect_ratio=preset.aspect_ratio,
+        allow_main_image_text=bool(preset.allow_main_image_text),
     )
 
 
@@ -834,17 +932,44 @@ def _should_reframe_canvas_square_via_vertical(
 
 
 def generate_page(*, app_dir, config, product, draft, plan: ImageSetPlan, page: ImageSetPage) -> dict[str, Any]:
-    no_text_page = page.scope == "sku" or page.role == "main"
+    allow_main_text = bool(getattr(plan, "allow_main_image_text", False))
+    sku_map = {str(row.get("id") or ""): row for row in product.get("sku_items", []) if isinstance(row, dict)}
+    page_is_bundle = page.scope == "sku" and any(is_bundle_sku(sku_map.get(sid)) for sid in page.sku_ids)
+    no_text_page = (page.scope == "sku" or page.role == "main") and not allow_main_text
     if page.scope == "sku":
-        if page.sku_source_mode == "synthesized":
-            purpose = "当前页为缺图 SKU 的无文字实物合成主图：以参考图为结构基准，严格按下方外观描述还原目标规格。"
+        if page_is_bundle:
+            if allow_main_text:
+                purpose = (
+                    "当前页为组合打包 SKU 独立主图（模板已开启主图文案）：必须将所附参考图对应的全部子 SKU 按精确数量同时完整合拍在同一画面中，"
+                    "清晰表达包含的全部商品；在此基础上叠加简洁地道的目标语言组合标注（件数/包含项），不遮挡主体。"
+                )
+            else:
+                purpose = (
+                    "当前页为组合打包 SKU 无文字纯实物主图：必须将所附参考图对应的全部子 SKU 按精确数量同时完整合拍在同一画面中，"
+                    "清晰表达包含的全部商品，严禁漏件、不多画，且不添加任何文字或标签。"
+                )
+            prompt_title = page.title
+        elif page.sku_source_mode == "synthesized":
+            purpose = (
+                "当前页为缺图 SKU 的实物合成主图（模板已开启主图文案）：以参考图为结构基准还原目标规格，可添加简洁目标语言规格标注。"
+                if allow_main_text
+                else "当前页为缺图 SKU 的无文字实物合成主图：以参考图为结构基准，严格按下方外观描述还原目标规格。"
+            )
             prompt_title = page.title
         else:
-            purpose = "当前页仅用于绑定 SKU 的独立无文字纯实物主图：彻底移除原海报文字与表格框架，重新居中放大主件并在下方纯底平铺标配配件。"
+            purpose = (
+                "当前页仅用于绑定 SKU 的独立主图（模板已开启主图文案）：移除原海报中文文字与杂乱框架，居中突出主体实物，可添加简洁目标语言核心标注。"
+                if allow_main_text
+                else "当前页仅用于绑定 SKU 的独立无文字纯实物主图：彻底移除原海报文字与表格框架，重新居中放大主件并在下方纯底平铺标配配件。"
+            )
             prompt_title = "SKU 独立规格主图"
         facts_sku_ids: list[str] = list(page.sku_ids)
     elif page.role == "main":
-        purpose = "当前页作为共用无文字纯商品主图：仅展示原图中的商品本体，严禁画入其他套装 SKU 专属配件。"
+        purpose = (
+            "当前页作为共用商品主图（模板已开启主图文案）：仅展示原图中的商品本体，严禁画入仅属于部分套装 SKU 的专属配件；可在留白处添加简洁目标语言核心标注。"
+            if allow_main_text
+            else "当前页作为共用无文字纯商品主图：仅展示原图中的商品本体，严禁画入其他套装 SKU 专属配件。"
+        )
         prompt_title = page.title
         facts_sku_ids = []
     else:
@@ -865,6 +990,16 @@ def generate_page(*, app_dir, config, product, draft, plan: ImageSetPlan, page: 
     )
     effective_aspect_ratio = "3:4" if reframe_to_square else ("" if plan.aspect_ratio == "auto" else plan.aspect_ratio)
 
+    extra_bundle_desc = ""
+    if page_is_bundle and not page.visual_description.strip():
+        labels = [
+            f"{sku_map[sid].get('name') or sid}（{format_bundle_label(product, sku_map[sid])}）"
+            for sid in page.sku_ids
+            if sid in sku_map and is_bundle_sku(sku_map[sid])
+        ]
+        if labels:
+            extra_bundle_desc = "组合套装包含：" + "；".join(labels)
+
     prompt = image_preset_service.compose_generation_prompt(
         platform=str(draft.get("platform") or ""),
         target_language=str(draft.get("language") or ""),
@@ -876,8 +1011,10 @@ def generate_page(*, app_dir, config, product, draft, plan: ImageSetPlan, page: 
         visual_facts_json=visual_facts(product, draft, facts_sku_ids),
         user_prompt=plan.user_prompt,
         aspect_ratio=effective_aspect_ratio or plan.aspect_ratio,
-        visual_description=page.visual_description if page.sku_source_mode == "synthesized" else "",
+        visual_description=(page.visual_description if page.sku_source_mode == "synthesized" else "") or extra_bundle_desc,
         no_text_page=no_text_page,
+        allow_main_image_text=allow_main_text and (page.scope == "sku" or page.role == "main"),
+        is_bundle_sku=page_is_bundle,
     )
     edit_kwargs: dict[str, Any] = {
         "prompt": prompt,

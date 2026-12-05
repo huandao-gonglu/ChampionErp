@@ -29,7 +29,13 @@ function useProduct(parcel: DomesticParcel, event: Event) {
   const key = (event.target as HTMLSelectElement).value
   const line = props.order.lines.find(l => l.selection.line_key === key)
   if (line) {
-    parcel.description = [parcel.description, `${line.line.title} · ${line.line.sku}`].filter(Boolean).join('\n')
+    let text = `${line.line.title} · ${line.line.sku}`
+    if (line.is_bundle && line.components?.length) {
+      const summary = line.components.map(comp => `${comp.source.specification || comp.component_key}×${comp.unit_quantity}`).join(' + ')
+      const totalUnits = line.components.reduce((sum, comp) => sum + comp.unit_quantity, 0) * line.line.quantity
+      text = `${line.line.title} · ${line.line.sku} ×${line.line.quantity}（含：${summary}，共 ${totalUnits} 件，请合包贴标）`
+    }
+    parcel.description = [parcel.description, text].filter(Boolean).join('\n')
     if (!parcel.image_url) parcel.image_url = line.line.image_url || ''
   }
   ;(event.target as HTMLSelectElement).value = ''

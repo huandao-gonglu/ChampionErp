@@ -20,8 +20,18 @@ def sync_order_progress(procurement, fulfillment, config_provider, order_id, che
         return True
 
     value = fulfillment.store.get(order_id) if fulfillment.store.tracked(order) else None
-    # 当前报单已有远端编号才算确认成功；待核实或已归档报单不结束国内物流查询。
-    purchases = [] if value and value["crossborderbus_order_id"] else detail["purchases"]
+    # 当前报单已有远端编号时默认停止刷旧物流；若仍有未出运单的有效采购单（如补采/拆发），仍继续刷新其状态。
+    if value and value["crossborderbus_order_id"]:
+        purchases = [
+            rec for rec in detail["purchases"]
+            if rec.get("status") == "purchased"
+            and not any(
+                str(p.get("tracking_number") or "").strip()
+                for p in (((rec.get("progress") or {}).get("data") or {}).get("logistics") or [])
+            )
+        ]
+    else:
+        purchases = detail["purchases"]
     complete = True
     queried = set()
     for record in purchases:

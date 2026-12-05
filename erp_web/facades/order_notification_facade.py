@@ -87,10 +87,13 @@ def read_orders(*, platform="", state="", limit=50, offset=0, q="", **filters):
     )
     fulfillment_summaries = get_context().fulfillment.store.summaries(orders)
     records = procurement.store.records_many(orders)
+    components_by_order = procurement.line_components_for_orders(orders)
     result["items"] = [
         {
             **order.model_dump(mode="json"),
-            "procurement_status": procurement.store.progress_for_records(order, records[order.id]),
+            "procurement_status": procurement.store.progress_for_records(
+                order, records[order.id], line_components=components_by_order.get(order.id)
+            ),
             "fulfillment_summary": fulfillment_summaries.get(order.id),
         }
         for order in orders

@@ -83,6 +83,19 @@ function assertCurrentProductWireSchema(record: UnknownRecord): void {
   }
 }
 
+export function normalizeDraftSkuRow(item: unknown): DraftSku {
+  const row = asRecord(item)
+  return {
+    ...row,
+    overrides: asRecord(row.overrides),
+    pricing: asRecord(row.pricing),
+    publications: asRecord(row.publications),
+    attributes_by_target: Object.fromEntries(
+      Object.entries(asRecord(row.attributes_by_target)).map(([key, value]) => [key, normalizeAttributes(value)]),
+    ),
+  } as DraftSku
+}
+
 export function normalizeDraft(value: unknown, language: string): MarketplaceDraft {
   const record = asRecord(value)
   const draft = createEmptyDraft(language)
@@ -98,11 +111,7 @@ export function normalizeDraft(value: unknown, language: string): MarketplaceDra
   const validationErrors = normalizeValidationErrors(record.validation_errors)
   return {
     ...draft,
-    skuItems: (Array.isArray(record.sku_items) ? record.sku_items : []).map((item) => {
-      const row = asRecord(item)
-      return { ...row, attributes_by_target: Object.fromEntries(Object.entries(asRecord(row.attributes_by_target))
-        .map(([key, value]) => [key, normalizeAttributes(value)])) } as DraftSku
-    }),
+    skuItems: (Array.isArray(record.sku_items) ? record.sku_items : []).map(normalizeDraftSkuRow),
     grouping: { mode: String(asRecord(record.grouping).mode || "combined"), name: String(asRecord(record.grouping).name || "") },
     draftId: getString(record, ['draft_id']),
     platforms: platformList(record.platforms),
@@ -264,6 +273,10 @@ export function normalizeDraftProductContext(value: unknown): DraftProductContex
   return {
     skuItems: (Array.isArray(record.sku_items) ? record.sku_items : []) as ProductSku[],
     productId: getString(record, ['product_id']),
+    updatedAt: getString(record, ['updated_at']),
+    publishedSkuIds: Array.isArray(record.published_sku_ids)
+      ? record.published_sku_ids.map(item => String(item || '').trim()).filter(Boolean)
+      : [],
     sourceProductId: getString(record, ['source_product_id']),
     title: getString(record, ['title']),
     sourceTitle: getString(record, ['source_title']),

@@ -331,12 +331,17 @@ def _local_sku_conflict_warning(
     platform: str,
     draft: dict[str, Any],
     sku_code: str,
+    store: dict[str, Any] | None = None,
 ) -> dict[str, str] | None:
     if not sku_code:
         return None
+    from erp_web.services.online_product_service import account_identity
+
+    acct = account_identity(platform, {platform: store or {}}) if isinstance(store, dict) else ""
     message = session.local_sku_conflict(
         platform,
         sku_code,
+        account_id=acct,
         exclude_draft_id=str(draft.get("draft_id") or "").strip(),
         already_published=_draft_already_published_sku(draft, sku_code),
     )
@@ -567,7 +572,7 @@ def validate_mercadolibre_draft(
     sku = str(draft.get("sku") or "").strip()
     if not sku:
         errors.append(precheck_item("SKU_MISSING", "sku", "SKU 为空", "error", "前往商品编辑页填写 SKU"))
-    elif warning := _local_sku_conflict_warning(session, "mercadolibre", draft, sku):
+    elif warning := _local_sku_conflict_warning(session, "mercadolibre", draft, sku, store):
         warnings.append(warning)
     errors.extend(_selected_price_errors(product, draft, session=session))
     # 类目级允许币种约束（迁移方案 §12 检查 5）：仅当店铺币种已 ready 且类目
@@ -855,7 +860,7 @@ def validate_prepared_yandex_draft(
         errors.append(precheck_item("BRAND_MISSING", "brand", "品牌为空", "error", "前往类目属性页确认 Brand"))
     if not sku:
         errors.append(precheck_item("SKU_MISSING", "sku", "SKU 为空", "error", "前往商品编辑页填写 SKU"))
-    elif warning := _local_sku_conflict_warning(session, "yandex", draft, sku):
+    elif warning := _local_sku_conflict_warning(session, "yandex", draft, sku, store):
         warnings.append(warning)
     errors.extend(_selected_price_errors(product, draft, session=session))
     if not session.sku_inputs_checked and not str(draft.get("stock") or "").strip():
@@ -938,7 +943,7 @@ def validate_ozon_draft(
     sku = str(draft.get("sku") or "").strip()
     if not sku:
         errors.append(precheck_item("SKU_MISSING", "sku", "SKU 为空", "error", "前往商品编辑页填写 SKU"))
-    elif warning := _local_sku_conflict_warning(session, "ozon", draft, sku):
+    elif warning := _local_sku_conflict_warning(session, "ozon", draft, sku, store):
         warnings.append(warning)
     errors.extend(_selected_price_errors(product, draft, session=session))
     if not session.sku_inputs_checked and not str(draft.get("stock") or "").strip():

@@ -100,6 +100,28 @@ export interface RefreshDraftsOptions {
   minIntervalMs?: number
 }
 
+export type RefreshProductsOptions = RefreshDraftsOptions
+
+function productsRowsSignature(rows: ProductIndexItem[]): string {
+  return JSON.stringify(
+    rows.map((row) => [
+      row.productId,
+      row.updatedAt,
+      row.title,
+      row.collectStatus,
+      row.mainImage,
+      row.mainImageFallback ?? '',
+      row.libraryStage ?? '',
+      row.draftCount ?? 0,
+      row.publishedCount ?? 0,
+      row.publishingCount ?? 0,
+      row.failedCount ?? 0,
+      row.platforms,
+      row.publishedPlatforms ?? [],
+    ]),
+  )
+}
+
 function draftsRowsSignature(rows: DraftIndexItem[]): string {
   return JSON.stringify(
     rows.map((row) => [
@@ -133,8 +155,74 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
   } = runtime
 
   const productsRefreshing = ref(false)
+  const libraryLoaded = ref(false)
   let productsRefreshSequence = 0
-  async function refreshProductsIndex(view: 'full' | 'list' = 'full') {
+  let libraryLastFetchedAt = 0
+  let libraryLastSignature = ''
+  let libraryLastArrayRef: ProductIndexItem[] | null = null
+  let libraryInflight: { sequence: number; promise: Promise<void> } | null = null
+
+  async function refreshProductsIndex(
+    view: 'full' | 'list' = 'full',
+    options: RefreshProductsOptions = {},
+  ) {
+    if (view === 'list') {
+      const silent = Boolean(options.silent)
+      const force = Boolean(options.force)
+      const minIntervalMs = Number(options.minIntervalMs || 0)
+      const hasMutatedExternally = libraryLastArrayRef !== null && libraryRows.value !== libraryLastArrayRef
+      const recentlyFetched = (
+        !force
+        && !hasMutatedExternally
+        && libraryLoaded.value
+        && minIntervalMs > 0
+        && Date.now() - libraryLastFetchedAt < minIntervalMs
+      )
+      if (recentlyFetched) return
+      if (silent && libraryInflight) {
+        return libraryInflight.promise
+      }
+
+      const sequence = ++productsRefreshSequence
+      const previous = libraryRows.value
+      const showRefreshing = !silent || !libraryLoaded.value
+      if (showRefreshing) {
+        productsRefreshing.value = true
+        setError('')
+      }
+      const run = (async () => {
+        try {
+          const rows = await fetchProductsIndex('list')
+          if (sequence !== productsRefreshSequence || previous !== libraryRows.value) return
+          const nextSignature = productsRowsSignature(rows)
+          const unchanged = libraryLoaded.value && nextSignature === libraryLastSignature
+          libraryLoaded.value = true
+          libraryLastFetchedAt = Date.now()
+          if (!unchanged) {
+            libraryRows.value = rows
+            libraryLastSignature = nextSignature
+            libraryLastArrayRef = libraryRows.value
+            addLog(`采集箱已刷新：${libraryRows.value.length} 条。`)
+          } else {
+            libraryLastArrayRef = libraryRows.value
+          }
+        } catch (exc) {
+          if (!silent && sequence === productsRefreshSequence) {
+            setError(exc instanceof Error ? exc.message : '刷新采集箱失败')
+          }
+        } finally {
+          if (sequence === productsRefreshSequence && showRefreshing) {
+            productsRefreshing.value = false
+          }
+          if (libraryInflight?.sequence === sequence) {
+            libraryInflight = null
+          }
+        }
+      })()
+      libraryInflight = { sequence, promise: run }
+      return run
+    }
+
     const sequence = ++productsRefreshSequence
     const previous = productsIndex.value
     productsRefreshing.value = true
@@ -142,8 +230,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     try {
       const rows = await fetchProductsIndex(view)
       if (sequence !== productsRefreshSequence || previous !== productsIndex.value) return
-      if (view === 'list') libraryRows.value = rows
-      else productsIndex.value = rows
+      productsIndex.value = rows
       addLog(`采集箱已刷新：${rows.length} 条。`)
     } catch (exc) {
       if (sequence === productsRefreshSequence) setError(exc instanceof Error ? exc.message : '刷新采集箱失败')
@@ -940,7 +1027,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
 
   return {
     acceptLoadedDraft,
-    productsRefreshing, draftsRefreshing, draftsLoaded, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, updateDraftTargets,
+    productsRefreshing, libraryLoaded, draftsRefreshing, draftsLoaded, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, updateDraftTargets,
     updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip, toggleProductSelection,
     selectAllProducts, claimProductsToDrafts, generateCopyForSelectedProducts, enqueueSelectedProducts,
     uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,

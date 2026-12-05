@@ -25,7 +25,7 @@ class PurchaseAddress(BaseModel):
 class ParsePurchaseAddressRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     order_id: str = Field(min_length=1, max_length=200)
-    line_key: str = Field(min_length=1, max_length=300)
+    line_key: str = Field(default="", max_length=300)
     text: str = Field(min_length=1, max_length=4000)
 
 
@@ -127,20 +127,33 @@ class AlibabaPurchasePayment(TypedDict):
 class BatchPurchaseItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     line_key: str = Field(min_length=1, max_length=300)
-    candidate_id: str = Field(min_length=1, max_length=100)
+    component_key: str = Field(default="", max_length=80)
+    candidate_id: str = Field(min_length=1, max_length=160)
     quantity: int = Field(gt=0, le=10000, strict=True)
 
 
 class BatchPurchasePreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     order_id: str = Field(min_length=1, max_length=200)
-    receiving_revision: int = Field(gt=0, strict=True)
-    items: list[BatchPurchaseItemRequest] = Field(min_length=1, max_length=50)
+    receiving_revision: int = Field(default=0, ge=0, strict=True)
+    address_id: str = Field(default="", max_length=100)
+    address: PurchaseAddress | None = None
+    address_confirmed: bool = Field(default=False, strict=True)
+    items: list[BatchPurchaseItemRequest] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
-    def unique_lines(self):
-        if len({item.line_key for item in self.items}) != len(self.items):
-            raise ValueError("不能重复选择同一订单商品")
+    def unique_lines_and_address(self):
+        keys = [(item.line_key, item.component_key) for item in self.items]
+        if len(set(keys)) != len(keys):
+            raise ValueError("不能重复选择同一订单商品或子件")
+        if self.receiving_revision:
+            if self.address_id or self.address:
+                raise ValueError("采购使用已确定仓库的收货地址，不能另选地址")
+            return self
+        if bool(self.address_id) == bool(self.address):
+            raise ValueError("请选择收货地址或填写核对后的地址")
+        if self.address is not None and not self.address_confirmed:
+            raise ValueError("请先核对并确认收货地址")
         return self
 
 
@@ -154,6 +167,7 @@ class AlibabaSelfPurchaseCandidate(TypedDict):
 
 class AlibabaBatchPurchaseItem(TypedDict):
     line_key: str
+    component_key: NotRequired[str]
     title: str
     supplier: str
     candidate: AlibabaSelfPurchaseCandidate
@@ -190,6 +204,20 @@ class AlibabaSelfPurchaseRecord(TypedDict):
     purchase_record_id: str
 
 
+class AlibabaSelfPurchaseComponentOption(TypedDict):
+    component_key: str
+    specification: str
+    supplier: str
+    unit_quantity: int
+    required_quantity: int
+    purchased_quantity: int
+    remaining_quantity: int
+    can_purchase: bool
+    blocked_reason: str
+    candidate: AlibabaSelfPurchaseCandidate | None
+    records: list[AlibabaSelfPurchaseRecord]
+
+
 class AlibabaSelfPurchaseOptions(TypedDict):
     warehouse_required: bool
     receiving_revision: int
@@ -199,12 +227,20 @@ class AlibabaSelfPurchaseOptions(TypedDict):
     remaining_quantity: int
     can_purchase: bool
     blocked_reason: str
+    is_bundle: NotRequired[bool]
+    line_quantity: NotRequired[int]
+    components: NotRequired[list[AlibabaSelfPurchaseComponentOption]]
     candidates: list[AlibabaSelfPurchaseCandidate]
     records: list[AlibabaSelfPurchaseRecord]
 
 
 class AlibabaBatchPurchaseLine(TypedDict):
     line_key: str
+    component_key: NotRequired[str]
+    is_bundle: NotRequired[bool]
+    unit_quantity: NotRequired[int]
+    line_quantity: NotRequired[int]
+    bundle_title: NotRequired[str]
     title: str
     sku: str
     supplier: str
@@ -213,5 +249,9 @@ class AlibabaBatchPurchaseLine(TypedDict):
 
 class AlibabaBatchPurchaseOptions(TypedDict):
     ok: bool
+    warehouse_required: NotRequired[bool]
+    receiving_revision: NotRequired[int]
+    warehouse_name: NotRequired[str]
+    receiving_address: NotRequired[AlibabaPurchaseAddressFields | None]
     lines: list[AlibabaBatchPurchaseLine]
     records: list[AlibabaSelfPurchaseRecord]

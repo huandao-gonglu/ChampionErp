@@ -4,7 +4,7 @@ import AlibabaSelfPurchaseDialog from '../AlibabaSelfPurchaseDialog.vue'
 import * as api from '@/api/alibabaSelfPurchase'
 import type { SelfPurchaseOptions, SelfPurchaseRecord } from '@/api/alibabaSelfPurchase'
 
-vi.mock('@/api/alibabaSelfPurchase', () => ({ selfPurchaseOptions: vi.fn(), selfPurchaseAddresses: vi.fn(), parsePurchaseAddress: vi.fn(), previewSelfPurchase: vi.fn(), createSelfPurchase: vi.fn(), reconcileSelfPurchase: vi.fn(), selfPurchaseCashier: vi.fn(), selfPurchasePaymentStatus: vi.fn(), paySelfPurchase: vi.fn() }))
+vi.mock('@/api/alibabaSelfPurchase', () => ({ selfPurchaseOptions: vi.fn(), selfPurchaseAddresses: vi.fn(), parsePurchaseAddress: vi.fn(), previewSelfPurchase: vi.fn(), previewBatchPurchase: vi.fn(), createSelfPurchase: vi.fn(), reconcileSelfPurchase: vi.fn(), selfPurchaseCashier: vi.fn(), selfPurchasePaymentStatus: vi.fn(), paySelfPurchase: vi.fn() }))
 const candidate = { id: 'source', offer_id: '123', sku_id: '456', specification: '蓝色', product_url: 'https://detail.1688.com/offer/123.html' }
 function preview(): SelfPurchaseRecord {
   return { id: 'request-one', state: 'preview', order_numbers: [], order_status: '', message: '', pay_channel: '', purchase_record_id: '', created_at: '2026-10-08',
@@ -224,5 +224,46 @@ describe('1688 采购', () => {
     await dialog.trigger('pointerdown', { button: 0, pointerId: 2, isPrimary: true })
     await dialog.trigger('pointerup', { button: 0, pointerId: 2, isPrimary: true })
     expect(wrapper!.emitted('close')).toHaveLength(1)
+  })
+  it('组合 SKU 行按套数同步子件数量并通过 previewBatchPurchase 合并预览', async () => {
+    const red = { ...candidate, id: 'c-red', sku_id: '101', specification: '红色' }
+    const blue = { ...candidate, id: 'c-blue', sku_id: '102', specification: '蓝色' }
+    current = {
+      ...current,
+      is_bundle: true,
+      line_quantity: 1,
+      remaining_quantity: 1,
+      candidates: [],
+      components: [
+        { component_key: 'k-red', specification: '红色', supplier: '源头厂', unit_quantity: 1, required_quantity: 1, purchased_quantity: 0, remaining_quantity: 1, can_purchase: true, blocked_reason: '', candidate: red, records: [] },
+        { component_key: 'k-blue', specification: '蓝色', supplier: '源头厂', unit_quantity: 2, required_quantity: 2, purchased_quantity: 0, remaining_quantity: 2, can_purchase: true, blocked_reason: '', candidate: blue, records: [] },
+      ],
+    }
+    vi.mocked(api.previewBatchPurchase).mockResolvedValue([{
+      ...preview(),
+      preview: {
+        ...preview().preview,
+        quantity: 6,
+        items: [
+          { line_key: 'line', component_key: 'k-red', title: '测试', supplier: '源头厂', candidate: red, quantity: 2 },
+          { line_key: 'line', component_key: 'k-blue', title: '测试', supplier: '源头厂', candidate: blue, quantity: 4 },
+        ],
+      },
+    }])
+    await render()
+    expect(screen().find('[data-testid="self-purchase-bundle"]').exists()).toBe(true)
+    await screen().get('[aria-label="采购套数"]').setValue(2)
+    await button('合并预览 1688 订单').trigger('click')
+    await flushPromises()
+    expect(api.previewBatchPurchase).toHaveBeenCalledWith({
+      order_id: 'sale-order',
+      address_id: 'address-one',
+      items: [
+        { line_key: 'line-one', component_key: 'k-red', candidate_id: 'c-red', quantity: 2 },
+        { line_key: 'line-one', component_key: 'k-blue', candidate_id: 'c-blue', quantity: 4 },
+      ],
+    })
+    expect(screen().text()).toContain('红色 × 2')
+    expect(screen().text()).toContain('蓝色 × 4')
   })
 })

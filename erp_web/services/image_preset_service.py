@@ -346,6 +346,23 @@ def _adapt_rules_for_aspect_ratio(rules_list: list[str], *, override_canvas: boo
     return adapted
 
 
+def _adapt_main_rules_for_text(rules: list[str], *, allow_main_image_text: bool) -> list[str]:
+    if not allow_main_image_text:
+        return rules
+    adapted: list[str] = []
+    for raw in rules:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if any(token in text for token in ("无文字主图", "纯商品无文字", "不添加标题", "无任何文字")):
+            continue
+        adapted.append(text)
+    adapted.append(
+        "当前模板已开启「允许主图增加文案」：须先完整清晰展示全部实物，再在边角或清爽留白处叠加简洁的目标语言组合/件数信息，不得遮挡主体，严禁价格促销贴纸、水印、边框、平台 Logo 与中文残留"
+    )
+    return adapted
+
+
 def compose_generation_prompt(
     *,
     platform: str,
@@ -360,6 +377,8 @@ def compose_generation_prompt(
     aspect_ratio: str = "auto",
     visual_description: str = "",
     no_text_page: bool = False,
+    allow_main_image_text: bool = False,
+    is_bundle_sku: bool = False,
 ) -> str:
     """三层提示词合成：内置 SysPrompt + 平台规则 → 预设/方案风格与本页指令 → 用户补充/覆写。"""
     rules = platform_image_rules(platform)
@@ -383,7 +402,10 @@ def compose_generation_prompt(
         rule_lines.append(f"目标平台：{rules['display_name']}{canvas_note}；{text_clause}")
     if page_role == "main" and rules["main_image_rules"]:
         main_rules = _adapt_rules_for_aspect_ratio(rules["main_image_rules"], override_canvas=override_canvas)
+        main_rules = _adapt_main_rules_for_text(main_rules, allow_main_image_text=allow_main_image_text)
         rule_lines.append("平台主图合规规则：" + "；".join(main_rules))
+    elif page_role == "main" and allow_main_image_text:
+        rule_lines.append("平台主图合规规则：" + "；".join(_adapt_main_rules_for_text([], allow_main_image_text=True)))
     elif page_role != "main" and rules["secondary_image_style"]:
         sec_rules = _adapt_rules_for_aspect_ratio(rules["secondary_image_style"], override_canvas=override_canvas)
         rule_lines.append("平台副图风格规则：" + "；".join(sec_rules))
@@ -406,14 +428,26 @@ def compose_generation_prompt(
             else explicit_ratio
         )
         lead = f"重绘为一张干净的{f' {ratio_phrase} ' if ratio_phrase else ' '}纯白底（#FFFFFF）电商纯实物无文字主图。"
+        if is_bundle_sku:
+            item_rule = (
+                "2. 本页为组合打包 SKU 主图：必须严格按照下方组合清单与参考图，将全部包含的子 SKU 按精确数量同时完整摆放在同一画面中"
+                "（例如 2 件装必须清晰画出 2 个独立实物，混搭套装必须把每个子件都完整呈现），比例自然协调、层次清晰、不重叠遮挡、"
+                "严禁漏画任何子件或多余重复，严禁旋转或倒立商品。"
+            )
+        else:
+            item_rule = (
+                "2. 将原图核心商品主机与配套主工具按原有独立外观、朝向与分离摆放关系居中放大，严禁旋转或倒立商品，"
+                "严禁改变工具款式或把悬浮表盘/工具与机身粘连拼接；下方纯白底面无框、无文字整齐平铺全部随盒配件，"
+                "每件外观与数量严格忠实原图（仅出现一次，不漏件、不重复多画）。"
+            )
         compact_rules = (
             f"{lead}\n"
             "1. 纯白无缝影棚背景（#FFFFFF），柔和棚拍光与轻微自然落地影；彻底抹除画面全部文字、底部配件中文名称、标题横幅、参数卡片、标尺、灰底框与竖分隔线（仅保留实物机身自带印字，不把规格名或提示词印进画面）。\n"
-            "2. 将原图核心商品主机与配套主工具按原有独立外观、朝向与分离摆放关系居中放大，严禁旋转或倒立商品，严禁改变工具款式或把悬浮表盘/工具与机身粘连拼接；下方纯白底面无框、无文字整齐平铺全部随盒配件，每件外观与数量严格忠实原图（仅出现一次，不漏件、不重复多画）。"
+            f"{item_rule}"
         )
         sections = [platform_header, compact_rules]
-        if visual_description.strip():
-            # 缺图 SKU 合成需要规格外观事实，单独保留精简事实 JSON。
+        if visual_description.strip() or is_bundle_sku:
+            # 缺图/组合 SKU 合成需要规格外观与件数事实，单独保留精简事实 JSON。
             sections.append(f"【商品视觉事实】\n{visual_facts_json}")
         elif page_prompt.strip():
             cleaned_page_prompt = page_prompt.strip()
@@ -421,18 +455,33 @@ def compose_generation_prompt(
                 sections.append(f"构图补充：{cleaned_page_prompt}")
         sections = [section for section in sections if section]
     else:
+        effective_page_prompt = page_prompt.strip()
+        if page_role == "main" and allow_main_image_text:
+            if is_bundle_sku:
+                effective_page_prompt = (
+                    "在干净电商画布上居中清晰合拍组合套装的全部子 SKU（按清单精确数量完整展示每一件实物，比例自然、不遮挡、不漏件、不多画）。"
+                    "在此基础上，于画面边角或留白区叠加简洁、易读的目标语言组合标注（例如总件数/「1+1」/「×2」及简短包含项标签），"
+                    "彻底清除原图中文文字与杂乱边框。"
+                )
+            elif effective_page_prompt in _BUILTIN_NO_TEXT_PAGE_PROMPTS:
+                effective_page_prompt = (
+                    "彻底清除原图中文文字与杂乱边框，突出完整清晰的主体实物；"
+                    "当前模板已开启主图文案，可在留白处添加简洁克制的目标语言核心标注，不遮挡主体。"
+                )
         sections = [
             "【系统规则（内置 SysPrompt）】\n" + builtin_system_prompt(),
             "【平台与画幅规范】\n" + "\n".join(rule_lines),
             f"【精简商品视觉事实】\n{visual_facts_json}",
             f"【统一视觉风格】\n{effective_style}",
-            f"【本页任务与构图】\n{purpose}\n本页用途：{page_role}；名称：{page_title}\n本页设计：{page_prompt.strip()}",
+            f"【本页任务与构图】\n{purpose}\n本页用途：{page_role}；名称：{page_title}\n本页设计：{effective_page_prompt}",
         ]
     if visual_description.strip():
-        sections.append(
-            "【缺图 SKU 真实外观与规格描述（必须严格还原，不得混入其他规格）】\n"
-            + visual_description.strip()
+        header = (
+            "【组合 SKU 完整组成与参考图对应关系（必须按精确数量全部画入同一画面）】\n"
+            if is_bundle_sku
+            else "【缺图 SKU 真实外观与规格描述（必须严格还原，不得混入其他规格）】\n"
         )
+        sections.append(header + visual_description.strip())
     if user_prompt.strip():
         sections.append(
             "【用户补充/修改要求（视觉风格与版式优先级高于默认预设，不可违背商品事实与平台合规红线）】\n"

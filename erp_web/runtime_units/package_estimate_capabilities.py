@@ -75,8 +75,9 @@ def _validate_estimates(
         if item.sku_name and item.sku_name != row.get("name"):
             raise BusinessCapabilityError("PACKAGE_ESTIMATE_SKU_NAME", "规格名称与 SKU ID 不匹配，请核对估算对象。")
         dims = row["package_dimensions"]
+        allow_bundle_overwrite = bool(item.allow_overwrite and row.get("bundle_components"))
         for key in item.dimensions:
-            if positive_measurement(dims.get(key)) is not None:
+            if positive_measurement(dims.get(key)) is not None and not allow_bundle_overwrite:
                 raise BusinessCapabilityError(
                     "PACKAGE_DIMENSION_EXISTS",
                     f"{item.sku_id} 已有包装{EDGE_LABELS[key]}，请保留已有值；错误资料需单独更正。",
@@ -139,10 +140,21 @@ def _expand_proposal_request(
                     sku_id=sku_id,
                     dimensions=group.dimensions,
                     basis=group.basis,
+                    allow_overwrite=group.allow_overwrite,
                 )
             )
-            name = str((rows.get(sku_id) or {}).get("name") or "")
-            items_meta.append({"sku_id": sku_id, "sku_name": name})
+            sku_row = rows.get(sku_id) or {}
+            name = str(sku_row.get("name") or "")
+            old_dims = sku_row.get("package_dimensions") if isinstance(sku_row.get("package_dimensions"), dict) else {}
+            prev = {
+                key: str(old_dims.get(key) or "")
+                for key in group.dimensions
+                if positive_measurement(old_dims.get(key)) is not None
+            }
+            meta: dict[str, Any] = {"sku_id": sku_id, "sku_name": name}
+            if prev:
+                meta["previous_dimensions"] = prev
+            items_meta.append(meta)
         review_groups.append(
             {
                 "label": group.label,
@@ -174,7 +186,17 @@ def _expand_proposal_request(
                     "items": [],
                 }
                 buckets[sig] = bucket
-            bucket["items"].append({"sku_id": item.sku_id, "sku_name": row_name})
+            sku_row = rows.get(item.sku_id) or {}
+            old_dims = sku_row.get("package_dimensions") if isinstance(sku_row.get("package_dimensions"), dict) else {}
+            prev = {
+                key: str(old_dims.get(key) or "")
+                for key in item.dimensions
+                if positive_measurement(old_dims.get(key)) is not None
+            }
+            meta = {"sku_id": item.sku_id, "sku_name": row_name}
+            if prev:
+                meta["previous_dimensions"] = prev
+            bucket["items"].append(meta)
         for idx, bucket in enumerate(buckets.values(), start=1):
             items_meta = bucket["items"]
             label = (
@@ -262,6 +284,9 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
         "在 run_code 内生成并校验包装外尺寸估算提议（不写入商品资料），返回 proposal_id 供顶层 "
         "draft_package_estimates_confirm(proposal_id=...) 审批写入。优先用 groups 按同尺寸规格分组提交，"
         "服务端自动展开到逐 SKU 并校验完整覆盖、范围、版本与区间合法性（不受 100 项限制）。"
+        "估算组合 SKU（bundle_components 非空）外箱尺寸时，须先核对各子 SKU 尺寸与实物图形态："
+        "可叠放/嵌套品（如盘碗/衣物/收纳盒）长宽取最大、厚度按叠放增量估算；不可叠放刚体按并排装箱排布并留外箱余量。"
+        "仅组合 SKU 支持传 allow_overwrite=true 重估已有边长（审批卡片会显示旧值对比）。"
     ),
 )
 def draft_package_estimates_propose(

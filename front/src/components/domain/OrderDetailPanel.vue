@@ -52,7 +52,7 @@ const canRefreshPurchases = computed(() => detail.value?.purchases.some(record =
 const primaryPurchaseLabel = computed(() => {
   if (isYandexFbs.value && (!receiving.value?.warehouse || receiving.value.binding_stale)) return '核对收货安排'
   if (confirmedSources.value < (detail.value?.lines.length || 0)) return '确认采购来源'
-  return isYandexFbs.value ? '1688 批量采购' : '登记采购单'
+  return '1688 批量采购'
 })
 async function showSources() {
   procurementLines.value.forEach(line => line.showSource())
@@ -63,8 +63,7 @@ function startPurchase() {
   if (locked.value) return
   if (primaryPurchaseLabel.value === '核对收货安排') receivingPanel.value?.open()
   else if (primaryPurchaseLabel.value === '确认采购来源') void showSources()
-  else if (isYandexFbs.value) batchPurchaseOpen.value = true
-  else purchaseOpen.value = true
+  else batchPurchaseOpen.value = true
 }
 
 const productGroups = computed(() => {
@@ -266,7 +265,6 @@ onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
                       {{ task?.action === 'purchase' ? '采购操作' : '补购 / 登记' }}<PhCaretDown :size="14" aria-hidden="true" />
                     </summary><div class="order-menu">
                       <button
-                        v-if="isYandexFbs"
                         class="order-link"
                         :disabled="locked"
                         @click="batchPurchaseOpen = true"
@@ -314,6 +312,7 @@ onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
                       ref="procurementLines"
                       :item="line"
                       :order="detail.order"
+                      :purchases="detail.purchases"
                       @updated="update"
                       @lock="setLock(`${group.id}:${index}`, $event)"
                     />

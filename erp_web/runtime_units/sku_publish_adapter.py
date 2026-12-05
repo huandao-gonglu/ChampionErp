@@ -135,12 +135,94 @@ class SkuGroupPublishingAdapter:
                         ),
                         "affected_sku_ids": duplicate_sku_ids,
                     })
+                from decimal import Decimal, InvalidOperation
+                from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+
+                def _extract_positive_int(raw_val: Any) -> int | None:
+                    if isinstance(raw_val, list) and len(raw_val) == 1:
+                        return _extract_positive_int(raw_val[0])
+                    if isinstance(raw_val, dict):
+                        return _extract_positive_int(raw_val.get("value"))
+                    if isinstance(raw_val, bool) or raw_val in (None, ""):
+                        return None
+                    try:
+                        parsed = Decimal(str(raw_val).strip())
+                    except InvalidOperation:
+                        return None
+                    if parsed.is_finite() and parsed > 0 and parsed == int(parsed):
+                        return int(parsed)
+                    return None
+
+                all_product_barcodes: dict[str, set[str]] = {}
+                for p_sku in context.product.get("sku_items", []):
+                    if isinstance(p_sku, dict):
+                        bc = text(p_sku.get("barcode"))
+                        pid = text(p_sku.get("id"))
+                        if bc and pid:
+                            all_product_barcodes.setdefault(bc, set()).add(pid)
+
                 for fact, row in selected:
                     sku_id = row["sku_id"]
+                    t_key = target_key(context)
                     own_errors = [
                         self._issue("PRICING_STALE", "pricing", message, self._pricing_next_action(message))
-                        for message in sku_quote_errors(fact, row, context.draft, target_key(context))
+                        for message in sku_quote_errors(fact, row, context.draft, t_key, product=context.product)
                     ]
+                    if is_bundle_sku(fact):
+                        b_basis = build_bundle_basis(context.product, fact, compact=False)
+                        bad_ids = [*(b_basis.get("missing_component_ids") or []), *(b_basis.get("inactive_component_ids") or [])]
+                        if bad_ids:
+                            own_errors.append(self._issue(
+                                "BUNDLE_COMPONENT_INACTIVE",
+                                "bundle_components",
+                                f"组合 SKU 包含已停用或不存在的子 SKU（{'、'.join(bad_ids)}），无法发布",
+                                "前往 SKU 页调整组合构成或启用对应子 SKU",
+                            ))
+                        bc = text(fact.get("barcode"))
+                        if bc and len(all_product_barcodes.get(bc, set())) > 1:
+                            own_errors.append(self._issue(
+                                "BUNDLE_BARCODE_DUPLICATE",
+                                "barcode",
+                                f"组合 SKU 条码「{bc}」与同商品其他 SKU 重复，打包组合须使用独立条码",
+                                "前往 SKU 页为组合 SKU 分配或填写独立 UPC/条码",
+                            ))
+                        try:
+                            derived_w = Decimal(b_basis["derived_weight_kg"]) if b_basis.get("derived_weight_kg") else None
+                            actual_w_raw = text(record(fact.get("package_dimensions")).get("weight_kg"))
+                            actual_w = Decimal(actual_w_raw) if actual_w_raw else None
+                        except InvalidOperation:
+                            derived_w, actual_w = None, None
+                        if derived_w is not None and actual_w is not None and actual_w < derived_w:
+                            warnings.add(
+                                self._issue(
+                                    "BUNDLE_WEIGHT_BELOW_COMPONENTS",
+                                    "package_dimensions",
+                                    f"组合 SKU 重量（{actual_w} kg）低于子件净重之和（{derived_w} kg），请核对是否漏算",
+                                    "前往 SKU 页核对组合 SKU 包装重量",
+                                ),
+                                sku_id=sku_id,
+                                severity="warning",
+                            )
+                        unit_attr_id = "14805583" if self.platform == "yandex" else ("6949" if self.platform == "ozon" else "")
+                        if unit_attr_id:
+                            merged_attrs = {
+                                **record(context.draft.get("attributes")),
+                                **record(context.target.get("attributes")),
+                                **record(record(row.get("attributes_by_target")).get(t_key)),
+                            }
+                            filled_units = _extract_positive_int(merged_attrs.get(unit_attr_id))
+                            expected_units = int(b_basis.get("total_units") or 0)
+                            if filled_units is not None and expected_units >= 2 and filled_units != expected_units:
+                                warnings.add(
+                                    self._issue(
+                                        "BUNDLE_UNIT_COUNT_MISMATCH",
+                                        f"attributes.{unit_attr_id}",
+                                        f"平台件数属性（{filled_units}）与组合总件数（{expected_units}）不一致，请核对避免买家误解",
+                                        "前往 SKU 属性页核对包装件数/物品数量属性",
+                                    ),
+                                    sku_id=sku_id,
+                                    severity="warning",
+                                )
                     if not text(row.get("stock")).isdigit():
                         own_errors.append(self._issue(
                             "STOCK_MISSING",

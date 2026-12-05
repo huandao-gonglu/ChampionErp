@@ -100,7 +100,31 @@ def _summary_sku_items(product: dict[str, Any], target_market: str = "") -> list
 
 
 def product_summary(product: dict[str, Any], *, target_market: str = "") -> str:
+    from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+
     source = product.get("source") if isinstance(product.get("source"), dict) else {}
+    summary_skus = _summary_sku_items(product, target_market)
+    sku_entries: list[dict[str, Any]] = []
+    bundle_count = 0
+    for sku in summary_skus:
+        entry: dict[str, Any] = {"name": sku.get("name", ""), "options": sku.get("options") or {}}
+        if is_bundle_sku(sku):
+            bundle_count += 1
+            basis = build_bundle_basis(product, sku)
+            entry["is_bundle"] = True
+            entry["total_units"] = basis["total_units"]
+            entry["bundle_items"] = [
+                {
+                    "name": comp["name"] or comp["sku_id"],
+                    **({"options": comp["options"]} if comp.get("options") else {}),
+                    "quantity": comp["quantity"],
+                }
+                for comp in basis.get("components") or []
+            ]
+        sku_entries.append(entry)
+    selection_mix = ""
+    if bundle_count > 0:
+        selection_mix = "bundle_only" if bundle_count == len(summary_skus) else "mixed_single_and_bundle"
     fields = {
         "Title": product.get("name") or source.get("title"),
         "Brand": product.get("brand") or source.get("brand"),
@@ -112,10 +136,8 @@ def product_summary(product: dict[str, Any], *, target_market: str = "") -> str:
         "Colors": ", ".join(normalize_copy_list(product.get("colors"))),
         "Product attributes": product.get("attributes") or {},
         "Source attributes": source.get("attributes") or {},
-        "SKU options": [
-            {"name": sku.get("name", ""), "options": sku.get("options") or {}}
-            for sku in _summary_sku_items(product, target_market)
-        ],
+        "SKU selection mix": selection_mix,
+        "SKU options": sku_entries,
         "Package includes": "; ".join(normalize_copy_list(product.get("package_includes"), 8)),
     }
     return json.dumps({key: value for key, value in fields.items() if value}, ensure_ascii=False)

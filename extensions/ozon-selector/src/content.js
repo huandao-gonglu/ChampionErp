@@ -578,40 +578,78 @@
     };
   }
 
+  async function prepareOzonImageFor1688(imageUrl) {
+    const fetched = await sendBackground({ action: "FETCH_IMAGE_BASE64", imageUrl });
+    if (!fetched?.ok || !fetched.base64) {
+      return { preparedImageDataUrl: "", copied: false };
+    }
+    const binary = atob(fetched.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes], { type: fetched.contentType || "image/jpeg" });
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const maxSide = 1000;
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width || 1, bitmap.height || 1));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+
+      let preparedImageDataUrl = "";
+      try {
+        preparedImageDataUrl = canvas.toDataURL("image/jpeg", 0.9);
+      } catch {}
+
+      let copied = false;
+      try {
+        if (navigator.clipboard && window.ClipboardItem) {
+          const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+          if (pngBlob) {
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+            copied = true;
+          }
+        }
+      } catch {}
+      return { preparedImageDataUrl, copied };
+    } finally {
+      bitmap.close?.();
+    }
+  }
+
   async function handleImageSearch1688(product) {
     const imgUrl = product?.mainImage || (product?.images && product.images[0]) || "";
     if (!imgUrl) {
       showToast("未找到商品主图，无法图搜", "warn");
       return;
     }
-    showToast("正在打开 1688 图搜并尝试复制主图...", "info");
+    showToast("正在读取主图并打开 1688 自动搜图...", "info");
+    let preparedImageDataUrl = "";
+    let copied = false;
     try {
-      const fetched = await sendBackground({ action: "FETCH_IMAGE_BASE64", imageUrl: imgUrl });
-      if (fetched?.ok && fetched.base64 && navigator.clipboard && window.ClipboardItem) {
-        const binary = atob(fetched.base64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-        const blob = new Blob([bytes], { type: fetched.contentType || "image/jpeg" });
-        const bitmap = await createImageBitmap(blob);
-        const canvas = document.createElement("canvas");
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(bitmap, 0, 0);
-        const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-        if (pngBlob) {
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-        }
-      }
+      const prepared = await prepareOzonImageFor1688(imgUrl);
+      preparedImageDataUrl = prepared.preparedImageDataUrl;
+      copied = prepared.copied;
     } catch {}
     const keyword = Parser.build1688TitleQuery(product.title || "");
     await sendBackground({
       action: "OPEN_1688_IMAGE_SEARCH",
       imageUrl: imgUrl,
+      preparedImageDataUrl,
       keyword,
       ozonRef: buildOzonSearchRef(product, "image", keyword),
     });
-    showToast("已打开 1688 图搜（主图已复制，可在 1688 页直接采集入箱）", "success");
+    showToast(
+      copied
+        ? "已打开 1688 图搜，将自动上传主图（主图已同时复制备用）"
+        : "已打开 1688 图搜，将自动上传主图搜索同款",
+      "success"
+    );
   }
 
   async function handleTitleSearch1688(product, customQuery = "") {

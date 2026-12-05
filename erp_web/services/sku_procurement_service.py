@@ -10,8 +10,10 @@ from urllib.parse import urlsplit
 
 from erp_web.product_model.alibaba_purchase_model import alibaba_offer_id
 from erp_web.schemas.order_procurement import (
+    BindSkuBundleRequest,
     BindSkuSourceRequest,
     LinkMasterSkuRequest,
+    ProcurementComponent,
     ProcurementSource,
     QuerySkuSourcesRequest,
     RemoveSkuSourceRequest,
@@ -19,6 +21,7 @@ from erp_web.schemas.order_procurement import (
     SalesSkuBinding,
     SelectSourceRequest,
     SetDefaultSkuSourceRequest,
+    summarize_bundle_source,
 )
 from erp_web.services.alibaba_api_client import alibaba_provider
 from erp_web.services.alibaba_product_payload import find_first_key, first_text
@@ -245,7 +248,15 @@ class SkuProcurementService:
             })
         return {"ok": True, "items": results}
 
-    def _sync_order_line(self, order_id: str, line_key: str, revision: int | None, source: ProcurementSource) -> dict:
+    def _sync_order_line(
+        self,
+        order_id: str,
+        line_key: str,
+        revision: int | None,
+        source: ProcurementSource,
+        *,
+        components: list[ProcurementComponent] | None = None,
+    ) -> dict:
         accounts = self.procurement.accounts_provider()
         if revision is None:
             saved, _ = self.procurement.store.line_state(order_id, line_key, accounts)
@@ -254,9 +265,10 @@ class SkuProcurementService:
             order_id=order_id,
             line_key=line_key,
             revision=revision,
-            source=source,
+            source=None if components else source,
+            components=components if components else None,
         )
-        self.procurement.store.select(request, source, accounts)
+        self.procurement.store.select(request, source, accounts, components=components or None)
         return self.procurement.detail(order_id)
 
     def bind_source(self, body: dict) -> dict:
@@ -348,6 +360,112 @@ class SkuProcurementService:
             response["order_detail"] = self._sync_order_line(req.order_id, req.line_key, req.revision, saved.source)
         return response
 
+    def bind_bundle_source(self, body: dict) -> dict:
+        """为老在线 SKU 或订单行绑定同商品多个 1688 规格及数量（组合打包 BOM）。"""
+        req = BindSkuBundleRequest.model_validate(body)
+        scope_key = self._scope_key()
+        now = time.time()
+        with _RESOLVE_LOCK:
+            _prune_cache(now)
+            resolved = _RESOLVE_CACHE.get((scope_key, req.resolve_id))
+        if not resolved:
+            raise ValueError("1688 商品规格解析已过期或授权已切换，请重新解析链接后再绑定")
+        components: list[ProcurementComponent] = []
+        first_image = ""
+        for entry in req.items:
+            sku = resolved["skus"].get(entry.source_sku_id)
+            if not sku:
+                raise ValueError(f"所选规格 {entry.source_sku_id} 不属于本次解析的 1688 商品，请重新选择")
+            if not sku["can_auto_purchase"]:
+                raise ValueError(sku["block_reason"] or f"规格「{sku['specification']}」缺少有效的 1688 下单标识，暂不能绑定")
+            comp_source = ProcurementSource(
+                supplier=resolved["supplier"],
+                source_platform="1688",
+                product_url=resolved["product_url"],
+                source_sku_id=sku["source_sku_id"],
+                source_offer_id=sku["source_offer_id"],
+                source_spec_id=sku["source_spec_id"],
+                purchase_block_reason="",
+                specification=sku["specification"],
+            )
+            components.append(ProcurementComponent(source=comp_source, quantity=entry.quantity))
+            if not first_image and sku.get("image_url"):
+                first_image = sku["image_url"]
+
+        write_identity = self.write_identity_provider(req.platform, req.account_id)
+        if not write_identity:
+            raise ValueError("当前店铺尚未完成授权，无法保存 SKU 采购来源")
+        read_identities = list(self.read_identities_provider(req.platform, req.account_id))
+        summary_source = summarize_bundle_source(components)
+        effective_master, linked_master = self.procurement.store.resolve_master_sku(
+            req.platform, read_identities, req.seller_sku
+        )
+        target_master = req.master_sku or effective_master
+        if req.master_sku and req.master_sku != effective_master:
+            target_master, linked_master = self.procurement.store.set_master_sku_link(
+                req.platform,
+                write_identity,
+                req.seller_sku,
+                req.master_sku,
+                clear_identities=read_identities,
+            )
+        image_url = first_image or resolved["image_url"]
+        if req.shared_across_platforms:
+            saved = self.procurement.store.upsert_master_source(
+                target_master,
+                summary_source,
+                bundle_components=components,
+                image_url=image_url,
+                origin="alibaba_api",
+                set_default=req.set_default,
+                platform=req.platform,
+                store_identities=read_identities,
+                seller_sku=req.seller_sku,
+            )
+        else:
+            binding = SalesSkuBinding(
+                platform=req.platform,
+                store_identity=write_identity,
+                seller_sku=req.seller_sku,
+                remote_id="" if req.platform == "yandex" else req.remote_id,
+                variant_id=req.variant_id,
+                source=summary_source,
+                bundle_components=components,
+                image_url=image_url,
+                origin="alibaba_api",
+                scope="store",
+                master_sku=target_master,
+                is_default=req.set_default,
+            )
+            saved = self.procurement.store.upsert_sku_binding(
+                binding,
+                set_default=req.set_default,
+                clear_default_identities=read_identities,
+            )
+        bindings = self.procurement.store.list_sku_bindings(
+            req.platform,
+            read_identities,
+            req.seller_sku,
+            remote_id=req.remote_id,
+            variant_id=req.variant_id,
+        )
+        response = {
+            "ok": True,
+            "master_sku": target_master,
+            "linked_master_sku": linked_master,
+            "binding": saved.model_dump(mode="json"),
+            "bindings": [b.model_dump(mode="json") for b in bindings],
+        }
+        if req.order_id and req.line_key and req.set_default:
+            response["order_detail"] = self._sync_order_line(
+                req.order_id,
+                req.line_key,
+                req.revision,
+                saved.source,
+                components=saved.bundle_components,
+            )
+        return response
+
     def set_default(self, body: dict) -> dict:
         req = SetDefaultSkuSourceRequest.model_validate(body)
         read_identities = list(self.read_identities_provider(req.platform, req.account_id))
@@ -378,6 +496,7 @@ class SkuProcurementService:
                 updated = self.procurement.store.upsert_master_source(
                     target_master,
                     updated.source,
+                    bundle_components=updated.bundle_components,
                     image_url=updated.image_url,
                     origin=updated.origin,
                     set_default=True,
@@ -400,7 +519,13 @@ class SkuProcurementService:
             "bindings": [b.model_dump(mode="json") for b in bindings],
         }
         if req.order_id and req.line_key:
-            response["order_detail"] = self._sync_order_line(req.order_id, req.line_key, req.revision, updated.source)
+            response["order_detail"] = self._sync_order_line(
+                req.order_id,
+                req.line_key,
+                req.revision,
+                updated.source,
+                components=updated.bundle_components or None,
+            )
         return response
 
     def remove_source(self, body: dict) -> dict:

@@ -26,6 +26,7 @@ import CollectView from '@/views/workflow/CollectView.vue'
 import DashboardView from '@/views/workflow/DashboardView.vue'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
 import DraftImageWorkbench from '@/components/domain/DraftImageWorkbench.vue'
+import BundleSkuDialog, { type BundleSkuFormResult } from '@/components/domain/BundleSkuDialog.vue'
 import DraftSkuPanel from '@/components/domain/DraftSkuPanel.vue'
 import DraftSkuAttributesEditor from '@/components/domain/DraftSkuAttributesEditor.vue'
 import DraftEditorPanel from '@/components/domain/DraftEditorPanel.vue'
@@ -52,7 +53,12 @@ import { useAppStore } from '@/stores/app'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useWorkflowActivityStore } from '@/stores/workflow/activity'
 import { useWorkflowCatalogStore } from '@/stores/workflow/catalog'
-import { loadDraft as loadDraftForHandoff, loadProduct as loadProductForEditor } from '@/api/workflow/catalog'
+import {
+  loadDraft as loadDraftForHandoff,
+  loadProduct as loadProductForEditor,
+  saveDraftBundleSku,
+} from '@/api/workflow/catalog'
+import { normalizeDraftSkuRow } from '@/api/workflow/normalizers/product'
 import { useAiDraftSync } from '@/composables/useAiDraftSync'
 import { useWorkflowCollectionStore } from '@/stores/workflow/collection'
 import { useWorkflowPublishingStore } from '@/stores/workflow/publishing'
@@ -77,6 +83,8 @@ const {
   currentDraftProductContext,
 } = storeToRefs(catalogStore)
 const imageSaveState = useDraftImageSaveState(currentDraft, () => store.saveCurrentDraft())
+const draftSaving = imageSaveState.saving
+const productSaving = ref(false)
 const {
   collectForm,
 } = storeToRefs(collectionStore)
@@ -324,6 +332,101 @@ async function openProductEditor(item?: Pick<ProductIndexItem, 'productId' | 'pr
   scrollWindowTo(0)
 }
 
+const bundleDialogOpen = ref(false)
+const bundleDialogSkuId = ref('')
+const bundleDialogSaving = ref(false)
+const bundleDialogError = ref('')
+const editingBundleSku = computed(() =>
+  bundleDialogSkuId.value
+    ? currentDraftProductContext.value.skuItems.find(sku => sku.id === bundleDialogSkuId.value) || null
+    : null,
+)
+const editingBundleSelected = computed(() => {
+  if (!bundleDialogSkuId.value) return true
+  const row = currentDraft.value.skuItems.find(item => item.sku_id === bundleDialogSkuId.value)
+  return row ? row.selected : true
+})
+const editingBundleLocked = computed(() => {
+  const id = bundleDialogSkuId.value
+  if (!id) return false
+  if ((currentDraftProductContext.value.publishedSkuIds || []).includes(id)) return true
+  const row = currentDraft.value.skuItems.find(item => item.sku_id === id)
+  return Boolean(row && row.publications && Object.keys(row.publications).length > 0)
+})
+
+function openAddBundleSku() {
+  bundleDialogSkuId.value = ''
+  bundleDialogError.value = ''
+  bundleDialogOpen.value = true
+}
+
+function openEditBundleSku(skuId: string) {
+  bundleDialogSkuId.value = skuId
+  bundleDialogError.value = ''
+  bundleDialogOpen.value = true
+}
+
+async function handleSaveBundleSku(form: BundleSkuFormResult) {
+  if (!currentDraft.value.draftId || bundleDialogSaving.value) return
+  bundleDialogSaving.value = true
+  bundleDialogError.value = ''
+  const wasClean = !draftSync.draftDirty.value
+  const imageWasClean = !imageSaveState.dirty.value
+  try {
+    let productUpdatedAt = String(currentDraftProductContext.value.updatedAt || '').trim()
+    if (!productUpdatedAt && currentDraft.value.productId) {
+      const loaded = await loadProductForEditor(currentDraft.value.productId)
+      productUpdatedAt = String((loaded.product.raw as Record<string, unknown>)?.updated_at || '')
+    }
+    const res = await saveDraftBundleSku({
+      draft_id: currentDraft.value.draftId,
+      expected_product_updated_at: productUpdatedAt,
+      expected_draft_updated_at: String(currentDraft.value.updatedAt || ''),
+      ...(form.sku_id ? { sku_id: form.sku_id } : {}),
+      name: form.name,
+      bundle_components: form.bundle_components,
+      weight_override: form.weight_override,
+      ...(form.weight_kg !== undefined ? { weight_kg: form.weight_kg } : {}),
+      ...(form.package_dimensions ? { package_dimensions: form.package_dimensions } : {}),
+      barcode: form.barcode,
+      active: form.active,
+      selected: form.selected,
+    })
+    const normalizedRow = normalizeDraftSkuRow(res.draft_sku_row)
+    currentDraftProductContext.value = {
+      ...currentDraftProductContext.value,
+      updatedAt: res.product_updated_at,
+      skuItems: res.sku_items,
+    }
+    const idx = currentDraft.value.skuItems.findIndex(item => item.sku_id === res.sku_id)
+    if (idx >= 0) {
+      currentDraft.value.skuItems.splice(idx, 1, normalizedRow)
+    } else {
+      currentDraft.value.skuItems.push(normalizedRow)
+    }
+    currentDraft.value.updatedAt = res.draft_updated_at
+    if (currentDraft.value.raw && typeof currentDraft.value.raw === 'object') {
+      currentDraft.value.raw.updated_at = res.draft_updated_at
+    }
+    if (res.pricing_invalidated) {
+      pricingResult.value = null
+    }
+    await nextTick()
+    if (imageWasClean) {
+      imageSaveState.resetBaseline()
+    }
+    if (wasClean) {
+      draftSync.resetBaseline()
+    }
+    activityStore.addLog(res.created ? `已添加组合 SKU：${form.name}（已自动保存）` : `已更新组合 SKU：${form.name}（已自动保存）`)
+    bundleDialogOpen.value = false
+  } catch (cause) {
+    bundleDialogError.value = cause instanceof Error ? cause.message : '保存组合 SKU 失败'
+  } finally {
+    bundleDialogSaving.value = false
+  }
+}
+
 async function editDraftProduct(skuId: string) {
   if (loading.value || !currentDraft.value.productId) return
   const draftId = currentDraft.value.draftId
@@ -344,16 +447,22 @@ async function editDraftProduct(skuId: string) {
   finally { loading.value = false }
 }
 async function saveProductFacts() {
+  if (productSaving.value) return
+  productSaving.value = true
   productEditorNotice.value = ''
   const input = structuredClone(JSON.parse(JSON.stringify(pricingInput.value)))
-  const saved = await store.saveCurrentProduct()
-  if (saved) {
-    productEditorSnapshot.value = JSON.stringify(product.value)
-    productEditorNotice.value = '商品资料已保存。'
-  }
-  if (draftWorkspaceOpen.value) {
-    pricingInput.value = input
-    if (saved) await draftSync.refresh()
+  try {
+    const saved = await store.saveCurrentProduct()
+    if (saved) {
+      productEditorSnapshot.value = JSON.stringify(product.value)
+      productEditorNotice.value = '商品资料已保存。'
+    }
+    if (draftWorkspaceOpen.value) {
+      pricingInput.value = input
+      if (saved) await draftSync.refresh()
+    }
+  } finally {
+    productSaving.value = false
   }
 }
 
@@ -441,14 +550,19 @@ async function copyProductId() {
 let settingsLoad: Promise<void> | undefined
 let fullStateLoad: Promise<void> | undefined
 let navigationSequence = 0
-let cancelDraftPrefetch: (() => void) | null = null
+let cancelCatalogPrefetch: (() => void) | null = null
 
-function scheduleIdleDraftPrefetch() {
-  if (cancelDraftPrefetch || store.draftsLoaded || activeNav.value === 'drafts') return
+function scheduleIdleCatalogPrefetch() {
+  const needsDrafts = !store.draftsLoaded && activeNav.value !== 'drafts'
+  const needsLibrary = !store.libraryLoaded && activeNav.value !== 'library'
+  if (cancelCatalogPrefetch || (!needsDrafts && !needsLibrary)) return
   const run = () => {
-    cancelDraftPrefetch = null
+    cancelCatalogPrefetch = null
     if (!store.draftsLoaded && activeNav.value !== 'drafts') {
       store.prefetchDraftsIndex()
+    }
+    if (!store.libraryLoaded && activeNav.value !== 'library') {
+      store.prefetchLibraryRows()
     }
   }
   const idleApi = window as Window & {
@@ -457,10 +571,10 @@ function scheduleIdleDraftPrefetch() {
   }
   if (typeof idleApi.requestIdleCallback === 'function') {
     const id = idleApi.requestIdleCallback(run, { timeout: 2000 })
-    cancelDraftPrefetch = () => idleApi.cancelIdleCallback?.(id)
+    cancelCatalogPrefetch = () => idleApi.cancelIdleCallback?.(id)
   } else {
     const timer = window.setTimeout(run, 800)
-    cancelDraftPrefetch = () => window.clearTimeout(timer)
+    cancelCatalogPrefetch = () => window.clearTimeout(timer)
   }
 }
 
@@ -480,7 +594,7 @@ async function refreshDomainForNav(key: string) {
   }
   if (sequence === navigationSequence) {
     initialStateLoaded.value = true
-    scheduleIdleDraftPrefetch()
+    scheduleIdleCatalogPrefetch()
   }
 }
 
@@ -554,8 +668,8 @@ onActivated(() => {
   if (initialStateLoaded.value && activeNav.value === 'publish') void refreshDomainForNav('publish')
 })
 onBeforeUnmount(() => {
-  cancelDraftPrefetch?.()
-  cancelDraftPrefetch = null
+  cancelCatalogPrefetch?.()
+  cancelCatalogPrefetch = null
   draftWorkspaceOpen.value = false
   window.removeEventListener('beforeunload', warnUnsavedImages)
   window.removeEventListener('focus', checkDraftUpdates)
@@ -648,7 +762,7 @@ watch(
               :refreshing="store.productsRefreshing"
               :error="error"
               :notice="libraryNotice"
-              @refresh="store.refreshProductsIndex('list')"
+              @refresh="store.refreshProductsIndex('list', { force: true })"
               @claim="claimAndOpenDrafts"
               @edit="openProductEditor"
               @delete-item="store.deleteProduct"
@@ -784,10 +898,10 @@ watch(
                     type="button"
                     data-testid="page-save-button"
                     class="btn btn-primary page-save-btn"
-                    :disabled="loading || !productAttributesValid || !productEditorDirty"
+                    :disabled="loading || productSaving || !productAttributesValid || !productEditorDirty"
                     @click="saveProductFacts"
                   >
-                    <PhFloppyDisk :size="15" aria-hidden="true" />保存商品
+                    <PhFloppyDisk :size="15" aria-hidden="true" />{{ productSaving ? '保存中…' : '保存商品' }}
                   </button>
                 </div>
               </div>
@@ -922,11 +1036,11 @@ watch(
                   type="button"
                   data-testid="page-save-button"
                   class="btn btn-primary page-save-btn"
-                  :disabled="loading || imageWorkbenchBusy || !currentDraft.draftId || !draftContentDirty"
+                  :disabled="loading || draftSaving || imageWorkbenchBusy || !currentDraft.draftId || !draftContentDirty"
                   :title="draftSaveBlockedReason"
-                  @click="imageSaveState.save"
+                  @click="() => void imageSaveState.save()"
                 >
-                  <PhFloppyDisk :size="15" aria-hidden="true" />保存草稿
+                  <PhFloppyDisk :size="15" aria-hidden="true" />{{ draftSaving ? '保存中…' : '保存草稿' }}
                 </button>
               </template>
 
@@ -944,7 +1058,16 @@ watch(
               </template>
 
               <template #skus>
-                <DraftSkuPanel :categories="Object.fromEntries(store.targetEditors.map(editor => [editor.key, editor.state.category]))" :draft="currentDraft" :skus="currentDraftProductContext.skuItems" :images="currentDraftProductContext.imagePool" :loading="draftWorkspaceLoading" @edit-product="editDraftProduct">
+                <DraftSkuPanel
+                  :categories="Object.fromEntries(store.targetEditors.map(editor => [editor.key, editor.state.category]))"
+                  :draft="currentDraft"
+                  :skus="currentDraftProductContext.skuItems"
+                  :images="currentDraftProductContext.imagePool"
+                  :loading="draftWorkspaceLoading"
+                  @edit-product="editDraftProduct"
+                  @add-bundle-sku="openAddBundleSku"
+                  @edit-bundle-sku="openEditBundleSku"
+                >
                   <template #attributes="{ row, sku, targetKey }">
                     <DraftSkuAttributesEditor :sku-id="row.sku_id" :sku="sku" :target-key="targetKey" />
                   </template>
@@ -1004,6 +1127,18 @@ watch(
         </div>
       </main>
     </div>
+    <BundleSkuDialog
+      :open="bundleDialogOpen"
+      :skus="currentDraftProductContext.skuItems"
+      :images="currentDraftProductContext.imagePool"
+      :editing-sku="editingBundleSku"
+      :editing-selected="editingBundleSelected"
+      :locked="editingBundleLocked"
+      :saving="bundleDialogSaving"
+      :error="bundleDialogError"
+      @close="bundleDialogOpen = false"
+      @submit="handleSaveBundleSku"
+    />
   </div>
 </template>
 

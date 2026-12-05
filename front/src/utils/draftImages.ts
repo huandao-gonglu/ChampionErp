@@ -67,13 +67,20 @@ export function onlineDisplayImageUrl(rawUrl?: string, tier: 'thumb' | 'preview'
 }
 export interface SkuImageAssignment {
   skuId: string; name: string; imageAssetId: string; inherited: boolean; selected: boolean
+  isBundle?: boolean; bundleKey?: string
 }
 export interface SkuImageBatchChange { assetId: string; skuIds: string[]; mode: 'assign' | 'inherit' | 'public' }
 export function skuImageAssignments(skus: ProductSku[], draft?: DraftDetail): SkuImageAssignment[] {
   return skus.filter(sku => sku.active).map(sku => {
     const row = draft?.skuItems.find(item => item.sku_id === sku.id)
+    const components = sku.bundle_components || []
+    const isBundle = components.length > 0
+    const bundleKey = isBundle
+      ? [...components].sort((a, b) => a.sku_id.localeCompare(b.sku_id)).map(c => `${c.sku_id}*${c.quantity}`).join('+')
+      : ''
     return { skuId: sku.id, name: sku.name, imageAssetId: String(row?.overrides.image_asset_id ?? sku.image_asset_id ?? ''),
-      inherited: Boolean(draft && row?.overrides.image_asset_id == null), selected: draft ? Boolean(row?.selected) : true }
+      inherited: Boolean(draft && row?.overrides.image_asset_id == null), selected: draft ? Boolean(row?.selected) : true,
+      ...(isBundle ? { isBundle: true, bundleKey } : {}) }
   })
 }
 export function draftImageSignature(draft: DraftDetail) {

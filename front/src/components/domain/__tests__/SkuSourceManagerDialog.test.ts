@@ -139,3 +139,100 @@ it('粘贴 1688 链接解析规格并绑定为默认采购源，同时支持切�
     wrapper.unmount()
   }
 })
+
+it('支持组合绑定模式多选同商品 1688 规格并调用 bindSkuBundleSource', async () => {
+  const bundleBinding = {
+    id: 'bind-bundle',
+    product_id: '',
+    draft_id: '',
+    sku_id: '',
+    seller_sku: 'SET-RB',
+    publication_id: '',
+    origin: 'alibaba_api' as const,
+    is_default: true,
+    source: {
+      supplier: '源头厂',
+      source_platform: '1688',
+      product_url: 'https://detail.1688.com/offer/333.html',
+      source_sku_id: '3001',
+      source_offer_id: '333',
+      source_spec_id: 's1',
+      specification: '颜色：红×1 + 颜色：蓝×2',
+      sku_url: '',
+      sku_url_verified: false,
+    },
+    bundle_components: [
+      {
+        component_key: 'comp-3001',
+        quantity: 1,
+        source: { supplier: '源头厂', source_platform: '1688', product_url: 'https://detail.1688.com/offer/333.html', source_sku_id: '3001', source_offer_id: '333', source_spec_id: 's1', specification: '颜色：红', sku_url: '', sku_url_verified: false },
+      },
+      {
+        component_key: 'comp-3002',
+        quantity: 2,
+        source: { supplier: '源头厂', source_platform: '1688', product_url: 'https://detail.1688.com/offer/333.html', source_sku_id: '3002', source_offer_id: '333', source_spec_id: 's2', specification: '颜色：蓝', sku_url: '', sku_url_verified: false },
+      },
+    ],
+  }
+  vi.spyOn(skuSourcesApi, 'querySkuSources').mockResolvedValueOnce([
+    { platform: 'ozon', account_id: 'acc-1', seller_sku: 'SET-RB', default_binding_id: '', bindings: [] },
+  ])
+  vi.spyOn(skuSourcesApi, 'resolveAlibabaSource').mockResolvedValueOnce({
+    ok: true,
+    resolve_id: 'res-bundle',
+    offer_id: '333',
+    product_url: 'https://detail.1688.com/offer/333.html',
+    title: '双色套装源品',
+    supplier: '源头厂',
+    image_url: '',
+    skus: [
+      { source_sku_id: '3001', source_offer_id: '333', source_spec_id: 's1', specification: '颜色：红', price: '10', stock: '100', image_url: '', can_auto_purchase: true, block_reason: '' },
+      { source_sku_id: '3002', source_offer_id: '333', source_spec_id: 's2', specification: '颜色：蓝', price: '12', stock: '100', image_url: '', can_auto_purchase: true, block_reason: '' },
+    ],
+  })
+  const bindBundleSpy = vi.spyOn(skuSourcesApi, 'bindSkuBundleSource').mockResolvedValueOnce({
+    ok: true,
+    binding: bundleBinding,
+    bindings: [bundleBinding],
+  })
+
+  const wrapper = mount(SkuSourceManagerDialog, {
+    attachTo: document.body,
+    props: { platform: 'ozon', accountId: 'acc-1', sellerSku: 'SET-RB', title: '红蓝套装' },
+  })
+  try {
+    await flushPromises()
+    const body = new DOMWrapper(document.body)
+    await body.get('[data-testid="sku-source-1688-url"]').setValue('https://detail.1688.com/offer/333.html')
+    await body.get('form').trigger('submit')
+    await flushPromises()
+
+    await body.get('[data-testid="sku-source-mode-bundle"]').trigger('click')
+    expect(body.get('[data-testid="sku-source-save-default"]').attributes('disabled')).toBeDefined()
+
+    await body.get('[aria-label="组合包含 颜色：红"]').setValue(true)
+    expect(body.get('[data-testid="sku-source-save-default"]').attributes('disabled')).toBeDefined()
+
+    await body.get('[aria-label="组合包含 颜色：蓝"]').setValue(true)
+    await body.get('[aria-label="颜色：蓝 每套数量"]').setValue('2')
+    expect(body.get('[data-testid="sku-source-save-default"]').attributes('disabled')).toBeUndefined()
+
+    await body.get('[data-testid="sku-source-save-default"]').trigger('click')
+    await flushPromises()
+
+    expect(bindBundleSpy).toHaveBeenCalledWith(expect.objectContaining({
+      platform: 'ozon',
+      seller_sku: 'SET-RB',
+      resolve_id: 'res-bundle',
+      items: [
+        { source_sku_id: '3001', quantity: 1 },
+        { source_sku_id: '3002', quantity: 2 },
+      ],
+      set_default: true,
+    }))
+    expect(body.get('[data-testid="sku-source-bundle-badge"]').text()).toBe('组合货源')
+    expect(body.get('[data-testid="sku-source-bundle-summary"]').text()).toContain('颜色：红×1 + 颜色：蓝×2')
+  } finally {
+    wrapper.unmount()
+  }
+})

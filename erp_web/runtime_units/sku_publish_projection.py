@@ -29,7 +29,14 @@ def same_number(left: Any, right: Any) -> bool:
         return False
 
 
-def sku_quote_errors(fact: dict[str, Any], row: dict[str, Any], draft: dict[str, Any], key: str) -> list[str]:
+def sku_quote_errors(
+    fact: dict[str, Any],
+    row: dict[str, Any],
+    draft: dict[str, Any],
+    key: str,
+    *,
+    product: dict[str, Any] | None = None,
+) -> list[str]:
     pricing = record(row.get("pricing"))
     quote = record(record(pricing.get("targets")).get(key))
     basis = record(quote.get("calculation_basis"))
@@ -103,6 +110,13 @@ def sku_quote_errors(fact: dict[str, Any], row: dict[str, Any], draft: dict[str,
             return {(text(item.get("site_id")).upper(), text(item.get("logistic_type")).lower()) for item in items if isinstance(item, dict)} if isinstance(items, list) else set()
         if destinations(target.get("sites_to_sell")) != destinations(quote.get("sites_to_sell")):
             return ["销售国家或物流方式已变化，请重新核价并应用此 SKU 的售价"]
+    if product is not None:
+        from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+
+        if is_bundle_sku(fact):
+            expected_bundle = build_bundle_basis(product, fact, compact=True)
+            if basis.get("bundle_basis") != expected_bundle:
+                return ["组合 SKU 构成或子件成本/重量已变化，请重新核价并应用此 SKU 的售价"]
     changed = [field for field, value in expected.items() if not same_number(value, basis.get(field))]
     if changed:
         return ["采购成本、包装资料或费用已变化，请重新核价：" + "、".join(changed)]

@@ -43,6 +43,7 @@ export {
   type BackendAlibabaBatchPurchaseItem,
   type BackendAlibabaSelfPurchasePreview,
   type BackendAlibabaSelfPurchaseRecord,
+  type BackendAlibabaSelfPurchaseComponentOption,
   type BackendAlibabaSelfPurchaseOptions,
   type BackendAlibabaBatchPurchaseLine,
   type BackendAlibabaBatchPurchaseOptions,
@@ -106,6 +107,7 @@ export {
   type BackendMercadoLibreMarketPublication,
   type BackendMercadoLibrePublication,
   type BackendConfirmedEdgeEstimate,
+  type BackendProductSkuBundleComponent,
   type BackendProductSku,
   type BackendProductSource,
   type BackendMercadoLibreSiteToSell,
@@ -394,6 +396,11 @@ export interface ProductSource {
   collectDiagnostics: UnknownRecord
 }
 
+export interface ProductSkuBundleComponent {
+  sku_id: string
+  quantity: number
+}
+
 export interface ProductSku extends UnknownRecord {
   id: string
   master_sku?: string
@@ -412,6 +419,8 @@ export interface ProductSku extends UnknownRecord {
   liquid?: boolean
   active: boolean
   source_snapshot: UnknownRecord
+  bundle_components?: ProductSkuBundleComponent[]
+  weight_override?: boolean
 }
 
 export interface DraftSku extends UnknownRecord {
@@ -488,6 +497,8 @@ export interface DraftDetail extends MarketplaceDraft {
 export interface DraftProductContext {
   skuItems: ProductSku[]
   productId: string
+  updatedAt?: string
+  publishedSkuIds?: string[]
   sourceProductId: string
   title: string
   sourceTitle: string

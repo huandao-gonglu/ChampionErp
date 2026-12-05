@@ -9,6 +9,7 @@ import json
 import uuid
 from typing import Any
 
+from .bundle_model import normalize_bundle_components, validate_and_recompute_bundle_skus
 from .sku_image_model import ensure_source_image_asset
 from .image_pool_model import normalize_image_pool
 
@@ -62,6 +63,7 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
                      if key in PACKAGE_FIELDS[:3] and isinstance(estimate, dict)
                      and (value := positive_measurement(dimensions[key])) is not None
                      and positive_measurement(estimate.get("suggested")) == value}
+        bundle_components = normalize_bundle_components(raw.get("bundle_components"))
         result.append({
             "id": sku_id,
             "master_sku": text(raw.get("master_sku")) or default_master_sku(sku_id),
@@ -80,8 +82,10 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
             "liquid": raw.get("liquid") is True,
             "active": raw.get("active") is not False,
             "source_snapshot": deepcopy(record(raw.get("source_snapshot"))),
+            **({"bundle_components": bundle_components} if bundle_components else {}),
+            **({"weight_override": True} if bundle_components and raw.get("weight_override") is True else {}),
         })
-    return result
+    return validate_and_recompute_bundle_skus(result)
 
 
 def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
@@ -137,9 +141,9 @@ def merge_collected_skus(existing: Any, source: dict[str, Any]) -> list[dict[str
         if old.get("package_estimates"):
             row["package_estimates"] = deepcopy(old["package_estimates"])
         row["active"] = old["active"]
-    # 来源消失的 SKU 保留身份并停用，已发布关联仍可追溯。
+    # 来源消失的 SKU 保留身份并停用，已发布关联仍可追溯；组合 SKU 随子件同步重算派生事实。
     incoming.extend({**row, "active": False if row["source_sku_id"] else row["active"]} for row in previous.values())
-    return incoming
+    return validate_and_recompute_bundle_skus(incoming)
 
 
 def new_draft_sku_rows(product_skus: list[dict[str, Any]]) -> list[dict[str, Any]]:

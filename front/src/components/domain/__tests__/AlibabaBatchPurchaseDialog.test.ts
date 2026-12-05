@@ -4,7 +4,7 @@ import AlibabaBatchPurchaseDialog from '../AlibabaBatchPurchaseDialog.vue'
 import * as api from '@/api/alibabaSelfPurchase'
 import type { BatchPurchaseOptions, SelfPurchaseRecord } from '@/api/alibabaSelfPurchase'
 
-vi.mock('@/api/alibabaSelfPurchase', () => ({ batchPurchaseOptions: vi.fn(), previewBatchPurchase: vi.fn(), createSelfPurchase: vi.fn(), reconcileSelfPurchase: vi.fn(), selfPurchaseCashier: vi.fn(), selfPurchasePaymentStatus: vi.fn(), paySelfPurchase: vi.fn() }))
+vi.mock('@/api/alibabaSelfPurchase', () => ({ batchPurchaseOptions: vi.fn(), selfPurchaseAddresses: vi.fn(), parsePurchaseAddress: vi.fn(), previewBatchPurchase: vi.fn(), createSelfPurchase: vi.fn(), reconcileSelfPurchase: vi.fn(), selfPurchaseCashier: vi.fn(), selfPurchasePaymentStatus: vi.fn(), paySelfPurchase: vi.fn() }))
 const candidate = { id: '1', offer_id: '123', sku_id: '1', specification: '蓝色', product_url: 'https://detail.1688.com/offer/123.html' }
 function group(id = 'group-a', keys = ['line-1', 'line-2']): SelfPurchaseRecord {
   return { id, state: 'preview', order_numbers: [], order_status: '', message: '', pay_channel: '', purchase_record_id: '', created_at: '2026-10-10',
@@ -151,5 +151,83 @@ describe('订单批量采购', () => {
     finish({ ...group(), state: 'unknown' })
     await flushPromises()
     expect(backBtn().attributes('disabled')).toBeUndefined()
+  })
+
+  it('非 Yandex 平台支持选择 1688 地址，并按复合键展开同 line_key 的组合子件合并预览', async () => {
+    vi.mocked(api.selfPurchaseAddresses).mockResolvedValue({
+      ok: true,
+      notice: '',
+      items: [{ id: 'addr-1', kind: '1688', label: '1688 地址', text: '张三 13800000000 义乌仓库', is_default: true, blocked_reason: '' }],
+    })
+    current = {
+      ok: true,
+      warehouse_required: false,
+      records: [],
+      lines: [
+        {
+          line_key: 'line-bundle',
+          component_key: 'comp-red',
+          is_bundle: true,
+          unit_quantity: 1,
+          line_quantity: 1,
+          bundle_title: '红蓝套装',
+          title: '红蓝套装',
+          sku: 'SET-RB',
+          supplier: '源头厂',
+          options: {
+            ok: true, warehouse_required: false, receiving_revision: 0, warehouse_name: '', receiving_address: null,
+            remaining_quantity: 1, can_purchase: true, blocked_reason: '',
+            candidates: [{ ...candidate, id: 'cand-red', sku_id: '101', specification: '红色' }], records: [],
+          },
+        },
+        {
+          line_key: 'line-bundle',
+          component_key: 'comp-blue',
+          is_bundle: true,
+          unit_quantity: 2,
+          line_quantity: 1,
+          bundle_title: '红蓝套装',
+          title: '红蓝套装',
+          sku: 'SET-RB',
+          supplier: '源头厂',
+          options: {
+            ok: true, warehouse_required: false, receiving_revision: 0, warehouse_name: '', receiving_address: null,
+            remaining_quantity: 2, can_purchase: true, blocked_reason: '',
+            candidates: [{ ...candidate, id: 'cand-blue', sku_id: '102', specification: '蓝色' }], records: [],
+          },
+        },
+      ],
+    }
+    vi.mocked(api.previewBatchPurchase).mockResolvedValue([{
+      ...group('bundle-group', []),
+      preview: {
+        ...group('bundle-group', []).preview,
+        supplier: '源头厂',
+        items: [
+          { line_key: 'line-bundle', component_key: 'comp-red', title: '红蓝套装', supplier: '源头厂', candidate: { ...candidate, id: 'cand-red', sku_id: '101', specification: '红色' }, quantity: 2 },
+          { line_key: 'line-bundle', component_key: 'comp-blue', title: '红蓝套装', supplier: '源头厂', candidate: { ...candidate, id: 'cand-blue', sku_id: '102', specification: '蓝色' }, quantity: 4 },
+        ],
+      },
+    }])
+
+    await render()
+    expect(screen().find('[data-testid="batch-address-picker"]').exists()).toBe(true)
+    expect(api.selfPurchaseAddresses).toHaveBeenCalledWith('order', '', false)
+
+    await screen().get('[aria-label="SET-RB 按套数同步"]').setValue(2)
+    await button('按套数同步').trigger('click')
+    await button('按供应商预览').trigger('click')
+    await flushPromises()
+
+    expect(api.previewBatchPurchase).toHaveBeenCalledWith({
+      order_id: 'order',
+      address_id: 'addr-1',
+      items: [
+        { line_key: 'line-bundle', component_key: 'comp-red', candidate_id: 'cand-red', quantity: 2 },
+        { line_key: 'line-bundle', component_key: 'comp-blue', candidate_id: 'cand-blue', quantity: 4 },
+      ],
+    })
+    expect(screen().text()).toContain('红色 × 2')
+    expect(screen().text()).toContain('蓝色 × 4')
   })
 })

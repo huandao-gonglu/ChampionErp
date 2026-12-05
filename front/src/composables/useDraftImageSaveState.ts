@@ -23,5 +23,9 @@ export function useDraftImageSaveState(draft: Ref<DraftDetail>, persist: () => P
       return false
     } finally { saving.value = false }
   }
-  return { dirty, status, save }
+  function resetBaseline() {
+    saved.value = draftImageSignature(draft.value)
+    failed.value = false
+  }
+  return { dirty, saving, status, save, resetBaseline }
 }

@@ -27,13 +27,20 @@ def _etag_matches(if_none_match: str, etag: str) -> bool:
     return False
 
 
+_CONDITIONAL_LIST_ETAGS = {
+    "/api/drafts-index": facade.draft_list_etag,
+    "/api/products-index": facade.product_list_etag,
+}
+
+
 def handle_get(handler, parsed):
     action = GET_HANDLERS.get(parsed.path)
     if action is None:
         return False
     query_params = parse_qs(parsed.query, keep_blank_values=True)
-    if parsed.path == "/api/drafts-index":
-        etag = facade.draft_list_etag(query_params)
+    etag_provider = _CONDITIONAL_LIST_ETAGS.get(parsed.path)
+    if etag_provider is not None:
+        etag = etag_provider(query_params)
         if etag:
             headers = getattr(handler, "headers", None)
             if_none_match = headers.get("If-None-Match", "") if headers is not None and hasattr(headers, "get") else ""

@@ -18,14 +18,21 @@ export function procurementTask(detail: OrderDetail) {
   const hasWaybill = !!detail.order.fulfillment_summary?.has_domestic_waybill ||
     !!detail.order.purchase_tracking?.has_waybill || records.some(record =>
       record.progress?.data?.logistics?.some(parcel => !!parcel.tracking_number))
-  const progress = orderProcessingProgress({ ...detail.order, procurement_status: procurementProgress(detail.lines) })
+  const status = procurementProgress(detail.lines)
+  const progress = orderProcessingProgress({ ...detail.order, procurement_status: status })
   const canPurchase = detail.order.state === 'pending_shipment'
-  if (canPurchase && remaining > 0) return {
+  const incompleteBundleComponents = detail.lines.reduce(
+    (sum, item) => sum + (item.components || []).filter(comp => comp.purchased_quantity < comp.required_quantity).length,
+    0,
+  )
+  if (canPurchase && (remaining > 0 || status === 'partial')) return {
     title: records.length ? '继续采购' : '准备采购', tone: 'amber', action: 'purchase' as const,
-    note: `采购已登记 ${purchased}/${ordered} 件 · 尚需采购 ${remaining} 件`,
-    footer: `待采购 ${remaining} 件`, next: '核对来源与收货安排后采购',
+    note: remaining > 0
+      ? `采购已登记 ${purchased}/${ordered} 件 · 尚需采购 ${remaining} 件${incompleteBundleComponents ? `（含 ${incompleteBundleComponents} 项组合子件待补齐）` : ''}`
+      : `仍有 ${incompleteBundleComponents} 项组合子件未采购齐套`,
+    footer: remaining > 0 ? `待采购 ${remaining} 件` : '组合子件待补齐', next: '核对来源与收货安排后采购',
   }
-  if (canPurchase && ordered > 0 && procurementProgress(detail.lines) === 'purchased' &&
+  if (canPurchase && ordered > 0 && status === 'purchased' &&
       !detail.order.fulfillment_summary?.crossborderbus_order_id) return {
     title: hasWaybill ? '准备跨境报单' : '跟进采购进度', tone: hasWaybill ? 'green' : 'amber',
     action: hasWaybill ? 'fulfillment' as const : 'refresh' as const,

@@ -200,6 +200,7 @@ def sku_source_command(action, body, *, context=None):
         "resolve-1688": service.resolve_1688,
         "query": service.query_sources,
         "bind": service.bind_source,
+        "bind-bundle": service.bind_bundle_source,
         "set-default": service.set_default,
         "remove": service.remove_source,
         "link-master": service.link_master_sku,

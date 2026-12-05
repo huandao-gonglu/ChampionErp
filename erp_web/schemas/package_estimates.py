@@ -33,7 +33,11 @@ class SkuPackageEstimate(EstimateModel):
     )
     dimensions: dict[Edge, EdgeEstimate] = Field(min_length=1, max_length=3)
     basis: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] = Field(
-        description="写明此规格的资料来源、读到的数值及从商品到装箱外尺寸的假设。"
+        description="写明此规格的资料来源、读到的数值及从商品到装箱外尺寸的假设（组合 SKU 须写明可叠放/嵌套或并排装箱逻辑）。"
+    )
+    allow_overwrite: bool = Field(
+        default=False,
+        description="仅组合 SKU 支持传 true 以重估并覆盖已有外箱边长；普通单品 SKU 始终保留已有正数边长。",
     )
 
 
@@ -44,7 +48,11 @@ class SkuPackageEstimateGroup(EstimateModel):
     sku_ids: list[Identity] = Field(min_length=1, max_length=2000)
     dimensions: dict[Edge, EdgeEstimate] = Field(min_length=1, max_length=3)
     basis: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] = Field(
-        description="写明该组规格的资料来源、读到的数值及从商品到装箱外尺寸的假设。"
+        description="写明该组规格的资料来源、读到的数值及从商品到装箱外尺寸的假设（组合 SKU 须写明叠放/并排装箱逻辑）。"
+    )
+    allow_overwrite: bool = Field(
+        default=False,
+        description="仅组合 SKU 分组支持传 true 以覆盖已有外箱边长。",
     )
 
     @model_validator(mode="after")

@@ -3,7 +3,7 @@ from __future__ import annotations
 """商品读取、属性设置和草稿图片准备的类型化契约。"""
 
 from typing import Annotated, Literal
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 from pydantic import (
     BaseModel,
@@ -225,6 +225,10 @@ class DraftAttributeSku(TypedDict):
     package_dimensions: dict[str, JsonValue]
     stock: str
     attributes: dict[str, JsonValue]
+    is_bundle: NotRequired[bool]
+    total_units: NotRequired[int]
+    weight_override: NotRequired[bool]
+    bundle_components: NotRequired[list[dict[str, JsonValue]]]
 
 
 class DraftAttributesReadResult(BaseModel):

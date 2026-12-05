@@ -40,4 +40,17 @@ describe('草稿图片保存状态', () => {
     expect(state.dirty.value).toBe(false)
     scope.stop()
   })
+  it('原地新增服务端已落库的 SKU 后 resetBaseline 清除脏状态且暴露 saving 标志', async () => {
+    const draft = ref(createEmptyDraftDetail())
+    draft.value.skuItems = [{ sku_id: 'red', overrides: {} } as typeof draft.value.skuItems[number]]
+    const persist = vi.fn().mockResolvedValue(true)
+    const scope = effectScope()
+    const state = scope.run(() => useDraftImageSaveState(draft, persist))!
+    expect(state.saving.value).toBe(false)
+    draft.value.skuItems.push({ sku_id: 'bundle-1', overrides: {} } as typeof draft.value.skuItems[number])
+    expect(state.dirty.value).toBe(true)
+    state.resetBaseline()
+    expect(state.dirty.value).toBe(false)
+    scope.stop()
+  })
 })

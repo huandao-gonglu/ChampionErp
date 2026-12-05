@@ -35,10 +35,19 @@ def preview_groups(previews, items, address):
                 raise AlibabaApiError('1688 预览的商品数量与请求不一致')
             seen.add(key)
             group.extend(matching)
-        group.sort(key=lambda item: item['binding']['line_key'])
+        group.sort(key=lambda item: (item['binding']['line_key'], item['binding'].get('component_key', '')))
         view = {'candidate': group[0]['candidate'], 'quantity': sum(i['quantity'] for i in group),
-                'items': [{'line_key': i['binding']['line_key'], 'title': i['title'], 'supplier': i['supplier'],
-                           'candidate': i['candidate'], 'quantity': i['quantity']} for i in group],
+                'items': [
+                    {
+                        'line_key': i['binding']['line_key'],
+                        **({'component_key': i['binding']['component_key']} if i['binding'].get('component_key') else {}),
+                        'title': i['title'],
+                        'supplier': i['supplier'],
+                        'candidate': i['candidate'],
+                        'quantity': i['quantity'],
+                    }
+                    for i in group
+                ],
                 'supplier': ' / '.join(dict.fromkeys(i['supplier'] for i in group if i['supplier'])) or '1688 供应商',
                 'recipient': address['fullName'], 'phone': address['mobile'] or address['phone'],
                 'address': ' '.join(address[k] for k in ('provinceText', 'cityText', 'areaText', 'townText', 'address') if address[k]),
