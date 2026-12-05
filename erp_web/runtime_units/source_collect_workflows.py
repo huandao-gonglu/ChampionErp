@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import re
+import urllib.parse
 from typing import Any
 
 from erp_web.context import get_context
@@ -8,6 +10,7 @@ from erp_web.product_model import (
     default_collect_diagnostics,
     merge_source_partial_result,
 )
+from erp_web.schemas.collection import ExtensionSnapshotInput
 
 from erp_web.services.desktop_connection_service import call_desktop, DesktopUnavailable
 from erp_web.services.desktop_collection_service import apply_uploaded_assets
@@ -218,6 +221,149 @@ def collect_browser_url(
         return {"ok": False, "product": original_product, "imagePool": current_image_pool(original_product), "productsIndex": get_context().products.load_products_index(), "diagnostics": diagnostics, "browserStatus": status, "error": message, "next_action": diagnostics["next_action"], "real_publish_called": False}
 
 
+_OZON_SKU_URL_RE = re.compile(r"/product/(?:[^/?#]*-)?(\d{4,})/?$")
+
+
+def _canonical_extension_url(url: str, platform: str) -> str:
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if platform == "ozon" and "/product/" in parsed.path:
+        clean_path = parsed.path.rstrip("/") + "/"
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, clean_path, "", ""))
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+
+
+def _extract_ozon_sku_from_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    match = _OZON_SKU_URL_RE.search(parsed.path)
+    return match.group(1) if match else ""
+
+
+def _existing_extension_product(canonical_url: str, platform: str, sku: str) -> dict[str, Any]:
+    products = get_context().products
+    existing = products.collection_product(canonical_url)
+    if existing.get("product_id") or platform != "ozon" or not sku.isdigit():
+        return existing
+    for row in products.load_product_list_rows():
+        if str(row.get("source_platform") or "").lower() != "ozon":
+            continue
+        if _extract_ozon_sku_from_url(str(row.get("source_url") or "")) == sku:
+            loaded = products.load_product_from_index(str(row.get("product_id") or ""), "")
+            if loaded.get("product_id"):
+                return loaded
+    return existing
+
+
+def collect_extension_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+    """接收浏览器选品插件手动推送的商品快照，下载图片入池并写入采集箱。"""
+
+    snapshot = ExtensionSnapshotInput.model_validate(payload)
+    started_at = collect_time_iso()
+    platform_detected = (
+        snapshot.platform.lower()
+        or detect_source_platform(snapshot.source_url).lower()
+        or "generic"
+    )
+    site = source_site(platform_detected)
+    canonical_url = _canonical_extension_url(snapshot.source_url, platform_detected)
+    sku = snapshot.sku or (_extract_ozon_sku_from_url(canonical_url) if platform_detected == "ozon" else "")
+    original_product = _existing_extension_product(canonical_url, platform_detected, sku)
+    already_existed = bool(original_product.get("product_id"))
+
+    attributes = dict(snapshot.attributes)
+    if snapshot.original_price and "原价" not in attributes:
+        attributes["原价"] = f"{snapshot.original_price} {snapshot.currency}".strip()
+    if sku and platform_detected == "ozon" and "Ozon SKU" not in attributes:
+        attributes["Ozon SKU"] = sku
+
+    source_updates: dict[str, Any] = {
+        "source_platform": platform_detected,
+        "source_url": canonical_url,
+        "title": snapshot.title,
+        "price": snapshot.price,
+        "currency": snapshot.currency,
+        "sku": sku,
+        "brand": snapshot.brand,
+        "model": snapshot.model,
+        "material": snapshot.material,
+        "weight_kg": snapshot.weight_kg,
+        "dimensions": dict(snapshot.dimensions),
+        "images": list(snapshot.images),
+        "attributes": attributes,
+        "package_contents": list(snapshot.package_contents),
+        "skus": list(snapshot.skus),
+        "variants": list(snapshot.variants),
+    }
+    source_updates = normalize_collect_source_images(
+        source_updates,
+        platform_detected,
+        "extension",
+        snapshot.claim_platforms or None,
+    )
+    flags = snapshot_field_flags(source_updates)
+    error_reason = site.quality_reason(flags)
+    diagnostics = default_collect_diagnostics()
+    diagnostics.update(
+        {
+            "collect_mode": "browser_extension",
+            "source_url": canonical_url,
+            "normalized_url": canonical_url,
+            "platform_detected": platform_detected,
+            "started_at": started_at,
+            "finished_at": collect_time_iso(),
+            "final_url": canonical_url,
+            "page_title": snapshot.title,
+            "error_code": collect_error_code(platform_detected, "extension", error_reason) if error_reason else "",
+            "error_message": "插件推送采集成功" if not error_reason else collect_error_code(platform_detected, "extension", error_reason),
+            "partial_success": any([flags["title_found"], flags["images_found_count"], flags["dimensions_found"], flags["weight_found"]]),
+            "success": bool(flags["title_found"] and not error_reason),
+        }
+    )
+    diagnostics = finalize_collect_diagnostics(diagnostics, source_updates, platform_detected)
+
+    merged = merge_source_partial_result(original_product, source_updates, diagnostics)
+    merged["source"]["source_url"] = canonical_url
+    merged["source"]["source_platform"] = platform_detected
+    merged["source"]["collect_status"] = (
+        "success" if diagnostics["success"] else ("partial" if diagnostics["partial_success"] else "failed")
+    )
+    merged["source"]["collect_logs"] = list(merged["source"].get("collect_logs") or [])
+    merged["source"]["collect_logs"].append(
+        {
+            "started_at": started_at,
+            "finished_at": diagnostics["finished_at"],
+            "mode": "browser_extension",
+            "platform": platform_detected,
+            "success": diagnostics["success"],
+            "partial_success": diagnostics["partial_success"],
+            "error_code": diagnostics["error_code"],
+            "error_message": diagnostics["error_message"],
+        }
+    )
+    merged["source"]["collect_diagnostics"] = diagnostics
+    merged = apply_claimed_platform_drafts(merged, snapshot.claim_platforms or None)
+    saved = get_context().products.save_product(merged)
+    image_pool = current_image_pool(saved)
+    downloaded_count = sum(
+        1
+        for item in image_pool
+        if isinstance(item, dict) and str(item.get("status") or "") == "ready"
+    )
+    return {
+        "ok": bool(diagnostics["success"] or diagnostics["partial_success"]),
+        "product_id": str(saved.get("product_id") or ""),
+        "already_existed": already_existed,
+        "title": str((saved.get("source") or {}).get("title") or saved.get("name") or ""),
+        "source_url": str((saved.get("source") or {}).get("source_url") or canonical_url),
+        "source_platform": platform_detected,
+        "collect_status": str((saved.get("source") or {}).get("collect_status") or ""),
+        "image_count": len(image_pool),
+        "downloaded_image_count": downloaded_count,
+        "diagnostics": diagnostics,
+        "error": "" if diagnostics["success"] else diagnostics["error_message"],
+        "next_action": diagnostics.get("next_action", ""),
+    }
+
+
 def collect_1688_payload_service(body: dict[str, Any]) -> dict[str, Any]:
     return collect_source_product(
         str(body.get('url') or ''),
@@ -231,5 +377,6 @@ __all__ = [
     "collect_1688_payload_service",
     "collect_batch_products",
     "collect_browser_url",
+    "collect_extension_snapshot",
     "collect_source_product",
 ]

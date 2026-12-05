@@ -114,7 +114,9 @@ class Handler(BaseHTTPRequestHandler):
             line.lower().startswith(b"cache-control:")
             for line in getattr(self, "_headers_buffer", [])
         )
-        if not req_path.startswith("/assets/") and not (req_path == "/file" and has_cache_control):
+        if not req_path.startswith("/assets/") and not (
+            req_path in {"/file", "/api/drafts-index"} and has_cache_control
+        ):
             self._headers_buffer = [line for line in getattr(self, "_headers_buffer", []) if not line.lower().startswith(b"cache-control:")]
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
@@ -164,7 +166,13 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return False
 
-    def send_json(self, data: Any, status: int = 200) -> None:
+    def send_json(
+        self,
+        data: Any,
+        status: int = 200,
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         self._log_json_response(data, status)
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         use_gzip = False
@@ -179,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(raw)))
+        for keyword, value in (extra_headers or {}).items():
+            self.send_header(keyword, value)
         self.end_headers()
         self.wfile.write(raw)
 

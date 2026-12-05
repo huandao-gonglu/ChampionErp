@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>gongluErp · Ozon 选品助手</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+    body { margin: 0; width: 352px; background: #f8fafc; color: #0f172a; font-size: 12.5px; }
+    .head {
+      padding: 12px 14px;
+      background: linear-gradient(135deg, #0f172a, #1e3a8a);
+      color: #fff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .head-brand { display: flex; align-items: center; gap: 8px; }
+    .head-brand img { width: 22px; height: 22px; border-radius: 6px; }
+    .head h1 { margin: 0; font-size: 14px; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.16); }
+    .badge.ok { background: #16a34a; }
+    .badge.warn { background: #d97706; }
+    .wrap { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .label { font-size: 11.5px; font-weight: 700; color: #334155; }
+    .hint { font-size: 11px; color: #64748b; line-height: 1.45; }
+    .mode-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .mode-seg button {
+      padding: 7px 6px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #f8fafc;
+      color: #334155;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-seg button.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }
+    input[type="text"], input[type="email"], input[type="password"], input[type="number"], select {
+      width: 100%;
+      padding: 6px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 12px;
+      background: #fff;
+      color: #0f172a;
+    }
+    .row { display: flex; gap: 6px; align-items: center; }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      padding: 3px 8px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      border-radius: 6px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .btn {
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #0f172a;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .btn.green { background: #15803d; border-color: #15803d; color: #fff; }
+    .btn.orange { background: #ea580c; border-color: #ea580c; color: #fff; }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .meta { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .kv { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 8px; }
+    .kv span { display: block; font-size: 10.5px; color: #64748b; }
+    .kv b { font-size: 12.5px; }
+    .msg { font-size: 11.5px; min-height: 16px; color: #334155; line-height: 1.4; }
+    .msg.err { color: #b91c1c; }
+    .msg.ok { color: #15803d; }
+    .desktop-box {
+      padding: 8px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    label.check { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #334155; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="head-brand">
+      <img src="icons/icon48.png" alt="gongluErp" />
+      <h1>gongluErp · Ozon 选品</h1>
+    </div>
+    <span id="status-badge" class="badge">检测中</span>
+  </div>
+  <div class="wrap">
+    <div class="card">
+      <div class="label">连接方式</div>
+      <div class="mode-seg">
+        <button type="button" id="mode-desktop" data-mode="desktop">本地桌面端（免登录）</button>
+        <button type="button" id="mode-direct" data-mode="direct">直连后端（备选）</button>
+      </div>
+
+      <!-- 桌面端桥接面板 -->
+      <div id="desktop-section" style="display:flex;flex-direction:column;gap:8px;">
+        <div id="desktop-box" class="desktop-box">
+          <div id="desktop-summary" class="hint">正在探测本地 gongluErp 桌面端...</div>
+          <div id="desktop-target-wrap" style="display:none;">
+            <select id="desktop-target"></select>
+          </div>
+          <div class="row" id="desktop-actions">
+            <button type="button" id="pair-btn" class="btn orange" style="flex:1;display:none;">一键配对免登录</button>
+            <button type="button" id="switch-direct-btn" class="btn" style="flex:1;display:none;">改用直连后端</button>
+            <button type="button" id="open-desktop-library" class="btn primary" style="flex:1;display:none;">打开桌面采集箱</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 直连后端面板 -->
+      <div id="direct-section" style="display:none;flex-direction:column;gap:8px;">
+        <div class="label">gongluErp 后端地址</div>
+        <input id="erp-url" type="text" placeholder="http://127.0.0.1:5050" />
+        <div class="chips">
+          <button type="button" class="chip" data-preset="http://127.0.0.1:5050">127.0.0.1:5050</button>
+          <button type="button" class="chip" data-preset="http://127.0.0.1:3000">127.0.0.1:3000</button>
+          <button type="button" class="chip" data-preset="http://127.0.0.1:5000">127.0.0.1:5000</button>
+        </div>
+        <div class="row">
+          <button type="button" id="save-direct-btn" class="btn primary" style="flex:1;">保存并测试连接</button>
+          <button type="button" id="open-web-library" class="btn">打开采集箱</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="login-card" style="display:none;">
+      <div class="label">直连模式登录 gongluErp</div>
+      <input id="login-email" type="email" placeholder="gongluErp 登录邮箱" />
+      <input id="login-password" type="password" placeholder="密码" />
+      <button type="button" id="login-btn" class="btn green">登录 gongluErp</button>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div style="flex:1;">
+          <div class="label" style="margin-bottom:3px;">备用汇率 (1¥ = ?₽)</div>
+          <input id="fallback-rate" type="number" step="0.01" min="1" placeholder="12.5" />
+        </div>
+        <button type="button" id="save-prefs-btn" class="btn" style="align-self:flex-end;">保存选项</button>
+      </div>
+      <label class="check">
+        <input id="fetch-detail" type="checkbox" checked />
+        列表页点“加入采集箱”时自动补全详情多图与重量尺寸
+      </label>
+    </div>
+
+    <div class="card">
+      <div class="meta">
+        <div class="kv"><span>当前汇率</span><b id="cur-rate">-</b></div>
+        <div class="kv"><span>今日手动入库</span><b id="today-count">0</b></div>
+        <div class="kv"><span>采集箱商品总数</span><b id="inbox-total">-</b></div>
+        <div class="kv"><span>其中 Ozon 来源</span><b id="inbox-ozon">-</b></div>
+      </div>
+      <div class="row">
+        <button type="button" id="refresh-btn" class="btn" style="flex:1;">刷新状态与汇率</button>
+        <button type="button" id="open-ozon-china" class="btn">打开 Ozon 中国馆</button>
+      </div>
+    </div>
+
+    <div id="msg" class="msg"></div>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

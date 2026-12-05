@@ -319,11 +319,15 @@ def download_remote_image(app_dir: Path | str, url: str, product_id: str = "", i
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return {}
+    referer = f"{parsed.scheme}://{parsed.netloc}/"
+    hostname = (parsed.hostname or "").lower()
+    if hostname == "ozone.ru" or hostname.endswith(".ozone.ru") or hostname == "ozon.ru" or hostname.endswith(".ozon.ru"):
+        referer = "https://www.ozon.ru/"
     request = urllib.request.Request(
         url,
         headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+            "Referer": referer,
         },
     )
     try:

@@ -18,6 +18,7 @@ const { registerAlibabaAuthorization } = require('./alibaba-authorization.cjs')
 const { NewAPIBrowserBridge, registerNewAPIBridge } = require('./newapi.cjs')
 const { DESKTOP_SCHEME, DEV_DESKTOP_SCHEME, parseDesktopLink, desktopLinkArgument, registerDesktopHandoff } = require('./deep-links.cjs')
 const { proxyDevelopmentFrontend } = require('./development.cjs')
+const { PACKAGED_BRIDGE_PORT, DEV_BRIDGE_PORT, createExtensionBridge } = require('./extension-bridge.cjs')
 
 const { name: packageName, productName, desktopUpdateOrigin } = require('../package.json')
 const desktopScheme = app.isPackaged ? DESKTOP_SCHEME : DEV_DESKTOP_SCHEME
@@ -61,6 +62,7 @@ const BACKEND_PROXY_PREFIXES = [
 let updates
 let starting = true
 let frontendServer
+let extensionBridge
 let newapiBridge
 let runtime
 let embeddedBrowser
@@ -383,6 +385,55 @@ async function createWindow() {
   })
 
   mainWindow = win
+  const configuredBridgePort = Number(process.env.GONGLU_EXTENSION_BRIDGE_PORT || 0)
+  const bridgePort = configuredBridgePort > 0
+    ? configuredBridgePort
+    : (app.isPackaged ? PACKAGED_BRIDGE_PORT : DEV_BRIDGE_PORT)
+  extensionBridge?.stop()
+  extensionBridge = createExtensionBridge({
+    backendBaseUrl,
+    session: accountSession,
+    appName: desktopName,
+    isPackaged: app.isPackaged,
+    client: desktopClient,
+    port: bridgePort,
+    storageFile: path.join(app.getPath('userData'), 'extension-bridge-clients.json'),
+    confirmPairing: async ({ extensionId, name }) => {
+      const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+      if (parent) {
+        if (parent.isMinimized()) parent.restore()
+        parent.show()
+        parent.focus()
+      }
+      const result = await dialog.showMessageBox(parent, {
+        type: 'question',
+        title: `允许浏览器扩展连接 ${desktopName}`,
+        message: `允许「${name}」连接本机 ${desktopName} 吗？`,
+        detail: [
+          `扩展 ID：${extensionId}`,
+          '授权后扩展无需单独登录即可读取汇率、查重采集箱商品、将你手动点击的商品推入采集箱并打开采集箱；无法访问密码、采购或付款接口。',
+        ].join('\n\n'),
+        buttons: ['允许连接', '拒绝'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      })
+      return result.response === 0
+    },
+    onOpenLibrary: () => {
+      const targetWin = mainWindow
+      if (!targetWin || targetWin.isDestroyed()) return
+      if (targetWin.isMinimized()) targetWin.restore()
+      targetWin.show()
+      targetWin.focus()
+      const currentUrl = targetWin.webContents.getURL() || ''
+      const libraryUrl = new URL('/library', url).href
+      if (!currentUrl.startsWith(libraryUrl)) {
+        void targetWin.loadURL(libraryUrl)
+      }
+    },
+  })
+  void extensionBridge.start().catch(() => {})
   if (!app.isPackaged) win.on('page-title-updated', event => { event.preventDefault(); win.setTitle(desktopName) })
   win.once('closed', () => { mainWindow = undefined; embeddedBrowser?.reset() })
   win.webContents.session.webRequest.onBeforeSendHeaders({ urls: [url + '*'] }, (details, callback) => {
@@ -501,6 +552,10 @@ function shutdownDesktop() {
   if (shutdownPromise) return shutdownPromise
   quitting = true
   updates?.stop()
+  if (extensionBridge) {
+    extensionBridge.stop()
+    extensionBridge = undefined
+  }
   if (frontendServer) {
     frontendServer.close()
     frontendServer.closeAllConnections?.()
@@ -561,6 +616,10 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', (event) => {
   updates?.stop()
+  if (extensionBridge) {
+    extensionBridge.stop()
+    extensionBridge = undefined
+  }
   if (frontendServer) {
     frontendServer.close()
     frontendServer.closeAllConnections?.()

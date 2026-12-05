@@ -14,6 +14,7 @@ from erp_web.runtime_units.source_collect_workflows import (
     collect_1688_payload_service,
     collect_batch_products,
     collect_browser_url,
+    collect_extension_snapshot,
     collect_source_product,
 )
 from erp_web.schemas.api import ApiResponse
@@ -70,6 +71,21 @@ def claim_products_payload(body: dict[str, Any]) -> ResponseWithStatus:
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}, 400
     return result, 200 if result.get("ok") else 400
+
+
+def collect_snapshot_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    try:
+        result = collect_extension_snapshot(body)
+        return result, 200 if result.get("ok") else 400
+    except ValidationError as exc:
+        detail = exc.errors(include_input=False)[0]
+        reason = (detail.get("ctx") or {}).get("error") or detail.get("msg")
+        raise RequestValidationError(
+            str(reason or "插件推送的商品快照参数无效，请检查商品链接与标题。"),
+            error_code="INVALID_EXTENSION_SNAPSHOT",
+        ) from None
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
 
 
 def collect_1688_payload(body: dict[str, Any]) -> ResponseWithStatus:

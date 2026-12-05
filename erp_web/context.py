@@ -503,6 +503,8 @@ class AppContext:
                         image_draft_guard=lambda draft_id: self.image_batches.assert_draft_idle(draft_id),
                         forbidden_categories_loader=lambda: self.config.forbidden_categories(),
                         category_ancestors_loader=lambda platform, category_id: self.category_catalog.cached_category_ancestor_ids(platform, category_id),
+                        shared_app_config_loader=lambda: self.config.shared_config.load_app_config(),
+                        account_scope=str(self.paths.app_dir),
                     )
         return self._products
 

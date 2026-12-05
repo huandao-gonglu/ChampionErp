@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from typing import Any
@@ -13,6 +14,7 @@ from erp_web.schemas.requests import RequestValidationError
 MAX_JSON_BODY_BYTES = 64 * 1024 * 1024
 MAX_BINARY_BODY_BYTES = 128 * 1024 * 1024
 _JSON_CONTENT_TYPE = "application/json"
+_CHROME_EXTENSION_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}$")
 
 
 def _header(handler: BaseHTTPRequestHandler, name: str) -> str:
@@ -78,16 +80,24 @@ def validate_request_metadata(handler: BaseHTTPRequestHandler) -> None:
     allowed_origins = {item.strip().rstrip('/') for item in os.environ.get('ERP_ALLOWED_ORIGINS', '').split(',') if item.strip()}
     if public:
         allowed_origins.add(public.rstrip('/'))
+    host_is_loopback = bool(host and _loopback_hostname(hostname))
+    normalized_origin = origin.rstrip('/')
+    trusted_extension_origin = bool(
+        normalized_origin
+        and _CHROME_EXTENSION_ORIGIN_RE.fullmatch(normalized_origin)
+        and (host_is_loopback or normalized_origin in allowed_origins)
+    )
     fetch_site = _header(handler, "Sec-Fetch-Site").lower()
-    if fetch_site == "cross-site" and origin.rstrip('/') not in allowed_origins:
+    if fetch_site == "cross-site" and normalized_origin not in allowed_origins and not trusted_extension_origin:
         raise RequestValidationError(
             "不允许浏览器跨站请求",
             status_code=403,
             error_code="CROSS_SITE_REQUEST",
         )
 
-    origin = _header(handler, "Origin")
     if not origin:
+        return
+    if trusted_extension_origin:
         return
     try:
         parsed = urllib.parse.urlsplit(origin)
@@ -102,7 +112,7 @@ def validate_request_metadata(handler: BaseHTTPRequestHandler) -> None:
         parsed.scheme not in {"http", "https"}
         or parsed.username is not None
         or parsed.password is not None
-        or not (_loopback_hostname(parsed.hostname) or origin.rstrip('/') in allowed_origins)
+        or not (_loopback_hostname(parsed.hostname) or normalized_origin in allowed_origins)
         or parsed.path not in {"", "/"}
         or parsed.query
         or parsed.fragment

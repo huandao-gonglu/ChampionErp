@@ -61,6 +61,22 @@ _sync_state_lock = threading.Lock()
 _sync_executor: ThreadPoolExecutor | None = None
 _inflight_sync: set[tuple[str, str, str, str]] = set()
 _failed_sync_until: dict[tuple[str, str, str, str], float] = {}
+_preview_sync_epoch = 0
+
+
+def preview_sync_epoch() -> int:
+    """进程内单调递增的 S3 预览图同步代次（O(1) 无磁盘 I/O，用于刷新列表 ETag）。"""
+    return _preview_sync_epoch
+
+
+def shared_s3_profile_from_config(config: dict[str, Any] | None) -> dict[str, Any] | None:
+    """从已读取的共享 app_config 中提取默认 S3 配置，避免调用方重复读盘。"""
+    if not isinstance(config, dict):
+        return None
+    try:
+        return default_profile(config)
+    except (ImageHostingError, Exception):
+        return None
 
 
 def _normalized_suffix(suffix: str) -> str:
@@ -259,6 +275,7 @@ def is_preview_synced(images_dir: Path, profile: dict[str, Any], digest: str, va
 
 
 def mark_preview_synced(images_dir: Path, profile: dict[str, Any], digest: str, variant: str) -> None:
+    global _preview_sync_epoch
     marker = _sync_marker_path(images_dir, profile, digest, variant)
     marker.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = ""
@@ -273,6 +290,8 @@ def mark_preview_synced(images_dir: Path, profile: dict[str, Any], digest: str, 
             tmp.write(b"1")
         os.replace(tmp_path, marker)
         tmp_path = ""
+        with _sync_state_lock:
+            _preview_sync_epoch += 1
     finally:
         if tmp_path:
             try:
@@ -517,6 +536,8 @@ __all__ = [
     "mark_preview_synced",
     "normalize_image_bytes_for_storage",
     "prepare_stored_image",
+    "preview_sync_epoch",
     "resolve_display_urls",
     "schedule_preview_sync",
+    "shared_s3_profile_from_config",
 ]

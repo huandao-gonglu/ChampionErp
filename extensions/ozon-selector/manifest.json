@@ -1,0 +1,82 @@
+{
+  "manifest_version": 3,
+  "name": "gongluErp · Ozon 选品助手",
+  "version": "1.0.1",
+  "description": "在 Ozon 页面筛选中国馆/俄区本土、卢布/人民币价格区间、评分、评论与送达天数，支持 1688 图搜并手动加入 gongluErp 采集箱。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "gongluErp · Ozon 选品助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*.ozon.ru/*",
+    "https://*.ozone.ru/*",
+    "https://*.ozon.by/*",
+    "https://*.ozon.kz/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/icon48.png"
+      ],
+      "matches": [
+        "https://www.ozon.ru/*",
+        "https://ozon.ru/*",
+        "https://www.ozon.by/*",
+        "https://www.ozon.kz/*"
+      ]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.ozon.ru/*",
+        "https://ozon.ru/*",
+        "https://www.ozon.by/*",
+        "https://www.ozon.kz/*"
+      ],
+      "js": [
+        "page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.ozon.ru/*",
+        "https://ozon.ru/*",
+        "https://www.ozon.by/*",
+        "https://www.ozon.kz/*"
+      ],
+      "js": [
+        "src/ozon-parser.js",
+        "src/filters.js",
+        "src/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

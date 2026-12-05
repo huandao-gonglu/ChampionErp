@@ -428,7 +428,7 @@ function closeDraftWorkspace() {
   if (draftSync.dirty.value && !window.confirm('草稿内容或平台属性有未保存修改，离开将放弃这些修改。确认返回？')) return false
   draftWorkspaceOpen.value = false
   const row = draftsIndex.value.find(item => item.draftId === currentDraft.value.draftId)
-  if (activeNav.value === 'drafts' && row?.updatedAt !== currentDraft.value.updatedAt) void store.refreshDraftsIndex()
+  if (activeNav.value === 'drafts' && row?.updatedAt !== currentDraft.value.updatedAt) void store.refreshDraftsIndex('all', { force: true })
   void nextTick(() => scrollWindowTo(listScrollBeforeDraft))
   return true
 }
@@ -441,6 +441,29 @@ async function copyProductId() {
 let settingsLoad: Promise<void> | undefined
 let fullStateLoad: Promise<void> | undefined
 let navigationSequence = 0
+let cancelDraftPrefetch: (() => void) | null = null
+
+function scheduleIdleDraftPrefetch() {
+  if (cancelDraftPrefetch || store.draftsLoaded || activeNav.value === 'drafts') return
+  const run = () => {
+    cancelDraftPrefetch = null
+    if (!store.draftsLoaded && activeNav.value !== 'drafts') {
+      store.prefetchDraftsIndex()
+    }
+  }
+  const idleApi = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number
+    cancelIdleCallback?: (id: number) => void
+  }
+  if (typeof idleApi.requestIdleCallback === 'function') {
+    const id = idleApi.requestIdleCallback(run, { timeout: 2000 })
+    cancelDraftPrefetch = () => idleApi.cancelIdleCallback?.(id)
+  } else {
+    const timer = window.setTimeout(run, 800)
+    cancelDraftPrefetch = () => window.clearTimeout(timer)
+  }
+}
+
 async function refreshDomainForNav(key: string) {
   const sequence = ++navigationSequence
   if (['drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'research', 'directPurchase'].includes(key)) {
@@ -455,7 +478,10 @@ async function refreshDomainForNav(key: string) {
     if (sequence !== navigationSequence) return
     await (earlyLoad ?? store.hydrateTab(key))
   }
-  if (sequence === navigationSequence) initialStateLoaded.value = true
+  if (sequence === navigationSequence) {
+    initialStateLoaded.value = true
+    scheduleIdleDraftPrefetch()
+  }
 }
 
 function navigate(key: string) {
@@ -528,6 +554,8 @@ onActivated(() => {
   if (initialStateLoaded.value && activeNav.value === 'publish') void refreshDomainForNav('publish')
 })
 onBeforeUnmount(() => {
+  cancelDraftPrefetch?.()
+  cancelDraftPrefetch = null
   draftWorkspaceOpen.value = false
   window.removeEventListener('beforeunload', warnUnsavedImages)
   window.removeEventListener('focus', checkDraftUpdates)
@@ -642,7 +670,7 @@ watch(
                 :loading="loading"
                 :error="error"
                 :notice="draftsNotice"
-                @refresh="store.refreshDraftsIndex"
+                @refresh="store.refreshDraftsIndex('all', { force: true })"
                 @update-language="store.updateDraftLanguage"
                 @edit="openDraftWorkspace"
                 @duplicate-draft="store.duplicateDraft"

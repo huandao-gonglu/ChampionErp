@@ -222,6 +222,19 @@ SOURCE_SITES: tuple[SourceSiteSpec, ...] = (
         required_quality_fields=("title", "images", "dimensions", "weight"),
     ),
     SourceSiteSpec(
+        key="ozon",
+        name="Ozon",
+        host_markers=("ozon.ru", "ozon.by", "ozon.kz"),
+        browser_profile="ozon",
+        error_codes={
+            "NO_IMAGES": "OZON_IMAGE_NOT_FOUND",
+            "NO_TITLE": "OZON_TITLE_NOT_FOUND",
+            "NETWORK": "NETWORK_BLOCKED",
+            "DEFAULT": "OZON_COLLECT_FAILED",
+        },
+        required_quality_fields=("title", "images"),
+    ),
+    SourceSiteSpec(
         key="generic",
         name="通用网页",
         host_markers=(),

@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS platform_drafts (
     draft_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    list_summary_json TEXT NOT NULL DEFAULT '',
     FOREIGN KEY(product_id) REFERENCES products(product_id) ON DELETE CASCADE
 );
 
@@ -365,6 +366,27 @@ def _current_schema_signature() -> tuple[tuple[str, str, str, str], ...]:
     try:
         conn.execute("BEGIN")
         _execute_schema_statements(conn)
+        return _schema_signature(conn)
+    finally:
+        conn.close()
+
+
+@lru_cache(maxsize=1)
+def _legacy_schema_signature_without_draft_list_summary() -> tuple[tuple[str, str, str, str], ...]:
+    """用于识别同版本仅缺可重建派生列 platform_drafts.list_summary_json 的已有库。"""
+
+    legacy_sql = _SCHEMA_SQL.replace(
+        "    list_summary_json TEXT NOT NULL DEFAULT '',\n",
+        "",
+        1,
+    )
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("BEGIN")
+        for statement in legacy_sql.split(";"):
+            sql = statement.strip()
+            if sql:
+                conn.execute(sql)
         return _schema_signature(conn)
     finally:
         conn.close()
@@ -646,7 +668,218 @@ _DRAFT_COLUMN_FIELDS = {
     "status",
     "created_at",
     "updated_at",
+    "list_summary_json",
 }
+
+_DRAFT_LIST_SUMMARY_VERSION = 1
+_PROCESSED_IMAGE_ORIGINS = (
+    "ai_translated",
+    "ai_generated",
+    "local_upload",
+    "chatgpt_import",
+)
+
+
+def _summary_non_empty_attr_count(attributes: Any) -> int:
+    if not isinstance(attributes, dict):
+        return 0
+    count = 0
+    for value in attributes.values():
+        if value is None:
+            continue
+        if isinstance(value, str):
+            if value.strip():
+                count += 1
+        elif isinstance(value, (list, tuple, dict, set)):
+            if len(value) > 0:
+                count += 1
+        else:
+            count += 1
+    return count
+
+
+def _summary_review_attr_count(validation_errors: Any) -> int:
+    if not isinstance(validation_errors, list):
+        return 0
+    count = 0
+    for item in validation_errors:
+        if (
+            isinstance(item, dict)
+            and str(item.get("code") or "").strip().upper() == "NEED_REVIEW_ATTRIBUTES"
+        ):
+            count += 1
+    return count
+
+
+def _extract_precheck_summary(raw_precheck: Any) -> dict[str, Any]:
+    lp = raw_precheck if isinstance(raw_precheck, dict) else {}
+    lp_errors = lp.get("errors") if isinstance(lp.get("errors"), list) else []
+    error_codes = [
+        str(err.get("code") or "").strip().upper()
+        for err in lp_errors
+        if isinstance(err, dict) and str(err.get("code") or "").strip()
+    ]
+    error_messages = [
+        str(err.get("message") if isinstance(err, dict) else err or "").strip()
+        for err in lp_errors
+        if str(err.get("message") if isinstance(err, dict) else err or "").strip()
+    ][:3]
+    return {
+        "precheck_has": bool(lp),
+        "precheck_ok": lp.get("ok") is True,
+        "precheck_error_count": len(lp_errors),
+        "precheck_error_codes": error_codes,
+        "precheck_error_messages": error_messages,
+    }
+
+
+def _extract_image_asset_ids(images: Any) -> list[str]:
+    if not isinstance(images, list):
+        return []
+    result: list[str] = []
+    for item in images:
+        if isinstance(item, dict):
+            asset_id = str(item.get("asset_id") or item.get("assetId") or "").strip()
+        elif isinstance(item, str):
+            asset_id = item.strip()
+        else:
+            asset_id = ""
+        if asset_id:
+            result.append(asset_id)
+    return result
+
+
+def build_draft_list_summary(
+    draft: dict[str, Any],
+    *,
+    primary_platform: str = "",
+    primary_site: str = "",
+    raw_status: str = "",
+) -> dict[str, Any]:
+    """从草稿内容构建轻量列表投影摘要（~0.5–1 KB，不含完整 sku_items 核价/属性明细）。"""
+    data = _dict(draft)
+    platform_default = str(primary_platform or data.get("platform") or "").strip().lower()
+    site_default = str(primary_site or data.get("site") or data.get("site_id") or "").strip()
+    status_default = str(raw_status or data.get("status") or "").strip()
+    publish_status = str(data.get("publish_status") or data.get("publishStatus") or "").strip()
+    images = data.get("images") if isinstance(data.get("images"), list) else []
+    image_prep = data.get("image_preparation") if isinstance(data.get("image_preparation"), dict) else {}
+
+    sku_items = data.get("sku_items") if isinstance(data.get("sku_items"), list) else []
+    sku_attr_targets: set[str] = set()
+    selected_sku_pricing: list[dict[str, Any]] = []
+    for sku in sku_items:
+        if not isinstance(sku, dict) or not sku.get("selected"):
+            continue
+        attrs_by_target = sku.get("attributes_by_target")
+        if isinstance(attrs_by_target, dict):
+            for key, attr_map in attrs_by_target.items():
+                norm_key = str(key or "").strip().lower()
+                if norm_key and _summary_non_empty_attr_count(attr_map) > 0:
+                    sku_attr_targets.add(norm_key)
+        pricing = sku.get("pricing") if isinstance(sku.get("pricing"), dict) else {}
+        pricing_targets = pricing.get("targets") if isinstance(pricing.get("targets"), dict) else {}
+        selected_sku_pricing.append({
+            "applied": pricing.get("applied") is True,
+            "targets": [
+                str(k).strip().lower()
+                for k in pricing_targets.keys()
+                if str(k or "").strip()
+            ],
+        })
+
+    raw_targets = data.get("target_sites") if isinstance(data.get("target_sites"), list) else (
+        data.get("targetSites") if isinstance(data.get("targetSites"), list) else []
+    )
+    target_dicts = [t for t in raw_targets if isinstance(t, dict)]
+    if not target_dicts:
+        target_dicts = [{
+            "platform": platform_default,
+            "site": site_default,
+            "category_id": data.get("category_id") or data.get("categoryId") or "",
+            "description_category_id": data.get("description_category_id") or data.get("descriptionCategoryId") or "",
+            "category_path": data.get("category_path") or data.get("categoryPath") or "",
+            "category_block": data.get("category_block") or data.get("categoryBlock") or {},
+            "attributes": data.get("attributes") if isinstance(data.get("attributes"), dict) else {},
+            "validation_errors": data.get("validation_errors") if isinstance(data.get("validation_errors"), list) else [],
+            "last_precheck": data.get("last_precheck") or data.get("lastPrecheck") or {},
+            "status": status_default,
+            "publish_status": publish_status,
+        }]
+
+    targets: list[dict[str, Any]] = []
+    for raw_target in target_dicts:
+        t_platform = str(raw_target.get("platform") or platform_default).strip().lower()
+        site_spec = marketplace_site(t_platform, raw_target.get("site") or raw_target.get("site_id") or "")
+        t_site = site_spec["code"]
+        t_language = str(raw_target.get("language") or "").strip() or site_spec["language"]
+        t_key = f"{t_platform}:{t_site}".lower()
+        attr_count = _summary_non_empty_attr_count(raw_target.get("attributes"))
+        if attr_count == 0 and t_key in sku_attr_targets:
+            attr_count = 1
+        cat_block = raw_target.get("category_block") if isinstance(raw_target.get("category_block"), dict) else (
+            raw_target.get("categoryBlock") if isinstance(raw_target.get("categoryBlock"), dict) else {}
+        )
+        entry: dict[str, Any] = {
+            "platform": t_platform,
+            "site": t_site,
+            "language": t_language,
+            "status": str(raw_target.get("status") or "").strip(),
+            "publish_status": str(raw_target.get("publish_status") or raw_target.get("publishStatus") or "").strip(),
+            "category_id": str(raw_target.get("category_id") or raw_target.get("categoryId") or "").strip(),
+            "description_category_id": str(raw_target.get("description_category_id") or raw_target.get("descriptionCategoryId") or "").strip(),
+            "category_path": str(raw_target.get("category_path") or raw_target.get("categoryPath") or "").strip(),
+            "category_block": cat_block,
+            "attribute_count": attr_count,
+            "review_attribute_count": _summary_review_attr_count(raw_target.get("validation_errors")),
+            **_extract_precheck_summary(raw_target.get("last_precheck") or raw_target.get("lastPrecheck")),
+        }
+        raw_sts = raw_target.get("sites_to_sell") if isinstance(raw_target.get("sites_to_sell"), list) else (
+            raw_target.get("sitesToSell") if isinstance(raw_target.get("sitesToSell"), list) else None
+        )
+        if raw_sts is not None:
+            entry["sites_to_sell"] = [
+                {
+                    "site_id": item.get("site_id") if item.get("site_id") is not None else item.get("siteId"),
+                    "logistic_type": item.get("logistic_type") if item.get("logistic_type") is not None else item.get("logisticType"),
+                }
+                for item in raw_sts
+                if isinstance(item, dict)
+            ]
+        targets.append(entry)
+
+    return {
+        "v": _DRAFT_LIST_SUMMARY_VERSION,
+        "source_product_id": str(data.get("source_product_id") or "").strip(),
+        "title": str(data.get("title") or ""),
+        "has_description": bool(str(data.get("description") or "").strip()),
+        "copy_generated_at": str(data.get("copy_generated_at") or data.get("copyGeneratedAt") or "").strip(),
+        "copy_source": str(data.get("copy_source") or data.get("copySource") or "").strip(),
+        "image_count": len(images),
+        "image_asset_ids": _extract_image_asset_ids(images),
+        "image_preparation_mode": str(image_prep.get("mode") or "").strip(),
+        "images_manually_modified_at": str(data.get("images_manually_modified_at") or "").strip(),
+        "publish_status": publish_status,
+        "selected_sku_pricing": selected_sku_pricing,
+        "targets": targets,
+    }
+
+
+def _draft_list_summary_json(
+    draft: dict[str, Any],
+    *,
+    primary_platform: str = "",
+    primary_site: str = "",
+    raw_status: str = "",
+) -> str:
+    return json_dumps(
+        build_draft_list_summary(
+            draft,
+            primary_platform=primary_platform,
+            primary_site=primary_site,
+            raw_status=raw_status,
+        )
+    )
 
 
 def _draft_storage_payload(draft: dict[str, Any]) -> dict[str, Any]:
@@ -843,6 +1076,24 @@ class ErpDatabase:
             inspected_version == SCHEMA_VERSION
             and inspected_schema == _current_schema_signature()
         )
+        needs_draft_list_summary_column = (
+            inspected_version == SCHEMA_VERSION
+            and inspected_schema == _legacy_schema_signature_without_draft_list_summary()
+        )
+        if needs_draft_list_summary_column:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    conn.execute(
+                        "ALTER TABLE platform_drafts ADD COLUMN list_summary_json TEXT NOT NULL DEFAULT ''"
+                    )
+                    if _schema_signature(conn) != _current_schema_signature():
+                        raise RuntimeError("补齐 platform_drafts.list_summary_json 后 schema 签名不一致")
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            is_current_database = True
         if not is_empty_database and not is_current_database:
             actual = {(row[0], row[1]): row for row in inspected_schema}
             expected = {(row[0], row[1]): row for row in _current_schema_signature()}
@@ -990,12 +1241,23 @@ class ErpDatabase:
         self._upsert_drafts(conn, product_id, product, now)
         self._upsert_media(conn, product_id, product, now)
         if previous is not None:
-            for record in conn.execute("SELECT draft_id, draft_json FROM platform_drafts WHERE product_id = ?", (product_id,)).fetchall():
+            for record in conn.execute(
+                "SELECT draft_id, platform, site, status, draft_json FROM platform_drafts WHERE product_id = ?",
+                (product_id,),
+            ).fetchall():
                 before = json_loads(record["draft_json"], {})
                 after = invalidate_source_changes(previous, stored_product, before)
                 if after != before:
-                    conn.execute("UPDATE platform_drafts SET draft_json = ?, updated_at = ? WHERE draft_id = ?",
-                                 (json_dumps(after), now, record["draft_id"]))
+                    summary_json = _draft_list_summary_json(
+                        after,
+                        primary_platform=str(record["platform"] or ""),
+                        primary_site=str(record["site"] or ""),
+                        raw_status=str(record["status"] or ""),
+                    )
+                    conn.execute(
+                        "UPDATE platform_drafts SET draft_json = ?, list_summary_json = ?, updated_at = ? WHERE draft_id = ?",
+                        (json_dumps(after), summary_json, now, record["draft_id"]),
+                    )
         return product_id
 
     def upsert_product_model(self, product: dict[str, Any]) -> str:
@@ -1052,32 +1314,43 @@ class ErpDatabase:
                 draft,
             )
             site = str(draft.get("site") or draft.get("site_id") or "").strip()
+            status_val = _draft_status(draft)
+            stored_draft_payload = _draft_storage_payload(draft)
+            summary_json = _draft_list_summary_json(
+                stored_draft_payload,
+                primary_platform=platform,
+                primary_site=site,
+                raw_status=status_val,
+            )
             conn.execute(
                 """
                 INSERT INTO platform_drafts (
                     draft_id, product_id, platform, site, status, draft_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, list_summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(draft_id) DO UPDATE SET
                     platform=excluded.platform,
                     site=excluded.site,
                     status=excluded.status,
                     draft_json=excluded.draft_json,
+                    list_summary_json=excluded.list_summary_json,
                     updated_at=excluded.updated_at
                 WHERE platform_drafts.platform IS NOT excluded.platform
                    OR platform_drafts.site IS NOT excluded.site
                    OR platform_drafts.status IS NOT excluded.status
                    OR platform_drafts.draft_json IS NOT excluded.draft_json
+                   OR platform_drafts.list_summary_json IS NOT excluded.list_summary_json
                 """,
                 (
                     draft_id,
                     product_id,
                     platform,
                     site,
-                    _draft_status(draft),
-                    json_dumps(_draft_storage_payload(draft)),
+                    status_val,
+                    json_dumps(stored_draft_payload),
                     now,
                     now,
+                    summary_json,
                 ),
             )
 
@@ -1426,7 +1699,8 @@ class ErpDatabase:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             stored = conn.execute(
-                "SELECT draft_json FROM platform_drafts WHERE draft_id = ?", (draft_id,)
+                "SELECT platform, site, status, draft_json FROM platform_drafts WHERE draft_id = ?",
+                (draft_id,),
             ).fetchone()
             if not stored:
                 raise ValueError("发布草稿不存在")
@@ -1459,9 +1733,15 @@ class ErpDatabase:
                 }:
                     raise ValueError("SKU 已有未确认的发布操作，必须先确认远端结果")
             row.setdefault("publications", {})[target_key] = publication
+            summary_json = _draft_list_summary_json(
+                draft,
+                primary_platform=str(stored["platform"] or ""),
+                primary_site=str(stored["site"] or ""),
+                raw_status=str(stored["status"] or ""),
+            )
             conn.execute(
-                "UPDATE platform_drafts SET draft_json = ?, updated_at = ? WHERE draft_id = ?",
-                (json_dumps(draft), utc_now(), draft_id),
+                "UPDATE platform_drafts SET draft_json = ?, list_summary_json = ?, updated_at = ? WHERE draft_id = ?",
+                (json_dumps(draft), summary_json, utc_now(), draft_id),
             )
             conn.commit()
 
@@ -1588,17 +1868,26 @@ class ErpDatabase:
                 draft,
             )
             site = str(draft.get("site") or draft.get("site_id") or "").strip()
+            status_val = _draft_status(draft)
+            stored_draft_payload = _draft_storage_payload(draft)
+            summary_json = _draft_list_summary_json(
+                stored_draft_payload,
+                primary_platform=platform,
+                primary_site=site,
+                raw_status=status_val,
+            )
             conn.execute(
                 """
                 INSERT INTO platform_drafts (
                     draft_id, product_id, platform, site, status, draft_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, list_summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(draft_id) DO UPDATE SET
                     platform=excluded.platform,
                     site=excluded.site,
                     status=excluded.status,
                     draft_json=excluded.draft_json,
+                    list_summary_json=excluded.list_summary_json,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -1606,10 +1895,11 @@ class ErpDatabase:
                     product_id,
                     platform,
                     site,
-                    _draft_status(draft),
-                    json_dumps(_draft_storage_payload(draft)),
+                    status_val,
+                    json_dumps(stored_draft_payload),
                     str(draft.get("created_at") or now),
                     now,
+                    summary_json,
                 ),
             )
             conn.commit()
@@ -1924,200 +2214,193 @@ class ErpDatabase:
             drafts_by_product.setdefault(draft["product_id"], {})[platform] = summary
         return [_record_from_row(row, drafts_by_product.get(row["product_id"], {})) for row in rows]
 
+    def draft_list_version_tokens(self) -> tuple[Any, ...]:
+        """O(1) 轻量聚合令牌（不扫描 draft_json），供草稿列表强校验 ETag 使用。"""
+        with self._connect() as conn:
+            d_row = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(length(list_summary_json)), 0) FROM platform_drafts"
+            ).fetchone()
+            p_row = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM products"
+            ).fetchone()
+            m_row = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM media_assets"
+            ).fetchone()
+            j_row = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM publish_jobs"
+            ).fetchone()
+        return (
+            int(d_row[0] or 0),
+            str(d_row[1] or ""),
+            int(d_row[2] or 0),
+            int(p_row[0] or 0),
+            str(p_row[1] or ""),
+            int(m_row[0] or 0),
+            str(m_row[1] or ""),
+            int(j_row[0] or 0),
+            str(j_row[1] or ""),
+        )
+
+    def _backfill_missing_draft_summaries(
+        self,
+        conn: sqlite3.Connection,
+        missing_rows: list[tuple[str, str, str, str]],
+    ) -> dict[str, dict[str, Any]]:
+        """仅对存量空摘要旧行按需从 draft_json 惰性计算并回填 list_summary_json（不改 updated_at）。"""
+        if not missing_rows:
+            return {}
+        meta_by_id = {
+            draft_id: (platform, site, raw_status)
+            for draft_id, platform, site, raw_status in missing_rows
+        }
+        placeholders = ",".join("?" for _ in meta_by_id)
+        raw_records = conn.execute(
+            f"SELECT draft_id, draft_json FROM platform_drafts WHERE draft_id IN ({placeholders})",
+            tuple(meta_by_id.keys()),
+        ).fetchall()
+        summaries: dict[str, dict[str, Any]] = {}
+        updates: list[tuple[str, str]] = []
+        for record in raw_records:
+            draft_id = str(record["draft_id"] or "")
+            platform, site, raw_status = meta_by_id[draft_id]
+            draft_obj = json_loads(record["draft_json"], {})
+            summary = build_draft_list_summary(
+                draft_obj,
+                primary_platform=platform,
+                primary_site=site,
+                raw_status=raw_status,
+            )
+            summaries[draft_id] = summary
+            updates.append((json_dumps(summary), draft_id))
+        if updates:
+            try:
+                with self._write_lock:
+                    with self._connect() as write_conn:
+                        write_conn.execute("BEGIN IMMEDIATE")
+                        write_conn.executemany(
+                            "UPDATE platform_drafts SET list_summary_json = ? WHERE draft_id = ?",
+                            updates,
+                        )
+                        write_conn.commit()
+            except Exception:
+                # 懒回填写库失败不影响本次只读响应。
+                pass
+        return summaries
+
     def list_draft_rows(self, scope: str = "active", limit: int = 2000) -> list[dict[str, Any]]:
-        """草稿箱只投影列表、市场选择与 6 步进度所需轻量字段，按真实发布态筛选后再截取行数。"""
+        """草稿箱仅读取轻量列与写时投影 list_summary_json，绝不扫描 draft_json 大字段。"""
         resolved_limit = max(1, int(limit or 2000))
         with self._connect() as conn:
             jobs_by_draft = self._load_draft_publish_jobs_map(conn)
             rows = conn.execute("""
                 SELECT d.draft_id, d.product_id, d.platform, d.site, d.status AS raw_status,
-                       d.created_at, d.updated_at,
+                       d.created_at, d.updated_at, d.list_summary_json,
                        coalesce(nullif(p.title, ''), json_extract(p.product_json, '$.name'), '') AS product_title,
                        p.source_platform, p.source_url,
-                       json_extract(d.draft_json, '$.source_product_id') AS source_product_id,
-                       json_extract(d.draft_json, '$.title') AS title,
-                       CASE WHEN length(trim(coalesce(json_extract(d.draft_json, '$.description'), ''))) > 0 THEN 1 ELSE 0 END AS has_description,
-                       coalesce(nullif(json_extract(d.draft_json, '$.copy_generated_at'), ''),
-                                json_extract(d.draft_json, '$.copyGeneratedAt'), '') AS copy_generated_at,
-                       coalesce(nullif(json_extract(d.draft_json, '$.copy_source'), ''),
-                                json_extract(d.draft_json, '$.copySource'), '') AS copy_source,
-                       CASE WHEN json_type(d.draft_json, '$.images') = 'array'
-                            THEN json_array_length(d.draft_json, '$.images') ELSE 0 END AS image_count,
-                       coalesce(json_extract(d.draft_json, '$.image_preparation.mode'), '') AS image_preparation_mode,
-                       coalesce(json_extract(d.draft_json, '$.images_manually_modified_at'), '') AS images_manually_modified_at,
-                       (SELECT count(*) FROM json_each(
-                            CASE WHEN json_type(d.draft_json, '$.images') = 'array'
-                                 THEN d.draft_json -> '$.images' ELSE json('[]') END
-                        ) img
-                        JOIN media_assets m ON m.product_id = d.product_id
-                         AND m.asset_id = coalesce(
-                             json_extract(img.value, '$.asset_id'),
-                             json_extract(img.value, '$.assetId'),
-                             CASE WHEN img.type = 'text' THEN img.value END
-                         )
-                        WHERE m.origin IN ('ai_translated', 'ai_generated', 'local_upload', 'chatgpt_import')
-                       ) AS processed_image_count,
-                       coalesce(nullif(json_extract(d.draft_json, '$.category_id'), ''),
-                                json_extract(d.draft_json, '$.categoryId'), '') AS root_category_id,
-                       coalesce(nullif(json_extract(d.draft_json, '$.description_category_id'), ''),
-                                json_extract(d.draft_json, '$.descriptionCategoryId'), '') AS root_description_category_id,
-                       coalesce(nullif(json_extract(d.draft_json, '$.category_path'), ''),
-                                json_extract(d.draft_json, '$.categoryPath'), '') AS root_category_path,
-                       coalesce(d.draft_json -> '$.category_block', d.draft_json -> '$.categoryBlock', json('{}')) AS root_category_block,
-                       (SELECT count(*) FROM json_each(
-                            CASE WHEN json_type(d.draft_json, '$.attributes') = 'object'
-                                 THEN d.draft_json -> '$.attributes' ELSE json('{}') END
-                        ) ra WHERE ra.value IS NOT NULL AND trim(CAST(ra.value AS TEXT)) NOT IN ('', '[]', '{}')) AS root_attribute_count,
-                       (SELECT count(*) FROM json_each(
-                            CASE WHEN json_type(d.draft_json, '$.validation_errors') = 'array'
-                                 THEN d.draft_json -> '$.validation_errors' ELSE json('[]') END
-                        ) rv WHERE rv.type = 'object' AND upper(coalesce(json_extract(rv.value, '$.code'), '')) = 'NEED_REVIEW_ATTRIBUTES') AS root_review_attribute_count,
-                       coalesce(d.draft_json -> '$.last_precheck', d.draft_json -> '$.lastPrecheck', json('{}')) AS root_last_precheck,
-                       (SELECT json_group_array(json_object(
-                            'applied', CASE WHEN json_extract(s.value, '$.pricing.applied') = 1 THEN 1 ELSE 0 END,
-                            'targets', coalesce(
-                                (SELECT json_group_array(pt.key) FROM json_each(
-                                    CASE WHEN json_type(s.value, '$.pricing.targets') = 'object'
-                                         THEN s.value -> '$.pricing.targets' ELSE json('{}') END
-                                ) pt),
-                                json('[]')
-                            ),
-                            'attr_targets', coalesce(
-                                (SELECT json_group_array(atgt.key) FROM json_each(
-                                    CASE WHEN json_type(s.value, '$.attributes_by_target') = 'object'
-                                         THEN s.value -> '$.attributes_by_target' ELSE json('{}') END
-                                ) atgt WHERE atgt.type = 'object' AND trim(CAST(atgt.value AS TEXT)) NOT IN ('', '{}')),
-                                json('[]')
-                            )
-                        )) FROM json_each(
-                            CASE WHEN json_type(d.draft_json, '$.sku_items') = 'array'
-                                 THEN d.draft_json -> '$.sku_items' ELSE json('[]') END
-                        ) s WHERE s.type = 'object' AND coalesce(json_extract(s.value, '$.selected'), 0) != 0) AS selected_skus_json,
-                       coalesce(nullif(json_extract(d.draft_json, '$.publish_status'), ''),
-                                json_extract(d.draft_json, '$.publishStatus'), '') AS publish_status,
-                       (SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url) FROM media_assets m WHERE m.product_id = d.product_id
-                        ORDER BY m.is_main DESC, m.sort_order, m.id LIMIT 1) AS main_image,
-                       (SELECT json_group_array(json_object(
-                           'platform', json_extract(t.value, '$.platform'),
-                           'site', coalesce(json_extract(t.value, '$.site'), json_extract(t.value, '$.site_id')),
-                           'language', json_extract(t.value, '$.language'),
-                           'status', json_extract(t.value, '$.status'),
-                           'publish_status', coalesce(nullif(json_extract(t.value, '$.publish_status'), ''), json_extract(t.value, '$.publishStatus')),
-                           'category_id', coalesce(nullif(json_extract(t.value, '$.category_id'), ''), json_extract(t.value, '$.categoryId'), ''),
-                           'description_category_id', coalesce(nullif(json_extract(t.value, '$.description_category_id'), ''), json_extract(t.value, '$.descriptionCategoryId'), ''),
-                           'category_path', coalesce(nullif(json_extract(t.value, '$.category_path'), ''), json_extract(t.value, '$.categoryPath'), ''),
-                           'category_block', coalesce(t.value -> '$.category_block', t.value -> '$.categoryBlock', json('{}')),
-                           'attribute_count', (SELECT count(*) FROM json_each(
-                               CASE WHEN json_type(t.value, '$.attributes') = 'object'
-                                    THEN t.value -> '$.attributes' ELSE json('{}') END
-                           ) ta WHERE ta.value IS NOT NULL AND trim(CAST(ta.value AS TEXT)) NOT IN ('', '[]', '{}')),
-                           'review_attribute_count', (SELECT count(*) FROM json_each(
-                               CASE WHEN json_type(t.value, '$.validation_errors') = 'array'
-                                    THEN t.value -> '$.validation_errors' ELSE json('[]') END
-                           ) tv WHERE tv.type = 'object' AND upper(coalesce(json_extract(tv.value, '$.code'), '')) = 'NEED_REVIEW_ATTRIBUTES'),
-                           'last_precheck', coalesce(t.value -> '$.last_precheck', t.value -> '$.lastPrecheck', json('{}')),
-                           'sites_to_sell', (SELECT json_group_array(json_object(
-                               'site_id', coalesce(json_extract(m.value, '$.site_id'), json_extract(m.value, '$.siteId')),
-                               'logistic_type', coalesce(json_extract(m.value, '$.logistic_type'), json_extract(m.value, '$.logisticType'))
-                           )) FROM json_each(t.value, CASE WHEN json_type(t.value, '$.sites_to_sell') = 'array'
-                                    THEN '$.sites_to_sell' ELSE '$.sitesToSell' END) m WHERE m.type = 'object')
-                        )) FROM json_each(d.draft_json, CASE WHEN json_type(d.draft_json, '$.target_sites') = 'array'
-                                 THEN '$.target_sites' ELSE '$.targetSites' END) t WHERE t.type = 'object') AS markets
+                       (SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url)
+                        FROM media_assets m WHERE m.product_id = d.product_id
+                        ORDER BY m.is_main DESC, m.sort_order, m.id LIMIT 1) AS main_image
                 FROM platform_drafts d JOIN products p ON p.product_id = d.product_id
                 ORDER BY d.created_at DESC, d.rowid DESC
             """).fetchall()
+
+            parsed_summaries: dict[str, dict[str, Any]] = {}
+            missing_rows: list[tuple[str, str, str, str]] = []
+            for row in rows:
+                draft_id = str(row["draft_id"] or "")
+                raw_summary = str(row["list_summary_json"] or "").strip()
+                parsed = json_loads(raw_summary, None) if raw_summary else None
+                if isinstance(parsed, dict) and parsed.get("v") == _DRAFT_LIST_SUMMARY_VERSION:
+                    parsed_summaries[draft_id] = parsed
+                else:
+                    missing_rows.append((
+                        draft_id,
+                        str(row["platform"] or ""),
+                        str(row["site"] or ""),
+                        str(row["raw_status"] or ""),
+                    ))
+            if missing_rows:
+                parsed_summaries.update(self._backfill_missing_draft_summaries(conn, missing_rows))
+
+            processed_assets_by_product: dict[str, set[str]] = {}
+            if rows:
+                origin_placeholders = ",".join("?" for _ in _PROCESSED_IMAGE_ORIGINS)
+                for mrow in conn.execute(
+                    f"SELECT product_id, asset_id FROM media_assets WHERE origin IN ({origin_placeholders})",
+                    _PROCESSED_IMAGE_ORIGINS,
+                ).fetchall():
+                    processed_assets_by_product.setdefault(str(mrow["product_id"] or ""), set()).add(
+                        str(mrow["asset_id"] or "")
+                    )
+
         items: list[dict[str, Any]] = []
         for row in rows:
-            item = dict(row)
-            raw_status = str(item.pop("raw_status") or "")
-            raw_publish_status = str(item.get("publish_status") or "")
-            has_description = bool(item.pop("has_description", 0))
-            copy_generated_at = str(item.pop("copy_generated_at", "") or "")
-            copy_source = str(item.pop("copy_source", "") or "")
-            image_count = int(item.pop("image_count", 0) or 0)
-            image_preparation_mode = str(item.pop("image_preparation_mode", "") or "")
-            images_manually_modified_at = str(item.pop("images_manually_modified_at", "") or "")
-            processed_image_count = int(item.pop("processed_image_count", 0) or 0)
-            root_category_id = str(item.pop("root_category_id", "") or "")
-            root_description_category_id = str(item.pop("root_description_category_id", "") or "")
-            root_category_path = str(item.pop("root_category_path", "") or "")
-            root_category_block = json_loads(item.pop("root_category_block", "{}"), {})
-            root_attribute_count = int(item.pop("root_attribute_count", 0) or 0)
-            root_review_attribute_count = int(item.pop("root_review_attribute_count", 0) or 0)
-            root_last_precheck = json_loads(item.pop("root_last_precheck", "{}"), {})
-            selected_skus_rows = json_loads(item.pop("selected_skus_json", "[]"), []) or []
-            raw_targets = json_loads(item.pop("markets"), [])
-            targets = raw_targets if raw_targets else [{
-                "platform": row["platform"],
-                "site": row["site"],
-                "category_id": root_category_id,
-                "description_category_id": root_description_category_id,
-                "category_path": root_category_path,
-                "category_block": root_category_block,
-                "attribute_count": root_attribute_count,
-                "review_attribute_count": root_review_attribute_count,
-                "last_precheck": root_last_precheck,
-                "status": raw_status,
-                "publish_status": raw_publish_status,
-            }]
-            for target in targets:
-                platform = str(target.get("platform") or row["platform"]).strip().lower()
-                site = marketplace_site(platform, target.get("site") or "")
-                target.update(platform=platform, site=site["code"], language=target.get("language") or site["language"])
+            draft_id = str(row["draft_id"] or "")
+            product_id = str(row["product_id"] or "")
+            raw_status = str(row["raw_status"] or "")
+            summary = parsed_summaries.get(draft_id) or build_draft_list_summary(
+                {},
+                primary_platform=str(row["platform"] or ""),
+                primary_site=str(row["site"] or ""),
+                raw_status=raw_status,
+            )
+            raw_publish_status = str(summary.get("publish_status") or "")
+            raw_targets = summary.get("targets") if isinstance(summary.get("targets"), list) else []
+            targets = [dict(t) for t in raw_targets if isinstance(t, dict)]
+            if not targets:
+                site_spec = marketplace_site(str(row["platform"] or ""), str(row["site"] or ""))
+                targets = [{
+                    "platform": str(row["platform"] or "").strip().lower(),
+                    "site": site_spec["code"],
+                    "language": site_spec["language"],
+                    "status": raw_status,
+                    "publish_status": raw_publish_status,
+                    "category_id": "",
+                    "description_category_id": "",
+                    "category_path": "",
+                    "category_block": {},
+                    "attribute_count": 0,
+                    "review_attribute_count": 0,
+                    "precheck_has": False,
+                    "precheck_ok": False,
+                    "precheck_error_count": 0,
+                    "precheck_error_codes": [],
+                    "precheck_error_messages": [],
+                }]
             publish_state, display_status, effective_publish_status = _resolve_draft_publish_state(
                 draft_status=raw_status,
                 draft_publish_status=raw_publish_status,
                 primary_platform=row["platform"],
                 targets=targets,
-                job_entries=jobs_by_draft.get(row["draft_id"], []),
+                job_entries=jobs_by_draft.get(draft_id, []),
             )
             if not _draft_matches_scope(publish_state, scope):
                 continue
-            sku_attr_targets: set[str] = set()
-            selected_sku_pricing: list[dict[str, Any]] = []
-            for srow in selected_skus_rows:
-                if not isinstance(srow, dict):
-                    continue
-                for atgt in (srow.get("attr_targets") or []):
-                    if str(atgt or "").strip():
-                        sku_attr_targets.add(str(atgt).strip().lower())
-                selected_sku_pricing.append({
-                    "applied": bool(srow.get("applied")),
-                    "targets": [str(k).strip().lower() for k in (srow.get("targets") or []) if str(k or "").strip()],
-                })
-            progress_targets: list[dict[str, Any]] = []
-            for target in targets:
-                lp = target.get("last_precheck") if isinstance(target.get("last_precheck"), dict) else {}
-                lp_errors = lp.get("errors") if isinstance(lp.get("errors"), list) else []
-                t_key = f"{target['platform']}:{target['site']}".lower()
-                attr_count = int(target.get("attribute_count") or 0)
-                if attr_count == 0 and t_key in sku_attr_targets:
-                    attr_count = 1
-                progress_targets.append({
-                    "platform": target["platform"],
-                    "site": target["site"],
+
+            image_asset_ids = summary.get("image_asset_ids") if isinstance(summary.get("image_asset_ids"), list) else []
+            product_processed = processed_assets_by_product.get(product_id, set())
+            processed_image_count = sum(1 for asset_id in image_asset_ids if asset_id in product_processed)
+
+            progress_targets = [
+                {
+                    "platform": str(target.get("platform") or ""),
+                    "site": str(target.get("site") or ""),
                     "category_id": str(target.get("category_id") or "").strip(),
                     "description_category_id": str(target.get("description_category_id") or "").strip(),
                     "category_path": str(target.get("category_path") or "").strip(),
                     "category_block": target.get("category_block") if isinstance(target.get("category_block"), dict) else {},
-                    "attribute_count": attr_count,
+                    "attribute_count": int(target.get("attribute_count") or 0),
                     "review_attribute_count": int(target.get("review_attribute_count") or 0),
-                    "precheck_has": bool(lp),
-                    "precheck_ok": lp.get("ok") is True,
-                    "precheck_error_count": len(lp_errors),
-                    "precheck_error_codes": [
-                        str(err.get("code") or "").strip().upper()
-                        for err in lp_errors
-                        if isinstance(err, dict) and str(err.get("code") or "").strip()
-                    ],
-                    "precheck_error_messages": [
-                        str(err.get("message") if isinstance(err, dict) else err or "").strip()
-                        for err in lp_errors
-                        if str(err.get("message") if isinstance(err, dict) else err or "").strip()
-                    ][:3],
+                    "precheck_has": bool(target.get("precheck_has")),
+                    "precheck_ok": bool(target.get("precheck_ok")),
+                    "precheck_error_count": int(target.get("precheck_error_count") or 0),
+                    "precheck_error_codes": list(target.get("precheck_error_codes") or []),
+                    "precheck_error_messages": list(target.get("precheck_error_messages") or []),
                     "status": str(target.get("status") or "").strip().lower(),
                     "publish_status": str(target.get("publish_status") or "").strip().lower(),
-                })
+                }
+                for target in targets
+            ]
             projected_targets = [
                 {
                     "platform": target["platform"],
@@ -2132,29 +2415,41 @@ class ErpDatabase:
                 for target in targets
             ]
             primary_target = targets[0]
-            item.update(
-                status=display_status,
-                publish_state=publish_state,
-                publish_status=effective_publish_status,
-                language=projected_targets[0]["language"],
-                category_id=str(primary_target.get("category_id") or "").strip(),
-                category_path=str(primary_target.get("category_path") or "").strip(),
-                target_sites=projected_targets,
-                platforms=_draft_platforms({"target_sites": projected_targets}, row["platform"]),
-                source_product_id=item["source_product_id"] or item["product_id"],
-                _progress_facts={
-                    "title": str(item.get("title") or "").strip(),
-                    "has_description": has_description,
-                    "copy_generated_at": copy_generated_at,
-                    "copy_source": copy_source,
-                    "image_count": image_count,
+            title_val = str(summary.get("title") or "")
+            item: dict[str, Any] = {
+                "draft_id": draft_id,
+                "product_id": product_id,
+                "platform": row["platform"],
+                "site": row["site"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+                "product_title": row["product_title"],
+                "source_platform": row["source_platform"],
+                "source_url": row["source_url"],
+                "main_image": row["main_image"],
+                "title": title_val,
+                "status": display_status,
+                "publish_state": publish_state,
+                "publish_status": effective_publish_status,
+                "language": projected_targets[0]["language"],
+                "category_id": str(primary_target.get("category_id") or "").strip(),
+                "category_path": str(primary_target.get("category_path") or "").strip(),
+                "target_sites": projected_targets,
+                "platforms": _draft_platforms({"target_sites": projected_targets}, row["platform"]),
+                "source_product_id": str(summary.get("source_product_id") or "").strip() or product_id,
+                "_progress_facts": {
+                    "title": title_val.strip(),
+                    "has_description": bool(summary.get("has_description")),
+                    "copy_generated_at": str(summary.get("copy_generated_at") or ""),
+                    "copy_source": str(summary.get("copy_source") or ""),
+                    "image_count": int(summary.get("image_count") or 0),
                     "processed_image_count": processed_image_count,
-                    "image_preparation_mode": image_preparation_mode,
-                    "images_manually_modified_at": images_manually_modified_at,
-                    "selected_sku_pricing": selected_sku_pricing,
+                    "image_preparation_mode": str(summary.get("image_preparation_mode") or ""),
+                    "images_manually_modified_at": str(summary.get("images_manually_modified_at") or ""),
+                    "selected_sku_pricing": list(summary.get("selected_sku_pricing") or []),
                     "targets": progress_targets,
                 },
-            )
+            }
             items.append(item)
             if len(items) >= resolved_limit:
                 break

@@ -10,6 +10,8 @@ database handle. This module never imports ``erp_web.context`` — the store is
 constructed by ``AppContext`` and handed its database.
 """
 
+import hashlib
+import json
 import re
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -50,6 +52,7 @@ from erp_web.runtime_units.image_pool_core import (
     enrich_product_image_dimensions,
 )
 from erp_web.services import image_media_service
+from erp_web.services.image_hosting_config import target_fingerprint as s3_target_fingerprint
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
 
 
@@ -610,11 +613,15 @@ class ProductStore:
         image_draft_guard: Callable[[str], None] | None = None,
         forbidden_categories_loader: Callable[[], dict[str, Any]] | None = None,
         category_ancestors_loader: Callable[[str, str], tuple[str, ...]] | None = None,
+        shared_app_config_loader: Callable[[], dict[str, Any]] | None = None,
+        account_scope: str = "",
     ) -> None:
         self._db = db
         self._image_draft_guard = image_draft_guard
         self._forbidden_categories_loader = forbidden_categories_loader
         self._category_ancestors_loader = category_ancestors_loader
+        self._shared_app_config_loader = shared_app_config_loader
+        self._account_scope = str(account_scope or "")
 
     def mutation_scope(self, arguments):
         keys = set()
@@ -964,6 +971,49 @@ class ProductStore:
         except Exception:
             return None
 
+    def _load_shared_draft_list_context(
+        self,
+    ) -> tuple[dict[str, str] | None, str, dict[str, Any] | None]:
+        """只读一次共享 app_config，同时解析禁售名单与默认共享 S3 目标。"""
+        shared_cfg: dict[str, Any] | None = None
+        if self._shared_app_config_loader is not None:
+            try:
+                loaded = self._shared_app_config_loader()
+                if isinstance(loaded, dict):
+                    shared_cfg = loaded
+            except Exception:
+                shared_cfg = None
+        if shared_cfg is not None:
+            raw_forbidden = shared_cfg.get("forbidden_categories")
+            forbidden_map = build_forbidden_categories_map(raw_forbidden)
+            s3_profile = image_media_service.shared_s3_profile_from_config(shared_cfg)
+        else:
+            forbidden_map = self._forbidden_categories_map()
+            s3_profile = image_media_service.current_shared_s3_profile()
+        forbidden_fp = hashlib.sha256(
+            json.dumps(forbidden_map or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:16]
+        return forbidden_map, forbidden_fp, s3_profile
+
+    def draft_list_etag(self, scope: str = "active") -> str:
+        """基于数据库 O(1) 轻量聚合令牌、禁售名单与共享 S3 目标生成草稿列表强校验 ETag。"""
+        _, forbidden_fp, s3_profile = self._load_shared_draft_list_context()
+        s3_fp = s3_target_fingerprint(s3_profile)[:16] if s3_profile else ""
+        tokens = self._db.draft_list_version_tokens()
+        seed = json.dumps(
+            {
+                "scope": str(scope or "active").strip().lower(),
+                "account_scope": self._account_scope or str(self._db.db_path),
+                "db": tokens,
+                "forbidden": forbidden_fp,
+                "s3": s3_fp,
+                "sync_epoch": image_media_service.preview_sync_epoch(),
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return f'"drafts-{hashlib.sha256(seed).hexdigest()[:24]}"'
+
     def _enrich_draft_row(
         self,
         item: dict[str, Any],
@@ -1004,8 +1054,7 @@ class ProductStore:
         return record
 
     def load_drafts_index(self, scope: str = "active") -> list[dict[str, Any]]:
-        forbidden_map = self._forbidden_categories_map()
-        s3_profile = image_media_service.current_shared_s3_profile()
+        forbidden_map, _, s3_profile = self._load_shared_draft_list_context()
         return [
             self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
             for item in self._db.list_draft_records(scope=scope)
@@ -1013,8 +1062,7 @@ class ProductStore:
         ]
 
     def load_draft_list_rows(self, scope: str = "active") -> list[dict[str, Any]]:
-        forbidden_map = self._forbidden_categories_map()
-        s3_profile = image_media_service.current_shared_s3_profile()
+        forbidden_map, _, s3_profile = self._load_shared_draft_list_context()
         return [
             self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
             for item in self._db.list_draft_rows(scope)
@@ -1023,8 +1071,7 @@ class ProductStore:
 
     def iter_drafts_index(self, scope: str = "active") -> Iterator[dict[str, Any]]:
         """流式读取完整草稿集合；供需要精确 total/count 的服务使用。"""
-        forbidden_map = self._forbidden_categories_map()
-        s3_profile = image_media_service.current_shared_s3_profile()
+        forbidden_map, _, s3_profile = self._load_shared_draft_list_context()
         for item in self._db.iter_draft_records(scope=scope):
             if isinstance(item, dict):
                 yield self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)

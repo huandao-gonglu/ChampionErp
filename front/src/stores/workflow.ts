@@ -92,10 +92,20 @@ export const useWorkflowStore = defineStore('workflow', () => {
       return
     }
     if (key === 'drafts') {
-      await combined.refreshDraftsIndex()
+      if (combined.draftsLoaded.value) {
+        // 已有缓存列表时立即渲染，后台按短冷却窗口静默 SWR 校验（命中 304 零重绘）。
+        void combined.refreshDraftsIndex('all', { silent: true, minIntervalMs: 3000 })
+        return
+      }
+      await combined.refreshDraftsIndex('all')
       return
     }
     if (key === 'auth') await combined.loadAiConfig()
+  }
+
+  function prefetchDraftsIndex() {
+    if (combined.draftsLoaded.value) return
+    void combined.refreshDraftsIndex('all', { silent: true })
   }
 
   return {
@@ -169,8 +179,10 @@ export const useWorkflowStore = defineStore('workflow', () => {
     saveCollectSettings: combined.saveCollectSettings,
     productsRefreshing: combined.productsRefreshing,
     draftsRefreshing: combined.draftsRefreshing,
+    draftsLoaded: combined.draftsLoaded,
     refreshProductsIndex: combined.refreshProductsIndex,
     refreshDraftsIndex: combined.refreshDraftsIndex,
+    prefetchDraftsIndex,
     loadProduct: combined.loadProduct,
     loadDraft: combined.loadDraft,
     acceptLoadedDraft: combined.acceptLoadedDraft,

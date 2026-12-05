@@ -21,6 +21,19 @@ def business_query_payload(name, query=None):
         return {'ok': False, 'error': str(exc), 'error_code': 'BUSINESS_DATA_QUERY_INVALID'}, 400
 
 
+def draft_list_etag(query=None):
+    """仅对合法的草稿列表视图请求（view=list）计算 O(1) 强校验 ETag。"""
+    values = {key: items[0] if len(items) == 1 else items for key, items in (query or {}).items()}
+    if values.get('view') != 'list':
+        return None
+    try:
+        resource = build_business_data_catalog(get_context()).resource('drafts.index')
+        request = resource.parameters.model_validate(values)
+    except (ValidationError, ValueError):
+        return None
+    return get_context().products.draft_list_etag(request.scope)
+
+
 def business_data_payload(body=None, *, query=None):
     try:
         catalog = build_business_data_catalog(get_context())
@@ -31,4 +44,4 @@ def business_data_payload(body=None, *, query=None):
         return {'ok': False, 'error': str(exc), 'error_code': 'BUSINESS_DATA_QUERY_INVALID'}, 400
 
 
-__all__ = ['BUSINESS_QUERY_PATHS', 'business_data_payload', 'business_query_payload']
+__all__ = ['BUSINESS_QUERY_PATHS', 'business_data_payload', 'business_query_payload', 'draft_list_etag']

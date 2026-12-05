@@ -94,6 +94,32 @@ type WorkflowCatalogActionsPort = Pick<
 
 type DraftTargetSelectionSource = DraftIndexItem | DraftDetail
 
+export interface RefreshDraftsOptions {
+  silent?: boolean
+  force?: boolean
+  minIntervalMs?: number
+}
+
+function draftsRowsSignature(rows: DraftIndexItem[]): string {
+  return JSON.stringify(
+    rows.map((row) => [
+      row.draftId,
+      row.updatedAt,
+      row.status,
+      row.publishState ?? '',
+      row.publishStatus,
+      row.title,
+      row.productTitle,
+      row.language,
+      row.mainImage,
+      row.progress?.statusCode ?? '',
+      row.progress?.completedSteps ?? 0,
+      row.progress?.forbidden ?? false,
+      row.targetSites.map((target) => [target.platform, target.site, target.language]),
+    ]),
+  )
+}
+
 export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort) {
   const {
     product, productsIndex, libraryRows, draftsIndex, selectedProductIds, currentDraft,
@@ -127,22 +153,71 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
   }
 
   const draftsRefreshing = ref(false)
+  const draftsLoaded = ref(false)
   let draftsRefreshSequence = 0
-  async function refreshDraftsIndex(scope = 'all') {
+  let draftsLastFetchedAt = 0
+  let draftsLastScope = ''
+  let draftsLastSignature = ''
+  let draftsLastArrayRef: DraftIndexItem[] | null = null
+  let draftsInflight: { scope: string; sequence: number; promise: Promise<void> } | null = null
+
+  async function refreshDraftsIndex(scope = 'all', options: RefreshDraftsOptions = {}) {
+    const silent = Boolean(options.silent)
+    const force = Boolean(options.force)
+    const minIntervalMs = Number(options.minIntervalMs || 0)
+    const hasMutatedExternally = draftsLastArrayRef !== null && draftsIndex.value !== draftsLastArrayRef
+    const recentlyFetched = (
+      !force
+      && !hasMutatedExternally
+      && draftsLoaded.value
+      && draftsLastScope === scope
+      && minIntervalMs > 0
+      && Date.now() - draftsLastFetchedAt < minIntervalMs
+    )
+    if (recentlyFetched) return
+    if (silent && draftsInflight && draftsInflight.scope === scope) {
+      return draftsInflight.promise
+    }
+
     const sequence = ++draftsRefreshSequence
     const previous = draftsIndex.value
-    draftsRefreshing.value = true
-    setError('')
-    try {
-      const rows = await fetchDraftsIndex(scope)
-      if (sequence !== draftsRefreshSequence || previous !== draftsIndex.value) return
-      draftsIndex.value = rows
-      addLog(`草稿箱已刷新：${draftsIndex.value.length} 条。`)
-    } catch (exc) {
-      if (sequence === draftsRefreshSequence) setError(exc instanceof Error ? exc.message : '刷新草稿箱失败')
-    } finally {
-      if (sequence === draftsRefreshSequence) draftsRefreshing.value = false
+    const showRefreshing = !silent || !draftsLoaded.value
+    if (showRefreshing) {
+      draftsRefreshing.value = true
+      setError('')
     }
+    const run = (async () => {
+      try {
+        const rows = await fetchDraftsIndex(scope)
+        if (sequence !== draftsRefreshSequence || previous !== draftsIndex.value) return
+        const nextSignature = draftsRowsSignature(rows)
+        const unchanged = draftsLoaded.value && draftsLastScope === scope && nextSignature === draftsLastSignature
+        draftsLoaded.value = true
+        draftsLastFetchedAt = Date.now()
+        draftsLastScope = scope
+        if (!unchanged) {
+          draftsIndex.value = rows
+          draftsLastSignature = nextSignature
+          draftsLastArrayRef = draftsIndex.value
+          addLog(`草稿箱已刷新：${draftsIndex.value.length} 条。`)
+        } else {
+          draftsLastArrayRef = draftsIndex.value
+        }
+      } catch (exc) {
+        if (!silent && sequence === draftsRefreshSequence) {
+          setError(exc instanceof Error ? exc.message : '刷新草稿箱失败')
+        }
+      } finally {
+        if (sequence === draftsRefreshSequence && showRefreshing) {
+          draftsRefreshing.value = false
+        }
+        if (draftsInflight?.sequence === sequence) {
+          draftsInflight = null
+        }
+      }
+    })()
+    draftsInflight = { scope, sequence, promise: run }
+    return run
   }
 
   let productLoadSequence = 0
@@ -865,7 +940,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
 
   return {
     acceptLoadedDraft,
-    productsRefreshing, draftsRefreshing, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, updateDraftTargets,
+    productsRefreshing, draftsRefreshing, draftsLoaded, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, updateDraftTargets,
     updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip, toggleProductSelection,
     selectAllProducts, claimProductsToDrafts, generateCopyForSelectedProducts, enqueueSelectedProducts,
     uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,

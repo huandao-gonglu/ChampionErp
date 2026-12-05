@@ -46,7 +46,7 @@ SKU 编排按本轮属性集合合并，避免按颜色、规格分别重读整�
 内部业务通过 `ProductStore.load_draft_content` / `save_draft_content` 读取和保存规范化内容；
 后者是草稿保存规则的唯一实现，保留互斥、版本冲突、归一化和发布状态失效检查。
 `load_draft_detail_from_index` / `save_draft_detail` 为页面薄包装，另行生成商品上下文和列表索引。
-草稿箱通过 `drafts.index(view=list)` 在 SQLite 投影行摘要，并经纯函数 `product_model/draft_progress.py::compute_draft_progress` 统一派生 6 步进度（类/文/图/属/价/检）、分市场摘要与 `category_forbidden` 阻断态（综合实时共享禁售名单 + `target_sites[].category_block` 服务端落库记录；任一目标市场命中禁售即标为 `禁售类目`，`draft_query_service.py` 同步复用 `forbidden`/`prep_stage`/`completed_steps`），默认完整索引与 AI 查询仍可读取完整资料。
+草稿箱通过 `drafts.index(view=list)` 读取 `platform_drafts.list_summary_json` 写时派生投影（`db.py::build_draft_list_summary` 在全部草稿写入点同事务维护，存量空摘要旧行首次读取惰性回填且不改 `updated_at`，主查询零扫描 `draft_json` 大字段），并经纯函数 `product_model/draft_progress.py::compute_draft_progress` 实时派生 6 步进度（类/文/图/属/价/检）、分市场摘要与 `category_forbidden` 阻断态（综合实时共享禁售名单 + `target_sites[].category_block` 服务端落库记录；任一目标市场命中禁售即标为 `禁售类目`，`draft_query_service.py` 同步复用 `forbidden`/`prep_stage`/`completed_steps`）；`ProductStore.load_draft_list_rows` 单次读取共享 `app_config` 同时提取禁售名单与共享 S3 目标，`GET /api/drafts-index?view=list` 提供基于 O(1) 库聚合令牌、禁售指纹、共享 S3 目标指纹与同步代次的强校验 `ETag` / `If-None-Match → 304`（`Cache-Control: private, no-cache`，Nginx 独立 `location = /api/drafts-index` 透传），前端 `WorkflowView.vue` / `stores/workflow` 在空闲期静默预热草稿列表并按 SWR 模式零等待切换且 304 零重绘（默认完整索引与 AI 查询仍可读取完整资料）。回归见 `tests/test_draft_list_projection.py` 与 `front/src/stores/__tests__/draftsListSwr.test.ts`。
 采集箱使用 `products.index(view=list)`，只读商品行和主图。直接进入采集链接队列、采集箱、草稿箱、在线商品、订单、任务或调研页时只初始化配置，各页独立加载数据；需要当前商品的工作区才读取完整状态。
 工作台商品进度按商品和平台批量读取当前草稿摘要。在线商品页使用 `/api/online-products?view=list`，分组及仓库状态来自本地快照，编辑内容及逐项同步回执通过所选刊登或任务的详情读取。
 编辑器通过 `/api/load-draft` 的 `editor_only` 读取所选草稿和商品上下文，省去两份全库索引及商品的其他草稿。
@@ -187,6 +187,7 @@ Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`can
 
 `source_collect_workflows.collect_browser_url` 调用本机 `collect.read`，后端才读目标商品、
 规范化、登记图片并经 `ProductStore` 保存。采集页面按已保存 URL 的方式执行。浏览器采集由桌面打开商品页，1688 API 采集由后端解析商品编号并使用当前账号授权。独立接口 `/api/collect-1688` 仍支持显式提交 URL 与模式。
+`/api/collect-snapshot`（经 `collect_routes.py` → `collect_facade.collect_snapshot_payload` → `source_collect_workflows.collect_extension_snapshot`，契约见 `schemas/collection.py::ExtensionSnapshotInput`，在 `ai_capability_coverage.py` 标记为 `internal_only`）接收浏览器选品插件（`extensions/ozon-selector/`）经用户手动点击推送的 Ozon 等商品快照，复用 `normalize_collect_source_images(..., mode="extension")` 下载远程图片入本地图片池并按规范化 URL / Ozon SKU 去重写入 `ProductStore`；`erp_shared/source_sites.py` 已注册 `ozon` 采集源，`http_request.py::validate_request_metadata` 对本机回环（或显式加入 `ERP_ALLOWED_ORIGINS` 的部署）放行严格匹配 32 位 ID 的 `chrome-extension://` 来源，仍强制经过会话 Cookie 与 `X-CSRF-Token` 校验。桌面端 `front/desktop/extension-bridge.cjs`（正式版监听 `127.0.0.1:18923`、开发版监听 `127.0.0.1:18924`，与 `frontendServer` 隔离）提供本机免登录桥接：强制校验 `chrome-extension://<32位ID>`，首次连接经桌面系统确认框颁发绑定该扩展 ID 的随机密钥（`userData/extension-bridge-clients.json` 仅存 SHA-256），仅开放 `/bridge/{health,pair,context,collect-snapshot,open-library}` 极窄白名单，由主进程 `AccountSession` 代为转发至业务后端且不泄露 Cookie/CSRF；回归见 `front/desktop/extension-bridge.test.cjs`。
 `/api/collect-verification` 检查原页面验证，`/api/collect-resume` 在验证完成后沿用原桌面连接读取该商品页。
 采集素材逐张交接，`desktop_asset_service` 复用图片服务生成后端引用。
 Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model / Direct / Factory 不变。

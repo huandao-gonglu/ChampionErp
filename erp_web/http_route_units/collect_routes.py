@@ -41,6 +41,13 @@ def handle_collect_1688(handler: JsonRequestHandler) -> None:
     handler.send_json(result, status)
 
 
+def handle_collect_snapshot(handler: JsonRequestHandler) -> None:
+    result, status = collect_facade.collect_snapshot_payload(
+        validate_request_payload(handler.read_body(), endpoint=handler.path)
+    )
+    handler.send_json(result, status)
+
+
 def handle_collect_resume(handler: JsonRequestHandler) -> None:
     handler.send_json(collect_facade.resume_collection_payload(
         validate_request_payload(handler.read_body(), endpoint=handler.path)
@@ -85,6 +92,7 @@ POST_HANDLERS: dict[str, PostHandler] = {
     "/api/collection-links/run": handle_run_links,
     "/api/collection-links/verify": handle_verify_links,
     "/api/collect-source": handle_collect_source,
+    "/api/collect-snapshot": handle_collect_snapshot,
     "/api/collect-batch": handle_collect_batch,
     "/api/claim-products": handle_claim_products,
     "/api/collect-1688": handle_collect_1688,
