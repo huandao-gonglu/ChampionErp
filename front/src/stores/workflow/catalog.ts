@@ -11,6 +11,7 @@ export const useWorkflowCatalogStore = defineStore('workflow-catalog', () => {
   const draftsIndex = ref<DraftIndexItem[]>([])
   const selectedProductIds = ref<string[]>([])
   const currentDraft = ref<DraftDetail>(createEmptyDraftDetail())
+  const currentDraftServerSnapshot = shallowRef<DraftDetail | null>(null)
   const currentDraftProductContext = ref<DraftProductContext>(createEmptyDraftProductContext())
   const imagePrompt = ref('')
 
@@ -21,6 +22,7 @@ export const useWorkflowCatalogStore = defineStore('workflow-catalog', () => {
     draftsIndex,
     selectedProductIds,
     currentDraft,
+    currentDraftServerSnapshot,
     currentDraftProductContext,
     imagePrompt,
   }

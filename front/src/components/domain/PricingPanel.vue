@@ -102,7 +102,7 @@ let disposed = false
 let restoredVersion = ''
 watch([prepared, () => props.draftId, () => props.draftVersion, () => props.loading], async () => {
   if (!prepared.value || !props.draftId || props.loading || requestActive.value || disposed
-    || selectedSkus.value.every(row => row.pricing.applied)) return
+    || !targets.value.length || selectedSkus.value.every(row => row.pricing.applied)) return
   const key = `${props.draftId}:${props.draftVersion || ''}`
   if (restoredVersion === key) return
   restoredVersion = key

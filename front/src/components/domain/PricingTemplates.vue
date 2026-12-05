@@ -9,9 +9,11 @@ import { applyPricingTemplate, pricingTemplateParameters, selectedPricingTargets
 import type { PricingTemplate, PricingTemplateSettings } from '@/types/pricing'
 import type { PricingInput } from '@/types/workflow'
 import { pricingCommonErrors, pricingTargetErrors } from '@/utils/pricingWorkspace'
+import { useDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 
 const props = defineProps<{ input: PricingInput; disabled?: boolean; useDefault?: boolean }>()
 const emit = defineEmits<{ ready: []; notice: [message: string] }>()
+const runSystemUpdate = useDraftSystemUpdate()
 const settings = ref<PricingTemplateSettings>({ items: [], default_template_id: '' })
 const templatesLoaded = ref(false)
 let disposed = false
@@ -54,7 +56,9 @@ async function load() {
     settings.value = loaded
     templatesLoaded.value = true
     const template = settings.value.items.find(item => item.id === settings.value.default_template_id)
-    if (props.useDefault && !currentId.value && template && JSON.stringify(pricingTemplateParameters(props.input, true)) === initialParameters) useTemplate(template)
+    if (props.useDefault && !currentId.value && template && JSON.stringify(pricingTemplateParameters(props.input, true)) === initialParameters) {
+      runSystemUpdate('pricing', () => useTemplate(template))
+    }
   } catch (exc) {
     if (disposed) return
     error.value = exc instanceof Error ? exc.message : '读取核价模板失败'

@@ -139,7 +139,7 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
       currentPublishTargets: computed(() => [target.value]),
       selectedPublishTarget: target,
       requestSequence,
-      setError: (message) => { state.error = message; if (message && attached()) runtime.setError(message) },
+      setError: (message) => { state.error = message; if (message && attached()) runtime.setError(message, `draft:${draftId}`) },
       applyCategoryRecommendationForTarget: () => {
         const recommendation = state.categoryRecommendations[key]
         state.categoryQuery = recommendation?.query || ''
@@ -172,9 +172,23 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
         return draft.value
       },
     }
+    const categoryPort: WorkflowCategoryActionsPort = {
+      ...port,
+      setError: (message) => {
+        state.error = message
+        if (message && attached()) runtime.setError(message, `draft:${draftId}:category`)
+      },
+    }
+    const precheckPort: WorkflowPublishPrecheckActionsPort = {
+      ...port,
+      setError: (message) => {
+        state.error = message
+        if (message && attached()) runtime.setError(message, `draft:${draftId}:precheck`)
+      },
+    }
     const actions = {
-      ...createWorkflowCategoryActions(port),
-      ...createWorkflowPublishPrecheckActions(port),
+      ...createWorkflowCategoryActions(categoryPort),
+      ...createWorkflowPublishPrecheckActions(precheckPort),
     }
     const savedPrecheck = target.value.lastPrecheck
     if (savedPrecheck && Object.keys(savedPrecheck).length) {

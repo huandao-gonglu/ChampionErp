@@ -625,4 +625,54 @@ describe('图片工作台操作与恢复', () => {
     expect(work.batch.value?.terminal).toBe(true)
     expect(work.busy.value).toBe(false)
   })
+
+  it('存在未保存编辑时轮询不覆盖本地草稿并通知外部刷新，图片提交经过 prepareSave 合并参数', async () => {
+    const draft = ref(createEmptyDraftDetail())
+    draft.value.draftId = 'd'; draft.value.productId = 'p'; draft.value.updatedAt = 'v1'; draft.value.title = '本地未保存标题'
+    draft.value.images = [{ assetId: 'common', role: 'main', order: 0 }, { assetId: 'shared', role: 'detail', order: 1 }]
+    const productContext = ref({ ...createEmptyDraftProductContext(), productId: 'p' })
+    const active = ref(true)
+    const remoteDraft = clone(draft.value)
+    remoteDraft.updatedAt = 'v2'
+    remoteDraft.title = '远端标题'
+    vi.mocked(fetchDraftImageState).mockResolvedValueOnce({
+      ok: true,
+      draft: remoteDraft,
+      productContext: { ...productContext.value, imagePool: [{ id: 'new-pool-img' }] },
+      imagePool: [{ id: 'new-pool-img' }],
+      productsIndex: [],
+      draftsIndex: [],
+      batch: null,
+    } as unknown as DraftImageState)
+    const onExternalDraftUpdate = vi.fn()
+    const prepareSave = vi.fn((next: typeof draft.value) => ({ ...next, pricing: { common: { domestic_freight_cny: 15 } } }))
+    vi.mocked(saveDraft).mockImplementationOnce(async next => ({
+      ok: true, draft: { ...clone(next), updatedAt: 'v3' }, productContext: productContext.value, productsIndex: [], draftsIndex: [], raw: {},
+    } as DraftMutationResponse))
+    const scope = effectScope(); scopes.push(scope)
+    const work = scope.run(() => useDraftImageWorkbench({
+      draft,
+      productContext,
+      active,
+      save: async () => true,
+      prepareSave,
+      canAcceptPolledDraft: () => false,
+      onExternalDraftUpdate,
+      accept: result => {
+        if (result.draft) draft.value = result.draft
+        if (result.productContext) productContext.value = result.productContext
+      },
+    }))!
+    await flushPromises()
+    expect(draft.value.title).toBe('本地未保存标题')
+    expect(draft.value.updatedAt).toBe('v1')
+    expect(productContext.value.imagePool.map(i => i.id)).toEqual(['new-pool-img'])
+    expect(onExternalDraftUpdate).toHaveBeenCalledOnce()
+
+    await work.remove(['shared'])
+    expect(prepareSave).toHaveBeenCalledOnce()
+    expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      pricing: { common: { domestic_freight_cny: 15 } },
+    }))
+  })
 })

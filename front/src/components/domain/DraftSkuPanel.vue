@@ -5,10 +5,12 @@ import SkuCollapsibleSection from './SkuCollapsibleSection.vue'
 import { barcodeAttributes } from '@/utils/barcodePolicy'
 import type { CategorySelection } from '@/types/workflow'
 import { useAiPageContext } from '@/composables/useAiPageContext'
+import { useDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 import type { DraftDetail, DraftSku, ImageAsset, ProductSku, UnknownRecord } from '@/types/workflow'
 
 const props = defineProps<{ draft: DraftDetail; skus: ProductSku[]; images?: ImageAsset[]; loading: boolean; categories?: Record<string, CategorySelection | null> }>()
 const emit = defineEmits<{ editProduct: [skuId: string]; addBundleSku: []; editBundleSku: [skuId: string] }>()
+const runSystemUpdate = useDraftSystemUpdate()
 const expanded = ref('')
 const skuById = computed(() => new Map(props.skus.map(sku => [sku.id, sku])))
 function isBundleSku(sku: ProductSku) { return Boolean(sku.bundle_components && sku.bundle_components.length > 0) }
@@ -40,19 +42,21 @@ useAiPageContext(() => {
   }
 }, 10)
 watch(() => [props.draft.draftId, props.draft.skuItems, props.skus.map(row => [row.id, row.supplier_stock, row.active])], () => {
-  for (const sku of props.skus) {
-    const row = props.draft.skuItems.find(row => row.sku_id === sku.id)
-    if (!sku.active) {
-      if (row) row.selected = false
-      continue
+  runSystemUpdate('draft', () => {
+    for (const sku of props.skus) {
+      const row = props.draft.skuItems.find(row => row.sku_id === sku.id)
+      if (!sku.active) {
+        if (row) row.selected = false
+        continue
+      }
+      const supplierStock = String(sku.supplier_stock ?? '').trim()
+      if (!row) {
+        props.draft.skuItems.push({ sku_id: sku.id, selected: true, sku: '', stock: supplierStock, overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} })
+      } else if (!String(row.stock ?? '').trim()) {
+        row.stock = supplierStock
+      }
     }
-    const supplierStock = String(sku.supplier_stock ?? '').trim()
-    if (!row) {
-      props.draft.skuItems.push({ sku_id: sku.id, selected: true, sku: '', stock: supplierStock, overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} })
-    } else if (!String(row.stock ?? '').trim()) {
-      row.stock = supplierStock
-    }
-  }
+  })
   if (!props.draft.targetSites.some(target => `${target.platform}:${target.site}`.toLowerCase() === targetKey.value)) {
     targetKey.value = `${props.draft.targetSites[0]?.platform}:${props.draft.targetSites[0]?.site}`.toLowerCase()
   }

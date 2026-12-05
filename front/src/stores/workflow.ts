@@ -20,14 +20,21 @@ export const useWorkflowStore = defineStore('workflow', () => {
     ...runtime,
     ...createWorkflowCollectionActions(runtime),
     ...createWorkflowCatalogActions(runtime),
-    ...createWorkflowPricingActions(runtime),
+    ...createWorkflowPricingActions({
+      ...runtime,
+      setError: (message: string) => runtime.setError(
+        message,
+        message ? `draft:${runtime.currentDraft.value.draftId}:pricing` : '',
+      ),
+    }),
     ...createWorkflowPublishingActions(runtime),
   }
 
   /** 一键 1+N 并行匹配当前草稿的全部目标平台类目，并分发到各平台编辑卡片。 */
   async function autoMatchAllTargets() {
     const editors = targetEditors.value
-    if (!runtime.currentDraft.value.draftId || !editors.length || batchCategoryMatching.value) return false
+    const draftId = runtime.currentDraft.value.draftId
+    if (!draftId || !editors.length || batchCategoryMatching.value) return false
     const targets = editors.map((editor) => editor.target)
     batchCategoryMatching.value = true
     runtime.setError('')
@@ -67,7 +74,9 @@ export const useWorkflowStore = defineStore('workflow', () => {
       return candidateTargetCount > 0
     } catch (exc) {
       const message = exc instanceof Error ? exc.message : '全平台类目匹配失败'
-      runtime.setError(message)
+      if (runtime.currentDraft.value.draftId === draftId) {
+        runtime.setError(message, `draft:${draftId}:category`)
+      }
       for (const editor of editors) {
         if (editor.attached()) editor.state.error = message
       }
@@ -223,6 +232,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     editImagesWithPrompt: combined.editImagesWithPrompt,
     saveCurrentProduct: combined.saveCurrentProduct,
     saveCurrentDraft: combined.saveCurrentDraft,
+    prepareDraftForSave: combined.prepareDraftForSave,
     assignUpc: combined.assignUpc,
     generateCopy: combined.generateCopy,
     generateImagePromptPack: combined.generateImagePromptPack,

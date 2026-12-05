@@ -208,4 +208,127 @@ describe('AI 修改后的草稿同步', () => {
     expect(accept).not.toHaveBeenCalled()
     expect(clearError).not.toHaveBeenCalled()
   })
+
+  it('系统挂载回填不误标脏，且保留服务端原始基线避免来源更新误报草稿已有更新', async () => {
+    const { draft, input, sync, response, accept } = await setup()
+    draft.value.skuItems = [{ sku_id: 'sku-1', selected: true, sku: '', stock: '', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} }]
+    draft.value = { ...draft.value }
+    await nextTick()
+    const rawServerDraft = JSON.parse(JSON.stringify(draft.value))
+    rawServerDraft.updatedAt = 'v2'
+    response.draft = rawServerDraft
+
+    // 模拟 SKU 页自动补库存与核价页自动套用默认模板
+    sync.runSystemUpdate('draft', () => { draft.value.skuItems[0]!.stock = '25' })
+    sync.runSystemUpdate('pricing', () => { input.value.domesticFreightCny = 8 })
+    expect(sync.dirty.value).toBe(false)
+
+    // 仅调整临时试算范围 selectedTargetKeys 不标脏
+    input.value.selectedTargetKeys = ['yandex:global']
+    expect(sync.pricingDirty.value).toBe(false)
+
+    // 即使随后用户修改了标题，商品保存导致草稿版本推进到 v2（服务端 stock 仍为空）也不应误报 pending
+    draft.value.title = '用户编辑标题'
+    expect(sync.draftDirty.value).toBe(true)
+    await sync.refresh()
+    expect(draft.value.updatedAt).toBe('v2')
+    expect(draft.value.skuItems[0]!.stock).toBe('25')
+    expect(input.value.domesticFreightCny).toBe(8)
+    expect(sync.pending.value).toBe(false)
+    expect(accept).not.toHaveBeenCalled()
+  })
+
+  it('有 targetSites 时忽略根级投影字段差异，不因切换激活市场误报冲突', async () => {
+    const { draft, sync, response, accept } = await setup()
+    const yandexTarget = { platform: 'yandex' as const, site: 'global', language: 'ru', listingCurrency: 'RUB', categoryId: 'cat-y', categoryPath: 'Y', attributes: { BRAND: 'A' } }
+    const ozonTarget = { platform: 'ozon' as const, site: 'global', language: 'ru', listingCurrency: 'RUB', categoryId: 'cat-o', categoryPath: 'O', attributes: { BRAND: 'B' } }
+    draft.value = { ...draft.value, categoryId: 'cat-o', categoryPath: 'O', attributes: { BRAND: 'B' }, targetSites: [yandexTarget, ozonTarget] }
+    await nextTick()
+    const serverReturned = JSON.parse(JSON.stringify(draft.value))
+    serverReturned.updatedAt = 'v2'
+    serverReturned.categoryId = 'cat-y'
+    serverReturned.categoryPath = 'Y'
+    serverReturned.attributes = { BRAND: 'A' }
+    response.draft = serverReturned
+
+    draft.value.title = '待保存标题'
+    await sync.refresh()
+    expect(draft.value.updatedAt).toBe('v2')
+    expect(sync.pending.value).toBe(false)
+    expect(accept).not.toHaveBeenCalled()
+  })
+
+  it('应用售价与保存组合 SKU 后同步服务端基线，不残留假脏态或误报外部更新', async () => {
+    const { draft, input, sync, response } = await setup()
+    draft.value.title = '未保存标题'
+    input.value.otherCostCny = 88
+    expect(sync.draftDirty.value).toBe(true)
+    expect(sync.pricingDirty.value).toBe(true)
+
+    const appliedServer = JSON.parse(JSON.stringify(draft.value))
+    appliedServer.title = '原始标题'
+    appliedServer.updatedAt = 'v2'
+    appliedServer.pricing = { common: { other_cost_cny: 88 } }
+    draft.value.updatedAt = 'v2'
+    draft.value.pricing = appliedServer.pricing
+    sync.recordServerDraft(appliedServer, { resetDraftBaseline: false, resetPricingBaseline: true })
+    expect(sync.pricingDirty.value).toBe(false)
+    expect(sync.draftDirty.value).toBe(true)
+
+    const bundleRow = { sku_id: 'bundle-1', selected: true, sku: 'B-1', stock: '3', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} }
+    draft.value.skuItems.push(bundleRow)
+    draft.value.updatedAt = 'v3'
+    sync.recordServerSkuRow(bundleRow, 'v3', { resetDraftBaseline: false })
+
+    const refreshed = JSON.parse(JSON.stringify(appliedServer))
+    refreshed.skuItems.push(bundleRow)
+    refreshed.updatedAt = 'v4'
+    response.draft = refreshed
+    await sync.refresh()
+    expect(draft.value.updatedAt).toBe('v4')
+    expect(sync.pending.value).toBe(false)
+  })
+
+  it('并发合并其他平台未保存改动时以 serverDraft 为基线，保留 draftDirty 并在 busy 期间延后刷新', async () => {
+    const chat = reactive({ activeConversationId: 'chat-1', historyVersion: 1, isBusy: false })
+    state.chat = chat
+    const draft = ref(createEmptyDraftDetail('yandex'))
+    draft.value.draftId = 'draft-1'
+    draft.value.updatedAt = 'v1'
+    draft.value.targetSites = [
+      { platform: 'yandex', site: 'global', language: 'ru', listingCurrency: 'RUB', categoryId: 'y-1', attributes: {} },
+      { platform: 'ozon', site: 'global', language: 'ru', listingCurrency: 'RUB', categoryId: 'o-1', attributes: {} },
+    ]
+    const serverDraft = ref<typeof draft.value | null>(null)
+    const input = ref(createDefaultPricingInput())
+    const loading = ref(false)
+    const busy = ref(true)
+    const scope = effectScope()
+    scopes.push(scope)
+    const sync = scope.run(() => useAiDraftSync({
+      draft, serverDraft, input, loading, busy, accept: () => {}, clearError: () => {},
+    }))!
+    await nextTick()
+
+    const saved = JSON.parse(JSON.stringify(draft.value))
+    saved.updatedAt = 'v2'
+    saved.targetSites[0].categoryId = 'y-2'
+    const merged = JSON.parse(JSON.stringify(saved))
+    merged.targetSites[1].categoryId = 'o-local-unsaved'
+    serverDraft.value = saved
+    draft.value = merged
+    await nextTick()
+    expect(sync.draftDirty.value).toBe(true)
+
+    vi.mocked(loadDraft).mockResolvedValueOnce({
+      ok: true, draft: { ...saved, updatedAt: 'v3' }, productContext: createEmptyDraftProductContext(), productsIndex: [], draftsIndex: [], raw: {},
+    })
+    await sync.refresh()
+    expect(loadDraft).not.toHaveBeenCalled()
+    busy.value = false
+    await flushPromises()
+    expect(loadDraft).toHaveBeenCalledOnce()
+    expect(draft.value.updatedAt).toBe('v3')
+    expect(sync.pending.value).toBe(false)
+  })
 })

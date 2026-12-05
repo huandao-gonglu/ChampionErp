@@ -665,6 +665,29 @@ def test_restore_http_returns_empty_when_no_preview_exists(pricing_draft):
     assert status == 200 and result == {'applied': False, 'preview_id': ''}
 
 
+def test_restore_http_returns_empty_silently_when_sku_facts_missing_or_unselected(pricing_draft):
+    store, draft, _ = pricing_draft
+    # 即使曾有旧预览，SKU 资料变为缺失或取消勾选时 restore 也只返回空预览，不抛 400。
+    price_draft(request(target_keys=['ozon:global']), product_store=store)
+    product = get_context().db.load_product_model('pricing-product')
+    product['sku_items'][0]['package_dimensions']['weight_kg'] = ''
+    get_context().db.upsert_product_model(product)
+
+    result, status = price_draft_payload({'draft_id': draft['draft_id']}, apply=False, restore=True)
+    assert status == 200 and result == {'applied': False, 'preview_id': ''}
+
+    # 主动计算预览仍严格拦截并返回 PRICING_INPUT_INVALID。
+    preview_err, preview_status = price_draft_payload({'draft_id': draft['draft_id']}, apply=False, restore=False)
+    assert preview_status == 400 and preview_err['error_code'] == 'PRICING_INPUT_INVALID'
+
+    # 未勾选任何 SKU 时 restore 同样静默返回空预览。
+    for row in draft['sku_items']:
+        row['selected'] = False
+    assert store.save_draft_content(draft)[1] is None
+    unselected_res, unselected_status = price_draft_payload({'draft_id': draft['draft_id']}, apply=False, restore=True)
+    assert unselected_status == 200 and unselected_res == {'applied': False, 'preview_id': ''}
+
+
 def test_package_estimate_endpoints_use_ogl_volume_rates_without_applying(pricing_draft):
     from erp_web.runtime_units.package_estimate_capabilities import PackageEstimateScope, draft_package_estimates_preview
     from erp_web.schemas.package_estimates import PackageFreightPreviewRequest

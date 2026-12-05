@@ -2,9 +2,11 @@
 import { computed, watch } from 'vue'
 import YandexWarrantyFields from './YandexWarrantyFields.vue'
 import type { DraftDetail, PrecheckIssue, UnknownRecord } from '@/types/workflow'
+import { useDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 
 const props = defineProps<{ draft: DraftDetail; issues: PrecheckIssue[]; loading?: boolean }>()
 const emit = defineEmits<{ invalidatePublishValidation: [] }>()
+const runSystemUpdate = useDraftSystemUpdate()
 
 type ConfiguredWarrantyType = 'none' | 'seller' | 'factory'
 type WarrantyType = '' | ConfiguredWarrantyType
@@ -117,7 +119,7 @@ function applyWarrantyTerms(type: ConfiguredWarrantyType, durationValue = '3', u
 watch(() => [props.draft.draftId, props.draft.platform, props.draft.saleTerms, props.loading], () => {
   if (props.loading || props.draft.platform !== 'mercadolibre') return
   if (!props.draft.saleTerms?.some(term => term.id === 'WARRANTY_TYPE' && (term.value_id || term.value_name))) {
-    applyWarrantyTerms('none')
+    runSystemUpdate('draft', () => applyWarrantyTerms('none'))
   }
 }, { immediate: true })
 </script>

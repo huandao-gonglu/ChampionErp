@@ -3029,4 +3029,40 @@ describe('workflow store live API flow', () => {
 
     expect(store.pricingResult).toBeNull()
   })
+
+  it('草稿内切换目标市场时保留未保存核价参数并同步 pricingInput.targets', async () => {
+    const store = useWorkflowStore()
+    store.platformOptions = [
+      { key: 'ozon', label: 'Ozon', sites: [{ key: 'global', code: 'global', label: '俄区', language: 'ru-RU' }] },
+      { key: 'yandex', label: 'Yandex', sites: [{ key: 'global', code: 'global', label: '俄区', language: 'ru-RU' }] },
+    ]
+    const initial = createEmptyDraftDetail('ozon')
+    initial.draftId = 'draft-targets'
+    initial.productId = 'prod-1'
+    initial.language = 'ru-RU'
+    initial.site = 'global'
+    initial.platforms = ['ozon', 'yandex']
+    initial.targetSites = [
+      { platform: 'ozon', site: 'global', language: 'ru-RU', listingCurrency: 'RUB', categoryId: '', attributes: {} },
+      { platform: 'yandex', site: 'global', language: 'ru-RU', listingCurrency: 'RUB', categoryId: '', attributes: {} },
+    ]
+    vi.mocked(workflowApi.loadDraft).mockResolvedValueOnce(draftMutation(JSON.parse(JSON.stringify(initial))))
+    await store.loadDraft(normalizeDraftIndexItem({ draft_id: 'draft-targets' }))
+    expect(store.pricingInput.targets.map(t => t.targetKey)).toEqual(['ozon:global', 'yandex:global'])
+
+    store.pricingInput.domesticFreightCny = 18
+    vi.mocked(workflowApi.saveDraft).mockImplementationOnce(async (payload) => draftMutation({
+      ...JSON.parse(JSON.stringify(payload)),
+      updatedAt: 'v-after-targets',
+    }))
+
+    await store.updateDraftTargets(store.currentDraft, [{ platform: 'yandex', site: 'global', language: 'ru-RU', listingCurrency: 'RUB' }])
+    expect(workflowApi.saveDraft).toHaveBeenCalledWith(expect.objectContaining({
+      pricing: expect.objectContaining({
+        common: expect.objectContaining({ domestic_freight_cny: 18 }),
+      }),
+    }))
+    expect(store.pricingInput.targets.map(t => t.targetKey)).toEqual(['yandex:global'])
+    expect(store.pricingInput.domesticFreightCny).toBe(18)
+  })
 })

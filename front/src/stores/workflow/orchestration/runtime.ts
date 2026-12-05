@@ -149,6 +149,7 @@ export function createWorkflowRuntime() {
     draftsIndex,
     selectedProductIds,
     currentDraft,
+    currentDraftServerSnapshot,
     currentDraftProductContext,
     imagePrompt,
   } = storeToRefs(catalogStore)
@@ -1154,6 +1155,27 @@ export function createWorkflowRuntime() {
     return draftWithPricingInput(draft, pricingInput.value, readPricingInput(draft))
   }
 
+  function prepareDraftForSave(draft: DraftDetail = currentDraft.value) {
+    if (draft === currentDraft.value) {
+      persistActiveTargetListingFields(categoryPrecheck.value ? { categoryPrecheck: categoryPrecheck.value.raw || categoryPrecheck.value } : {})
+      return draftWithPricingInput(currentDraft.value, pricingInput.value, readPricingInput(currentDraft.value))
+    }
+    const key = activePublishTargetKey.value || targetSiteKey(selectedPublishTarget.value)
+    const index = draft.targetSites.findIndex((target) => targetSiteKey(target) === key)
+    const aligned = index >= 0 ? {
+      ...draft,
+      targetSites: draft.targetSites.map((target, idx) => (idx === index ? {
+        ...target,
+        categoryId: draft.categoryId,
+        descriptionCategoryId: draft.descriptionCategoryId,
+        categoryPath: draft.categoryPath,
+        attributes: cloneAttributes(draft.attributes),
+        ...(categoryPrecheck.value ? { categoryPrecheck: categoryPrecheck.value.raw || categoryPrecheck.value } : {}),
+      } : target)),
+    } : draft
+    return draftWithPricingInput(aligned, pricingInput.value, readPricingInput(currentDraft.value))
+  }
+
   let persistDraftQueue: Promise<unknown> = Promise.resolve()
 
   function persistCurrentDraftForPublish(): Promise<DraftDetail> {
@@ -1182,19 +1204,21 @@ export function createWorkflowRuntime() {
       const latestLocalTargets = new Map(
         currentDraft.value.targetSites.map((item) => [targetSiteKey(item), item]),
       )
+      let hasLocalTargetMerge = false
       const mergedTargetSites = result.draft.targetSites.map((serverTarget) => {
         const key = targetSiteKey(serverTarget)
         const localNow = latestLocalTargets.get(key)
         const beforeSnapshot = snapshotByTargetKey.get(key)
         if (localNow && beforeSnapshot !== undefined && JSON.stringify(localNow) !== beforeSnapshot) {
+          hasLocalTargetMerge = true
           return localNow
         }
         return serverTarget
       })
-      currentDraft.value = {
-        ...result.draft,
-        targetSites: mergedTargetSites,
-      }
+      currentDraftServerSnapshot.value = hasLocalTargetMerge ? result.draft : null
+      currentDraft.value = hasLocalTargetMerge
+        ? { ...result.draft, targetSites: mergedTargetSites }
+        : result.draft
       currentDraftProductContext.value = result.productContext
       syncActivePublishTarget(target)
       applyMutationIndexes(result)
@@ -1226,7 +1250,7 @@ export function createWorkflowRuntime() {
     applyTargetListingToDraft, configuredTargetsForLanguage, configuredSelectedTargets, targetPlatforms, pricingTargetKey, platformSite,
     pricingTargetDefaults, pricingTargetsFromDraft, normalizedDraftTargets, syncActivePublishTarget, pricingTargetRecord, recordNumber,
     pricingTargetInput, draftDetailFromProduct, applyMutationIndexes, restorePrecheckFromProduct, restoreCategoryFromProduct, syncCollectDiagnosticsFromProduct,
-    syncPricingInputFromProduct, draftForSave, persistCurrentDraftForPublish,
+    syncPricingInputFromProduct, draftForSave, prepareDraftForSave, persistCurrentDraftForPublish,
   }
 }
 

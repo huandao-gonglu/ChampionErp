@@ -4,9 +4,11 @@ import { PhArrowsClockwise, PhGlobe } from '@phosphor-icons/vue'
 import { fetchPricingExchangeRates } from '@/api/pricingWorkspace'
 import type { PricingInput } from '@/types/workflow'
 import type { ExchangeRateKey, PricingExchangeRates } from '@/types/pricing'
+import { useDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 
 const props = defineProps<{ input: PricingInput; disabled?: boolean }>()
 const emit = defineEmits<{ ready: []; refreshStart: []; rates: [rates: PricingExchangeRates['rates']] }>()
+const runSystemUpdate = useDraftSystemUpdate()
 const snapshot = ref<PricingExchangeRates | null>(null)
 const refreshing = ref(false)
 const error = ref('')
@@ -46,8 +48,10 @@ async function refresh(force = true) {
 }
 onMounted(async () => {
   if (props.input.exchangeRateMode === 'manual') {
-    props.input.exchangeRateOverrides = { usd_cny_rate: props.input.usdCnyRate, rub_cny_rate: props.input.rubCnyRate, mxn_usd_rate: props.input.mxnUsdRate, ...props.input.exchangeRateOverrides }
-    props.input.exchangeRateMode = 'live'
+    runSystemUpdate('pricing', () => {
+      props.input.exchangeRateOverrides = { usd_cny_rate: props.input.usdCnyRate, rub_cny_rate: props.input.rubCnyRate, mxn_usd_rate: props.input.mxnUsdRate, ...props.input.exchangeRateOverrides }
+      props.input.exchangeRateMode = 'live'
+    })
   }
   await refresh(false)
   emit('ready')

@@ -209,8 +209,21 @@ describe('页面核价使用后端业务入口', () => {
     expect(runtime.pricingInput.value.targets[0]?.manualPrice?.currency).toBe('')
     expect(runtime.pricingInput.value.usdCnyRate).toBe(7.123456789)
     vi.mocked(priceDraft).mockResolvedValueOnce({ ...response, applied: true, draft: runtime.currentDraft.value })
-    await actions.applyPrice()
+    const outcome = await actions.applyPrice()
+    expect(outcome.applied).toBe(true)
+    expect(outcome.savedDraft?.draftId).toBe('draft-1')
     expect(priceDraft).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), true, 'preview-1')
+  })
+
+  it('核价请求期间切换草稿后报错不再污染新草稿错误状态', async () => {
+    const { runtime, actions } = setup()
+    vi.mocked(priceDraft).mockImplementationOnce(async () => {
+      runtime.currentDraft.value.draftId = 'draft-2'
+      throw new Error('部分 SKU 的采购成本或包装资料缺失。')
+    })
+    await actions.calculatePrice()
+    expect(runtime.setError).toHaveBeenCalledTimes(1)
+    expect(runtime.setError).toHaveBeenLastCalledWith('')
   })
 
 })

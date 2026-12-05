@@ -143,7 +143,7 @@ function normalizePricingTargetResult(value: unknown, fallback: Partial<PricingT
   }
 }
 
-function draftPricingParameters(input: PricingInput, targets: PricingInput['targets']) {
+export function draftPricingParameters(input: PricingInput, targets: PricingInput['targets']) {
   return {
     template_source: input.templateSource || null,
     common: {

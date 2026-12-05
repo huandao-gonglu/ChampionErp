@@ -7,10 +7,12 @@ import * as draftImagesApi from '@/api/draftImages'
 import { normalizeProductIndexItem } from '@/api/workflow/normalizers/responses'
 import { createEmptyProduct } from '@/constants/initialState'
 import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowActivityStore } from '@/stores/workflow/activity'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
 import DraftSkuPanel from '@/components/domain/DraftSkuPanel.vue'
 import DraftWorkspacePanel from '@/components/domain/DraftWorkspacePanel.vue'
 import LibraryPanel from '@/components/domain/LibraryPanel.vue'
+import PricingPanel from '@/components/domain/PricingPanel.vue'
 import ProductEditorPanel from '@/components/domain/ProductEditorPanel.vue'
 import WorkflowView from '../WorkflowView.vue'
 
@@ -129,7 +131,7 @@ it('草稿工作台原地替换视图，跳去补商品后可返回草稿再返�
   } finally { wrapper.unmount() }
 })
 
-it('商品编辑与草稿编辑顶栏保存按钮遵守脏状态禁用，并按页签收敛移除空转/冲突按钮', async () => {
+it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上角并遵守脏状态禁用', async () => {
   const { wrapper, store, load, select } = await setup('library')
   try {
     load.mockResolvedValueOnce(response('first'))
@@ -138,11 +140,15 @@ it('商品编辑与草稿编辑顶栏保存按钮遵守脏状态禁用，并按�
     expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
     expect(header.get('[data-testid="page-save-button"]').attributes('disabled')).toBeDefined()
 
-    // 图片素材页签即时落库，无主档未保存改动时不渲染冗余的「保存商品素材」按钮
-    await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片素材'))!.trigger('click')
-    expect(header.find('[data-testid="page-save-button"]').exists()).toBe(false)
+    // 全部 4 个子页签（含图片素材）均常驻顶栏「保存商品」按钮，未修改时禁用
+    for (const label of ['规格与 SKU', '商品属性', '图片素材', '基础资料']) {
+      await header.findAll('button[role="tab"]').find(tab => tab.text().includes(label))!.trigger('click')
+      expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
+      expect(header.get('[data-testid="page-save-button"]').attributes('disabled')).toBeDefined()
+    }
 
-    // 修改主档字段后启用保存按钮，即使停留在图片素材页签也展示「保存商品」以防漏存
+    // 修改主档字段后启用保存按钮，切换至图片素材页签仍保持启用
+    await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片素材'))!.trigger('click')
     store.product.name = '已修改标题'
     await flushPromises()
     expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
@@ -163,35 +169,107 @@ it('商品编辑与草稿编辑顶栏保存按钮遵守脏状态禁用，并按�
     await flushPromises()
 
     const draftWorkspace = draftEnv.wrapper.getComponent(DraftWorkspacePanel)
-    const saveBtn = () => draftWorkspace.find('[data-testid="page-save-button"]')
+    const saveBtn = () => draftWorkspace.get('[data-testid="page-save-button"]')
     const switchTab = async (label: string) => {
       await draftWorkspace.findAll('button[role="tab"]').find(tab => tab.text().includes(label))!.trigger('click')
       await flushPromises()
     }
 
-    // 文本页签展示保存草稿，未改动时禁用
-    expect(saveBtn().text()).toBe('保存草稿')
-    expect(saveBtn().attributes('disabled')).toBeDefined()
+    // 全部 6 个子页签均常驻顶栏「保存草稿」，未修改时禁用
+    for (const label of ['编辑文本', '编辑图片', '类目/属性', 'SKU', '核价', '发布预检']) {
+      await switchTab(label)
+      expect(saveBtn().text()).toBe('保存草稿')
+      expect(saveBtn().attributes('disabled')).toBeDefined()
+    }
 
-    // 图片、核价、发布预检页签在无未保存草稿内容时隐藏顶栏保存按钮
-    await switchTab('编辑图片')
-    expect(saveBtn().exists()).toBe(false)
+    // 调整核价费用参数会启用顶栏「保存草稿」，与应用售价后同步重置脏态一致
     await switchTab('核价')
-    expect(saveBtn().exists()).toBe(false)
-    // 仅调整核价费用参数不会触发顶栏保存草稿（核价通过页内应用售价保存）
     draftEnv.store.pricingInput.domesticFreightCny = 12
     await flushPromises()
-    expect(saveBtn().exists()).toBe(false)
-    await switchTab('发布预检')
-    expect(saveBtn().exists()).toBe(false)
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
 
-    // 修改草稿内容后，即使位于图片/预检页签也会显示启用的「保存草稿」（不再出现「保存图片设置」）
+    const appliedDraft = structuredClone(JSON.parse(JSON.stringify(draftEnv.store.currentDraft)))
+    appliedDraft.updatedAt = 'v-applied'
+    appliedDraft.pricing = { common: { domestic_freight_cny: 12 } }
+    vi.spyOn(draftEnv.store, 'applyPrice').mockImplementation(async () => {
+      draftEnv.store.currentDraft.pricing = appliedDraft.pricing
+      draftEnv.store.currentDraft.updatedAt = appliedDraft.updatedAt
+      return { applied: true, savedDraft: appliedDraft }
+    })
+    draftEnv.wrapper.getComponent(PricingPanel).vm.$emit('apply')
+    await flushPromises()
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+
+    // 修改草稿文本后，在图片/预检等任意页签均启用「保存草稿」
     draftEnv.store.currentDraft.title = '新标题'
     await flushPromises()
-    expect(saveBtn().text()).toBe('保存草稿')
-    expect(saveBtn().attributes('disabled')).toBeUndefined()
     await switchTab('编辑图片')
     expect(saveBtn().text()).toBe('保存草稿')
     expect(saveBtn().attributes('disabled')).toBeUndefined()
   } finally { draftEnv.wrapper.unmount() }
+})
+
+it('核价错误仅在核价页展示，不串扰其他草稿页签、商品编辑或列表页；草稿保存错误在全部页签可见且可关闭', async () => {
+  const { wrapper, store, load } = await setup('drafts')
+  const activity = useWorkflowActivityStore()
+  try {
+    vi.spyOn(draftImagesApi, 'fetchDraftImageState').mockResolvedValue({ unchanged: true, batch: null } as never)
+    vi.spyOn(store, 'loadDraft').mockImplementation(async () => {
+      store.currentDraft.draftId = 'draft-1'
+      store.currentDraft.productId = 'first'
+      store.currentDraft.platform = 'yandex'
+      store.currentDraft.title = '测试草稿'
+      return true
+    })
+    wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', { draftId: 'draft-1', productId: 'first', platform: 'yandex' }, 'pricing')
+    await flushPromises()
+
+    const draftWorkspace = wrapper.getComponent(DraftWorkspacePanel)
+    const switchTab = async (label: string) => {
+      await draftWorkspace.findAll('button[role="tab"]').find(tab => tab.text().includes(label))!.trigger('click')
+      await flushPromises()
+    }
+
+    // 核价错误仅传入 PricingPanel，不出现在 DraftWorkspacePanel 顶栏
+    activity.setError('部分 SKU 的采购成本或包装资料缺失。', 'draft:draft-1:pricing')
+    await flushPromises()
+    expect(wrapper.getComponent(PricingPanel).props('error')).toBe('部分 SKU 的采购成本或包装资料缺失。')
+    expect(draftWorkspace.props('errorMessage')).toBe('')
+
+    // 切换到「编辑文本」时自动清理错误；即使异步晚到写入 pricing 作用域也不会泄漏到其他页签
+    await switchTab('编辑文本')
+    expect(activity.error).toBe('')
+    activity.setError('部分 SKU 的采购成本或包装资料缺失。', 'draft:draft-1:pricing')
+    await flushPromises()
+    expect(draftWorkspace.props('errorMessage')).toBe('')
+
+    // 跳转到商品编辑页也不会携带核价错误
+    await switchTab('核价')
+    activity.setError('部分 SKU 的采购成本或包装资料缺失。', 'draft:draft-1:pricing')
+    await flushPromises()
+    load.mockResolvedValueOnce(response('first'))
+    wrapper.getComponent(PricingPanel).vm.$emit('edit-product', 'sku-1')
+    await flushPromises()
+    expect(wrapper.find('section[aria-label="商品编辑工作台"] [role="alert"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="product-editor-back"]').trigger('click')
+    await flushPromises()
+
+    // 在「核价」页触发普通保存草稿失败时，错误展示在 DraftWorkspacePanel 下方且不劫持 PricingPanel
+    activity.setError('草稿保存失败：网络异常')
+    await flushPromises()
+    expect(draftWorkspace.props('errorMessage')).toBe('草稿保存失败：网络异常')
+    expect(wrapper.getComponent(PricingPanel).props('error')).toBe('')
+
+    await draftWorkspace.get('button[aria-label="关闭错误提示"]').trigger('click')
+    await flushPromises()
+    expect(activity.error).toBe('')
+
+    // 关闭草稿工作台后不把错误带回草稿箱
+    activity.setError('草稿页错误')
+    await flushPromises()
+    await draftWorkspace.findAll('button').find(b => b.text().includes('返回草稿箱'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(DraftBoxPanel).props('error')).toBe('')
+  } finally { wrapper.unmount() }
 })

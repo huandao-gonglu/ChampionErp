@@ -43,4 +43,21 @@ describe('草稿工作台重新加载入口', () => {
     await wrapper.setProps({ syncMessage: '远端已更新' })
     expect(headerButtons()).toEqual(['返回草稿箱', '生成文案', '保存草稿'])
   })
+
+  it('错误提示位于吸顶顶栏与 Tab 栏下方，并支持手动关闭', async () => {
+    const wrapper = mount(DraftWorkspacePanel, {
+      props: {
+        activeTab: 'text',
+        draftId: 'draft-1',
+        draftTitle: '草稿',
+        errorMessage: '保存草稿失败',
+      },
+    })
+    const sticky = wrapper.get('.page-header-sticky')
+    expect(sticky.find('[role="alert"]').exists()).toBe(false)
+    const alert = wrapper.get('[role="alert"]')
+    expect(alert.text()).toContain('保存草稿失败')
+    await alert.get('button[aria-label="关闭错误提示"]').trigger('click')
+    expect(wrapper.emitted('dismissError')).toHaveLength(1)
+  })
 })

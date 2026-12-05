@@ -358,7 +358,12 @@ def price_draft(request: DraftPricingRequest, *, product_store: DraftPricingStor
         snapshot = _fingerprint([original, product])
         draft = deepcopy(original)
         default_template = _default_template(request, draft)
-        inputs, template, targets = _prepare(request, draft, product, default_template)
+        try:
+            inputs, template, targets = _prepare(request, draft, product, default_template)
+        except BusinessCapabilityError as exc:
+            if restore and exc.code in {"PRICING_INPUT_INVALID", "PRICING_SKU_SELECTION_REQUIRED"}:
+                return {"applied": False, "preview_id": ""}
+            raise
     config = _configuration_basis(store_config_loader())
     routing = get_context().yandex_logistics.configuration_fingerprint() if any(t.get('platform') == 'yandex' for t in targets) else None
     environment = _pricing_environment()

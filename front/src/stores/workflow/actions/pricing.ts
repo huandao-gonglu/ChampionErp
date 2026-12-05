@@ -122,13 +122,18 @@ export function createWorkflowPricingActions(runtime: WorkflowPricingActionsPort
     }
   }
 
-  async function calculateSkus(apply: boolean) {
-    if (loading.value) return
-    if (!validatePricingContext()) return
+  async function calculateSkus(apply: boolean): Promise<{
+    applied: boolean
+    savedDraft?: DraftDetail
+    inputChangedDuringRequest?: boolean
+  }> {
+    if (loading.value) return { applied: false }
+    if (!validatePricingContext()) return { applied: false }
+    const draftId = currentDraft.value.draftId
     const currentFingerprint = JSON.stringify(draftPricingPayload(currentDraft.value, pricingInput.value))
     if (apply && (!preview || preview.fingerprint !== currentFingerprint)) {
       setError('请先计算核价，确认当前参数的报价后再应用售价。')
-      return
+      return { applied: false }
     }
     const previewId = preview?.id
     preview = null
@@ -136,6 +141,8 @@ export function createWorkflowPricingActions(runtime: WorkflowPricingActionsPort
     pricingResult.value = null
     for (const row of currentDraft.value.skuItems) if (row.pricing.applied) row.pricing.applied = false
     setError('')
+    let savedDraft: DraftDetail | undefined
+    let inputChangedDuringRequest = false
     try {
       const draft = JSON.parse(JSON.stringify(currentDraft.value)) as DraftDetail
       const input = JSON.parse(JSON.stringify(pricingInput.value)) as PricingInput
@@ -145,9 +152,15 @@ export function createWorkflowPricingActions(runtime: WorkflowPricingActionsPort
       const batch = apply ? await priceDraft(draft, input, true, previewId) : await priceDraft(draft, input, false)
       if (JSON.stringify(draftPricingPayload(currentDraft.value, pricingInput.value)) !== fingerprint) {
         if (batch.applied && batch.draft && currentDraft.value.draftId === draft.draftId && currentDraft.value.updatedAt === draft.updatedAt) {
+          currentDraft.value.pricing = batch.draft.pricing
           currentDraft.value.updatedAt = batch.draft.updatedAt
+          if (currentDraft.value.raw && typeof currentDraft.value.raw === 'object') {
+            currentDraft.value.raw.updated_at = batch.draft.updatedAt
+          }
           for (const row of currentDraft.value.skuItems) row.pricing.applied = false
           applyMutationIndexes(batch)
+          savedDraft = batch.draft
+          inputChangedDuringRequest = true
         }
         throw new Error(batch.applied
           ? '提交时的核价参数已应用；页面的新修改已保留，请重新核价后继续。'
@@ -156,9 +169,13 @@ export function createWorkflowPricingActions(runtime: WorkflowPricingActionsPort
       if (batch.items[0]) acceptPreview(batch.items[0].result)
       if (batch.applied && batch.draft) {
         const saved = batch.draft
+        savedDraft = saved
         // 保留标题、图片、属性等未提交的页面编辑，只合并本次核价保存的字段。
         currentDraft.value.pricing = saved.pricing
         currentDraft.value.updatedAt = saved.updatedAt
+        if (currentDraft.value.raw && typeof currentDraft.value.raw === 'object') {
+          currentDraft.value.raw.updated_at = saved.updatedAt
+        }
         currentDraft.value.lastPrecheck = saved.lastPrecheck
         currentDraft.value.lastPrecheckTarget = saved.lastPrecheckTarget
         currentDraft.value.publishStatus = saved.publishStatus
@@ -188,20 +205,22 @@ export function createWorkflowPricingActions(runtime: WorkflowPricingActionsPort
         const reasons = [...new Set(batch.errors.map(error => String(error.message || error.field || '核价失败')))]
         const reason = reasons.length === 1 ? pricingErrorReason(reasons[0]) : `${reasons.length} 类问题，请查看异常详情`
         setError(`${failedSkus ? `${failedSkus} 个 SKU 核价未完成` : '核价未完成'}：${reason}。`)
-        return
+        return { applied: false }
       }
       if (apply && !batch.applied) throw new Error('核价尚未应用，请处理返回的问题后重试。')
       if (!apply && batch.previewId) preview = { id: batch.previewId, fingerprint }
       addLog(`${batch.applied ? '售价已应用' : '核价预览完成，尚未应用售价'}：${rows.length} 个 SKU；耗时 ${(batch.metrics.durationMs / 1000).toFixed(2)} 秒。`)
+      return { applied: Boolean(savedDraft), savedDraft }
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : '核价失败')
+      if (currentDraft.value.draftId === draftId) setError(exc instanceof Error ? exc.message : '核价失败')
+      return { applied: Boolean(savedDraft), savedDraft, inputChangedDuringRequest }
     } finally {
       loading.value = false
     }
   }
 
   async function calculatePrice() { await calculateSkus(false) }
-  async function applyPrice() { await calculateSkus(true) }
+  async function applyPrice() { return await calculateSkus(true) }
 
 
   return {

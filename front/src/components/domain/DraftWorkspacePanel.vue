@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PhArrowLeft, PhArrowsClockwise, PhWarningCircle } from '@phosphor-icons/vue'
+import { PhArrowLeft, PhArrowsClockwise, PhWarningCircle, PhX } from '@phosphor-icons/vue'
 
 export type DraftWorkspaceTab = 'text' | 'images' | 'category' | 'skus' | 'pricing' | 'precheck'
 
@@ -18,6 +18,7 @@ const emit = defineEmits<{
   updateActiveTab: [tab: DraftWorkspaceTab]
   close: []
   reload: []
+  dismissError: []
 }>()
 
 const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = [
@@ -84,15 +85,6 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
         </button>
       </div>
 
-      <p
-        v-if="props.errorMessage"
-        role="alert"
-        class="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
-      >
-        <PhWarningCircle :size="17" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
-        <span class="min-w-0 break-words">{{ props.errorMessage }}</span>
-      </p>
-
       <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="草稿编辑功能">
         <button
           v-for="tab in tabs"
@@ -107,6 +99,25 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
           {{ tab.label }}
         </button>
       </nav>
+    </div>
+
+    <div
+      v-if="props.errorMessage"
+      role="alert"
+      class="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+    >
+      <div class="flex min-w-0 items-start gap-2">
+        <PhWarningCircle :size="17" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
+        <span class="min-w-0 break-words">{{ props.errorMessage }}</span>
+      </div>
+      <button
+        type="button"
+        aria-label="关闭错误提示"
+        class="shrink-0 rounded-md p-0.5 opacity-70 transition hover:opacity-100"
+        @click="emit('dismissError')"
+      >
+        <PhX :size="14" aria-hidden="true" />
+      </button>
     </div>
 
     <div :key="props.activeTab" role="tabpanel" class="min-w-0 rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-900 sm:p-5">

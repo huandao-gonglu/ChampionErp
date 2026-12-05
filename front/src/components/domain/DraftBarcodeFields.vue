@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchCategoryAttrs, fetchCategoryAttributeValues } from '@/api/workflow/publishing'
 import type { CategoryAttributeOption, CategorySelection, DraftDetail, MarketplaceTargetSite, ProductSku } from '@/types/workflow'
 import { barcodeAttributes, DEFAULT_EMPTY_GTIN_REASON } from '@/utils/barcodePolicy'
+import { useDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 
 const props = withDefaults(defineProps<{
   draft: DraftDetail
@@ -13,6 +14,7 @@ const props = withDefaults(defineProps<{
   autoLoad?: boolean
 }>(), { category: null, loading: false, autoLoad: false })
 const emit = defineEmits<{ change: [] }>()
+const runSystemUpdate = useDraftSystemUpdate()
 const loaded = ref<CategorySelection | null>(null)
 const fetching = ref(false)
 const error = ref('')
@@ -76,7 +78,7 @@ watch(() => [identity.value, reason.value], () => {
 watch(() => [identity.value, reason.value, missing.value, options.value, props.loading], () => {
   if (props.loading || !reason.value || !missing.value || Object.hasOwn(props.draft.attributes, 'EMPTY_GTIN_REASON')) return
   const suggested = options.value.find(option => option.toLowerCase() === DEFAULT_EMPTY_GTIN_REASON.toLowerCase())
-  if (suggested) value.value = suggested
+  if (suggested) runSystemUpdate('draft', () => { value.value = suggested })
 }, { immediate: true })
 async function loadMore() {
   const key = identity.value

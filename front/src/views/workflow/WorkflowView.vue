@@ -60,6 +60,7 @@ import {
 } from '@/api/workflow/catalog'
 import { normalizeDraftSkuRow } from '@/api/workflow/normalizers/product'
 import { useAiDraftSync } from '@/composables/useAiDraftSync'
+import { provideDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 import { useWorkflowCollectionStore } from '@/stores/workflow/collection'
 import { useWorkflowPublishingStore } from '@/stores/workflow/publishing'
 import { useWorkflowSettingsStore } from '@/stores/workflow/settings'
@@ -80,6 +81,7 @@ const {
   draftsIndex,
   selectedProductIds,
   currentDraft,
+  currentDraftServerSnapshot,
   currentDraftProductContext,
 } = storeToRefs(catalogStore)
 const imageSaveState = useDraftImageSaveState(currentDraft, () => store.saveCurrentDraft())
@@ -110,6 +112,7 @@ const {
   logs,
   loading,
   error,
+  errorScope,
 } = storeToRefs(activityStore)
 const {
   progressPercent,
@@ -217,9 +220,14 @@ watch([receivedDesktopHandoff, initialStateLoaded, () => route.fullPath, loading
     activityStore.setError(cause instanceof Error ? cause.message : '桌面页面恢复失败，请回网页重试。')
   } finally { if (restoringHandoff === handoff.requestId) restoringHandoff = '' }
 })
+const imageWorkbenchBusyRef = ref(false)
 const draftSync = useAiDraftSync({
   active: draftWorkspaceOpen,
-  draft: currentDraft, input: pricingInput, loading,
+  draft: currentDraft,
+  serverDraft: currentDraftServerSnapshot,
+  input: pricingInput,
+  loading,
+  busy: imageWorkbenchBusyRef,
   accept: result => store.acceptLoadedDraft(result),
   acceptProductContext: result => {
     if (JSON.stringify(currentDraftProductContext.value.skuItems) !== JSON.stringify(result.productContext.skuItems)
@@ -231,8 +239,40 @@ const draftSync = useAiDraftSync({
       currentDraftProductContext.value.imagePool = result.productContext.imagePool
     }
   },
-  clearError: () => activityStore.setError(''),
+  clearError: () => activityStore.clearError(),
 })
+provideDraftSystemUpdate((kind, mutate) => {
+  const imageClean = !imageSaveState.dirty.value
+  draftSync.runSystemUpdate(kind, mutate)
+  if (kind === 'draft' && imageClean) imageSaveState.resetBaseline()
+})
+const pricingError = computed(() => (
+  draftWorkspaceOpen.value && !editorOpen.value && errorScope.value === `draft:${currentDraft.value.draftId}:pricing`
+    ? error.value
+    : ''
+))
+const draftWorkspaceError = computed(() => {
+  if (!draftWorkspaceOpen.value || editorOpen.value || !error.value) return ''
+  const draftPrefix = `draft:${currentDraft.value.draftId}`
+  if (errorScope.value === `${draftPrefix}:pricing`) return ''
+  if (errorScope.value.startsWith('draft:')) {
+    return errorScope.value === draftPrefix || errorScope.value === `${draftPrefix}:${draftWorkspaceTab.value}`
+      ? error.value
+      : ''
+  }
+  if (errorScope.value.startsWith('product:')) return ''
+  return error.value
+})
+const productEditorError = computed(() => (
+  editorOpen.value && !errorScope.value.startsWith('draft:') ? error.value : ''
+))
+const navError = computed(() => (
+  !editorOpen.value && !draftWorkspaceOpen.value && !errorScope.value.startsWith('draft:') && !errorScope.value.startsWith('product:')
+    ? error.value
+    : ''
+))
+watch(draftWorkspaceTab, () => { activityStore.clearError() })
+watch(productEditorTab, () => { activityStore.clearError() })
 const draftSyncMessage = draftSync.message
 const draftRefreshing = draftSync.refreshing
 
@@ -252,8 +292,13 @@ const productEditorDirty = computed(() => Boolean(editorOpen.value && productEdi
 watch(product, value => {
   if (editorOpen.value) productEditorSnapshot.value = JSON.stringify(value)
 }, { flush: 'sync' })
-const draftContentDirty = computed(() => draftSync.draftDirty.value || imageSaveState.dirty.value)
-const showDraftSaveButton = computed(() => ['text', 'category', 'skus'].includes(draftWorkspaceTab.value) || draftContentDirty.value)
+const draftContentDirty = computed(() => draftSync.dirty.value || imageSaveState.dirty.value)
+const productSaveBlockedReason = computed(() => {
+  if (!productAttributesValid.value) return '请先修正商品属性中的必填或格式错误。'
+  if (productEditorDirty.value) return ''
+  if (productEditorTab.value === 'images') return '图片素材操作会自动保存；当前无待保存的商品资料修改。'
+  return '当前商品暂无未保存修改。'
+})
 const productEditorMainImage = computed(() => {
   const pool = imagePool.value
   const main = pool.find((img) => img.isMain) || pool[0]
@@ -301,9 +346,13 @@ useAiPageContext(() => editorOpen.value && route.path === '/' ? {
 
 const pricingDraftItems = computed(() => draftsIndex.value.filter((item) => item.draftId))
 const draftWorkspaceTitle = computed(() => draftContextTitle(currentDraftProductContext.value, currentDraft.value.draftId) || '草稿编辑')
-const draftSaveBlockedReason = computed(() => (
-  currentDraft.value.draftId ? '' : '当前草稿暂无 ID。'
-))
+const draftSaveBlockedReason = computed(() => {
+  if (!currentDraft.value.draftId) return '当前草稿暂无 ID。'
+  if (draftContentDirty.value) return ''
+  if (draftWorkspaceTab.value === 'images') return '图片增删、排序与套图采用会自动保存；当前无待保存的草稿修改。'
+  if (draftWorkspaceTab.value === 'pricing') return '暂无未保存修改；修改核价参数后可保存草稿，或点击「应用售价」写入报价。'
+  return '当前草稿暂无未保存修改。'
+})
 type PackageDimensionField = 'lengthCm' | 'widthCm' | 'heightCm' | 'weightKg'
 
 function syncPricingPackageDimension(field: PackageDimensionField, value: string) {
@@ -320,6 +369,8 @@ async function openProductEditor(item?: Pick<ProductIndexItem, 'productId' | 'pr
   if (item) {
     editorOpen.value = false
     if (!await store.loadProduct(item)) return
+  } else {
+    activityStore.clearError()
   }
   listScrollBeforeEditor = window.scrollY
   focusProductSku.value = ''
@@ -415,9 +466,7 @@ async function handleSaveBundleSku(form: BundleSkuFormResult) {
     if (imageWasClean) {
       imageSaveState.resetBaseline()
     }
-    if (wasClean) {
-      draftSync.resetBaseline()
-    }
+    draftSync.recordServerSkuRow(normalizedRow, res.draft_updated_at, { resetDraftBaseline: wasClean })
     activityStore.addLog(res.created ? `已添加组合 SKU：${form.name}（已自动保存）` : `已更新组合 SKU：${form.name}（已自动保存）`)
     bundleDialogOpen.value = false
   } catch (cause) {
@@ -434,6 +483,7 @@ async function editDraftProduct(skuId: string) {
   try {
     const result = await loadProductForEditor(currentDraft.value.productId)
     if (currentDraft.value.draftId !== draftId) return
+    activityStore.clearError()
     listScrollBeforeEditor = window.scrollY
     product.value = result.product
     focusProductSku.value = skuId
@@ -443,7 +493,7 @@ async function editDraftProduct(skuId: string) {
     editorOpen.value = true
     await nextTick()
     scrollWindowTo(0)
-  } catch (cause) { activityStore.setError(cause instanceof Error ? cause.message : '读取商品资料失败') }
+  } catch (cause) { activityStore.setError(cause instanceof Error ? cause.message : '读取商品资料失败', `draft:${draftId}`) }
   finally { loading.value = false }
 }
 async function saveProductFacts() {
@@ -466,6 +516,31 @@ async function saveProductFacts() {
   }
 }
 
+async function runProductMutationWithDraftSync(action: () => Promise<unknown>) {
+  const input = structuredClone(JSON.parse(JSON.stringify(pricingInput.value)))
+  await action()
+  if (draftWorkspaceOpen.value) {
+    pricingInput.value = input
+    if (!productEditorError.value) await draftSync.refresh()
+  }
+}
+
+async function handleApplyPrice() {
+  const wasDraftDirty = draftSync.draftDirty.value
+  const wasImageDirty = imageSaveState.dirty.value
+  const outcome = await store.applyPrice()
+  if (outcome.savedDraft && currentDraft.value.draftId === outcome.savedDraft.draftId) {
+    await nextTick()
+    draftSync.recordServerDraft(outcome.savedDraft, {
+      resetDraftBaseline: !wasDraftDirty && !outcome.inputChangedDuringRequest,
+      resetPricingBaseline: !outcome.inputChangedDuringRequest,
+    })
+    if (!wasImageDirty && !outcome.inputChangedDuringRequest) {
+      imageSaveState.resetBaseline()
+    }
+  }
+}
+
 async function openProductImageEditor(item?: ProductIndexItem) {
   await openProductEditor(item, 'images')
 }
@@ -473,6 +548,9 @@ async function openProductImageEditor(item?: ProductIndexItem) {
 const imageWorkbench = useDraftImageWorkbench({
   draft: currentDraft, productContext: currentDraftProductContext, active: draftWorkspaceOpen,
   save: () => imageSaveState.save(),
+  prepareSave: copy => store.prepareDraftForSave(copy),
+  canAcceptPolledDraft: () => !draftSync.dirty.value && !imageSaveState.dirty.value,
+  onExternalDraftUpdate: () => { void draftSync.refresh() },
   accept: result => {
     if ('product' in result) product.value = result.product
     if (result.draft) currentDraft.value = result.draft
@@ -486,6 +564,7 @@ const imageWorkbench = useDraftImageWorkbench({
   },
 })
 const imageWorkbenchBusy = imageWorkbench.busy
+watch(imageWorkbenchBusy, busy => { imageWorkbenchBusyRef.value = busy }, { immediate: true, flush: 'sync' })
 const draftWorkspaceLoading = computed(() => loading.value || imageWorkbenchBusy.value)
 
 const openingDraftId = ref('')
@@ -503,11 +582,11 @@ async function openDraftWorkspace(item: DraftIndexItem, tab: DraftWorkspaceTab =
 }
 
 async function translateEditorImages(imageIds: string[]) {
-  await store.translateImages(undefined, { sourceImageIds: imageIds })
+  await runProductMutationWithDraftSync(() => store.translateImages(undefined, { sourceImageIds: imageIds }))
 }
 
 async function editEditorImages(request: { prompt: string; imageIds: string[] }) {
-  await store.editImagesWithPrompt(request.prompt, { sourceImageIds: request.imageIds })
+  await runProductMutationWithDraftSync(() => store.editImagesWithPrompt(request.prompt, { sourceImageIds: request.imageIds }))
 }
 
 async function deleteDraft(item: DraftIndexItem) {
@@ -528,6 +607,7 @@ function closeProductEditor() {
   editorOpen.value = false
   productEditorNotice.value = ''
   productEditorSnapshot.value = ''
+  activityStore.clearError()
   void nextTick(() => scrollWindowTo(listScrollBeforeEditor))
   return true
 }
@@ -536,6 +616,7 @@ function closeDraftWorkspace() {
   if (imageSaveState.dirty.value && !window.confirm('图片设置尚未保存，离开将放弃这些修改。确认返回？')) return false
   if (draftSync.dirty.value && !window.confirm('草稿内容或平台属性有未保存修改，离开将放弃这些修改。确认返回？')) return false
   draftWorkspaceOpen.value = false
+  activityStore.clearError()
   const row = draftsIndex.value.find(item => item.draftId === currentDraft.value.draftId)
   if (activeNav.value === 'drafts' && row?.updatedAt !== currentDraft.value.updatedAt) void store.refreshDraftsIndex('all', { force: true })
   void nextTick(() => scrollWindowTo(listScrollBeforeDraft))
@@ -685,6 +766,7 @@ watch(
     if (previous !== activeNav.value) {
       editorOpen.value = false
       draftWorkspaceOpen.value = false
+      activityStore.clearError()
       if (settingsLoad || fullStateLoad) void refreshDomainForNav(activeNav.value)
     }
   },
@@ -728,7 +810,7 @@ watch(
               :publish-job="publishJob"
               :logs="logs"
               :loading="loading || store.productsRefreshing"
-              :error="error"
+              :error="navError"
               @navigate="navigate"
               @refresh-products="store.refreshProductsIndex"
               @open-product="openProductEditor"
@@ -746,7 +828,7 @@ watch(
               v-else-if="activeNav === 'collect'"
               :form="collectForm"
               :loading="loading"
-              :error="error"
+              :error="navError"
               @open-product="id => openProductEditor({ productId: id, productFilePath: '' })"
               @open-library="navigate('library')"
               @save-settings="store.saveCollectSettings"
@@ -760,7 +842,7 @@ watch(
               :store-config="storeConfig"
               :loading="loading"
               :refreshing="store.productsRefreshing"
-              :error="error"
+              :error="navError"
               :notice="libraryNotice"
               @refresh="store.refreshProductsIndex('list', { force: true })"
               @claim="claimAndOpenDrafts"
@@ -782,7 +864,7 @@ watch(
                 :platform-options="platformOptions"
                 :store-config="storeConfig"
                 :loading="loading"
-                :error="error"
+                :error="navError"
                 :notice="draftsNotice"
                 @refresh="store.refreshDraftsIndex('all', { force: true })"
                 @update-language="store.updateDraftLanguage"
@@ -893,12 +975,13 @@ watch(
                   </div>
                 </div>
 
-                <div v-if="productEditorTab !== 'images' || productEditorDirty" class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+                <div class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
                   <button
                     type="button"
                     data-testid="page-save-button"
                     class="btn btn-primary page-save-btn"
                     :disabled="loading || productSaving || !productAttributesValid || !productEditorDirty"
+                    :title="productSaveBlockedReason"
                     @click="saveProductFacts"
                   >
                     <PhFloppyDisk :size="15" aria-hidden="true" />{{ productSaving ? '保存中…' : '保存商品' }}
@@ -956,14 +1039,19 @@ watch(
               </nav>
             </header>
 
-            <div v-if="error || productEditorNotice" class="space-y-2">
+            <div v-if="productEditorError || productEditorNotice" class="space-y-2">
               <div
-                v-if="error"
+                v-if="productEditorError"
                 role="alert"
-                class="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+                class="flex items-start justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
               >
-                <PhWarningCircle :size="17" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
-                <span class="min-w-0 break-words">{{ error }}</span>
+                <div class="flex min-w-0 items-start gap-2">
+                  <PhWarningCircle :size="17" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
+                  <span class="min-w-0 break-words">{{ productEditorError }}</span>
+                </div>
+                <button type="button" aria-label="关闭错误提示" class="shrink-0 rounded-md p-0.5 opacity-70 transition hover:opacity-100" @click="activityStore.clearError()">
+                  <PhX :size="14" aria-hidden="true" />
+                </button>
               </div>
               <div
                 v-else-if="productEditorNotice"
@@ -987,7 +1075,7 @@ watch(
                 :focus-sku-id="focusProductSku"
                 @validity-change="productAttributesValid = $event"
                 @save="saveProductFacts"
-                @assign-upc="store.assignUpc"
+                @assign-upc="() => runProductMutationWithDraftSync(() => store.assignUpc())"
               />
               <ProductImageEditorPanel
                 v-else
@@ -997,14 +1085,14 @@ watch(
                 :product="product"
                 :images="imagePool"
                 :loading="loading"
-                :error="error"
+                :error="productEditorError"
                 @translate="translateEditorImages"
                 @image-edit="editEditorImages"
-                @upload="store.uploadReferenceImages"
-                @save-sku-images="store.saveCurrentProduct"
-                @set-main="store.setMainImage"
-                @delete="store.deleteImages"
-                @clear="store.clearSourceImages"
+                @upload="files => runProductMutationWithDraftSync(() => store.uploadReferenceImages(files))"
+                @save-sku-images="() => runProductMutationWithDraftSync(() => store.saveCurrentProduct())"
+                @set-main="id => runProductMutationWithDraftSync(() => store.setMainImage(id))"
+                @delete="ids => runProductMutationWithDraftSync(() => store.deleteImages(ids))"
+                @clear="() => runProductMutationWithDraftSync(() => store.clearSourceImages())"
               />
             </div>
           </section>
@@ -1016,11 +1104,12 @@ watch(
               :draft-title="draftWorkspaceTitle"
               :draft-id="currentDraft.draftId"
               :sync-message="draftSyncMessage"
-              :error-message="['pricing', 'images'].includes(draftWorkspaceTab) ? '' : error"
+              :error-message="draftWorkspaceError"
               :refreshing="draftRefreshing"
               :reload-disabled="loading || imageWorkbenchBusy"
               :editing-disabled="imageWorkbenchBusy"
               @reload="reloadDraft"
+              @dismiss-error="activityStore.clearError()"
               @update-active-tab="draftWorkspaceTab = $event"
               @close="closeDraftWorkspace"
             >
@@ -1032,7 +1121,6 @@ watch(
               </template>
               <template #actions>
                 <button
-                  v-if="showDraftSaveButton"
                   type="button"
                   data-testid="page-save-button"
                   class="btn btn-primary page-save-btn"
@@ -1109,12 +1197,12 @@ watch(
                     :platform-options="platformOptions"
                     :loading="draftWorkspaceLoading"
                     :store-config="storeConfig"
-                    :error="error"
+                    :error="pricingError"
                     :refresh-product="() => draftSync.refresh()"
                     @edit-product="editDraftProduct"
                     @calculate="store.calculatePrice"
                     @restore="store.restorePricingPreview"
-                    @apply="store.applyPrice"
+                    @apply="handleApplyPrice"
                   />
                 </div>
               </template>

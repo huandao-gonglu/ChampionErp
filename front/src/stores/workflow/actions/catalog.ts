@@ -470,8 +470,12 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     loading.value = true
     setError('')
     try {
-      const loaded = 'skuItems' in item && currentDraft.value.draftId === draftId
-        ? { draft: currentDraft.value, productContext: currentDraftProductContext.value }
+      const editingCurrentDraft = 'skuItems' in item && currentDraft.value.draftId === draftId
+      if (editingCurrentDraft) {
+        persistActiveTargetListingFields(categoryPrecheck.value ? { categoryPrecheck: categoryPrecheck.value.raw || categoryPrecheck.value } : {})
+      }
+      const loaded = editingCurrentDraft
+        ? { draft: draftForSave(), productContext: currentDraftProductContext.value }
         : await loadDraftApi(draftId)
       const draftToSave: DraftDetail = {
         ...loaded.draft,
@@ -487,6 +491,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
         currentDraftProductContext.value = result.productContext
         activeMarketplace.value = result.draft.platform
         syncActivePublishTarget(primaryTarget, true)
+        syncPricingInputFromProduct()
       }
       applyMutationIndexes(result)
       addLog(`草稿目标市场已更新：${validTargets.map((target) => `${target.platform} · ${target.site}`).join('、')}。`)

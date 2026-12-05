@@ -47,6 +47,9 @@ function readFile(file: File): Promise<string> {
 export function useDraftImageWorkbench(options: {
   draft: Ref<DraftDetail>; productContext: Ref<DraftProductContext>; active: Ref<boolean>
   save: () => Promise<boolean>
+  prepareSave?: (draft: DraftDetail) => DraftDetail
+  canAcceptPolledDraft?: () => boolean
+  onExternalDraftUpdate?: () => void
   accept: (result: DraftMutationResponse | ProductMutationResponse) => void
 }) {
   const { draft, active } = options
@@ -82,7 +85,7 @@ export function useDraftImageWorkbench(options: {
     if (signature(before) !== signature(after)) past.value.push({ label, before, after })
     future.value = []
   }
-  function applyState(result: DraftImagePoll) {
+  function applyState(result: DraftImagePoll, fromPoll = false) {
     const next = result.batch
     const waiting = awaitingDesktop.value
     if (waiting) {
@@ -106,7 +109,21 @@ export function useDraftImageWorkbench(options: {
       return
     }
     const changed = next && (next.conversation_id !== observedBatch || !next.terminal || Boolean(pending.value))
-    if (!('unchanged' in result) && (!('product' in result) || changed || checking.value)) accept(result)
+    if (!('unchanged' in result) && (!('product' in result) || changed || checking.value)) {
+      const polledExternalUpdate = fromPoll
+        && !pending.value
+        && !processingBefore
+        && Boolean(result.draft)
+        && result.draft?.updatedAt !== draft.value.updatedAt
+        && options.canAcceptPolledDraft
+        && !options.canAcceptPolledDraft()
+      if (polledExternalUpdate) {
+        options.accept({ ...result, draft: undefined } as DraftMutationResponse | ProductMutationResponse)
+        options.onExternalDraftUpdate?.()
+      } else {
+        accept(result)
+      }
+    }
     if ('skuInspection' in result && result.skuInspection !== undefined) skuInspection.value = result.skuInspection ?? null
     batch.value = next
     if (!next) return
@@ -198,7 +215,7 @@ export function useDraftImageWorkbench(options: {
       if (!saving.value) {
         const synced = await syncResultAssets(result, token)
         if (token !== epoch || saving.value) return
-        applyState(synced)
+        applyState(synced, true)
         checking.value = false
         await refreshMissingSkuInspection(synced, token)
       }
@@ -404,7 +421,8 @@ export function useDraftImageWorkbench(options: {
     if (signature(before) === signature(snapshotDraftImages(next))) return
     saving.value = true; notice.value = ''
     try {
-      const result = await saveDraft(next)
+      const payload = options.prepareSave ? options.prepareSave(next) : next
+      const result = await saveDraft(payload)
       if (token !== epoch) return
       accept(result)
       if (direction === 'undo') future.value.push(past.value.pop()!)
