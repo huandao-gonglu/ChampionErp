@@ -879,19 +879,6 @@ async function fetch1688DetailHtml(rawDetailUrl) {
   }
 }
 
-function verificationFriendlyMessage(issue) {
-  if (issue === "LOGIN") {
-    return "当前 1688 未登录买家账号，请在 1688 商详页登录后采集。";
-  }
-  if (issue === "SLIDER") {
-    return "1688 触发了滑块验证，请打开商详页完成验证后采集。";
-  }
-  if (issue === "REDIRECTED") {
-    return "1688 页面发生跳转或需要验证，请打开商详页确认后采集。";
-  }
-  return "1688 触发了安全验证，请打开商详页完成验证后采集。";
-}
-
 async function submit1688Snapshot(settings, snapshot, { detailUrl = "", ozonSku = "" } = {}) {
   const offerId = Parser1688.extract1688OfferId(snapshot?.source_url || "");
   if (!offerId || !Parser1688.is1688Url(snapshot?.source_url || "")) {
@@ -943,81 +930,6 @@ async function submit1688Snapshot(settings, snapshot, { detailUrl = "", ozonSku 
     return { ...result, todayImported: stats.imported };
   }
   return result;
-}
-
-async function collect1688OfferByUrl(settings, { offerId = "", url = "", titleHint = "", ozonSku = "" } = {}) {
-  const resolvedOfferId = Parser1688.extract1688OfferId(offerId || url);
-  if (!resolvedOfferId) {
-    return { ok: false, code: "INVALID_EXTENSION_SNAPSHOT", error: "未识别到有效的 1688 商品编号。" };
-  }
-  const canonicalUrl = Parser1688.canonical1688OfferUrl(resolvedOfferId);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DETAIL_FETCH_TIMEOUT_MS);
-  let html = "";
-  let finalUrl = canonicalUrl;
-  try {
-    const response = await fetch(canonicalUrl, {
-      method: "GET",
-      credentials: "include",
-      redirect: "follow",
-      signal: controller.signal,
-    });
-    finalUrl = response.url || canonicalUrl;
-    if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status === 403 || response.status === 429 ? "verification_required" : "",
-        code: `HTTP_${response.status}`,
-        error: `读取 1688 商详页失败 (HTTP ${response.status})`,
-      };
-    }
-    html = await response.text();
-  } catch (err) {
-    return {
-      ok: false,
-      code: "FETCH_1688_FAILED",
-      error: err?.name === "AbortError" ? "读取 1688 商详页超时，请打开商详页直接采集。" : err?.message || "读取 1688 商详页失败",
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const pageTitle = titleMatch ? Parser1688.cleanSpaces(titleMatch[1]) : String(titleHint || "");
-  const issue = Parser1688.detect1688PageIssue({
-    url: finalUrl,
-    expectedUrl: canonicalUrl,
-    html,
-    title: pageTitle,
-  });
-  if (issue) {
-    return {
-      ok: false,
-      partial: false,
-      status: "verification_required",
-      verification_reason: issue,
-      code: issue === "LOGIN" ? "1688_LOGIN_REQUIRED" : issue === "SLIDER" ? "1688_SLIDER_REQUIRED" : "1688_CAPTCHA_REQUIRED",
-      error: verificationFriendlyMessage(issue),
-      offer_id: resolvedOfferId,
-      source_url: canonicalUrl,
-    };
-  }
-
-  const preview = Parser1688.extract1688ContextPreview(html, canonicalUrl, pageTitle);
-  return await submit1688Snapshot(
-    settings,
-    {
-      source_url: canonicalUrl,
-      final_url: finalUrl,
-      platform: "1688",
-      title: pageTitle || preview.title || titleHint,
-      html,
-      text: "",
-      image_urls: preview.mainImages,
-      frame_reason: "",
-    },
-    { detailUrl: preview.detailUrl, ozonSku }
-  );
 }
 
 // -----------------------------------------------------------------------------
@@ -1125,15 +1037,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
     }
 
-    if (action === "COLLECT_1688_OFFER_BY_URL") {
-      return await collect1688OfferByUrl(settings, {
-        offerId: message.offerId,
-        url: message.url,
-        titleHint: message.titleHint,
-        ozonSku: message.ozonSku,
-      });
-    }
-
     if (action === "FETCH_IMAGE_BASE64") {
       return await fetchImageAsBase64(message.imageUrl);
     }
@@ -1161,12 +1064,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const kw = sanitizeTitleKeyword(message.keyword || "");
       const targetUrl = Parser1688.build1688TitleSearchUrl(kw);
       return await open1688Tab(targetUrl, message.ozonRef ? { ...message.ozonRef, searchQuery: kw } : null);
-    }
-
-    if (action === "OPEN_1688_OFFER_TAB") {
-      const targetUrl = Parser1688.canonical1688OfferUrl(message.url || message.offerId || "");
-      if (!targetUrl) return { ok: false, error: "无效的 1688 商品链接" };
-      return await open1688Tab(targetUrl, message.ozonRef || null);
     }
 
     if (action === "GET_TAB_OZON_REF") {

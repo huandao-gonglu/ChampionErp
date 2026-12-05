@@ -251,7 +251,7 @@ def collect_extension_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     started_at = collect_time_iso()
     offer_id = extract_1688_offer_id(snapshot.source_url)
     if not offer_id:
-        raise ValueError("未能识别 1688 商品编号，请在 detail.1688.com/offer/{id}.html 商品详情页或有效商品卡片上点击采集。")
+        raise ValueError("未能识别 1688 商品编号，请在 detail.1688.com/offer/{id}.html 商品详情页点击采集。")
     canonical_url = f"https://detail.1688.com/offer/{offer_id}.html"
     final_url = snapshot.final_url or canonical_url
     site = source_site("1688")

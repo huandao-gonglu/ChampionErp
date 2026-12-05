@@ -422,61 +422,6 @@
     return "";
   }
 
-  function parsePriceFrom1688Text(text) {
-    const clean = cleanSpaces(text);
-    if (!clean) return "";
-    const m = clean.match(/[¥￥]\s*(\d+(?:\.\d{1,2})?)/);
-    return m ? m[1] : "";
-  }
-
-  function parse1688SearchCardFromDom(container, offerId, origin = "https://detail.1688.com") {
-    if (!container || !offerId) return null;
-    const url = canonical1688OfferUrl(offerId);
-    let title = "";
-    const titleNode =
-      container.querySelector('[class*="title" i], [title], h2, h3, h4') ||
-      container.querySelector('a[href*="/offer/"]');
-    if (titleNode) {
-      title = cleanSpaces(titleNode.getAttribute("title") || titleNode.textContent || "");
-    }
-    if (!title || title.length < 3) {
-      for (const a of container.querySelectorAll("a")) {
-        if (a.closest("[data-champion-1688-badge]")) continue;
-        const candidate = cleanSpaces(a.getAttribute("title") || a.textContent || "");
-        if (candidate.length >= 4 && !/^[¥￥\d.,\s起件元]+$/.test(candidate)) {
-          title = candidate;
-          break;
-        }
-      }
-    }
-
-    let mainImage = "";
-    for (const img of container.querySelectorAll("img")) {
-      if (img.closest("[data-champion-1688-badge]")) continue;
-      const src = normalizeImageUrl(img.currentSrc || img.getAttribute("data-src") || img.getAttribute("src") || "", origin);
-      if (!src) continue;
-      if (/\.(svg)(\?|$)/i.test(src) || /sprite|icon|avatar/i.test(src)) continue;
-      const rect = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : { width: 200, height: 200 };
-      if (rect.width >= 60 && rect.height >= 60) {
-        mainImage = src;
-        break;
-      }
-      if (!mainImage) mainImage = src;
-    }
-
-    const clonedText = cleanSpaces(container.innerText || container.textContent || "");
-    const price = parsePriceFrom1688Text(clonedText);
-
-    return {
-      offerId: String(offerId),
-      url,
-      title: (title || `1688 商品 ${offerId}`).slice(0, 180),
-      price,
-      currency: "CNY",
-      mainImage,
-    };
-  }
-
   function build1688TitleSearchUrl(keyword) {
     const clean = cleanSpaces(keyword);
     if (!clean) return "https://www.1688.com/";
@@ -528,7 +473,7 @@
     if (/(?:上传图片|多选|拖拽图片|拖到此处)/.test(context)) score += 35;
     if (/(?:以图搜款|以图搜货|搜同款|图搜)/.test(context)) score += 22;
     if (/(?:image|img|pic|photo|search|upload|youyuan)/.test(attrs)) score += 8;
-    if (/(?:头像|avatar|反馈|feedback|举报|资质|发票)/.test(context)) score -= 60;
+    if (/(?:头像|avatar|反馈|feedback|举报|资质|发票)/.test(context)) score -= 120;
     if (meta.multiple) score += 6;
     if (meta.visibleContainer) score += 5;
     return score;
@@ -542,7 +487,7 @@
         index,
         score: scoreImageSearchFileInput(item),
       }))
-      .filter((entry) => entry.score > -50)
+      .filter((entry) => entry.score >= 0)
       .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
       .map((entry) => entry.item);
   }
@@ -566,8 +511,6 @@
     extract1688ContextPreview,
     detectVerificationFrameInDom,
     extractOfferIdFromElement,
-    parsePriceFrom1688Text,
-    parse1688SearchCardFromDom,
     build1688TitleSearchUrl,
     build1688ImageSearchUrl,
     is1688ImageSearchPage,

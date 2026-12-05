@@ -496,4 +496,36 @@ test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态�
     Parser1688.build1688TitleSearchUrl("厨房剪刀"),
     "https://s.1688.com/selloffer/offer_search.htm?keywords=%E5%8E%A8%E6%88%BF%E5%89%AA%E5%88%80&charset=utf8"
   );
+  assert.equal(
+    Parser1688.build1688ImageSearchUrl("https://ir.ozone.ru/s3/multimedia-1/wc1000/111.jpg"),
+    "https://s.1688.com/youyuan/index.htm?tab=imageSearch",
+    "1688 图搜不再拼接 1688 服务端无法访问的 Ozon 外链 imageAddress"
+  );
+  assert.equal(
+    Parser1688.is1688ImageSearchPage("https://s.1688.com/youyuan/index.htm?tab=imageSearch"),
+    true
+  );
+  assert.equal(
+    Parser1688.is1688ImageSearchPage("https://s.1688.com/selloffer/offer_search.htm?keywords=test"),
+    false
+  );
+  assert.equal(
+    Parser1688.has1688ImageSearchResultId("https://s.1688.com/youyuan/index.htm?tab=imageSearch"),
+    false
+  );
+  assert.equal(
+    Parser1688.has1688ImageSearchResultId("https://s.1688.com/youyuan/index.htm?tab=imageSearch&imageId=1780207456494343069"),
+    true
+  );
+
+  const rankedInputs = Parser1688.rankImageSearchFileInputs([
+    { id: "disabled", disabled: true, accept: "image/*", contextText: "上传图片" },
+    { id: "feedback", disabled: false, accept: "image/*", contextText: "意见反馈 上传截图" },
+    { id: "header", disabled: false, accept: "image/jpeg,image/png", contextText: "以图搜款", visibleContainer: true },
+    { id: "main-tile", disabled: false, accept: "image/*", multiple: true, contextText: "上传图片 (0/6) 上传图片（多选）", visibleContainer: true },
+  ]);
+  assert.deepEqual(
+    rankedInputs.map((x) => x.id),
+    ["main-tile", "header"]
+  );
 });
