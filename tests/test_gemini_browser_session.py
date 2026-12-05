@@ -105,7 +105,16 @@ def test_auth_state_extracts_google_email_and_non_interactive_check_raises(monke
     with pytest.raises(session.CanvasLoginRequired):
         with session.connect_gemini_page(tmp_path, MODEL, allow_interactive=False):
             pytest.fail("非交互检查不应进入已登录分支")
-    assert [name for name, _ in bridge] == ["open"]
+    assert [name for name, _ in bridge] == ["open", "close"]
+    assert bridge[1][1]["page"] == "same-page"
+
+
+def test_connect_gemini_page_defaults_missing_profile_to_canvas(monkeypatch, bridge, tmp_path):
+    monkeypatch.setattr(session, "_auth_state", lambda _: "signed_in")
+    bare_model = {"browser_provider": "gemini", "browser_url": MODEL["browser_url"]}
+    with session.connect_gemini_page(tmp_path, bare_model):
+        pass
+    assert bridge[0][1]["profile"] == "canvas"
 
 
 def test_downstream_model_error_still_releases_healthy_canvas_page(monkeypatch, bridge, tmp_path):

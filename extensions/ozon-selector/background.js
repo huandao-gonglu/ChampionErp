@@ -2,7 +2,6 @@ const DEFAULT_SETTINGS = {
   connectionMode: "desktop", // desktop（优先本地桌面端免登录桥接）| direct（直连后端）
   desktopTarget: "auto", // auto | "18923" | "18924"
   erpBaseUrl: "http://127.0.0.1:5050",
-  fallbackRubCnyRate: 12.5,
   fetchDetailOnImport: true,
 };
 
@@ -16,9 +15,9 @@ const LOCAL_PROBE_URLS = [
 const STORAGE_KEYS = {
   SETTINGS: "championOzonSettings",
   BRIDGE_TOKENS: "gongluOzonBridgeTokens",
-  RATE_CACHE: "championOzonRateCache",
   IMPORTED_CACHE: "championOzonImportedCache",
   TODAY_STATS: "championOzonTodayStats",
+  DISPLAY_PREFS: "championOzonDisplayPrefs",
 };
 
 function normalizeBaseUrl(raw) {
@@ -55,9 +54,6 @@ async function getSettings() {
     connectionMode,
     desktopTarget,
     erpBaseUrl: normalizeBaseUrl(saved.erpBaseUrl || DEFAULT_SETTINGS.erpBaseUrl),
-    fallbackRubCnyRate: Number(saved.fallbackRubCnyRate) > 0
-      ? Number(saved.fallbackRubCnyRate)
-      : DEFAULT_SETTINGS.fallbackRubCnyRate,
     fetchDetailOnImport: saved.fetchDetailOnImport !== false,
   };
 }
@@ -76,9 +72,6 @@ async function saveSettings(partial) {
     connectionMode,
     desktopTarget,
     erpBaseUrl: normalizeBaseUrl(partial.erpBaseUrl ?? current.erpBaseUrl),
-    fallbackRubCnyRate: Number(partial.fallbackRubCnyRate) > 0
-      ? Number(partial.fallbackRubCnyRate)
-      : current.fallbackRubCnyRate,
     fetchDetailOnImport: partial.fetchDetailOnImport !== undefined
       ? Boolean(partial.fetchDetailOnImport)
       : current.fetchDetailOnImport,
@@ -198,12 +191,6 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
   const detected = await discoverDesktopBridges();
   const active = pickDesktopBridge(detected, settings.desktopTarget);
   const today = await getTodayStats();
-  const fallbackRate = {
-    rubCnyRate: settings.fallbackRubCnyRate,
-    source: "fallback",
-    fetchedAt: Date.now(),
-    stale: true,
-  };
 
   if (!active) {
     return {
@@ -219,7 +206,6 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: "未检测到运行中的 gongluErp 桌面端（请打开桌面端，或切换到「直连后端」模式）。",
       },
-      rate: fallbackRate,
       imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
       today,
     };
@@ -239,7 +225,6 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: `检测到本地 ${active.appName}，请点击「一键配对」授权后即可免登录使用。`,
       },
-      rate: fallbackRate,
       imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
       today,
     };
@@ -268,7 +253,6 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: "本机配对凭证已失效，请重新点击「一键配对」。",
       },
-      rate: fallbackRate,
       imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
       today,
     };
@@ -288,16 +272,12 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
         user: null,
         error: ctxRes.data?.error || "桌面端暂时无法连接业务服务器。",
       },
-      rate: fallbackRate,
       imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
       today,
     };
   }
 
   const data = ctxRes.data;
-  const rate = data.rate && Number(data.rate.rubCnyRate) > 0
-    ? { ...data.rate, fetchedAt: Date.now() }
-    : fallbackRate;
   const imported = data.imported && data.imported.ok
     ? data.imported
     : { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 };
@@ -319,7 +299,6 @@ async function getDesktopBridgeContext(settings, forceRefresh = false) {
       user: data.user || null,
       error: data.authenticated ? "" : `请在本地 ${active.appName} 桌面端登录账号。`,
     },
-    rate,
     imported,
     today,
   };
@@ -337,7 +316,7 @@ async function pairDesktopBridge(settings, preferredPort = 0) {
   const res = await bridgePost(target.port, "/bridge/pair", {
     token: tokens[String(target.port)] || "",
     body: { name: "gongluErp · Ozon 选品助手" },
-    timeoutMs: 65000, // 等待用户在桌面弹窗点确认
+    timeoutMs: 65000,
   });
   if (!res.ok || !res.data?.ok || !res.data?.token) {
     return {
@@ -505,43 +484,6 @@ async function loginDirectErp(baseUrl, email, password) {
   return { ok: true, user: res.data.user || null, csrfToken: String(res.data.csrf_token || "") };
 }
 
-async function fetchDirectExchangeRate(settings, forceRefresh = false) {
-  const cachedWrap = await chrome.storage.local.get(STORAGE_KEYS.RATE_CACHE);
-  const cached = cachedWrap[STORAGE_KEYS.RATE_CACHE];
-  const now = Date.now();
-  if (
-    !forceRefresh &&
-    cached &&
-    cached.baseUrl === settings.erpBaseUrl &&
-    now - Number(cached.fetchedAt || 0) < 15 * 60 * 1000 &&
-    Number(cached.rubCnyRate) > 0
-  ) {
-    return cached;
-  }
-  try {
-    const res = await erpFetch(settings.erpBaseUrl, `/api/pricing/exchange-rates${forceRefresh ? "?refresh=1" : ""}`);
-    const rubCny = Number(res.data?.rates?.rub_cny_rate || 0);
-    if (res.ok && res.data?.ok && rubCny > 0) {
-      const next = {
-        baseUrl: settings.erpBaseUrl,
-        rubCnyRate: rubCny,
-        source: "erp",
-        fetchedAt: now,
-        stale: Boolean(res.data.stale),
-      };
-      await chrome.storage.local.set({ [STORAGE_KEYS.RATE_CACHE]: next });
-      return next;
-    }
-  } catch {}
-  return {
-    baseUrl: settings.erpBaseUrl,
-    rubCnyRate: settings.fallbackRubCnyRate,
-    source: "fallback",
-    fetchedAt: now,
-    stale: true,
-  };
-}
-
 function extractOzonSkuFromUrl(url) {
   const match = String(url || "").match(/\/product\/(?:[^/?#]*-)?(\d{4,})(?:\/|$|\?)/);
   return match ? match[1] : "";
@@ -588,7 +530,7 @@ async function fetchDirectImportedIndex(settings) {
   }
 }
 
-async function getDirectContext(settings, forceRefresh = false) {
+async function getDirectContext(settings) {
   const [resolved, detectedDesktops, today] = await Promise.all([
     resolveDirectSessionAndSettings(settings),
     discoverDesktopBridges(),
@@ -596,10 +538,7 @@ async function getDirectContext(settings, forceRefresh = false) {
   ]);
   const activeSettings = resolved.settings;
   const session = resolved.session;
-  const [rate, imported] = await Promise.all([
-    fetchDirectExchangeRate(activeSettings, forceRefresh),
-    fetchDirectImportedIndex(activeSettings),
-  ]);
+  const imported = await fetchDirectImportedIndex(activeSettings);
   return {
     ok: true,
     mode: "direct",
@@ -607,7 +546,6 @@ async function getDirectContext(settings, forceRefresh = false) {
     detectedDesktops,
     desktop: null,
     session,
-    rate,
     imported,
     today,
   };
@@ -687,7 +625,7 @@ async function open1688ImageSearch(imageUrl, keyword = "") {
 
 async function getActiveContext(settings, forceRefresh = false) {
   if (settings.connectionMode === "direct") {
-    return await getDirectContext(settings, forceRefresh);
+    return await getDirectContext(settings);
   }
   return await getDesktopBridgeContext(settings, forceRefresh);
 }
@@ -715,7 +653,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const loginResult = await loginDirectErp(targetUrl, message.email, message.password);
       if (!loginResult.ok) return loginResult;
       const saved = await saveSettings({ connectionMode: "direct", erpBaseUrl: targetUrl });
-      return await getDirectContext(saved, true);
+      return await getDirectContext(saved);
     }
 
     if (action === "PUSH_TO_ERP") {

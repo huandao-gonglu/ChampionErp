@@ -61,8 +61,18 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
   const pages = new Map()
   const stores = new Set()
   const memoryRegistry = new Map()
+  const pendingPartitionClears = new Set()
+  const clearingPartitions = new Map()
+  const openingKeys = new Map()
+  let registryQueue = Promise.resolve()
   const commands = new Set(['Runtime.enable', 'Page.enable', 'Runtime.evaluate', 'Page.getFrameTree',
     'Target.setAutoAttach'])
+
+  function withRegistryLock(task) {
+    const run = registryQueue.then(task, task)
+    registryQueue = run.catch(() => {})
+    return run
+  }
 
   function ownerHash(owner) {
     return createHash('sha256').update(String(owner)).digest('hex')
@@ -72,13 +82,28 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     return createHash('sha256').update(JSON.stringify([owner, kind, profile])).digest('hex')
   }
 
-  function readAllRegistries() {
-    if (!accountsFile) return Object.fromEntries(memoryRegistry)
+  function readRegistryState() {
+    if (!accountsFile) return { ok: true, data: Object.fromEntries(memoryRegistry) }
     try {
-      if (!fs.existsSync(accountsFile)) return {}
+      if (!fs.existsSync(accountsFile)) return { ok: true, data: {} }
       const parsed = JSON.parse(fs.readFileSync(accountsFile, 'utf8'))
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-    } catch { return {} }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        log('gemini accounts registry invalid format; preserving existing file')
+        return { ok: false, data: {}, error: new Error('Google 账号配置文件格式损坏。') }
+      }
+      return { ok: true, data: parsed }
+    } catch (error) {
+      log(`gemini accounts registry read failed: ${error?.code || error?.message || 'unknown'}`)
+      return { ok: false, data: {}, error }
+    }
+  }
+
+  function readAllRegistriesStrict() {
+    const state = readRegistryState()
+    if (!state.ok) {
+      throw new Error('无法读取 Google 账号配置文件，已保留原文件未覆盖，请稍后重试或检查文件完整性。')
+    }
+    return state.data
   }
 
   function writeAllRegistries(all) {
@@ -89,8 +114,22 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     }
     fs.mkdirSync(path.dirname(accountsFile), { recursive: true, mode: 0o700 })
     const temporary = `${accountsFile}.${randomUUID()}.tmp`
-    fs.writeFileSync(temporary, JSON.stringify(all, null, 2), { mode: 0o600 })
-    fs.renameSync(temporary, accountsFile)
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(all, null, 2), { mode: 0o600 })
+      fs.renameSync(temporary, accountsFile)
+    } catch (error) {
+      try { fs.rmSync(temporary, { force: true }) } catch {}
+      throw error
+    }
+  }
+
+  function safeNormalizeRows(rawRows) {
+    if (!Array.isArray(rawRows)) return []
+    const rows = []
+    for (const raw of rawRows) {
+      try { rows.push(normalizeAccountRow(raw)) } catch { continue }
+    }
+    return rows
   }
 
   function normalizeAccountRow(raw) {
@@ -143,97 +182,167 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
 
   function isProfileBusy(owner, profile) {
     const key = partitionKey(owner, 'gemini', profile)
+    if ((openingKeys.get(key) || 0) > 0) return true
     return [...pages.values()].some(page =>
       page.owner === owner && page.kind === 'gemini' && page.key === key &&
       page.callIds && page.callIds.size > 0 && !page.idleTimer
     )
   }
 
+  function clearPartitionByKey(key) {
+    const existing = clearingPartitions.get(key)
+    if (existing) return existing
+    pendingPartitionClears.delete(key)
+    let settled = false
+    const task = (async () => {
+      try {
+        const store = session.fromPartition('persist:erp-browser-' + key)
+        if (store?.clearStorageData) await store.clearStorageData()
+        if (store?.clearCache) await store.clearCache()
+        if (store?.clearAuthCache) await store.clearAuthCache()
+        if (store) await persist(store)
+      } finally {
+        settled = true
+        clearingPartitions.delete(key)
+      }
+    })()
+    if (!settled) clearingPartitions.set(key, task)
+    return task
+  }
+
+  function markProfileForClearWhenIdle(owner, profile) {
+    const key = partitionKey(owner, 'gemini', profile)
+    let hasActive = (openingKeys.get(key) || 0) > 0
+    for (const page of [...pages.values()]) {
+      if (page.owner === owner && page.kind === 'gemini' && page.key === key) {
+        if (page.callIds && page.callIds.size > 0 && !page.idleTimer) {
+          page.retiring = true
+          hasActive = true
+        } else {
+          close(page)
+        }
+      }
+    }
+    if (hasActive) {
+      pendingPartitionClears.add(key)
+      return false
+    }
+    return true
+  }
+
   async function clearProfilePartition(owner, profile) {
     const key = partitionKey(owner, 'gemini', profile)
+    if (clearingPartitions.has(key)) throw new Error('该 Google 账号正在清理登录态，请稍后重试。')
     for (const page of [...pages.values()]) {
       if (page.owner === owner && page.kind === 'gemini' && page.key === key) close(page)
     }
-    const store = session.fromPartition('persist:erp-browser-' + key)
-    if (store?.clearStorageData) await store.clearStorageData()
-    if (store?.clearCache) await store.clearCache()
-    if (store?.clearAuthCache) await store.clearAuthCache()
-    if (store) await persist(store)
+    await clearPartitionByKey(key)
   }
 
   async function listCanvasAccounts(owner) {
     const hash = ownerHash(owner)
-    const all = readAllRegistries()
-    let entry = all[hash]
+    const initial = readRegistryState()
+    if (!initial.ok) {
+      return { owner_hash: hash, accounts: [] }
+    }
+    let entry = initial.data[hash]
     if (!entry || !Array.isArray(entry.accounts)) {
-      // 自动承接旧版本已登录的默认 canvas 分区，老用户升级后不丢登录态。
+      // 自动承接旧版本已登录的默认 canvas 分区，老用户升级后不丢登录态；写回前加锁重读避免覆盖并发写入。
       const legacyStore = session.fromPartition('persist:erp-browser-' + partitionKey(owner, 'gemini', 'canvas'))
       const hasLegacy = await hasGoogleAuthCookies(legacyStore)
-      const seeded = hasLegacy === true
-        ? [normalizeAccountRow({ id: 'canvas', profile: 'canvas', status: 'unknown', enabled: true })]
-        : []
-      entry = { accounts: seeded }
-      if (seeded.length) {
-        all[hash] = entry
-        writeAllRegistries(all)
-      }
+      entry = await withRegistryLock(() => {
+        const latest = readRegistryState()
+        if (!latest.ok) return { accounts: [] }
+        const existing = latest.data[hash]
+        if (existing && Array.isArray(existing.accounts)) return existing
+        const seeded = hasLegacy === true
+          ? [normalizeAccountRow({ id: 'canvas', profile: 'canvas', status: 'unknown', enabled: true })]
+          : []
+        const nextEntry = { accounts: seeded }
+        if (seeded.length) {
+          latest.data[hash] = nextEntry
+          writeAllRegistries(latest.data)
+        }
+        return nextEntry
+      })
     }
     const result = []
-    for (const raw of entry.accounts) {
-      let row
-      try { row = normalizeAccountRow(raw) } catch { continue }
+    for (const row of safeNormalizeRows(entry.accounts)) {
       const store = session.fromPartition('persist:erp-browser-' + partitionKey(owner, 'gemini', row.profile))
       const hasCookies = await hasGoogleAuthCookies(store)
-      const status = hasCookies === false && row.status === 'signed_in' ? 'signed_out' : row.status
+      const status = hasCookies === false && (row.status === 'signed_in' || row.status === 'rate_limited')
+        ? 'signed_out'
+        : row.status
       result.push({ ...row, status, busy: isProfileBusy(owner, row.profile) })
     }
-    return { accounts: result }
+    return { owner_hash: hash, accounts: result }
   }
 
   async function upsertCanvasAccount(owner, data) {
     const hash = ownerHash(owner)
-    const all = readAllRegistries()
-    const current = Array.isArray(all[hash]?.accounts) ? all[hash].accounts.map(normalizeAccountRow) : []
-    const existing = current.find(item => item.profile === data.profile)
-    const next = normalizeAccountRow({
-      ...existing,
-      ...data,
-      enabled: data.enabled !== undefined ? Boolean(data.enabled) : (existing ? existing.enabled : true),
+    const mutation = await withRegistryLock(() => {
+      const all = readAllRegistriesStrict()
+      const current = safeNormalizeRows(all[hash]?.accounts)
+      const targetProfile = String(data?.profile || data?.id || '').trim()
+      if (!PROFILE_PATTERN.test(targetProfile)) throw new Error('Google 账号会话标识无效。')
+      const existing = current.find(item => item.profile === targetProfile)
+      if (data?.only_if_exists && !existing) {
+        return { skipped: true, next: null, duplicateProfiles: [] }
+      }
+      const nextEmail = String(data?.email || '').trim()
+      const emailChanged = Boolean(
+        existing?.email && nextEmail && existing.email.toLowerCase() !== nextEmail.toLowerCase()
+      )
+      const next = normalizeAccountRow({
+        ...existing,
+        ...data,
+        ...(emailChanged && !String(data?.name || '').trim() ? { name: '' } : {}),
+        enabled: data.enabled !== undefined ? Boolean(data.enabled) : (existing ? existing.enabled : true),
+      })
+      const duplicateProfiles = []
+      const updated = []
+      let inserted = false
+      for (const item of current) {
+        if (item.profile === next.profile) {
+          updated.push(next)
+          inserted = true
+        } else if (next.email && item.email && item.email.toLowerCase() === next.email.toLowerCase()) {
+          // 同一 Google 邮箱在新建会话中重新登录时，合并旧重复槽位并清理旧分区。
+          next.enabled = item.enabled
+          duplicateProfiles.push(item.profile)
+        } else {
+          updated.push(item)
+        }
+      }
+      if (!inserted) updated.push(next)
+      all[hash] = { accounts: updated }
+      writeAllRegistries(all)
+      return { skipped: false, next, duplicateProfiles }
     })
-    const duplicateProfiles = []
-    const updated = []
-    let inserted = false
-    for (const item of current) {
-      if (item.profile === next.profile) {
-        updated.push(next)
-        inserted = true
-      } else if (next.email && item.email && item.email.toLowerCase() === next.email.toLowerCase()) {
-        // 同一 Google 邮箱在新建会话中重新登录时，合并旧重复槽位并清理旧分区。
-        next.enabled = item.enabled
-        duplicateProfiles.push(item.profile)
-      } else {
-        updated.push(item)
+    if (mutation.skipped) {
+      return { account: null, removed_profiles: [], ...(await listCanvasAccounts(owner)) }
+    }
+    for (const duplicate of mutation.duplicateProfiles) {
+      if (markProfileForClearWhenIdle(owner, duplicate)) {
+        await clearPartitionByKey(partitionKey(owner, 'gemini', duplicate)).catch(() => {})
       }
     }
-    if (!inserted) updated.push(next)
-    all[hash] = { accounts: updated }
-    writeAllRegistries(all)
-    for (const duplicate of duplicateProfiles) {
-      if (!isProfileBusy(owner, duplicate)) await clearProfilePartition(owner, duplicate).catch(() => {})
-    }
-    return { account: next, ...(await listCanvasAccounts(owner)) }
+    return { account: mutation.next, removed_profiles: mutation.duplicateProfiles, ...(await listCanvasAccounts(owner)) }
   }
 
   async function logoutCanvasAccount(owner, data) {
     const profile = String(data?.profile || '').trim()
     if (!PROFILE_PATTERN.test(profile)) throw new Error('Google 账号会话标识无效。')
+    readAllRegistriesStrict()
     if (isProfileBusy(owner, profile)) throw new Error('该 Google 账号正在执行修图任务，请等待完成后再取消登录。')
     await clearProfilePartition(owner, profile)
     const hash = ownerHash(owner)
-    const all = readAllRegistries()
-    const current = Array.isArray(all[hash]?.accounts) ? all[hash].accounts : []
-    all[hash] = { accounts: current.filter(item => String(item?.profile || item?.id || '') !== profile) }
-    writeAllRegistries(all)
+    await withRegistryLock(() => {
+      const all = readAllRegistriesStrict()
+      const current = Array.isArray(all[hash]?.accounts) ? all[hash].accounts : []
+      all[hash] = { accounts: current.filter(item => String(item?.profile || item?.id || '') !== profile) }
+      writeAllRegistries(all)
+    })
     return listCanvasAccounts(owner)
   }
 
@@ -241,13 +350,15 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     const profile = String(data?.profile || '').trim()
     if (!PROFILE_PATTERN.test(profile)) throw new Error('Google 账号会话标识无效。')
     const hash = ownerHash(owner)
-    const all = readAllRegistries()
-    const current = Array.isArray(all[hash]?.accounts) ? all[hash].accounts.map(normalizeAccountRow) : []
-    const target = current.find(item => item.profile === profile)
-    if (!target) throw new Error('未找到对应的 Google 账号。')
-    target.enabled = Boolean(data?.enabled)
-    all[hash] = { accounts: current }
-    writeAllRegistries(all)
+    await withRegistryLock(() => {
+      const all = readAllRegistriesStrict()
+      const current = safeNormalizeRows(all[hash]?.accounts)
+      const target = current.find(item => item.profile === profile)
+      if (!target) throw new Error('未找到对应的 Google 账号。')
+      target.enabled = Boolean(data?.enabled)
+      all[hash] = { accounts: current }
+      writeAllRegistries(all)
+    })
     return listCanvasAccounts(owner)
   }
   function close(page) {
@@ -258,6 +369,11 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     for (const popup of page.popups) if (!popup.isDestroyed()) popup.destroy()
     if (page.window && !page.window.isDestroyed()) page.window.destroy()
     if (!page.contents.isDestroyed()) page.contents.close()
+    if (page.kind === 'gemini' && pendingPartitionClears.has(page.key)) {
+      const stillOpen = (openingKeys.get(page.key) || 0) > 0 ||
+        [...pages.values()].some(other => other.kind === 'gemini' && other.key === page.key)
+      if (!stillOpen) void clearPartitionByKey(page.key).catch(() => {})
+    }
   }
 
   function protect(contents, page) {
@@ -338,6 +454,9 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       throw new Error('此网址不属于指定的内置浏览服务。')
     }
     const key = partitionKey(owner, kind, profile)
+    if (kind === 'gemini' && (clearingPartitions.has(key) || pendingPartitionClears.has(key))) {
+      throw new Error('该 Google 账号正在清理登录态，请稍后重试。')
+    }
     for (const previous of pages.values()) {
       if (previous.inspecting && previous.key === key) close(previous)
     }
@@ -365,51 +484,79 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         }
       }
     }
-    const store = session.fromPartition('persist:erp-browser-' + key)
-    if (kind === 'gemini' && !stores.has(store)) {
-      store.webRequest.onErrorOccurred(details => {
-        if (details.resourceType !== 'mainFrame') return
-        const page = [...pages.values()].find(item => item.contents.id === details.webContentsId)
-        if (page?.kind !== 'gemini') return
-        if (details.error === 'net::ERR_ABORTED') {
-          if (!page.programmaticNavigation) {
-            page.loginNavigationInterrupted = true
-            log(`gemini mainFrame ERR_ABORTED: ${safeOriginPath(details.url)}`)
+    const trackedOpening = kind === 'gemini'
+    if (trackedOpening) openingKeys.set(key, (openingKeys.get(key) || 0) + 1)
+    let page
+    let contents
+    try {
+      const store = session.fromPartition('persist:erp-browser-' + key)
+      if (kind === 'gemini' && !stores.has(store)) {
+        store.webRequest.onErrorOccurred(details => {
+          if (details.resourceType !== 'mainFrame') return
+          const currentPage = [...pages.values()].find(item => item.contents.id === details.webContentsId)
+          if (currentPage?.kind !== 'gemini') return
+          if (details.error === 'net::ERR_ABORTED') {
+            if (!currentPage.programmaticNavigation) {
+              currentPage.loginNavigationInterrupted = true
+              log(`gemini mainFrame ERR_ABORTED: ${safeOriginPath(details.url)}`)
+            }
+          } else if (details.error) {
+            log(`gemini mainFrame error ${details.error}: ${safeOriginPath(details.url)}`)
           }
-        } else if (details.error) {
-          log(`gemini mainFrame error ${details.error}: ${safeOriginPath(details.url)}`)
-        }
+        })
+      }
+      stores.add(store)
+      const allowGeminiPermission = (permission, origin) =>
+        kind === 'gemini' &&
+        (permission === 'storage-access' || permission === 'top-level-storage-access') &&
+        Boolean(origin) && allowedNavigation('gemini', origin)
+      store.setPermissionRequestHandler((requestContents, permission, callback, details) => {
+        const origin = details?.requestingUrl || requestContents?.getURL?.() || ''
+        callback(allowGeminiPermission(permission, origin))
       })
+      store.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+        allowGeminiPermission(permission, requestingOrigin))
+      await store.setProxy(proxy ? { mode: 'fixed_servers', proxyRules: proxy } : { mode: 'system' })
+      if (!call.active() || account() !== owner) throw new Error('ERP 登录会话已切换。')
+      if (kind === 'gemini' && (clearingPartitions.has(key) || pendingPartitionClears.has(key))) {
+        throw new Error('该 Google 账号正在清理登录态，请稍后重试。')
+      }
+      const view = new WebContentsView({ webPreferences: { session: store, sandbox: true,
+        contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
+      view.setBounds({ x: 0, y: 0, width: 1100, height: 800 })
+      contents = view.webContents
+      const loginCookieBaseline = kind === 'gemini' ? await googleAuthCookieSignature(store) : null
+      if (!call.active() || account() !== owner) {
+        if (!contents.isDestroyed()) contents.close()
+        throw new Error('ERP 登录会话已切换。')
+      }
+      if (kind === 'gemini' && (clearingPartitions.has(key) || pendingPartitionClears.has(key))) {
+        if (!contents.isDestroyed()) contents.close()
+        throw new Error('该 Google 账号正在清理登录态，请稍后重试。')
+      }
+      page = {
+        owner, kind, key, proxy, url,
+        callId: kind === 'gemini' ? null : call.id,
+        callIds: kind === 'gemini' ? new Set([call.id]) : null,
+        retiring: false,
+        closing: false,
+        windowReason: '',
+        id: randomUUID(), contents, store, view,
+        events: [], popups: new Set(), loginCookieBaseline, lastRecoverProbeAt: 0,
+      }
+      pages.set(page.id, page)
+    } finally {
+      if (trackedOpening) {
+        const remaining = (openingKeys.get(key) || 1) - 1
+        if (remaining > 0) openingKeys.set(key, remaining)
+        else {
+          openingKeys.delete(key)
+          if (pendingPartitionClears.has(key) && ![...pages.values()].some(other => other.kind === 'gemini' && other.key === key)) {
+            void clearPartitionByKey(key).catch(() => {})
+          }
+        }
+      }
     }
-    stores.add(store)
-    const allowGeminiPermission = (permission, origin) =>
-      kind === 'gemini' &&
-      (permission === 'storage-access' || permission === 'top-level-storage-access') &&
-      Boolean(origin) && allowedNavigation('gemini', origin)
-    store.setPermissionRequestHandler((contents, permission, callback, details) => {
-      const origin = details?.requestingUrl || contents?.getURL?.() || ''
-      callback(allowGeminiPermission(permission, origin))
-    })
-    store.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
-      allowGeminiPermission(permission, requestingOrigin))
-    await store.setProxy(proxy ? { mode: 'fixed_servers', proxyRules: proxy } : { mode: 'system' })
-    if (!call.active() || account() !== owner) throw new Error('ERP 登录会话已切换。')
-    const view = new WebContentsView({ webPreferences: { session: store, sandbox: true,
-      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } })
-    view.setBounds({ x: 0, y: 0, width: 1100, height: 800 })
-    const contents = view.webContents
-    const loginCookieBaseline = kind === 'gemini' ? await googleAuthCookieSignature(store) : null
-    const page = {
-      owner, kind, key, proxy, url,
-      callId: kind === 'gemini' ? null : call.id,
-      callIds: kind === 'gemini' ? new Set([call.id]) : null,
-      retiring: false,
-      closing: false,
-      windowReason: '',
-      id: randomUUID(), contents, store, view,
-      events: [], popups: new Set(), loginCookieBaseline, lastRecoverProbeAt: 0,
-    }
-    pages.set(page.id, page)
     contents.once('destroyed', () => close(page))
     protect(contents, page)
     try {
@@ -710,7 +857,11 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
   }
 
   async function flush() {
+    const deferred = [...pendingPartitionClears]
     reset()
+    const clearTasks = deferred.map(key => clearPartitionByKey(key).catch(() => {}))
+    if (clearingPartitions.size) clearTasks.push(...clearingPartitions.values())
+    if (clearTasks.length) await Promise.allSettled(clearTasks)
     await Promise.all([...stores].map(persist))
   }
   function finish(callId, keepId, failed = false) {

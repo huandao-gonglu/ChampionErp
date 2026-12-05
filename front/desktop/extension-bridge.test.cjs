@@ -135,7 +135,7 @@ test('桌面扩展桥接拒绝非扩展来源、未配对访问、跨扩展冒�
   assert.equal(notAllowed.status, 404)
 })
 
-test('配对后桌面桥接自动携带主进程会话读取汇率/采集箱并推送 Ozon 快照，重启后保持配对', async t => {
+test('配对后桌面桥接自动携带主进程会话读取采集箱并推送 Ozon 快照，重启后保持配对', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gonglu-bridge-e2e-'))
   const storageFile = path.join(dir, 'clients.json')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -150,10 +150,6 @@ test('配对后桌面桥接自动携带主进程会话读取汇率/采集箱并�
       res.setHeader('Content-Type', 'application/json; charset=utf-8')
       if (req.url === '/api/account/session') {
         res.end(JSON.stringify({ ok: true, user: { id: 'u1', email: 'seller@gonglu.test', display_name: '选品员' } }))
-        return
-      }
-      if (req.url.startsWith('/api/pricing/exchange-rates')) {
-        res.end(JSON.stringify({ ok: true, rates: { rub_cny_rate: 12.6 }, stale: false }))
         return
       }
       if (req.url === '/api/products-index?view=list') {
@@ -215,7 +211,7 @@ test('配对后桌面桥接自动携带主进程会话读取汇率/采集箱并�
   const { token } = await pairRes.json()
   assert.ok(token)
 
-  // 读取上下文：免登录返回用户、汇率、采集箱 Ozon 去重列表，不泄露凭据
+  // 读取上下文：免登录返回用户与采集箱 Ozon 去重列表，不泄露凭据
   const ctxRes = await fetch(`${base}/bridge/context`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: EXT_A, 'X-Extension-Bridge-Token': token },
@@ -225,7 +221,6 @@ test('配对后桌面桥接自动携带主进程会话读取汇率/采集箱并�
   const ctx = await ctxRes.json()
   assert.equal(ctx.authenticated, true)
   assert.equal(ctx.user.display_name, '选品员')
-  assert.equal(ctx.rate.rubCnyRate, 12.6)
   assert.equal(ctx.imported.total, 2)
   assert.equal(ctx.imported.ozonCount, 1)
   assert.deepEqual(ctx.imported.skus, ['12345678'])

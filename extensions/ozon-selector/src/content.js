@@ -1,4 +1,4 @@
-/* gongluErp · Ozon 选品助手页面主控与悬浮 UI（Shadow DOM 隔离样式） */
+/* gongluErp · Ozon 选品助手页面主控与悬浮 UI（Shadow DOM 隔离样式，原生粗筛优先 + 防风控不塌缩高度） */
 (() => {
   if (window.__CHAMPION_OZON_CONTENT_LOADED__) return;
   window.__CHAMPION_OZON_CONTENT_LOADED__ = true;
@@ -7,6 +7,8 @@
   const Filters = window.ChampionOzonFilters;
   const FILTER_STORAGE_KEY = "championOzonPanelFilters";
   const COLLAPSED_STORAGE_KEY = "championOzonPanelCollapsed";
+  const DISPLAY_PREFS_KEY = "championOzonDisplayPrefs";
+  const DISPLAY_GUARD_KEY = "championOzonDisplayAutoApplied";
   const MESSAGE_TYPE = "CHAMPION_OZON_API_DATA";
   const LOGO_URL = chrome.runtime.getURL("icons/icon48.png");
 
@@ -19,13 +21,17 @@
     desktopPort: 0,
     erpBaseUrl: "http://127.0.0.1:5050",
     erpUser: null,
-    rubCnyRate: 12.5,
-    rateSource: "fallback",
     fetchDetailOnImport: true,
     importedSkus: new Set(),
     importedUrls: new Set(),
+    nativeFilters: { ...Filters.DEFAULT_NATIVE_FILTERS },
     filters: { ...Filters.DEFAULT_FILTERS },
+    activeTab: "filters", // filters | matched
     collapsed: false,
+    displayPrefs: { autoZh: null, autoCny: null },
+    ozonLanguage: String(document.documentElement.lang || ""),
+    ozonCurrency: "",
+    displaySwitching: false,
     apiProductsBySku: new Map(),
     cardRecords: new Map(), // sku -> { el, product, matched, reasons }
     selectedSkus: new Set(), // 仅用户手动勾选
@@ -48,6 +54,28 @@
     } catch {
       return false;
     }
+  }
+
+  function isLiveZh() {
+    return String(state.ozonLanguage || document.documentElement.lang || "").toLowerCase().startsWith("zh");
+  }
+
+  function detectDomCurrency() {
+    const scope =
+      document.querySelector('[data-widget="tileGridDesktop"], [data-widget="skuShelfGoods"], [data-widget="webPrice"]') ||
+      document.querySelector("main");
+    const sample = Parser.cleanSpaces((scope?.innerText || "").slice(0, 6000));
+    const parsed = Parser.parsePricesFromText(sample);
+    return parsed.currency || "";
+  }
+
+  function getActiveCurrency() {
+    if (state.ozonCurrency) return state.ozonCurrency;
+    return detectDomCurrency() || "RUB";
+  }
+
+  function isLiveCny() {
+    return getActiveCurrency().toUpperCase() === "CNY";
   }
 
   function sendBackground(message) {
@@ -78,21 +106,68 @@
     }, 3600);
   }
 
+  function syncNativeFiltersFromCurrentUrl() {
+    const fromUrl = Filters.parseOzonNativeFiltersFromUrl(window.location.href);
+    state.nativeFilters = { ...Filters.DEFAULT_NATIVE_FILTERS, ...fromUrl };
+    // 价格区间归口到 Ozon 原生服务端筛选，避免翻页/清空后被旧本地缓存残留价格误伤
+    state.filters.minPrice = state.nativeFilters.minPrice;
+    state.filters.maxPrice = state.nativeFilters.maxPrice;
+  }
+
+  function getEffectiveEvalFilters() {
+    return {
+      ...state.filters,
+      minPrice: state.nativeFilters.minPrice,
+      maxPrice: state.nativeFilters.maxPrice,
+    };
+  }
+
+  function hasUnsyncedNativeChanges() {
+    if (!Filters.supportsNativeFilterUrl(window.location.href)) return false;
+    const targetUrl = Filters.buildOzonNativeFilterUrl(
+      window.location.href,
+      state.filters,
+      state.nativeFilters
+    );
+    return targetUrl !== window.location.href;
+  }
+
   async function loadPersistedUiState() {
     try {
-      const stored = await chrome.storage.local.get([FILTER_STORAGE_KEY, COLLAPSED_STORAGE_KEY]);
+      const stored = await chrome.storage.local.get([
+        FILTER_STORAGE_KEY,
+        COLLAPSED_STORAGE_KEY,
+        DISPLAY_PREFS_KEY,
+      ]);
       if (stored[FILTER_STORAGE_KEY] && typeof stored[FILTER_STORAGE_KEY] === "object") {
-        state.filters = { ...Filters.DEFAULT_FILTERS, ...stored[FILTER_STORAGE_KEY] };
+        const cleanSaved = { ...stored[FILTER_STORAGE_KEY] };
+        delete cleanSaved.priceCurrency;
+        delete cleanSaved.minPrice;
+        delete cleanSaved.maxPrice;
+        cleanSaved.displayMode = Filters.normalizeDisplayMode(cleanSaved.displayMode);
+        state.filters = { ...Filters.DEFAULT_FILTERS, ...cleanSaved };
       }
       if (typeof stored[COLLAPSED_STORAGE_KEY] === "boolean") {
         state.collapsed = stored[COLLAPSED_STORAGE_KEY];
       }
+      if (stored[DISPLAY_PREFS_KEY] && typeof stored[DISPLAY_PREFS_KEY] === "object") {
+        const prefs = stored[DISPLAY_PREFS_KEY];
+        state.displayPrefs = {
+          autoZh: typeof prefs.autoZh === "boolean" ? prefs.autoZh : null,
+          autoCny: typeof prefs.autoCny === "boolean" ? prefs.autoCny : null,
+        };
+      }
     } catch {}
+    syncNativeFiltersFromCurrentUrl();
   }
 
   async function persistFilters() {
     try {
-      await chrome.storage.local.set({ [FILTER_STORAGE_KEY]: state.filters });
+      const toSave = { ...state.filters };
+      delete toSave.minPrice;
+      delete toSave.maxPrice;
+      toSave.displayMode = Filters.normalizeDisplayMode(toSave.displayMode);
+      await chrome.storage.local.set({ [FILTER_STORAGE_KEY]: toSave });
     } catch {}
   }
 
@@ -100,6 +175,171 @@
     try {
       await chrome.storage.local.set({ [COLLAPSED_STORAGE_KEY]: state.collapsed });
     } catch {}
+  }
+
+  async function persistDisplayPrefs(patch) {
+    state.displayPrefs = { ...state.displayPrefs, ...patch };
+    try {
+      await chrome.storage.local.set({ [DISPLAY_PREFS_KEY]: state.displayPrefs });
+    } catch {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ozon 原生语言（中文）与货币（CNY）查询及切换
+  // ---------------------------------------------------------------------------
+
+  async function fetchOzonDisplayState() {
+    try {
+      const url = `${window.location.origin}/api/entrypoint-api.bx/page/json/v2?url=${encodeURIComponent("/modal/selectLanguageCurrency/?page_changed=true")}`;
+      const res = await fetch(url, { credentials: "include" });
+      if (res.ok) {
+        const json = await res.json();
+        const ws = json?.widgetStates || {};
+        const key = Object.keys(ws).find((k) => k.startsWith("currencyLanguageSelector"));
+        if (key) {
+          const parsed = typeof ws[key] === "string" ? JSON.parse(ws[key]) : ws[key];
+          if (parsed?.currentLanguageValue) state.ozonLanguage = String(parsed.currentLanguageValue);
+          if (parsed?.currentCurrencyValue) state.ozonCurrency = String(parsed.currentCurrencyValue).toUpperCase();
+        }
+      }
+    } catch {}
+
+    if (!state.ozonLanguage) {
+      state.ozonLanguage = String(document.documentElement.lang || "");
+    }
+    syncDisplaySwitchesUi();
+    return { language: state.ozonLanguage, currency: getActiveCurrency() };
+  }
+
+  async function postOzonComposerAction(actionName, body) {
+    const res = await fetch(`${window.location.origin}/api/composer-api.bx/_action/${actionName}`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        "x-o3-app-name": "dweb_client",
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throw new Error(`Ozon 接口返回 HTTP ${res.status}`);
+    }
+    return true;
+  }
+
+  function clearOzonServiceWorkerCache() {
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ action: "CLEAR_SW_CACHE", clearAll: true });
+      }
+    } catch {}
+  }
+
+  async function applyOzonNativeDisplay({ targetLocale = "", targetCurrency = "", reload = true } = {}) {
+    if (!targetLocale && !targetCurrency) return { ok: true, changed: false };
+    state.displaySwitching = true;
+    syncDisplaySwitchesUi();
+    try {
+      const tasks = [];
+      if (targetLocale) {
+        tasks.push(postOzonComposerAction("saveLocale", { locale: targetLocale }));
+      }
+      if (targetCurrency) {
+        tasks.push(postOzonComposerAction("changeCurrency", { currency_code: targetCurrency }));
+      }
+      await Promise.all(tasks);
+      if (targetLocale) state.ozonLanguage = targetLocale;
+      if (targetCurrency) state.ozonCurrency = targetCurrency;
+      clearOzonServiceWorkerCache();
+      if (reload) {
+        setTimeout(() => window.location.reload(), 160);
+      }
+      return { ok: true, changed: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || "切换 Ozon 页面设置失败" };
+    } finally {
+      state.displaySwitching = false;
+      syncDisplaySwitchesUi();
+    }
+  }
+
+  async function ensurePreferredDisplayOnLoad() {
+    await fetchOzonDisplayState();
+    const wantZh = state.displayPrefs.autoZh === true;
+    const wantCny = state.displayPrefs.autoCny === true;
+    const needLocale = wantZh && !isLiveZh() ? "zh-Hans" : "";
+    const needCurrency = wantCny && !isLiveCny() ? "CNY" : "";
+    if (!needLocale && !needCurrency) return;
+
+    const targetSig = `${needLocale}|${needCurrency}`;
+    try {
+      const prevRaw = sessionStorage.getItem(DISPLAY_GUARD_KEY) || "";
+      const [prevSig, prevTs] = prevRaw.split("@");
+      if (prevSig === targetSig && Date.now() - Number(prevTs || 0) < 20000) {
+        return;
+      }
+      sessionStorage.setItem(DISPLAY_GUARD_KEY, `${targetSig}@${Date.now()}`);
+    } catch {}
+
+    const labelParts = [];
+    if (needLocale) labelParts.push("中文");
+    if (needCurrency) labelParts.push("CNY");
+    showToast(`正在按已开启开关自动将 Ozon 设为 ${labelParts.join(" + ")}...`, "info");
+    const res = await applyOzonNativeDisplay({
+      targetLocale: needLocale,
+      targetCurrency: needCurrency,
+      reload: true,
+    });
+    if (!res.ok) {
+      showToast(`自动切换 Ozon 设置失败：${res.error}`, "warn");
+    }
+  }
+
+  async function handleUserDisplayToggle(kind, enabled) {
+    if (state.displaySwitching) return;
+    if (kind === "zh") {
+      await persistDisplayPrefs({ autoZh: Boolean(enabled) });
+      const targetLocale = enabled ? "zh-Hans" : "ru";
+      showToast(enabled ? "正在将 Ozon 页面设为简体中文并刷新..." : "正在将 Ozon 页面切回俄文并刷新...", "info");
+      const res = await applyOzonNativeDisplay({ targetLocale, reload: true });
+      if (!res.ok) {
+        await persistDisplayPrefs({ autoZh: !enabled });
+        syncDisplaySwitchesUi();
+        showToast(`切换语言失败：${res.error}`, "error");
+      }
+      return;
+    }
+
+    await persistDisplayPrefs({ autoCny: Boolean(enabled) });
+    const targetCurrency = enabled ? "CNY" : "RUB";
+    showToast(enabled ? "正在将 Ozon 货币设为 CNY 并刷新..." : "正在将 Ozon 货币切回 RUB 并刷新...", "info");
+    const res = await applyOzonNativeDisplay({ targetCurrency, reload: true });
+    if (!res.ok) {
+      await persistDisplayPrefs({ autoCny: !enabled });
+      syncDisplaySwitchesUi();
+      showToast(`切换货币失败：${res.error}`, "error");
+    }
+  }
+
+  function syncDisplaySwitchesUi() {
+    if (!shadowRoot) return;
+    const zhEl = shadowRoot.getElementById("ce-toggle-zh");
+    const cnyEl = shadowRoot.getElementById("ce-toggle-cny");
+    const currTag = shadowRoot.getElementById("ce-currency-tag");
+    const activeCurr = getActiveCurrency();
+
+    if (zhEl) {
+      zhEl.checked = isLiveZh();
+      zhEl.disabled = state.displaySwitching;
+    }
+    if (cnyEl) {
+      cnyEl.checked = isLiveCny();
+      cnyEl.disabled = state.displaySwitching;
+    }
+    if (currTag) {
+      currTag.textContent = `当前币种: ${activeCurr} ${Parser.currencySymbol(activeCurr)}`;
+    }
   }
 
   async function syncErpContext(forceRefresh = false) {
@@ -114,10 +354,6 @@
     state.desktopAppName = res.desktop?.appName || "gongluErp";
     state.desktopPort = Number(res.desktop?.port || 0);
     state.erpUser = res.session?.user || null;
-    if (Number(res.rate?.rubCnyRate) > 0) {
-      state.rubCnyRate = Number(res.rate.rubCnyRate);
-      state.rateSource = res.rate.source || "fallback";
-    }
     if (res.imported?.ok) {
       state.importedSkus = new Set((res.imported.skus || []).map(String));
       state.importedUrls = new Set((res.imported.urls || []).map(String));
@@ -153,6 +389,7 @@
         renderDetailSection();
       }
     }
+    syncDisplaySwitchesUi();
     if (catalogItems.size > 0 || sourceUrl) {
       scheduleScan();
     }
@@ -172,30 +409,46 @@
     }
   }
 
+  function countDistinctSkus(container) {
+    const productLinks = container.querySelectorAll('a[href*="/product/"]');
+    const skus = new Set();
+    for (const a of productLinks) {
+      if (a.closest("[data-champion-ozon-badge]")) continue;
+      const sku = Parser.extractSkuFromUrl(a.getAttribute("href") || "");
+      if (sku) skus.add(sku);
+      if (skus.size > 1) break;
+    }
+    return skus.size;
+  }
+
   function findProductCardContainer(link) {
+    const tileRoot = link.closest(".tile-root");
+    if (tileRoot && !tileRoot.closest("header, footer, nav, [data-champion-ozon-host]")) {
+      if (countDistinctSkus(tileRoot) === 1 && tileRoot.querySelector("img")) {
+        const rect = tileRoot.getBoundingClientRect();
+        if (rect.width >= 120 && rect.height >= 150 && rect.width <= 1100) {
+          return tileRoot;
+        }
+      }
+    }
+
     let node = link.parentElement;
-    let best = null;
-    for (let depth = 0; depth < 9 && node && node !== document.body; depth += 1) {
+    for (let depth = 0; depth < 8 && node && node !== document.body; depth += 1) {
       const tag = node.tagName;
       if (tag === "HEADER" || tag === "FOOTER" || tag === "NAV" || tag === "MAIN") break;
-      const productLinks = node.querySelectorAll('a[href*="/product/"]');
-      const skus = new Set();
-      for (const a of productLinks) {
-        const sku = Parser.extractSkuFromUrl(a.getAttribute("href") || "");
-        if (sku) skus.add(sku);
-        if (skus.size > 1) break;
-      }
-      if (skus.size > 1) break;
-      const hasImg = Boolean(node.querySelector("img"));
-      if (skus.size === 1 && hasImg) {
+      const skuCount = countDistinctSkus(node);
+      if (skuCount > 1) break;
+      if (skuCount === 1 && node.querySelector("img")) {
         const rect = node.getBoundingClientRect();
-        if (rect.width >= 130 && rect.height >= 160 && rect.width <= 1100) {
-          best = node;
+        const cs = window.getComputedStyle(node);
+        const isRowFlex = cs.display.includes("flex") && cs.flexDirection === "row";
+        if (!isRowFlex && rect.width >= 130 && rect.height >= 160 && rect.width <= 1100) {
+          return node;
         }
       }
       node = node.parentElement;
     }
-    return best;
+    return null;
   }
 
   function discoverCatalogCards() {
@@ -203,7 +456,7 @@
     const seenEl = new Set();
     const bySku = new Map();
     for (const anchor of anchors) {
-      if (anchor.closest("header, footer, nav, [data-champion-ozon-host]")) continue;
+      if (anchor.closest("header, footer, nav, [data-champion-ozon-host], [data-champion-ozon-badge]")) continue;
       const sku = Parser.extractSkuFromUrl(anchor.getAttribute("href") || "");
       if (!sku) continue;
       const container = findProductCardContainer(anchor);
@@ -226,10 +479,13 @@
   function buildDetailProductFromDomFallback() {
     const sku = Parser.extractSkuFromUrl(window.location.href);
     const h1 = document.querySelector("h1");
-    const title = Parser.cleanSpaces(h1 ? h1.textContent : document.title.replace(/\s*[—|-]\s*купить.*$/i, ""));
+    const title = Parser.cleanSpaces(
+      h1 ? h1.textContent : document.title.replace(/\s*(?:——|—|-)\s*(?:купить|在OZON).*$/i, "")
+    );
     const mainEl = document.querySelector("main") || document.body;
     const text = Parser.cleanSpaces(mainEl ? mainEl.innerText.slice(0, 6000) : "");
-    const prices = Parser.parseRubPricesFromText(text);
+    const parsedPrices = Parser.parsePricesFromText(text);
+    const currency = parsedPrices.currency || getActiveCurrency();
     const imgs = [];
     for (const img of document.querySelectorAll('img[src*="ozone.ru"], img[src*="ozon.ru"]')) {
       const rect = img.getBoundingClientRect();
@@ -243,14 +499,16 @@
     const originInfo = Parser.classifyOrigin(text, {
       pageIsGlobal: Filters.isGlobalContextUrl(window.location.href),
     });
-    const otherSellersMatch = text.match(/(\d+)\s*(?:продав|предложен)/i);
+    const otherSellersMatch = text.match(/(\d+)\s*(?:продав|предложен|个其他卖家|个卖家|家商店)/i);
     return {
       sku,
       url: Parser.canonicalProductUrl(window.location.href),
       title: title || `Ozon 商品 ${sku}`,
-      priceRub: prices[0] || null,
-      originalPriceRub: prices[1] && prices[1] > prices[0] ? prices[1] : null,
-      currency: "RUB",
+      price: parsedPrices.price,
+      originalPrice: parsedPrices.originalPrice,
+      priceRub: currency === "RUB" ? parsedPrices.price : null,
+      originalPriceRub: currency === "RUB" ? parsedPrices.originalPrice : null,
+      currency,
       rating: Parser.parseRating(text),
       reviewsCount: Parser.parseReviewsCount(text),
       origin: originInfo.origin,
@@ -300,7 +558,6 @@
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
         const blob = new Blob([bytes], { type: fetched.contentType || "image/jpeg" });
-        // 转为 PNG 提高剪贴板兼容性，方便在 1688 相机框直接粘贴
         const bitmap = await createImageBitmap(blob);
         const canvas = document.createElement("canvas");
         canvas.width = bitmap.width;
@@ -312,9 +569,7 @@
           await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
         }
       }
-    } catch {
-      // 剪贴板复制失败不影响直接跳转 1688 图搜页
-    }
+    } catch {}
     await sendBackground({ action: "OPEN_1688_SEARCH", imageUrl: imgUrl, keyword: product.title || "" });
     showToast("已打开 1688 图搜（主图已复制，如需可直接粘贴搜索）", "success");
   }
@@ -325,6 +580,7 @@
     if (state.importingSkus.has(sku)) return { ok: false, error: "正在导入中" };
     state.importingSkus.add(sku);
     updateCardBadge(sku);
+    if (state.activeTab === "matched") renderMatchedListView();
     if (isProductDetailPage()) renderDetailSection();
 
     try {
@@ -332,7 +588,7 @@
       if (options.enrichDetail !== false && state.fetchDetailOnImport && !isProductDetailPage()) {
         enriched = await fetchProductDetailInBrowser(product);
       }
-      const snapshot = Parser.buildErpSnapshot(enriched, state.rubCnyRate);
+      const snapshot = Parser.buildErpSnapshot(enriched);
       const res = await sendBackground({ action: "PUSH_TO_ERP", snapshot });
       if (res?.ok) {
         state.importedSkus.add(sku);
@@ -356,6 +612,7 @@
       state.importingSkus.delete(sku);
       updateCardBadge(sku);
       renderPanelHeaderAndStats();
+      if (state.activeTab === "matched") renderMatchedListView();
       if (isProductDetailPage()) renderDetailSection();
     }
   }
@@ -376,7 +633,7 @@
         const sku = skus[idx];
         const record = state.cardRecords.get(sku);
         if (!record) continue;
-        state.batchProgress = `正在加入 ${idx + 1}/${skus.length}...`;
+        state.batchProgress = `正在加入 ${idx + 1}/${skus.length}（防风控节流）...`;
         renderPanelHeaderAndStats();
         const res = await importProductManually(record.product, { silent: true });
         if (res?.ok) {
@@ -395,7 +652,11 @@
           }
         }
         if (idx < skus.length - 1) {
-          await new Promise((r) => setTimeout(r, 380));
+          // 防风控随机间隔：拉取详情时采用 900~1500ms 模拟人工节奏，避免触发 Ozon 限流
+          const delayMs = state.fetchDetailOnImport
+            ? 900 + Math.floor(Math.random() * 600)
+            : 450 + Math.floor(Math.random() * 250);
+          await new Promise((r) => setTimeout(r, delayMs));
         }
       }
       if (failed === 0) {
@@ -411,27 +672,43 @@
     }
   }
 
+  /**
+   * 防风控核心：绝不对商品卡使用 display:none！
+   * Ozon 使用 infiniteVirtualPaginator（virtualScroll），一旦卡片高度塌缩会把分页哨兵拉进视口导致连刷 page=2,3,4...。
+   * 无论选择「置灰弱化」还是「占位隐藏（visibility:hidden）」，均严格保持原卡片在文档流中的占位高度不变。
+   */
   function applyVisualFilterToCard(record) {
     const el = record.el;
     if (!el || !el.isConnected) return;
-    const active = Filters.hasActiveFilters(state.filters);
+    const onHomePage = Filters.isOzonHomePage(window.location.href);
+    const effectiveFilters = getEffectiveEvalFilters();
+    const active = !onHomePage && Filters.hasActiveFilters(effectiveFilters);
+
+    // 永远保持原有 display，绝不塌缩虚拟列表高度
+    el.style.display = "";
+
     if (!active || record.matched) {
+      el.style.visibility = "";
+      el.style.pointerEvents = "";
       el.style.opacity = "";
       el.style.filter = "";
-      el.style.display = "";
-      el.style.outline = active && record.matched ? "2px solid rgba(37, 99, 235, 0.35)" : "";
-      el.style.borderRadius = active && record.matched ? "12px" : "";
+      el.style.outline = active && record.matched ? "2px solid rgba(22, 163, 74, 0.45)" : "";
+      el.style.borderRadius = active && record.matched ? "8px" : "";
       return;
     }
+
     el.style.outline = "";
-    if (state.filters.displayMode === "hide") {
-      el.style.display = "none";
+    const mode = Filters.normalizeDisplayMode(state.filters.displayMode);
+    if (mode === "placeholder") {
+      el.style.visibility = "hidden";
+      el.style.pointerEvents = "none";
       el.style.opacity = "";
       el.style.filter = "";
     } else {
-      el.style.display = "";
-      el.style.opacity = "0.24";
-      el.style.filter = "grayscale(0.75)";
+      el.style.visibility = "";
+      el.style.pointerEvents = "";
+      el.style.opacity = "0.22";
+      el.style.filter = "grayscale(0.78)";
     }
   }
 
@@ -444,18 +721,22 @@
       strip = document.createElement("div");
       strip.setAttribute("data-champion-ozon-badge", sku);
       strip.style.cssText = [
-        "margin: 6px 2px 2px;",
-        "padding: 6px 8px;",
-        "border-radius: 8px;",
-        "background: #f8fafc;",
-        "border: 1px solid #e2e8f0;",
-        "font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;",
+        "width: 100%;",
+        "box-sizing: border-box;",
+        "flex-shrink: 0;",
+        "margin: auto 0 0;",
+        "margin-top: 6px;",
+        "padding: 6px;",
+        "border-radius: 7px;",
+        "background: #fafafa;",
+        "border: 1px solid #e4e4e7;",
+        "font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;",
         "font-size: 11px;",
-        "line-height: 1.4;",
-        "color: #0f172a;",
+        "line-height: 1.35;",
+        "color: #09090b;",
         "display: flex;",
         "flex-direction: column;",
-        "gap: 5px;",
+        "gap: 4px;",
         "position: relative;",
         "z-index: 4;",
       ].join("");
@@ -466,7 +747,7 @@
     const imported = isProductImported(product);
     const importing = state.importingSkus.has(sku);
     const checked = state.selectedSkus.has(sku);
-    const cny = Filters.rubToCny(product.priceRub, state.rubCnyRate);
+    const priceLabel = Parser.formatPrice(product.price ?? product.priceRub, product.currency || getActiveCurrency());
     const renderKey = [
       imported ? 1 : 0,
       importing ? 1 : 0,
@@ -475,8 +756,7 @@
       product.originReason || "",
       product.deliveryDays ?? "",
       product.isAd ? 1 : 0,
-      product.priceRub ?? "",
-      state.rubCnyRate,
+      priceLabel,
       product.rating ?? "",
       product.reviewsCount ?? "",
     ].join("|");
@@ -486,41 +766,44 @@
     strip.dataset.ceRenderKey = renderKey;
 
     const originColors = {
-      china_global: { bg: "#fff7ed", fg: "#c2410c", border: "#fdba74" },
-      local_ru: { bg: "#eff6ff", fg: "#1d4ed8", border: "#93c5fd" },
-      unknown: { bg: "#f1f5f9", fg: "#475569", border: "#cbd5e1" },
+      china_global: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
+      local_ru: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
+      unknown: { bg: "#f4f4f5", fg: "#52525b", border: "#e4e4e7" },
     };
     const palette = originColors[product.origin] || originColors.unknown;
     const deliveryBadge =
       product.deliveryDays !== null && product.deliveryDays !== undefined
-        ? `<span style="padding:1px 5px;border-radius:4px;background:#f1f5f9;color:#334155;">${product.deliveryDays === 0 ? "今日达" : product.deliveryDays === 1 ? "明日达" : `约${product.deliveryDays}天`}</span>`
+        ? `<span style="padding:1px 4px;border-radius:3px;background:#f4f4f5;color:#3f3f46;border:1px solid #e4e4e7;white-space:nowrap;">${product.deliveryDays === 0 ? "今日达" : product.deliveryDays === 1 ? "明日达" : `约${product.deliveryDays}天`}</span>`
         : "";
-    const cnyBadge = cny
-      ? `<span style="font-weight:700;color:#0f766e;">≈¥${cny.toFixed(1)}</span>`
+    const priceBadge = priceLabel
+      ? `<span style="font-weight:700;color:#15803d;white-space:nowrap;">${escapeHtml(priceLabel)}</span>`
       : "";
     const adBadge = product.isAd
-      ? `<span style="padding:1px 4px;border-radius:4px;background:#fef2f2;color:#b91c1c;">广告</span>`
+      ? `<span style="padding:1px 4px;border-radius:3px;background:#fff1f2;color:#be123c;border:1px solid #fecdd3;white-space:nowrap;">广告</span>`
       : "";
     const ratingBits = [];
     if (product.rating !== null && product.rating !== undefined) ratingBits.push(`★${product.rating}`);
     if (product.reviewsCount !== null && product.reviewsCount !== undefined) ratingBits.push(`${product.reviewsCount}评`);
+    const importBtnStyle = imported
+      ? "background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;"
+      : "background:#16a34a;color:#ffffff;border:1px solid #16a34a;";
 
     strip.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-          <input type="checkbox" data-ce-check="1" ${checked ? "checked" : ""} ${importing ? "disabled" : ""} style="margin:0;width:13px;height:13px;cursor:pointer;accent-color:#2563eb;" title="手动勾选用于批量加入采集箱" />
-          <span style="padding:1px 6px;border-radius:999px;font-weight:600;background:${palette.bg};color:${palette.fg};border:1px solid ${palette.border};" title="${escapeHtml(product.originReason || "")}">${escapeHtml(product.originLabel || "未明确")}</span>
+        <div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;min-width:0;">
+          <input type="checkbox" data-ce-check="1" ${checked ? "checked" : ""} ${importing ? "disabled" : ""} style="margin:0;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" title="手动勾选用于批量加入采集箱" />
+          <span style="padding:1px 5px;border-radius:3px;font-weight:600;white-space:nowrap;background:${palette.bg};color:${palette.fg};border:1px solid ${palette.border};" title="${escapeHtml(product.originReason || "")}">${escapeHtml(product.originLabel || "未明确")}</span>
           ${deliveryBadge}
           ${adBadge}
         </div>
-        ${cnyBadge}
+        ${priceBadge}
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;color:#64748b;font-size:10.5px;">
-        <span>SKU ${escapeHtml(sku)}${ratingBits.length ? " · " + escapeHtml(ratingBits.join(" ")) : ""}</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;color:#71717a;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">SKU ${escapeHtml(sku)}${ratingBits.length ? " · " + escapeHtml(ratingBits.join(" ")) : ""}</span>
       </div>
-      <div style="display:flex;gap:5px;">
-        <button type="button" data-ce-search="1" style="flex:0 0 auto;padding:4px 7px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;color:#334155;font-size:11px;font-weight:600;cursor:pointer;">1688图搜</button>
-        <button type="button" data-ce-import="1" ${importing ? "disabled" : ""} style="flex:1;padding:4px 8px;border-radius:6px;border:none;font-size:11px;font-weight:600;cursor:${importing ? "wait" : "pointer"};background:${imported ? "#15803d" : "#2563eb"};color:#fff;">
+      <div style="display:flex;gap:4px;">
+        <button type="button" data-ce-search="1" style="flex:0 0 auto;padding:4px 6px;border-radius:6px;border:1px solid #d4d4d8;background:#ffffff;color:#3f3f46;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;">1688图搜</button>
+        <button type="button" data-ce-import="1" ${importing ? "disabled" : ""} style="flex:1;min-width:0;padding:4px 6px;border-radius:6px;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:${importing ? "wait" : "pointer"};${importBtnStyle}">
           ${importing ? "导入中..." : imported ? "已在采集箱 ✓" : "加入采集箱"}
         </button>
       </div>
@@ -533,6 +816,7 @@
         if (checkEl.checked) state.selectedSkus.add(sku);
         else state.selectedSkus.delete(sku);
         renderPanelHeaderAndStats();
+        if (state.activeTab === "matched") renderMatchedListView();
       });
     }
     const searchBtn = strip.querySelector("[data-ce-search]");
@@ -555,21 +839,22 @@
 
   function refreshAllCardBadges() {
     const context = {
-      rubCnyRate: state.rubCnyRate,
       importedSkus: state.importedSkus,
     };
+    const evalFilters = getEffectiveEvalFilters();
     for (const [sku, record] of state.cardRecords.entries()) {
       if (!record.el || !record.el.isConnected) {
         state.cardRecords.delete(sku);
         continue;
       }
-      const evaluation = Filters.evaluateProduct(record.product, state.filters, context);
+      const evaluation = Filters.evaluateProduct(record.product, evalFilters, context);
       record.matched = evaluation.matched;
       record.reasons = evaluation.reasons;
       applyVisualFilterToCard(record);
       updateCardBadge(sku);
     }
     renderPanelHeaderAndStats();
+    if (state.activeTab === "matched") renderMatchedListView();
   }
 
   function scanPage() {
@@ -587,21 +872,23 @@
 
     renderPanelMode();
     const pageIsGlobal = Filters.isGlobalContextUrl(window.location.href);
+    const pageCurrency = getActiveCurrency();
     const cards = discoverCatalogCards();
     const evalContext = {
-      rubCnyRate: state.rubCnyRate,
       importedSkus: state.importedSkus,
     };
+    const evalFilters = getEffectiveEvalFilters();
 
     for (const [sku, el] of cards.entries()) {
       const domData = Parser.parseCardFromDom(el, {
         origin: window.location.origin,
         pageIsGlobal,
+        pageCurrency,
       });
       if (!domData) continue;
       const apiData = state.apiProductsBySku.get(sku);
       const product = apiData ? Parser.mergeProductData(domData, apiData) : domData;
-      const evaluation = Filters.evaluateProduct(product, state.filters, evalContext);
+      const evaluation = Filters.evaluateProduct(product, evalFilters, evalContext);
       const record = {
         el,
         product,
@@ -618,12 +905,24 @@
         state.cardRecords.delete(sku);
       }
     }
+    syncDisplaySwitchesUi();
     renderPanelHeaderAndStats();
+    if (state.activeTab === "matched") renderMatchedListView();
   }
 
   function scheduleScan() {
     if (state.scanTimer) clearTimeout(state.scanTimer);
     state.scanTimer = setTimeout(scanPage, 260);
+  }
+
+  function navigateToChinaPavilion() {
+    const targetUrl = Filters.buildChinaPavilionUrl(window.location.href);
+    updateFilter({ origin: "china_global" });
+    if (Filters.isChinaPavilionUrl(window.location.href) && targetUrl === window.location.href) {
+      showToast("当前已在 Ozon 中国商品馆页面", "info");
+      return;
+    }
+    window.location.href = targetUrl;
   }
 
   function escapeHtml(raw) {
@@ -638,183 +937,481 @@
     if (hostEl && hostEl.isConnected) return;
     hostEl = document.createElement("div");
     hostEl.setAttribute("data-champion-ozon-host", "1");
-    hostEl.style.cssText = "position:fixed;top:14px;right:14px;z-index:2147483640;";
+    hostEl.style.cssText = "position:fixed;top:124px;right:14px;z-index:2147483640;";
     shadowRoot = hostEl.attachShadow({ mode: "open" });
 
     shadowRoot.innerHTML = `
       <style>
-        * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif; }
+        :host {
+          --ce-primary-50: #f0fdf4;
+          --ce-primary-100: #dcfce7;
+          --ce-primary-200: #bbf7d0;
+          --ce-primary-500: #22c55e;
+          --ce-primary-600: #16a34a;
+          --ce-primary-700: #15803d;
+          --ce-primary-800: #166534;
+          --ce-surface-page: #f4f4f5;
+          --ce-surface-card: #ffffff;
+          --ce-surface-subtle: #fafafa;
+          --ce-text-primary: #09090b;
+          --ce-text-secondary: #3f3f46;
+          --ce-text-muted: #71717a;
+          --ce-border: #e4e4e7;
+          --ce-border-strong: #d4d4d8;
+          --ce-warn-bg: #fffbeb;
+          --ce-warn-text: #b45309;
+          --ce-warn-border: #fde68a;
+          --ce-danger-bg: #fff1f2;
+          --ce-danger-text: #be123c;
+          --ce-radius-badge: 3px;
+          --ce-radius-input: 5px;
+          --ce-radius-control: 6px;
+          --ce-radius-panel: 7px;
+          --ce-radius-card: 8px;
+          --ce-radius-dialog: 10px;
+        }
+        * {
+          box-sizing: border-box;
+          font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        }
         .ce-fab {
           display: none;
           align-items: center;
-          gap: 6px;
-          padding: 9px 14px;
-          border-radius: 999px;
-          border: none;
-          background: linear-gradient(135deg, #1d4ed8, #2563eb);
-          color: #fff;
-          font-size: 12.5px;
-          font-weight: 700;
+          gap: 7px;
+          padding: 8px 12px;
+          border-radius: var(--ce-radius-card);
+          border: 1px solid #27272a;
+          background: #18181b;
+          color: #ffffff;
+          font-size: 12px;
+          font-weight: 600;
           cursor: pointer;
-          box-shadow: 0 10px 26px rgba(15, 23, 42, 0.25);
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 12px 28px rgba(15, 23, 42, 0.22);
+          transition: background 0.15s ease;
+        }
+        .ce-fab:hover { background: #27272a; }
+        .ce-fab-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 999px;
+          background: var(--ce-primary-500);
+          display: inline-block;
         }
         .ce-panel {
-          width: 340px;
-          max-height: calc(100vh - 28px);
-          overflow-y: auto;
-          background: #ffffff;
-          color: #0f172a;
-          border: 1px solid #cbd5e1;
-          border-radius: 14px;
-          box-shadow: 0 18px 42px rgba(15, 23, 42, 0.22);
+          width: 344px;
+          max-height: calc(100vh - 140px);
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          background: var(--ce-surface-card);
+          color: var(--ce-text-primary);
+          border: 1px solid var(--ce-border);
+          border-radius: var(--ce-radius-dialog);
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 14px 35px rgba(15, 23, 42, 0.14);
           font-size: 12px;
+          -webkit-font-smoothing: antialiased;
         }
         .ce-panel.collapsed { display: none; }
         .ce-fab.visible { display: inline-flex; }
+
+        /* 顶部标题栏：固定不滚出 */
         .ce-head {
+          flex: 0 0 auto;
           display: flex;
           align-items: center;
           justify-content: space-between;
-          padding: 10px 12px;
-          background: linear-gradient(135deg, #0f172a, #1e3a8a);
-          color: #fff;
-          border-radius: 13px 13px 0 0;
+          gap: 8px;
+          padding: 9px 12px;
+          background: var(--ce-surface-card);
+          border-bottom: 1px solid var(--ce-border);
         }
-        .ce-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
-        .ce-dot { width: 8px; height: 8px; border-radius: 999px; background: #94a3b8; display: inline-block; }
-        .ce-dot.ok { background: #4ade80; }
-        .ce-dot.warn { background: #fbbf24; }
-        .ce-head-actions { display: flex; gap: 6px; }
+        .ce-title {
+          font-size: 13px;
+          font-weight: 700;
+          color: var(--ce-text-primary);
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          min-width: 0;
+        }
+        .ce-logo-box {
+          width: 22px;
+          height: 22px;
+          border-radius: var(--ce-radius-control);
+          border: 1px solid var(--ce-border);
+          background: #ffffff;
+          padding: 2px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex: 0 0 auto;
+        }
+        .ce-logo-box img { width: 100%; height: 100%; border-radius: 3px; display: block; }
+        .ce-dot { width: 7px; height: 7px; border-radius: 999px; background: #a1a1aa; display: inline-block; flex: 0 0 auto; }
+        .ce-dot.ok { background: var(--ce-primary-500); }
+        .ce-dot.warn { background: #f59e0b; }
+        .ce-head-actions { display: flex; gap: 5px; flex: 0 0 auto; }
         .ce-icon-btn {
-          border: 1px solid rgba(255,255,255,0.28);
-          background: rgba(255,255,255,0.12);
-          color: #fff;
-          border-radius: 6px;
-          padding: 3px 7px;
+          border: 1px solid var(--ce-border-strong);
+          background: var(--ce-surface-card);
+          color: var(--ce-text-secondary);
+          border-radius: var(--ce-radius-control);
+          padding: 3px 8px;
           font-size: 11px;
+          font-weight: 600;
           cursor: pointer;
+          transition: background 0.15s, border-color 0.15s, color 0.15s;
         }
-        .ce-body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+        .ce-icon-btn:hover { background: var(--ce-surface-subtle); color: var(--ce-text-primary); }
+
+        /* 顶部固定摘要区（状态 + 开关 + 统计 + 页签，不随内容滚出） */
+        .ce-top-fixed {
+          flex: 0 0 auto;
+          padding: 8px 12px;
+          background: var(--ce-surface-card);
+          border-bottom: 1px solid var(--ce-border);
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
         .ce-status-bar {
           display: flex;
           justify-content: space-between;
           align-items: center;
-          padding: 6px 8px;
-          background: #f8fafc;
-          border: 1px solid #e2e8f0;
-          border-radius: 8px;
+          gap: 6px;
+          padding: 5px 8px;
+          background: var(--ce-surface-subtle);
+          border: 1px solid var(--ce-border);
+          border-radius: var(--ce-radius-control);
           font-size: 11px;
-          color: #334155;
+          color: var(--ce-text-secondary);
         }
+        .ce-ozon-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 5px 8px;
+          background: var(--ce-primary-50);
+          border: 1px solid var(--ce-primary-200);
+          border-radius: var(--ce-radius-control);
+        }
+        .ce-ozon-bar-title { font-size: 11px; font-weight: 600; color: var(--ce-primary-800); white-space: nowrap; }
+        .ce-switches { display: flex; align-items: center; gap: 10px; }
+        .ce-switch {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          cursor: pointer;
+          user-select: none;
+          font-size: 11px;
+          font-weight: 600;
+          color: var(--ce-text-primary);
+        }
+        .ce-switch input { display: none; }
+        .ce-switch-track {
+          width: 28px;
+          height: 16px;
+          border-radius: 999px;
+          background: var(--ce-border-strong);
+          position: relative;
+          transition: background 0.16s;
+          display: inline-block;
+        }
+        .ce-switch-track::after {
+          content: "";
+          position: absolute;
+          top: 2px;
+          left: 2px;
+          width: 12px;
+          height: 12px;
+          border-radius: 50%;
+          background: #ffffff;
+          transition: transform 0.16s;
+          box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+        }
+        .ce-switch input:checked + .ce-switch-track { background: var(--ce-primary-600); }
+        .ce-switch input:checked + .ce-switch-track::after { transform: translateX(12px); }
+        .ce-switch input:disabled + .ce-switch-track { opacity: 0.5; }
+
         .ce-stats {
           display: grid;
           grid-template-columns: repeat(4, 1fr);
           gap: 5px;
         }
         .ce-stat {
-          background: #f8fafc;
-          border: 1px solid #e2e8f0;
-          border-radius: 8px;
-          padding: 5px 4px;
+          background: var(--ce-surface-subtle);
+          border: 1px solid var(--ce-border);
+          border-radius: var(--ce-radius-control);
+          padding: 4px 2px;
           text-align: center;
         }
-        .ce-stat b { display: block; font-size: 14px; color: #0f172a; }
-        .ce-stat span { font-size: 10px; color: #64748b; }
-        .ce-group { display: flex; flex-direction: column; gap: 5px; }
-        .ce-label { font-size: 11px; font-weight: 700; color: #334155; display: flex; justify-content: space-between; align-items: center; }
-        .ce-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-        .ce-seg button {
-          padding: 6px 4px;
-          border: 1px solid #cbd5e1;
-          border-radius: 7px;
-          background: #fff;
-          color: #334155;
-          font-size: 11px;
-          font-weight: 600;
-          cursor: pointer;
+        .ce-stat b { display: block; font-size: 13px; line-height: 1.25; color: var(--ce-text-primary); font-variant-numeric: tabular-nums; }
+        .ce-stat span { font-size: 10px; color: var(--ce-text-muted); }
+
+        .ce-tabs {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 3px;
+          background: var(--ce-surface-page);
+          border: 1px solid var(--ce-border);
+          padding: 2px;
+          border-radius: var(--ce-radius-control);
         }
-        .ce-seg button.active { background: #2563eb; border-color: #2563eb; color: #fff; }
-        .ce-seg button.china.active { background: #ea580c; border-color: #ea580c; color: #fff; }
-        .ce-row { display: flex; gap: 6px; align-items: center; }
-        .ce-input, .ce-select {
-          width: 100%;
-          padding: 5px 7px;
-          border: 1px solid #cbd5e1;
-          border-radius: 7px;
-          font-size: 11.5px;
-          background: #fff;
-          color: #0f172a;
-        }
-        .ce-select { width: auto; flex: 0 0 auto; }
-        .ce-checks { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: #334155; }
-        .ce-checks label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
-        .ce-btn {
-          padding: 7px 10px;
-          border-radius: 8px;
-          border: 1px solid #cbd5e1;
-          background: #fff;
-          color: #0f172a;
+        .ce-tabs button {
+          border: none;
+          background: transparent;
+          color: var(--ce-text-muted);
           font-size: 11.5px;
           font-weight: 600;
+          padding: 5px 6px;
+          border-radius: 4px;
           cursor: pointer;
+          transition: background 0.15s, color 0.15s;
         }
-        .ce-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
-        .ce-btn.orange { background: #ea580c; border-color: #ea580c; color: #fff; }
-        .ce-btn.green { background: #15803d; border-color: #15803d; color: #fff; }
-        .ce-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-        .ce-batch {
-          padding: 8px;
-          border-radius: 9px;
-          background: #eff6ff;
-          border: 1px solid #bfdbfe;
+        .ce-tabs button:hover { color: var(--ce-text-primary); }
+        .ce-tabs button.active {
+          background: var(--ce-surface-card);
+          color: var(--ce-primary-700);
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+        }
+
+        /* 唯一滚动区：解决内外双滚动条与标题栏滚出问题 */
+        .ce-scroll-body {
+          flex: 1 1 auto;
+          min-height: 0;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          padding: 8px 12px;
+          background: var(--ce-surface-page);
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .ce-scroll-body::-webkit-scrollbar { width: 6px; }
+        .ce-scroll-body::-webkit-scrollbar-track { background: transparent; }
+        .ce-scroll-body::-webkit-scrollbar-thumb { background: #d4d4d8; border-radius: 999px; }
+        .ce-scroll-body::-webkit-scrollbar-thumb:hover { background: #a1a1aa; }
+
+        /* 底部固定批量区 */
+        .ce-footer {
+          flex: 0 0 auto;
+          padding: 8px 12px 10px;
+          background: var(--ce-surface-card);
+          border-top: 1px solid var(--ce-border);
           display: flex;
           flex-direction: column;
           gap: 6px;
         }
+
+        .ce-card {
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+          padding: 9px;
+          border-radius: var(--ce-radius-card);
+          border: 1px solid var(--ce-border);
+          background: var(--ce-surface-card);
+        }
+        .ce-card.native {
+          border-color: var(--ce-primary-200);
+        }
+        .ce-card-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 6px;
+        }
+        .ce-card-title { font-size: 11.5px; font-weight: 700; color: var(--ce-text-primary); }
+        .ce-card.native .ce-card-title { color: var(--ce-primary-800); }
+        .ce-subnote { font-size: 10.5px; color: var(--ce-text-muted); line-height: 1.4; }
+        .ce-group { display: flex; flex-direction: column; gap: 4px; }
+        .ce-label { font-size: 11px; font-weight: 600; color: var(--ce-text-secondary); display: flex; justify-content: space-between; align-items: center; }
+        .ce-currency-tag {
+          font-size: 10px;
+          font-weight: 600;
+          color: var(--ce-primary-700);
+          background: var(--ce-primary-50);
+          border: 1px solid var(--ce-primary-200);
+          padding: 1px 6px;
+          border-radius: var(--ce-radius-badge);
+        }
+        .ce-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+        .ce-seg button {
+          padding: 5px 4px;
+          border: 1px solid var(--ce-border-strong);
+          border-radius: var(--ce-radius-control);
+          background: var(--ce-surface-card);
+          color: var(--ce-text-secondary);
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: background 0.15s, border-color 0.15s, color 0.15s;
+        }
+        .ce-seg button:hover { background: var(--ce-surface-subtle); }
+        .ce-seg button.active {
+          background: var(--ce-primary-600);
+          border-color: var(--ce-primary-600);
+          color: #ffffff;
+        }
+        .ce-row { display: flex; gap: 6px; align-items: center; }
+        .ce-input, .ce-select {
+          width: 100%;
+          padding: 5px 8px;
+          border: 1px solid var(--ce-border-strong);
+          border-radius: var(--ce-radius-input);
+          font-size: 11.5px;
+          background: var(--ce-surface-card);
+          color: var(--ce-text-primary);
+          outline: none;
+          transition: border-color 0.15s, box-shadow 0.15s;
+        }
+        .ce-input:focus, .ce-select:focus {
+          border-color: var(--ce-primary-500);
+          box-shadow: 0 0 0 2px var(--ce-primary-100);
+        }
+        .ce-select.compact { width: auto; flex: 0 0 auto; }
+        .ce-checks { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--ce-text-secondary); align-items: center; }
+        .ce-checks label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+        .ce-checks input[type="checkbox"] { accent-color: var(--ce-primary-600); cursor: pointer; }
+
+        /* 统一扁平按钮（对齐 gongluErp .btn-* 原语） */
+        .ce-btn {
+          padding: 6px 10px;
+          border-radius: var(--ce-radius-control);
+          border: 1px solid var(--ce-border-strong);
+          background: var(--ce-surface-card);
+          color: var(--ce-text-secondary);
+          font-size: 11.5px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: background 0.15s, border-color 0.15s, color 0.15s;
+        }
+        .ce-btn:hover:not(:disabled) { background: var(--ce-surface-subtle); color: var(--ce-text-primary); }
+        .ce-btn.primary {
+          background: var(--ce-primary-600);
+          border-color: var(--ce-primary-600);
+          color: #ffffff;
+        }
+        .ce-btn.primary:hover:not(:disabled) {
+          background: var(--ce-primary-700);
+          border-color: var(--ce-primary-700);
+          color: #ffffff;
+        }
+        .ce-btn.soft {
+          background: var(--ce-primary-50);
+          border-color: var(--ce-primary-200);
+          color: var(--ce-primary-700);
+        }
+        .ce-btn.soft:hover:not(:disabled) {
+          background: var(--ce-primary-100);
+          color: var(--ce-primary-800);
+        }
+        .ce-btn.dark {
+          background: #09090b;
+          border-color: #09090b;
+          color: #ffffff;
+        }
+        .ce-btn.dark:hover:not(:disabled) { background: #27272a; border-color: #27272a; color: #ffffff; }
+        .ce-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+
+        /* 筛出清单：不设内部 max-height/overflow，复用外层唯一滚动区 */
+        .ce-matched-list {
+          display: none;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .ce-matched-item {
+          display: flex;
+          gap: 8px;
+          padding: 7px 8px;
+          border: 1px solid var(--ce-border);
+          border-radius: var(--ce-radius-panel);
+          background: var(--ce-surface-card);
+          align-items: flex-start;
+        }
+        .ce-matched-thumb {
+          width: 44px;
+          height: 44px;
+          border-radius: var(--ce-radius-input);
+          border: 1px solid var(--ce-border);
+          object-fit: cover;
+          background: var(--ce-surface-subtle);
+          flex: 0 0 auto;
+          cursor: pointer;
+        }
+        .ce-matched-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+        .ce-matched-title {
+          font-size: 11.5px;
+          font-weight: 600;
+          color: var(--ce-text-primary);
+          line-height: 1.35;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+          cursor: pointer;
+        }
+        .ce-matched-title:hover { color: var(--ce-primary-700); text-decoration: underline; }
+        .ce-matched-meta {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          flex-wrap: wrap;
+          font-size: 10.5px;
+          color: var(--ce-text-muted);
+        }
+
         .ce-detail-card {
           display: none;
           flex-direction: column;
           gap: 8px;
-          padding: 8px;
-          background: #f8fafc;
-          border: 1px solid #e2e8f0;
-          border-radius: 10px;
+          padding: 9px;
+          background: var(--ce-surface-card);
+          border: 1px solid var(--ce-border);
+          border-radius: var(--ce-radius-card);
         }
         .ce-detail-meta { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; font-size: 11px; }
-        .ce-detail-kv { background: #fff; border: 1px solid #e2e8f0; border-radius: 7px; padding: 5px 7px; }
-        .ce-detail-kv span { display: block; font-size: 10px; color: #64748b; }
-        .ce-detail-kv b { font-size: 12px; color: #0f172a; }
+        .ce-detail-kv { background: var(--ce-surface-subtle); border: 1px solid var(--ce-border); border-radius: var(--ce-radius-control); padding: 5px 7px; }
+        .ce-detail-kv span { display: block; font-size: 10px; color: var(--ce-text-muted); }
+        .ce-detail-kv b { font-size: 12px; color: var(--ce-text-primary); }
+
         .ce-toast {
           position: fixed;
           right: 16px;
           bottom: 16px;
           max-width: 360px;
-          padding: 10px 14px;
-          border-radius: 10px;
-          color: #fff;
+          padding: 9px 13px;
+          border-radius: var(--ce-radius-card);
+          color: #ffffff;
           font-size: 12px;
           font-weight: 600;
-          box-shadow: 0 12px 30px rgba(15, 23, 42, 0.28);
+          box-shadow: 0 12px 28px rgba(15, 23, 42, 0.24);
           opacity: 0;
           pointer-events: none;
           transform: translateY(8px);
-          transition: all 0.2s ease;
+          transition: all 0.18s ease;
         }
         .ce-toast.show { opacity: 1; transform: translateY(0); }
-        .ce-toast.info { background: #1e293b; }
-        .ce-toast.success { background: #15803d; }
+        .ce-toast.info { background: #18181b; }
+        .ce-toast.success { background: var(--ce-primary-700); }
         .ce-toast.warn { background: #b45309; }
-        .ce-toast.error { background: #b91c1c; }
+        .ce-toast.error { background: #be123c; }
       </style>
 
-      <button type="button" id="ce-fab" class="ce-fab"><img src="${LOGO_URL}" alt="" style="width:16px;height:16px;border-radius:4px;" />gongluErp 选品</button>
+      <button type="button" id="ce-fab" class="ce-fab">
+        <img src="${LOGO_URL}" alt="" style="width:16px;height:16px;border-radius:4px;" />
+        <span class="ce-fab-dot"></span>
+        <span>gongluErp 选品</span>
+      </button>
 
       <div id="ce-panel" class="ce-panel">
+        <!-- 吸顶标题栏 -->
         <div class="ce-head">
           <div class="ce-title">
-            <img src="${LOGO_URL}" alt="" style="width:18px;height:18px;border-radius:5px;" />
+            <span class="ce-logo-box"><img src="${LOGO_URL}" alt="" /></span>
             <span id="ce-dot" class="ce-dot"></span>
-            <span>gongluErp · Ozon 选品</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">gongluErp · Ozon 选品</span>
           </div>
           <div class="ce-head-actions">
             <button type="button" id="ce-open-erp" class="ce-icon-btn" title="打开 gongluErp 采集箱">采集箱</button>
@@ -822,99 +1419,159 @@
           </div>
         </div>
 
-        <div class="ce-body">
+        <!-- 固定顶部摘要区 -->
+        <div class="ce-top-fixed">
           <div class="ce-status-bar">
-            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-              <span id="ce-erp-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">连接 gongluErp 中...</span>
-              <button type="button" id="ce-quick-pair" style="display:none;flex:0 0 auto;padding:2px 6px;border:none;border-radius:5px;background:#ea580c;color:#fff;font-size:10.5px;font-weight:700;cursor:pointer;">一键配对</button>
-            </div>
-            <span id="ce-rate-label" style="flex:0 0 auto;">1¥ ≈ 12.5₽</span>
+            <span id="ce-erp-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">连接 gongluErp 中...</span>
+            <button type="button" id="ce-quick-pair" class="ce-btn primary" style="display:none;flex:0 0 auto;padding:2px 8px;font-size:10.5px;">一键配对</button>
           </div>
 
-          <div id="ce-detail-section" class="ce-detail-card"></div>
+          <div class="ce-ozon-bar">
+            <span class="ce-ozon-bar-title">Ozon 页面设置</span>
+            <div class="ce-switches">
+              <label class="ce-switch" title="直接调用 Ozon 原生语言切换为简体中文">
+                <input type="checkbox" id="ce-toggle-zh" />
+                <span class="ce-switch-track"></span>
+                <span>中文</span>
+              </label>
+              <label class="ce-switch" title="直接调用 Ozon 原生货币切换为人民币 CNY">
+                <input type="checkbox" id="ce-toggle-cny" />
+                <span class="ce-switch-track"></span>
+                <span>CNY</span>
+              </label>
+            </div>
+          </div>
 
-          <div id="ce-list-section" style="display:flex;flex-direction:column;gap:10px;">
+          <div id="ce-list-top" style="display:flex;flex-direction:column;gap:6px;">
             <div class="ce-stats">
               <div class="ce-stat"><b id="ce-stat-total">0</b><span>已扫描</span></div>
-              <div class="ce-stat"><b id="ce-stat-match">0</b><span>符合条件</span></div>
+              <div class="ce-stat"><b id="ce-stat-match" style="color:var(--ce-primary-700);">0</b><span>符合条件</span></div>
               <div class="ce-stat"><b id="ce-stat-china">0</b><span>中国馆/海外</span></div>
               <div class="ce-stat"><b id="ce-stat-local">0</b><span>俄区本土</span></div>
             </div>
 
-            <div class="ce-group">
-              <div class="ce-label">
-                <span>发货地筛选</span>
-                <button type="button" id="ce-jump-china" style="border:none;background:none;color:#ea580c;font-size:11px;font-weight:700;cursor:pointer;padding:0;">直达中国馆/海外 →</button>
-              </div>
-              <div class="ce-seg" id="ce-origin-seg">
-                <button type="button" data-origin="all">全部</button>
-                <button type="button" data-origin="china_global" class="china">仅中国馆</button>
-                <button type="button" data-origin="local_ru">仅本土</button>
-              </div>
-            </div>
-
-            <div class="ce-group">
-              <div class="ce-label"><span>价格区间</span></div>
-              <div class="ce-row">
-                <select id="ce-price-currency" class="ce-select">
-                  <option value="RUB">卢布 ₽</option>
-                  <option value="CNY">人民币 ¥</option>
-                </select>
-                <input id="ce-min-price" class="ce-input" type="number" min="0" step="any" placeholder="最低价" />
-                <span>-</span>
-                <input id="ce-max-price" class="ce-input" type="number" min="0" step="any" placeholder="最高价" />
-              </div>
-            </div>
-
-            <div class="ce-group">
-              <div class="ce-label"><span>评分 / 评论数 / 送达天数</span></div>
-              <div class="ce-row">
-                <input id="ce-min-rating" class="ce-input" type="number" min="1" max="5" step="0.1" placeholder="评分 ≥ 如4.5" />
-                <input id="ce-max-days" class="ce-input" type="number" min="0" step="1" placeholder="送达 ≤ 天" />
-              </div>
-              <div class="ce-row">
-                <input id="ce-min-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≥" />
-                <span>-</span>
-                <input id="ce-max-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≤" />
-              </div>
-            </div>
-
-            <div class="ce-group">
-              <div class="ce-label"><span>标题关键词（逗号分隔）</span></div>
-              <div class="ce-row">
-                <input id="ce-inc-kw" class="ce-input" type="text" placeholder="必须包含..." />
-                <input id="ce-exc-kw" class="ce-input" type="text" placeholder="排除词/品牌..." />
-              </div>
-            </div>
-
-            <div class="ce-checks">
-              <label><input type="checkbox" id="ce-hide-ads" /> 隐藏广告</label>
-              <label><input type="checkbox" id="ce-hide-imported" /> 隐藏已入采集箱</label>
-              <label>
-                不匹配项:
-                <select id="ce-display-mode" class="ce-select" style="padding:2px 4px;font-size:11px;">
-                  <option value="dim">置灰</option>
-                  <option value="hide">隐藏</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="ce-row">
-              <button type="button" id="ce-apply-native" class="ce-btn orange" style="flex:1;" title="把价格区间和中国馆参数同步到 Ozon 服务端筛选并刷新">应用 Ozon 原生筛选</button>
-              <button type="button" id="ce-reset-filters" class="ce-btn">重置</button>
-            </div>
-
-            <div class="ce-batch">
-              <div class="ce-row" style="justify-content:space-between;">
-                <span id="ce-selected-label" style="font-weight:700;color:#1e3a8a;">手动已选 0 件</span>
-                <div class="ce-row" style="gap:4px;">
-                  <button type="button" id="ce-select-matched" class="ce-btn" style="padding:3px 7px;font-size:11px;">勾选筛出项</button>
-                  <button type="button" id="ce-clear-selected" class="ce-btn" style="padding:3px 7px;font-size:11px;">清空</button>
-                </div>
-              </div>
-              <button type="button" id="ce-batch-import" class="ce-btn primary" disabled>手动批量加入 ERP 采集箱</button>
+            <div class="ce-tabs">
+              <button type="button" id="ce-tab-filters" class="active">筛选控制</button>
+              <button type="button" id="ce-tab-matched">筛出清单 (<span id="ce-tab-matched-count">0</span>)</button>
             </div>
           </div>
+        </div>
+
+        <!-- 唯一滚动主体区 -->
+        <div id="ce-scroll-body" class="ce-scroll-body">
+          <div id="ce-detail-section" class="ce-detail-card"></div>
+
+          <div id="ce-list-section" style="display:flex;flex-direction:column;gap:8px;">
+            <div id="ce-home-guide" class="ce-card native" style="display:none;">
+              <div class="ce-card-title">快速进入 Ozon 中国商品馆 / 海外选品</div>
+              <div class="ce-row">
+                <input id="ce-china-search-input" class="ce-input" type="text" placeholder="在中国商品馆搜索（中文/俄文/英文）..." />
+                <button type="button" id="ce-china-search-btn" class="ce-btn primary" style="flex:0 0 auto;padding:5px 8px;">搜中国馆</button>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:5px;">
+                ${Filters.CHINA_CATEGORY_PRESETS.map(
+                  (p, i) => `<button type="button" data-ce-china-preset="${i}" class="ce-btn soft" style="padding:5px 6px;font-size:11px;">${escapeHtml(p.label)} →</button>`
+                ).join("")}
+              </div>
+            </div>
+
+            <!-- 视图 A：双层筛选 -->
+            <div id="ce-filters-view" style="display:flex;flex-direction:column;gap:8px;">
+              <div class="ce-card native">
+                <div class="ce-card-head">
+                  <span class="ce-card-title">1. Ozon 原生筛选（服务端直出·防风控）</span>
+                  <button type="button" id="ce-jump-china" class="ce-btn soft" style="padding:2px 6px;font-size:10.5px;">中国馆 →</button>
+                </div>
+
+                <div class="ce-group">
+                  <div class="ce-label">
+                    <span>价格区间</span>
+                    <span id="ce-currency-tag" class="ce-currency-tag">当前币种: RUB ₽</span>
+                  </div>
+                  <div class="ce-row">
+                    <input id="ce-min-price" class="ce-input" type="number" min="0" step="any" placeholder="最低价" />
+                    <span style="color:var(--ce-text-muted);">-</span>
+                    <input id="ce-max-price" class="ce-input" type="number" min="0" step="any" placeholder="最高价" />
+                  </div>
+                </div>
+
+                <div class="ce-row">
+                  <select id="ce-native-sorting" class="ce-select" style="flex:1;" title="Ozon 原生排序">
+                    ${Filters.OZON_SORT_OPTIONS.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("")}
+                  </select>
+                  <select id="ce-native-delivery" class="ce-select" style="flex:1;" title="Ozon 原生配送时效（搜索/类目页支持）">
+                    ${Filters.OZON_DELIVERY_OPTIONS.map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("")}
+                  </select>
+                </div>
+
+                <div class="ce-checks">
+                  <label title="Ozon 原生高评级筛选 (is_high_rating=t)"><input type="checkbox" id="ce-native-high-rating" /> 高评级</label>
+                  <label title="Ozon 原生原产国=中国 (country=20)"><input type="checkbox" id="ce-native-china-country" /> 中国原产</label>
+                </div>
+
+                <button type="button" id="ce-apply-native" class="ce-btn primary" title="直接把价格/排序/高评级/中国原产同步到 Ozon 服务端，大幅减少翻页次数">同步到 Ozon 服务端筛选</button>
+                <div class="ce-subnote">品牌/类目/材质可直接用 Ozon 左侧栏，与此处自动同步。</div>
+              </div>
+
+              <div class="ce-card">
+                <div class="ce-card-head">
+                  <span class="ce-card-title">2. 插件二次补筛（Ozon 原生无此项）</span>
+                  <button type="button" id="ce-reset-filters" class="ce-btn" style="padding:2px 6px;font-size:10.5px;">重置补筛</button>
+                </div>
+
+                <div class="ce-seg" id="ce-origin-seg">
+                  <button type="button" data-origin="all">全部发货地</button>
+                  <button type="button" data-origin="china_global">仅中国馆</button>
+                  <button type="button" data-origin="local_ru">仅俄区本土</button>
+                </div>
+                <div id="ce-filter-conflict" style="display:none;padding:5px 7px;border-radius:5px;background:var(--ce-warn-bg);border:1px solid var(--ce-warn-border);color:var(--ce-warn-text);font-size:10.5px;line-height:1.4;"></div>
+
+                <div class="ce-row">
+                  <input id="ce-min-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≥" />
+                  <span style="color:var(--ce-text-muted);">-</span>
+                  <input id="ce-max-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≤ (蓝海)" />
+                </div>
+
+                <div class="ce-row">
+                  <input id="ce-min-rating" class="ce-input" type="number" min="1" max="5" step="0.1" placeholder="评分 ≥ 如4.8" />
+                  <input id="ce-max-days" class="ce-input" type="number" min="0" step="1" placeholder="送达 ≤ 天" />
+                </div>
+
+                <div class="ce-row">
+                  <input id="ce-inc-kw" class="ce-input" type="text" placeholder="标题必含词..." />
+                  <input id="ce-exc-kw" class="ce-input" type="text" placeholder="排除词/品牌..." />
+                </div>
+
+                <div class="ce-checks">
+                  <label><input type="checkbox" id="ce-hide-ads" /> 过滤广告</label>
+                  <label><input type="checkbox" id="ce-hide-imported" /> 过滤已入采集箱</label>
+                  <label>
+                    不匹配:
+                    <select id="ce-display-mode" class="ce-select compact" style="padding:2px 5px;font-size:11px;">
+                      <option value="dim">置灰弱化</option>
+                      <option value="placeholder">占位隐藏(防连刷)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="ce-subnote">防风控：保留卡片高度不塌缩，不会触发 Ozon 自动连刷翻页；想紧排看结果可点上方「筛出清单」。</div>
+              </div>
+            </div>
+
+            <!-- 视图 B：紧凑筛出清单（与外层共用唯一滚动条） -->
+            <div id="ce-matched-view" class="ce-matched-list"></div>
+          </div>
+        </div>
+
+        <!-- 吸底固定批量操作栏 -->
+        <div id="ce-list-footer" class="ce-footer">
+          <div class="ce-row" style="justify-content:space-between;">
+            <span id="ce-selected-label" style="font-weight:600;color:var(--ce-text-primary);font-size:11.5px;">手动已选 0 件</span>
+            <div class="ce-row" style="gap:4px;">
+              <button type="button" id="ce-select-matched" class="ce-btn" style="padding:3px 7px;font-size:11px;">勾选筛出项</button>
+              <button type="button" id="ce-clear-selected" class="ce-btn" style="padding:3px 7px;font-size:11px;">清空</button>
+            </div>
+          </div>
+          <button type="button" id="ce-batch-import" class="ce-btn primary" disabled>手动批量加入 ERP 采集箱</button>
         </div>
       </div>
 
@@ -924,8 +1581,10 @@
     document.documentElement.appendChild(hostEl);
     bindPanelEvents();
     syncInputsFromState();
+    syncDisplaySwitchesUi();
     applyCollapsedState();
     renderPanelMode();
+    applyActiveTab();
   }
 
   function applyCollapsedState() {
@@ -936,13 +1595,126 @@
     if (fab) fab.classList.toggle("visible", state.collapsed);
   }
 
+  function applyActiveTab() {
+    if (!shadowRoot) return;
+    const isMatched = state.activeTab === "matched";
+    const tabFilters = shadowRoot.getElementById("ce-tab-filters");
+    const tabMatched = shadowRoot.getElementById("ce-tab-matched");
+    const viewFilters = shadowRoot.getElementById("ce-filters-view");
+    const viewMatched = shadowRoot.getElementById("ce-matched-view");
+    const scrollBody = shadowRoot.getElementById("ce-scroll-body");
+    if (tabFilters) tabFilters.classList.toggle("active", !isMatched);
+    if (tabMatched) tabMatched.classList.toggle("active", isMatched);
+    if (viewFilters) viewFilters.style.display = isMatched ? "none" : "flex";
+    if (viewMatched) viewMatched.style.display = isMatched ? "flex" : "none";
+    if (scrollBody) scrollBody.scrollTop = 0;
+    if (isMatched) renderMatchedListView();
+  }
+
+  function renderMatchedListView() {
+    if (!shadowRoot) return;
+    const container = shadowRoot.getElementById("ce-matched-view");
+    if (!container) return;
+
+    const matchedRecords = [];
+    for (const record of state.cardRecords.values()) {
+      if (record.matched && record.el && record.el.isConnected) {
+        matchedRecords.push(record);
+      }
+    }
+
+    if (!matchedRecords.length) {
+      container.innerHTML = `<div style="padding:18px 10px;text-align:center;color:var(--ce-text-muted);background:var(--ce-surface-card);border:1px dashed var(--ce-border-strong);border-radius:var(--ce-radius-panel);line-height:1.5;">当前已加载商品中暂无匹配项。<br/>建议先使用「Ozon 原生筛选」缩小范围，再慢速向下滚动加载更多。</div>`;
+      return;
+    }
+
+    container.innerHTML = matchedRecords
+      .map((rec) => {
+        const p = rec.product;
+        const sku = String(p.sku);
+        const imported = isProductImported(p);
+        const importing = state.importingSkus.has(sku);
+        const checked = state.selectedSkus.has(sku);
+        const priceLabel = Parser.formatPrice(p.price ?? p.priceRub, p.currency || getActiveCurrency()) || "-";
+        const daysText =
+          p.deliveryDays !== null && p.deliveryDays !== undefined
+            ? (p.deliveryDays === 0 ? "今日达" : p.deliveryDays === 1 ? "明日达" : `约${p.deliveryDays}天`)
+            : "";
+        const ratingText = p.rating !== null && p.rating !== undefined ? `★${p.rating}` : "";
+        const reviewsText = p.reviewsCount !== null && p.reviewsCount !== undefined ? `${p.reviewsCount}评` : "";
+        return `
+          <div class="ce-matched-item" data-list-sku="${escapeHtml(sku)}">
+            <input type="checkbox" data-list-check="${escapeHtml(sku)}" ${checked ? "checked" : ""} ${importing ? "disabled" : ""} style="margin-top:3px;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" />
+            <img class="ce-matched-thumb" data-list-locate="${escapeHtml(sku)}" src="${escapeHtml(p.mainImage || "")}" alt="" />
+            <div class="ce-matched-info">
+              <div class="ce-matched-title" data-list-locate="${escapeHtml(sku)}" title="点击定位到页面卡片">${escapeHtml(p.title)}</div>
+              <div class="ce-matched-meta">
+                <b style="color:var(--ce-primary-700);">${escapeHtml(priceLabel)}</b>
+                <span>${escapeHtml(p.originLabel || "")}</span>
+                ${daysText ? `<span>${escapeHtml(daysText)}</span>` : ""}
+                ${ratingText ? `<span>${escapeHtml(ratingText)} ${escapeHtml(reviewsText)}</span>` : ""}
+              </div>
+              <div class="ce-row" style="margin-top:2px;">
+                <button type="button" data-list-1688="${escapeHtml(sku)}" class="ce-btn" style="padding:3px 7px;font-size:10.5px;">1688图搜</button>
+                <button type="button" data-list-import="${escapeHtml(sku)}" class="ce-btn ${imported ? "soft" : "primary"}" ${importing ? "disabled" : ""} style="flex:1;padding:3px 7px;font-size:10.5px;">
+                  ${importing ? "导入中..." : imported ? "已在采集箱 ✓" : "加入采集箱"}
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    for (const el of container.querySelectorAll("[data-list-locate]")) {
+      el.addEventListener("click", () => {
+        const sku = el.getAttribute("data-list-locate");
+        const rec = state.cardRecords.get(sku);
+        if (rec?.el?.isConnected) {
+          rec.el.scrollIntoView({ behavior: "smooth", block: "center" });
+          rec.el.style.outline = "2px solid #16a34a";
+          setTimeout(() => applyVisualFilterToCard(rec), 1500);
+        }
+      });
+    }
+    for (const cb of container.querySelectorAll("[data-list-check]")) {
+      cb.addEventListener("change", () => {
+        const sku = cb.getAttribute("data-list-check");
+        if (cb.checked) state.selectedSkus.add(sku);
+        else state.selectedSkus.delete(sku);
+        updateCardBadge(sku);
+        renderPanelHeaderAndStats();
+      });
+    }
+    for (const btn of container.querySelectorAll("[data-list-1688]")) {
+      btn.addEventListener("click", () => {
+        const rec = state.cardRecords.get(btn.getAttribute("data-list-1688"));
+        if (rec) handleImageSearch1688(rec.product);
+      });
+    }
+    for (const btn of container.querySelectorAll("[data-list-import]")) {
+      btn.addEventListener("click", () => {
+        const rec = state.cardRecords.get(btn.getAttribute("data-list-import"));
+        if (rec) importProductManually(rec.product);
+      });
+    }
+  }
+
   function renderPanelMode() {
     if (!shadowRoot) return;
     const detailMode = isProductDetailPage();
     const detailSec = shadowRoot.getElementById("ce-detail-section");
+    const listTop = shadowRoot.getElementById("ce-list-top");
     const listSec = shadowRoot.getElementById("ce-list-section");
+    const listFooter = shadowRoot.getElementById("ce-list-footer");
+    const homeGuide = shadowRoot.getElementById("ce-home-guide");
     if (detailSec) detailSec.style.display = detailMode ? "flex" : "none";
+    if (listTop) listTop.style.display = detailMode ? "none" : "flex";
     if (listSec) listSec.style.display = detailMode ? "none" : "flex";
+    if (listFooter) listFooter.style.display = detailMode ? "none" : "flex";
+    if (homeGuide) {
+      homeGuide.style.display = !detailMode && !Filters.supportsNativeFilterUrl(window.location.href) ? "flex" : "none";
+    }
   }
 
   function renderDetailSection() {
@@ -951,10 +1723,10 @@
     if (!sec) return;
     const p = state.detailProduct;
     if (!p) {
-      sec.innerHTML = `<div style="color:#64748b;">正在解析当前 Ozon 商品详情...</div>`;
+      sec.innerHTML = `<div style="color:var(--ce-text-muted);">正在解析当前 Ozon 商品详情...</div>`;
       return;
     }
-    const cny = Filters.rubToCny(p.priceRub, state.rubCnyRate);
+    const priceDisplay = Parser.formatPrice(p.price ?? p.priceRub, p.currency || getActiveCurrency()) || "未知";
     const imported = isProductImported(p);
     const importing = state.importingSkus.has(String(p.sku));
     const dimParts = [p.dimensions?.length_cm, p.dimensions?.width_cm, p.dimensions?.height_cm].filter(Boolean);
@@ -966,9 +1738,9 @@
         : p.sellerName || "未识别";
 
     sec.innerHTML = `
-      <div style="font-weight:700;font-size:12px;line-height:1.4;color:#0f172a;">${escapeHtml(p.title)}</div>
+      <div style="font-weight:700;font-size:12px;line-height:1.4;color:var(--ce-text-primary);">${escapeHtml(p.title)}</div>
       <div class="ce-detail-meta">
-        <div class="ce-detail-kv"><span>售价 / 折合人民币</span><b>${p.priceRub ? `${p.priceRub} ₽` : "未知"}${cny ? ` (≈¥${cny.toFixed(1)})` : ""}</b></div>
+        <div class="ce-detail-kv"><span>当前售价 (${escapeHtml(p.currency || getActiveCurrency())})</span><b style="color:var(--ce-primary-700);">${escapeHtml(priceDisplay)}</b></div>
         <div class="ce-detail-kv"><span>发货地 / 时效</span><b>${escapeHtml(p.originLabel)}${p.deliveryDays !== null && p.deliveryDays !== undefined ? ` · 约${p.deliveryDays}天` : ""}</b></div>
         <div class="ce-detail-kv"><span>评分 / 评论</span><b>${p.rating ?? "-"} ★ · ${p.reviewsCount ?? "-"} 评</b></div>
         <div class="ce-detail-kv"><span>卖家 / 跟卖</span><b>${escapeHtml(sellerText)}</b></div>
@@ -977,7 +1749,7 @@
       </div>
       <div class="ce-row">
         <button type="button" id="ce-detail-1688" class="ce-btn" style="flex:0 0 auto;">1688 图搜</button>
-        <button type="button" id="ce-detail-import" class="ce-btn ${imported ? "green" : "primary"}" style="flex:1;" ${importing ? "disabled" : ""}>
+        <button type="button" id="ce-detail-import" class="ce-btn ${imported ? "soft" : "primary"}" style="flex:1;" ${importing ? "disabled" : ""}>
           ${importing ? "正在加入采集箱..." : imported ? "已在 ERP 采集箱 ✓（点击更新）" : "手动加入 ERP 采集箱"}
         </button>
       </div>
@@ -989,12 +1761,26 @@
     if (btnImport) btnImport.addEventListener("click", () => importProductManually(p, { enrichDetail: false }));
   }
 
+  function renderNativeSyncButton() {
+    if (!shadowRoot) return;
+    const btn = shadowRoot.getElementById("ce-apply-native");
+    if (!btn) return;
+    const supported = Filters.supportsNativeFilterUrl(window.location.href);
+    if (!supported) {
+      btn.className = "ce-btn";
+      btn.textContent = "请先进入中国馆 / 类目 / 搜索页再同步";
+      return;
+    }
+    const dirty = hasUnsyncedNativeChanges();
+    btn.className = dirty ? "ce-btn primary" : "ce-btn soft";
+    btn.textContent = dirty ? "同步到 Ozon 服务端筛选（有变更）" : "已与 Ozon 服务端筛选同步 ✓";
+  }
+
   function renderPanelHeaderAndStats() {
     if (!shadowRoot) return;
     const dot = shadowRoot.getElementById("ce-dot");
     const statusEl = shadowRoot.getElementById("ce-erp-status");
     const pairBtn = shadowRoot.getElementById("ce-quick-pair");
-    const rateEl = shadowRoot.getElementById("ce-rate-label");
 
     if (dot && statusEl) {
       if (pairBtn) pairBtn.style.display = "none";
@@ -1026,9 +1812,6 @@
         statusEl.textContent = `直连就绪 · ${name}`;
       }
     }
-    if (rateEl) {
-      rateEl.textContent = `1¥ ≈ ${state.rubCnyRate.toFixed(2)}₽${state.rateSource === "erp" ? "(ERP)" : "(备用)"}`;
-    }
 
     let total = 0;
     let matched = 0;
@@ -1048,6 +1831,20 @@
     setText("ce-stat-match", matched);
     setText("ce-stat-china", china);
     setText("ce-stat-local", local);
+    setText("ce-tab-matched-count", matched);
+
+    const conflictEl = shadowRoot.getElementById("ce-filter-conflict");
+    if (conflictEl) {
+      const maxDays = Filters.toOptionalNumber(state.filters.maxDeliveryDays);
+      if (state.filters.origin === "china_global" && maxDays !== null && maxDays <= 11) {
+        conflictEl.style.display = "block";
+        conflictEl.textContent = `提示：中国馆/海外发货通常需 12–25 天，当前「送达 ≤ ${maxDays} 天」可能会过滤掉全部跨境商品，建议清空或放宽。`;
+      } else {
+        conflictEl.style.display = "none";
+      }
+    }
+
+    renderNativeSyncButton();
 
     const selectedCount = Array.from(state.selectedSkus).filter((sku) => state.cardRecords.has(sku)).length;
     setText("ce-selected-label", state.batchProgress || `手动已选 ${selectedCount} 件`);
@@ -1063,6 +1860,7 @@
   function syncInputsFromState() {
     if (!shadowRoot) return;
     const f = state.filters;
+    const n = state.nativeFilters;
     for (const btn of shadowRoot.querySelectorAll("#ce-origin-seg button")) {
       btn.classList.toggle("active", btn.getAttribute("data-origin") === f.origin);
     }
@@ -1070,26 +1868,41 @@
       const el = shadowRoot.getElementById(id);
       if (el) el.value = val ?? "";
     };
-    bindVal("ce-price-currency", f.priceCurrency);
-    bindVal("ce-min-price", f.minPrice);
-    bindVal("ce-max-price", f.maxPrice);
+    bindVal("ce-min-price", n.minPrice);
+    bindVal("ce-max-price", n.maxPrice);
+    bindVal("ce-native-sorting", n.sorting);
+    bindVal("ce-native-delivery", n.delivery);
     bindVal("ce-min-rating", f.minRating);
     bindVal("ce-max-days", f.maxDeliveryDays);
     bindVal("ce-min-reviews", f.minReviews);
     bindVal("ce-max-reviews", f.maxReviews);
     bindVal("ce-inc-kw", f.includeKeywords);
     bindVal("ce-exc-kw", f.excludeKeywords);
-    bindVal("ce-display-mode", f.displayMode);
+    bindVal("ce-display-mode", Filters.normalizeDisplayMode(f.displayMode));
 
+    const hr = shadowRoot.getElementById("ce-native-high-rating");
+    if (hr) hr.checked = Boolean(n.highRating);
+    const cc = shadowRoot.getElementById("ce-native-china-country");
+    if (cc) cc.checked = Boolean(n.chinaCountry);
     const ads = shadowRoot.getElementById("ce-hide-ads");
     if (ads) ads.checked = Boolean(f.hideAds);
     const imp = shadowRoot.getElementById("ce-hide-imported");
     if (imp) imp.checked = Boolean(f.hideImported);
+    renderNativeSyncButton();
   }
 
   function updateFilter(patch) {
     state.filters = { ...state.filters, ...patch };
+    state.filters.displayMode = Filters.normalizeDisplayMode(state.filters.displayMode);
     persistFilters();
+    syncInputsFromState();
+    refreshAllCardBadges();
+  }
+
+  function updateNativeFilter(patch) {
+    state.nativeFilters = { ...state.nativeFilters, ...patch };
+    state.filters.minPrice = state.nativeFilters.minPrice;
+    state.filters.maxPrice = state.nativeFilters.maxPrice;
     syncInputsFromState();
     refreshAllCardBadges();
   }
@@ -1108,6 +1921,29 @@
     shadowRoot.getElementById("ce-open-erp").addEventListener("click", () => {
       sendBackground({ action: "OPEN_ERP_LIBRARY" });
     });
+
+    shadowRoot.getElementById("ce-tab-filters").addEventListener("click", () => {
+      state.activeTab = "filters";
+      applyActiveTab();
+    });
+    shadowRoot.getElementById("ce-tab-matched").addEventListener("click", () => {
+      state.activeTab = "matched";
+      applyActiveTab();
+    });
+
+    const toggleZh = shadowRoot.getElementById("ce-toggle-zh");
+    if (toggleZh) {
+      toggleZh.addEventListener("change", () => {
+        handleUserDisplayToggle("zh", toggleZh.checked);
+      });
+    }
+    const toggleCny = shadowRoot.getElementById("ce-toggle-cny");
+    if (toggleCny) {
+      toggleCny.addEventListener("change", () => {
+        handleUserDisplayToggle("cny", toggleCny.checked);
+      });
+    }
+
     const quickPair = shadowRoot.getElementById("ce-quick-pair");
     if (quickPair) {
       quickPair.addEventListener("click", async () => {
@@ -1127,6 +1963,27 @@
       });
     }
 
+    // 原生筛选控件
+    const nativeInputMap = [
+      ["ce-min-price", "minPrice", "input"],
+      ["ce-max-price", "maxPrice", "input"],
+      ["ce-native-sorting", "sorting", "change"],
+      ["ce-native-delivery", "delivery", "change"],
+    ];
+    for (const [id, key, evt] of nativeInputMap) {
+      const el = shadowRoot.getElementById(id);
+      if (el) {
+        el.addEventListener(evt, () => updateNativeFilter({ [key]: el.value }));
+      }
+    }
+    shadowRoot.getElementById("ce-native-high-rating").addEventListener("change", (e) => {
+      updateNativeFilter({ highRating: e.target.checked });
+    });
+    shadowRoot.getElementById("ce-native-china-country").addEventListener("change", (e) => {
+      updateNativeFilter({ chinaCountry: e.target.checked });
+    });
+
+    // 插件二次补筛控件
     for (const btn of shadowRoot.querySelectorAll("#ce-origin-seg button")) {
       btn.addEventListener("click", () => {
         updateFilter({ origin: btn.getAttribute("data-origin") || "all" });
@@ -1134,9 +1991,6 @@
     }
 
     const inputMap = [
-      ["ce-price-currency", "priceCurrency", "change"],
-      ["ce-min-price", "minPrice", "input"],
-      ["ce-max-price", "maxPrice", "input"],
       ["ce-min-rating", "minRating", "input"],
       ["ce-max-days", "maxDeliveryDays", "input"],
       ["ce-min-reviews", "minReviews", "input"],
@@ -1160,26 +2014,59 @@
     });
 
     shadowRoot.getElementById("ce-reset-filters").addEventListener("click", () => {
-      updateFilter({ ...Filters.DEFAULT_FILTERS });
-      showToast("已重置筛选条件", "info");
+      updateFilter({
+        ...Filters.DEFAULT_FILTERS,
+        minPrice: state.nativeFilters.minPrice,
+        maxPrice: state.nativeFilters.maxPrice,
+      });
+      showToast("已重置插件二次补筛条件", "info");
     });
 
     shadowRoot.getElementById("ce-jump-china").addEventListener("click", () => {
-      updateFilter({ origin: "china_global" });
-      const targetUrl = Filters.buildChinaPavilionUrl(window.location.href);
-      window.location.href = targetUrl;
+      navigateToChinaPavilion();
     });
 
+    const chinaSearchInput = shadowRoot.getElementById("ce-china-search-input");
+    const chinaSearchBtn = shadowRoot.getElementById("ce-china-search-btn");
+    const triggerChinaSearch = () => {
+      const kw = String(chinaSearchInput?.value || "").trim();
+      updateFilter({ origin: "china_global" });
+      window.location.href = Filters.buildChinaSearchUrl(kw, window.location.origin);
+    };
+    if (chinaSearchBtn) chinaSearchBtn.addEventListener("click", triggerChinaSearch);
+    if (chinaSearchInput) {
+      chinaSearchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          triggerChinaSearch();
+        }
+      });
+    }
+    for (const presetBtn of shadowRoot.querySelectorAll("[data-ce-china-preset]")) {
+      presetBtn.addEventListener("click", () => {
+        const idx = Number(presetBtn.getAttribute("data-ce-china-preset"));
+        const preset = Filters.CHINA_CATEGORY_PRESETS[idx];
+        if (!preset) return;
+        updateFilter({ origin: "china_global" });
+        window.location.href = preset.url;
+      });
+    }
+
     shadowRoot.getElementById("ce-apply-native").addEventListener("click", () => {
+      if (!Filters.supportsNativeFilterUrl(window.location.href)) {
+        showToast("请先进入中国商品馆、类目页或搜索关键词，再同步 Ozon 服务端筛选", "warn");
+        return;
+      }
       const nextUrl = Filters.buildOzonNativeFilterUrl(
         window.location.href,
         state.filters,
-        state.rubCnyRate
+        state.nativeFilters
       );
       if (nextUrl === window.location.href) {
-        showToast("当前页面已应用该原生筛选参数", "info");
+        showToast("当前页面已与 Ozon 服务端筛选参数一致", "info");
         return;
       }
+      showToast("正在同步到 Ozon 服务端筛选...", "info");
       window.location.href = nextUrl;
     });
 
@@ -1226,21 +2113,71 @@
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
-    // Ozon 为 SPA，切页时重扫并重建详情态
     setInterval(() => {
       if (window.location.href !== state.currentUrl) {
         state.currentUrl = window.location.href;
         state.detailProduct = null;
         state.selectedSkus.clear();
         state.cardRecords.clear();
+        syncNativeFiltersFromCurrentUrl();
+        syncInputsFromState();
         ingestInitialSsrStates();
         scheduleScan();
       }
     }, 700);
 
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && (changes.championOzonSettings || changes.gongluOzonBridgeTokens)) {
+      if (area !== "local") return;
+      if (changes.championOzonSettings || changes.gongluOzonBridgeTokens) {
         syncErpContext(true);
+      }
+      if (changes[DISPLAY_PREFS_KEY]?.newValue) {
+        const prefs = changes[DISPLAY_PREFS_KEY].newValue;
+        state.displayPrefs = {
+          autoZh: typeof prefs.autoZh === "boolean" ? prefs.autoZh : null,
+          autoCny: typeof prefs.autoCny === "boolean" ? prefs.autoCny : null,
+        };
+        syncDisplaySwitchesUi();
+      }
+    });
+
+    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.action === "TOGGLE_PANEL") {
+        state.collapsed = !state.collapsed;
+        persistCollapsed();
+        applyCollapsedState();
+        sendResponse({ ok: true, collapsed: state.collapsed });
+        return;
+      }
+      if (message?.action === "GET_OZON_DISPLAY_STATE") {
+        fetchOzonDisplayState()
+          .then((live) => sendResponse({ ok: true, ...live, prefs: state.displayPrefs }))
+          .catch(() => sendResponse({
+            ok: true,
+            language: state.ozonLanguage,
+            currency: getActiveCurrency(),
+            prefs: state.displayPrefs,
+          }));
+        return true;
+      }
+      if (message?.action === "SET_OZON_DISPLAY") {
+        (async () => {
+          const patch = {};
+          let targetLocale = "";
+          let targetCurrency = "";
+          if (typeof message.zh === "boolean") {
+            patch.autoZh = message.zh;
+            targetLocale = message.zh ? "zh-Hans" : "ru";
+          }
+          if (typeof message.cny === "boolean") {
+            patch.autoCny = message.cny;
+            targetCurrency = message.cny ? "CNY" : "RUB";
+          }
+          await persistDisplayPrefs(patch);
+          const res = await applyOzonNativeDisplay({ targetLocale, targetCurrency, reload: true });
+          sendResponse(res);
+        })();
+        return true;
       }
     });
   }
@@ -1249,7 +2186,7 @@
     await loadPersistedUiState();
     mountPanel();
     ingestInitialSsrStates();
-    await syncErpContext(false);
+    await Promise.all([syncErpContext(false), ensurePreferredDisplayOnLoad()]);
     scanPage();
     startWatchers();
   }

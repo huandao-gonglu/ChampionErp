@@ -1,5 +1,13 @@
+const DISPLAY_PREFS_KEY = "championOzonDisplayPrefs";
+const CHINA_PAVILION_URL = "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/";
+
 const els = {
   badge: document.getElementById("status-badge"),
+  toggleZh: document.getElementById("toggle-zh"),
+  toggleCny: document.getElementById("toggle-cny"),
+  zhSub: document.getElementById("zh-sub"),
+  cnySub: document.getElementById("cny-sub"),
+  fetchDetail: document.getElementById("fetch-detail"),
   modeDesktop: document.getElementById("mode-desktop"),
   modeDirect: document.getElementById("mode-direct"),
   desktopSection: document.getElementById("desktop-section"),
@@ -17,19 +25,18 @@ const els = {
   loginEmail: document.getElementById("login-email"),
   loginPassword: document.getElementById("login-password"),
   loginBtn: document.getElementById("login-btn"),
-  fallbackRate: document.getElementById("fallback-rate"),
-  fetchDetail: document.getElementById("fetch-detail"),
-  savePrefsBtn: document.getElementById("save-prefs-btn"),
-  curRate: document.getElementById("cur-rate"),
+  curDisplay: document.getElementById("cur-display"),
   todayCount: document.getElementById("today-count"),
   inboxTotal: document.getElementById("inbox-total"),
   inboxOzon: document.getElementById("inbox-ozon"),
   refreshBtn: document.getElementById("refresh-btn"),
+  togglePanelBtn: document.getElementById("toggle-panel-btn"),
   openOzonChina: document.getElementById("open-ozon-china"),
   msg: document.getElementById("msg"),
 };
 
 let lastContext = null;
+let activeOzonTabId = null;
 
 function setMsg(text, kind = "") {
   els.msg.textContent = text;
@@ -48,12 +55,122 @@ function send(message) {
   });
 }
 
+function sendToOzonTab(tabId, message) {
+  return new Promise((resolve) => {
+    if (!tabId) {
+      resolve({ ok: false });
+      return;
+    }
+    chrome.tabs.sendMessage(tabId, message, (res) => {
+      if (chrome.runtime.lastError) {
+        resolve({ ok: false, error: chrome.runtime.lastError.message });
+        return;
+      }
+      resolve(res || { ok: false });
+    });
+  });
+}
+
 function renderModeToggle(mode) {
   const isDesktop = mode !== "direct";
   els.modeDesktop.classList.toggle("active", isDesktop);
   els.modeDirect.classList.toggle("active", !isDesktop);
   els.desktopSection.style.display = isDesktop ? "flex" : "none";
   els.directSection.style.display = isDesktop ? "none" : "flex";
+}
+
+function renderDisplaySummary(langCode, currencyCode) {
+  const isZh = String(langCode || "").toLowerCase().startsWith("zh");
+  const curr = String(currencyCode || "").toUpperCase();
+  if (langCode || curr) {
+    const langLabel = isZh ? "中文" : (langCode || "默认");
+    els.curDisplay.textContent = `${langLabel} · ${curr || "-"}`;
+  } else {
+    els.curDisplay.textContent = "未在 Ozon 页";
+  }
+}
+
+async function loadDisplayPrefsAndLiveTab() {
+  const stored = await chrome.storage.local.get(DISPLAY_PREFS_KEY);
+  const prefs = stored[DISPLAY_PREFS_KEY] && typeof stored[DISPLAY_PREFS_KEY] === "object"
+    ? stored[DISPLAY_PREFS_KEY]
+    : {};
+
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const url = String(tab?.url || "");
+    const onOzon = /^https:\/\/(?:www\.)?ozon\.(?:ru|by|kz)\//i.test(url);
+    activeOzonTabId = onOzon && tab?.id ? tab.id : null;
+    if (els.togglePanelBtn) els.togglePanelBtn.style.display = activeOzonTabId ? "inline-block" : "none";
+    if (els.openOzonChina) els.openOzonChina.style.display = activeOzonTabId ? "none" : "inline-block";
+  } catch {
+    activeOzonTabId = null;
+  }
+
+  let liveLang = "";
+  let liveCurrency = "";
+  if (activeOzonTabId) {
+    const res = await sendToOzonTab(activeOzonTabId, { action: "GET_OZON_DISPLAY_STATE" });
+    if (res?.ok) {
+      liveLang = String(res.language || "");
+      liveCurrency = String(res.currency || "");
+    }
+  }
+
+  const zhChecked = liveLang
+    ? liveLang.toLowerCase().startsWith("zh")
+    : Boolean(prefs.autoZh);
+  const cnyChecked = liveCurrency
+    ? liveCurrency.toUpperCase() === "CNY"
+    : Boolean(prefs.autoCny);
+
+  els.toggleZh.checked = zhChecked;
+  els.toggleCny.checked = cnyChecked;
+  els.zhSub.textContent = liveLang
+    ? (liveLang.toLowerCase().startsWith("zh") ? "当前：简体中文" : `当前：${liveLang}`)
+    : "打开后自动设为中文";
+  els.cnySub.textContent = liveCurrency
+    ? `当前：${liveCurrency}`
+    : "打开后自动设为 CNY";
+  renderDisplaySummary(liveLang, liveCurrency);
+}
+
+async function applyDisplayToggle(kind, enabled) {
+  const stored = await chrome.storage.local.get(DISPLAY_PREFS_KEY);
+  const prev = stored[DISPLAY_PREFS_KEY] && typeof stored[DISPLAY_PREFS_KEY] === "object"
+    ? stored[DISPLAY_PREFS_KEY]
+    : {};
+  const next = {
+    ...prev,
+    ...(kind === "zh" ? { autoZh: Boolean(enabled) } : { autoCny: Boolean(enabled) }),
+  };
+  await chrome.storage.local.set({ [DISPLAY_PREFS_KEY]: next });
+
+  if (!activeOzonTabId) {
+    setMsg(
+      enabled
+        ? `已开启「${kind === "zh" ? "中文" : "CNY"}」，打开 Ozon 页面时将自动设置。`
+        : `已关闭「${kind === "zh" ? "中文" : "CNY"}」自动设置。`,
+      "ok"
+    );
+    return;
+  }
+
+  els.toggleZh.disabled = true;
+  els.toggleCny.disabled = true;
+  setMsg(`正在设置 Ozon 页面${kind === "zh" ? (enabled ? "为中文" : "为俄文") : (enabled ? "为 CNY" : "为 RUB")}...`);
+  try {
+    const payload = kind === "zh" ? { action: "SET_OZON_DISPLAY", zh: Boolean(enabled) } : { action: "SET_OZON_DISPLAY", cny: Boolean(enabled) };
+    const res = await sendToOzonTab(activeOzonTabId, payload);
+    if (res?.ok) {
+      setMsg("已下发 Ozon 原生设置，页面正在刷新生效...", "ok");
+    } else {
+      setMsg(res?.error || "请先刷新当前 Ozon 页面后再切换。", "err");
+    }
+  } finally {
+    els.toggleZh.disabled = false;
+    els.toggleCny.disabled = false;
+  }
 }
 
 function renderContext(res) {
@@ -65,10 +182,9 @@ function renderContext(res) {
     return;
   }
 
-  const { mode, settings, desktop, detectedDesktops = [], session, rate, imported, today } = res;
+  const { mode, settings, desktop, detectedDesktops = [], session, imported, today } = res;
   renderModeToggle(mode || settings.connectionMode);
   els.erpUrl.value = settings.erpBaseUrl || "http://127.0.0.1:5050";
-  els.fallbackRate.value = settings.fallbackRubCnyRate ?? 12.5;
   els.fetchDetail.checked = settings.fetchDetailOnImport !== false;
 
   if ((mode || settings.connectionMode) === "desktop") {
@@ -141,8 +257,6 @@ function renderContext(res) {
     }
   }
 
-  const rubCny = Number(rate?.rubCnyRate || settings.fallbackRubCnyRate || 12.5);
-  els.curRate.textContent = `1¥ = ${rubCny.toFixed(2)}₽ (${rate?.source === "erp" ? "ERP" : "备用"})`;
   els.todayCount.textContent = `${today?.imported ?? 0} 件`;
   els.inboxTotal.textContent = imported?.ok ? `${imported.total} 件` : "-";
   els.inboxOzon.textContent = imported?.ok ? `${imported.ozonCount} 件` : "-";
@@ -161,9 +275,28 @@ async function ensureHostPermissionIfNeeded(urlString) {
 
 async function load(forceRefresh = false) {
   setMsg("正在同步连接状态...");
-  const res = await send({ action: "GET_CONTEXT", forceRefresh });
+  const [res] = await Promise.all([
+    send({ action: "GET_CONTEXT", forceRefresh }),
+    loadDisplayPrefsAndLiveTab(),
+  ]);
   renderContext(res);
 }
+
+els.toggleZh.addEventListener("change", () => {
+  applyDisplayToggle("zh", els.toggleZh.checked);
+});
+
+els.toggleCny.addEventListener("change", () => {
+  applyDisplayToggle("cny", els.toggleCny.checked);
+});
+
+els.fetchDetail.addEventListener("change", async () => {
+  const res = await send({
+    action: "SAVE_SETTINGS",
+    settings: { fetchDetailOnImport: els.fetchDetail.checked },
+  });
+  renderContext(res);
+});
 
 els.modeDesktop.addEventListener("click", async () => {
   setMsg("正在切换到本地桌面端免登录桥接...");
@@ -227,19 +360,6 @@ els.saveDirectBtn.addEventListener("click", async () => {
     settings: {
       connectionMode: "direct",
       erpBaseUrl: url,
-      fallbackRubCnyRate: Number(els.fallbackRate.value) || 12.5,
-      fetchDetailOnImport: els.fetchDetail.checked,
-    },
-  });
-  renderContext(res);
-});
-
-els.savePrefsBtn.addEventListener("click", async () => {
-  setMsg("正在保存选项...");
-  const res = await send({
-    action: "SAVE_SETTINGS",
-    settings: {
-      fallbackRubCnyRate: Number(els.fallbackRate.value) || 12.5,
       fetchDetailOnImport: els.fetchDetail.checked,
     },
   });
@@ -271,8 +391,17 @@ els.loginBtn.addEventListener("click", async () => {
 els.refreshBtn.addEventListener("click", () => load(true));
 els.openDesktopLibrary.addEventListener("click", () => send({ action: "OPEN_ERP_LIBRARY" }));
 els.openWebLibrary.addEventListener("click", () => send({ action: "OPEN_ERP_LIBRARY" }));
+els.togglePanelBtn.addEventListener("click", async () => {
+  if (!activeOzonTabId) return;
+  try {
+    await chrome.tabs.sendMessage(activeOzonTabId, { action: "TOGGLE_PANEL" });
+    window.close();
+  } catch {
+    setMsg("请先刷新当前 Ozon 页面后再控制页内面板。", "err");
+  }
+});
 els.openOzonChina.addEventListener("click", () => {
-  chrome.tabs.create({ url: "https://www.ozon.ru/search/?from_global=true" });
+  chrome.tabs.create({ url: CHINA_PAVILION_URL });
 });
 
 load(false);

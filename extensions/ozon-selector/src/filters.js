@@ -1,8 +1,36 @@
-/* Ozon 选品筛选引擎与 Ozon 原生 URL 筛选同步。 */
+/* Ozon 选品筛选引擎与 Ozon 原生 URL 服务端筛选同步（原生粗筛优先 + 插件轻量补筛 + 防风控无塌缩隐藏）。 */
 (function initOzonFilters(globalScope) {
+  const CHINA_PAVILION_URL = "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/";
+  const OZON_GLOBAL_URL = "https://www.ozon.ru/highlight/ozon-global-155600/";
+
+  const OZON_SORT_OPTIONS = [
+    { value: "", label: "默认排序（流行）" },
+    { value: "new", label: "新品优先" },
+    { value: "price", label: "价格从低到高" },
+    { value: "price_desc", label: "价格从高到低" },
+    { value: "rating", label: "高评分优先" },
+    { value: "discount", label: "大幅折扣" },
+  ];
+
+  const OZON_DELIVERY_OPTIONS = [
+    { value: "", label: "配送不限" },
+    { value: "1", label: "今天达" },
+    { value: "2", label: "明天达" },
+    { value: "4", label: "最多 3 天" },
+    { value: "8", label: "最多 7 天" },
+  ];
+
+  const DEFAULT_NATIVE_FILTERS = {
+    minPrice: "",
+    maxPrice: "",
+    sorting: "", // "" | new | price | price_desc | rating | discount
+    highRating: false, // is_high_rating=t
+    chinaCountry: false, // country=20（原产国：中国）
+    delivery: "", // "" | "1" | "2" | "4" | "8"
+  };
+
   const DEFAULT_FILTERS = {
     origin: "all", // all | china_global | local_ru
-    priceCurrency: "RUB", // RUB | CNY
     minPrice: "",
     maxPrice: "",
     minRating: "",
@@ -13,13 +41,26 @@
     excludeKeywords: "",
     hideAds: false,
     hideImported: false,
-    displayMode: "dim", // dim | hide
+    // dim（置灰弱化）| placeholder（visibility:hidden 占位隐藏，严禁 display:none 导致虚拟列表塌缩触发风控）
+    displayMode: "dim",
   };
+
+  const CHINA_CATEGORY_PRESETS = [
+    { label: "中国商品馆", url: CHINA_PAVILION_URL },
+    { label: "Ozon Global", url: OZON_GLOBAL_URL },
+    { label: "电子数码·海外", url: "https://www.ozon.ru/category/elektronika-15500/?from_global=true" },
+    { label: "家居日用·海外", url: "https://www.ozon.ru/category/dom-i-sad-14500/?from_global=true" },
+  ];
 
   function toOptionalNumber(value) {
     if (value === null || value === undefined || value === "") return null;
     const num = Number(String(value).trim().replace(",", "."));
     return Number.isFinite(num) ? num : null;
+  }
+
+  function normalizeDisplayMode(mode) {
+    if (mode === "placeholder" || mode === "hide") return "placeholder";
+    return "dim";
   }
 
   function splitKeywords(raw) {
@@ -29,25 +70,8 @@
       .filter(Boolean);
   }
 
-  function toRub(amount, currency, rubCnyRate) {
-    if (amount === null) return null;
-    if (currency === "CNY") {
-      const rate = Number(rubCnyRate) > 0 ? Number(rubCnyRate) : 12.5;
-      return amount * rate;
-    }
-    return amount;
-  }
-
-  function rubToCny(rub, rubCnyRate) {
-    const val = Number(rub);
-    const rate = Number(rubCnyRate);
-    if (!Number.isFinite(val) || val <= 0 || !Number.isFinite(rate) || rate <= 0) return null;
-    return val / rate;
-  }
-
   function evaluateProduct(product, filters, context = {}) {
     const f = { ...DEFAULT_FILTERS, ...(filters || {}) };
-    const rubCnyRate = Number(context.rubCnyRate) > 0 ? Number(context.rubCnyRate) : 12.5;
     const importedSkus = context.importedSkus instanceof Set ? context.importedSkus : new Set();
     const reasons = [];
 
@@ -58,18 +82,19 @@
       reasons.push("非俄区本土发货");
     }
 
-    // 2. 价格区间（支持 RUB / CNY）
-    const minRub = toRub(toOptionalNumber(f.minPrice), f.priceCurrency, rubCnyRate);
-    const maxRub = toRub(toOptionalNumber(f.maxPrice), f.priceCurrency, rubCnyRate);
-    if (minRub !== null || maxRub !== null) {
-      if (product.priceRub === null || product.priceRub === undefined) {
+    // 2. 价格区间（按 Ozon 当前页面展示币种直接比对）
+    const minPrice = toOptionalNumber(f.minPrice);
+    const maxPrice = toOptionalNumber(f.maxPrice);
+    const productPrice = product.price ?? product.priceRub ?? null;
+    if (minPrice !== null || maxPrice !== null) {
+      if (productPrice === null || productPrice === undefined) {
         reasons.push("缺少价格");
       } else {
-        if (minRub !== null && product.priceRub < minRub) {
-          reasons.push(`低于最低价 (${Math.round(minRub)}₽)`);
+        if (minPrice !== null && productPrice < minPrice) {
+          reasons.push(`低于最低价 (${minPrice})`);
         }
-        if (maxRub !== null && product.priceRub > maxRub) {
-          reasons.push(`高于最高价 (${Math.round(maxRub)}₽)`);
+        if (maxPrice !== null && productPrice > maxPrice) {
+          reasons.push(`高于最高价 (${maxPrice})`);
         }
       }
     }
@@ -148,11 +173,25 @@
     );
   }
 
+  function isChinaPavilionUrl(urlString) {
+    try {
+      const parsed = new URL(urlString);
+      return parsed.pathname.toLowerCase().includes("tovary-iz-kitaya");
+    } catch {
+      return false;
+    }
+  }
+
   function isGlobalContextUrl(urlString) {
     try {
       const parsed = new URL(urlString);
       const path = parsed.pathname.toLowerCase();
-      if (path.includes("tovary-iz-kitaya") || path.includes("iz-za-rubezha") || path.includes("/global")) {
+      if (
+        path.includes("tovary-iz-kitaya") ||
+        path.includes("ozon-global") ||
+        path.includes("iz-za-rubezha") ||
+        path.includes("/global")
+      ) {
         return true;
       }
       const fromGlobal = parsed.searchParams.get("from_global");
@@ -163,70 +202,195 @@
     }
   }
 
+  function formatCleanNumberString(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return "";
+    return Number.isInteger(val) ? String(val) : String(Number(val.toFixed(2)));
+  }
+
   /**
-   * 将价格区间与中国馆/海外发货条件写入 Ozon 原生 URL 查询参数，便于服务端翻页精准返回。
+   * 从 Ozon 当前页面 URL 回读原生服务端筛选与排序参数，避免与 Ozon 左侧筛选栏冲突。
    */
-  function buildOzonNativeFilterUrl(currentUrl, filters, rubCnyRate = 12.5) {
+  function parseOzonNativeFiltersFromUrl(urlString) {
+    const out = { ...DEFAULT_NATIVE_FILTERS };
+    try {
+      const parsed = new URL(urlString);
+      const rawPrice = parsed.searchParams.get("currency_price") || "";
+      if (rawPrice.includes(";")) {
+        const [rawLow, rawHigh] = rawPrice.split(";");
+        const low = toOptionalNumber(rawLow);
+        const high = toOptionalNumber(rawHigh);
+        if (low !== null && low > 0) out.minPrice = formatCleanNumberString(low);
+        if (high !== null && high > 0 && high < 9000000) out.maxPrice = formatCleanNumberString(high);
+      }
+
+      const sorting = String(parsed.searchParams.get("sorting") || "").trim();
+      if (sorting && sorting !== "score" && OZON_SORT_OPTIONS.some((o) => o.value === sorting)) {
+        out.sorting = sorting;
+      }
+
+      const highRating = parsed.searchParams.get("is_high_rating");
+      out.highRating = highRating === "t" || highRating === "true" || highRating === "1";
+
+      const countryVals = parsed.searchParams
+        .getAll("country")
+        .flatMap((v) => String(v).split(","))
+        .map((v) => v.trim());
+      out.chinaCountry = countryVals.includes("20");
+
+      const delivery = String(parsed.searchParams.get("delivery") || "").trim();
+      if (OZON_DELIVERY_OPTIONS.some((o) => o.value && o.value === delivery)) {
+        out.delivery = delivery;
+      }
+    } catch {}
+    return out;
+  }
+
+  /**
+   * 将价格区间、排序、高评级、中国原产国、配送时效与海外发货写入 Ozon 原生 URL，
+   * 由 Ozon 服务端直接返回精准商品，大幅减少翻页与风控风险；同时保留用户在 Ozon 左侧栏勾选的品牌/类目等参数。
+   */
+  function buildOzonNativeFilterUrl(currentUrl, filters, nativeOverrides = null) {
     const parsed = new URL(currentUrl);
     const f = { ...DEFAULT_FILTERS, ...(filters || {}) };
+    const n = {
+      ...DEFAULT_NATIVE_FILTERS,
+      minPrice: f.minPrice,
+      maxPrice: f.maxPrice,
+      ...(nativeOverrides || {}),
+    };
 
-    // 价格区间：currency_price=min.000;max.000
-    const minRub = toRub(toOptionalNumber(f.minPrice), f.priceCurrency, rubCnyRate);
-    const maxRub = toRub(toOptionalNumber(f.maxPrice), f.priceCurrency, rubCnyRate);
-    if (minRub !== null || maxRub !== null) {
-      const low = minRub !== null ? Math.max(0, Math.floor(minRub)) : 0;
-      const high = maxRub !== null ? Math.max(low, Math.ceil(maxRub)) : 9999999;
-      parsed.searchParams.set("currency_price", `${low}.000;${high}.000`);
+    // 1. 价格区间：currency_price=min.000;max.000（实测按页面当前币种计价）
+    const minVal = toOptionalNumber(n.minPrice);
+    const maxVal = toOptionalNumber(n.maxPrice);
+    if (minVal !== null || maxVal !== null) {
+      const low = minVal !== null ? Math.max(0, minVal) : 0;
+      const high = maxVal !== null ? Math.max(low, maxVal) : 9999999;
+      parsed.searchParams.set("currency_price", `${low.toFixed(3)};${high.toFixed(3)}`);
     } else {
       parsed.searchParams.delete("currency_price");
     }
 
-    // 发货地：海外/中国馆原生参数
-    if (f.origin === "china_global") {
-      parsed.searchParams.set("from_global", "true");
+    // 2. 排序：sorting=new | price | price_desc | rating | discount
+    if (n.sorting && n.sorting !== "score") {
+      parsed.searchParams.set("sorting", n.sorting);
     } else {
-      parsed.searchParams.delete("from_global");
-      parsed.searchParams.delete("is_from_abroad");
+      parsed.searchParams.delete("sorting");
     }
 
-    // 评分下限：Ozon 原生高分筛选开关（>=4.5）
+    // 3. 高评级：is_high_rating=t（原生勾选，或评分下限 >= 4.5）
     const minRating = toOptionalNumber(f.minRating);
-    if (minRating !== null && minRating >= 4.5) {
+    if (n.highRating || (minRating !== null && minRating >= 4.5)) {
       parsed.searchParams.set("is_high_rating", "t");
     } else {
       parsed.searchParams.delete("is_high_rating");
     }
 
-    // 切换条件时回到第一页
+    // 4. 原产国：中国 (country=20)，保留已勾选的其他国家
+    const existingCountries = parsed.searchParams
+      .getAll("country")
+      .flatMap((v) => String(v).split(","))
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const nextCountries = existingCountries.filter((c) => c !== "20");
+    if (n.chinaCountry) {
+      nextCountries.unshift("20");
+    }
+    parsed.searchParams.delete("country");
+    if (nextCountries.length > 0) {
+      parsed.searchParams.set("country", nextCountries.join(","));
+    }
+
+    // 5. 配送时效：delivery=1|2|4|8（仅搜索/类目页原生支持）
+    if (n.delivery && OZON_DELIVERY_OPTIONS.some((o) => o.value === n.delivery)) {
+      parsed.searchParams.set("delivery", n.delivery);
+    } else {
+      parsed.searchParams.delete("delivery");
+    }
+
+    // 6. 海外参数：非中国馆页勾选仅中国馆时补 from_global=true
+    if (f.origin === "china_global" && !isChinaPavilionUrl(currentUrl)) {
+      parsed.searchParams.set("from_global", "true");
+    } else if (f.origin !== "china_global") {
+      parsed.searchParams.delete("from_global");
+      parsed.searchParams.delete("is_from_abroad");
+    }
+
+    // 切换原生筛选时回到第一页，清理虚拟分页游标
     parsed.searchParams.delete("page");
+    parsed.searchParams.delete("layout_page_index");
+    parsed.searchParams.delete("paginator_token");
+    return parsed.toString();
+  }
+
+  function isOzonHomePage(currentUrl) {
+    try {
+      const parsed = new URL(currentUrl);
+      const path = parsed.pathname.replace(/\/+$/, "");
+      return path === "" || path === "/my";
+    } catch {
+      return false;
+    }
+  }
+
+  function supportsNativeFilterUrl(currentUrl) {
+    try {
+      const parsed = new URL(currentUrl);
+      const path = parsed.pathname.toLowerCase();
+      if (path.startsWith("/category/") || path.startsWith("/highlight/")) {
+        return true;
+      }
+      if (path.startsWith("/search")) {
+        return Boolean((parsed.searchParams.get("text") || "").trim());
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function buildChinaSearchUrl(keyword, origin = "https://www.ozon.ru") {
+    const clean = String(keyword || "").trim();
+    const parsed = new URL("/highlight/tovary-iz-kitaya-935133/", origin);
+    if (clean) {
+      parsed.searchParams.set("text", clean);
+    }
     return parsed.toString();
   }
 
   function buildChinaPavilionUrl(currentUrl) {
     try {
       const parsed = new URL(currentUrl);
-      const path = parsed.pathname.toLowerCase();
-      if (path.startsWith("/search") || path.startsWith("/category")) {
-        parsed.searchParams.set("from_global", "true");
-        parsed.searchParams.delete("page");
-        return parsed.toString();
+      const text = (parsed.searchParams.get("text") || "").trim();
+      const target = new URL("/highlight/tovary-iz-kitaya-935133/", parsed.origin);
+      if (text) {
+        target.searchParams.set("text", text);
       }
-      return `${parsed.origin}/search/?from_global=true`;
+      return target.toString();
     } catch {
-      return "https://www.ozon.ru/search/?from_global=true";
+      return CHINA_PAVILION_URL;
     }
   }
 
   const api = {
+    CHINA_PAVILION_URL,
+    OZON_GLOBAL_URL,
+    OZON_SORT_OPTIONS,
+    OZON_DELIVERY_OPTIONS,
+    DEFAULT_NATIVE_FILTERS,
     DEFAULT_FILTERS,
+    CHINA_CATEGORY_PRESETS,
     toOptionalNumber,
+    normalizeDisplayMode,
     splitKeywords,
-    toRub,
-    rubToCny,
     evaluateProduct,
     hasActiveFilters,
+    isChinaPavilionUrl,
     isGlobalContextUrl,
+    isOzonHomePage,
+    supportsNativeFilterUrl,
+    parseOzonNativeFiltersFromUrl,
     buildOzonNativeFilterUrl,
+    buildChinaSearchUrl,
     buildChinaPavilionUrl,
   };
 

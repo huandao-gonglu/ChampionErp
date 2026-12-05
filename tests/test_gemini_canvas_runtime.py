@@ -403,7 +403,7 @@ def test_multi_account_rotation_and_rate_limit_failover(tmp_path, monkeypatch, m
             return {"result": {"value": next(responses)}}
 
     @contextmanager
-    def connect(app_dir, target_model, timeout, force_login=False):
+    def connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
         seen_profiles.append(target_model.get("browser_profile"))
         yield Cdp(), "frame", 1
 
@@ -502,7 +502,7 @@ def test_canvas_hot_path_atomic_claim_cache_and_sync_throttle(tmp_path, monkeypa
     warmed = []
 
     @contextmanager
-    def fake_connect(app_dir, target_model, timeout, force_login=False):
+    def fake_connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
         warmed.append(target_model.get("browser_profile"))
         yield object(), "f", 1
 
@@ -620,21 +620,26 @@ def test_multi_account_warm_401_non_interactive_refresh_fails_over_without_popup
         def call(self, method, params, **kwargs):
             return {"result": {"value": self._payload}}
 
+    acct1_calls = 0
+
     @contextmanager
     def connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+        nonlocal acct1_calls
         profile = target_model.get("browser_profile")
         calls.append((profile, force_login, allow_interactive))
-        if profile == "acct_1" and allow_interactive:
-            yield FakeCdp(True, {"authenticationRequired": True, "status": 401, "error": "HTTP 401"}), "frame", 1
-        elif profile == "acct_1" and not allow_interactive:
-            raise canvas.gemini_browser_session.CanvasLoginRequired("账号已过期")
+        if profile == "acct_1":
+            acct1_calls += 1
+            if acct1_calls == 1:
+                yield FakeCdp(True, {"authenticationRequired": True, "status": 401, "error": "HTTP 401"}), "frame", 1
+            else:
+                raise canvas.gemini_browser_session.CanvasLoginRequired("账号已过期")
         else:
             yield FakeCdp(False, {"images": [{"data": base64.b64encode(blue).decode(), "mimeType": "image/png"}]}), "frame", 1
 
     monkeypatch.setattr(canvas, "_connection", connect)
     results = canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "改为蓝色", [source]))
     assert calls == [
-        ("acct_1", False, True),
+        ("acct_1", False, False),
         ("acct_1", False, False),
         ("acct_2", False, True),
     ]
@@ -744,7 +749,7 @@ def test_enabled_accounts_scale_concurrency_linearly_with_guardrail_and_load_spr
     monkeypatch.setattr(canvas, "_rr_cursor", 0)
 
     @contextmanager
-    def fake_connect(app_dir, target_model, timeout, force_login=False):
+    def fake_connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
         yield object(), "f", 1
 
     monkeypatch.setattr(canvas, "_connection", fake_connect)
@@ -1096,7 +1101,7 @@ def test_saturated_accounts_claim_first_freed_account_without_hol_blocking_and_e
 
     monkeypatch.setattr(canvas.gemini_browser_session, "connect_gemini_page", fake_connect)
     monkeypatch.setattr(canvas, "_evaluate", fake_evaluate)
-    monkeypatch.setattr(canvas, "_canvas_context", lambda cdp, *, expected_url="": ("frame-1", 1))
+    monkeypatch.setattr(canvas, "_canvas_context", lambda cdp, *, expected_url="", **_kw: ("frame-1", 1))
 
     provider = canvas.GeminiCanvasProvider()
     req = AiImageEditRequest(tmp_path, model, "改为蓝色", [source])
@@ -1121,3 +1126,287 @@ def test_saturated_accounts_claim_first_freed_account_without_hol_blocking_and_e
             a1_release.set()
         for fut in first_four:
             assert fut.result(timeout=5)[0]["bytes"] == blue
+
+
+def test_logout_canvas_account_checks_busy_and_clears_runtime_state(monkeypatch, tmp_path):
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_cooldown_until", {"acct_1": canvas.time.monotonic() + 120})
+    pool = canvas.AdaptiveAccountPool(jitter=lambda: 0.0)
+    pool.record_rate_limit("acct_1", request_id="r1", sent_at=0.0, now=canvas.time.monotonic())
+    monkeypatch.setattr(canvas, "_rate_pool", pool)
+    monkeypatch.setattr(canvas, "_warm_contexts", {
+        (str(tmp_path), "acct_1", "https://gemini.google.com/share/test"): ("p1", "f", 1),
+        (str(tmp_path), "acct_2", "https://gemini.google.com/share/test"): ("p2", "f", 2),
+    })
+    monkeypatch.setattr(canvas, "_last_synced_status", {"acct_1": ("a@gmail.com", "A", "signed_in", "")})
+    monkeypatch.setattr(canvas, "_check_cache", {(str(tmp_path), "u", ("acct_1",)): (canvas.time.monotonic() + 60, 1, 2)})
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_exclusive_profiles", set())
+
+    ipc_calls = []
+
+    def fake_request(action, **kw):
+        ipc_calls.append((action, kw))
+        return {
+            "owner_hash": "owner-a",
+            "accounts": [{"id": "acct_2", "profile": "acct_2", "status": "signed_in", "enabled": True}],
+        }
+
+    monkeypatch.setattr(canvas.embedded_browser, "request", fake_request)
+
+    # 在途或已抢占的账号拒绝注销。
+    canvas._profile_inflight["acct_1"] = 1
+    with pytest.raises(RuntimeError, match="正在执行修图任务"):
+        canvas.logout_canvas_account("acct_1")
+    canvas._profile_inflight.clear()
+
+    canvas._claim_profile("acct_1")
+    with pytest.raises(RuntimeError, match="正在执行修图任务"):
+        canvas.logout_canvas_account("acct_1")
+    canvas._release_profile_claim("acct_1")
+    assert ipc_calls == []
+
+    # 空闲账号可正常注销，且清理冷却、AIMD 降载、热页缓存与状态同步缓存，不影响其他账号。
+    out = canvas.logout_canvas_account("acct_1")
+    assert out["ok"] is True
+    assert [item["profile"] for item in out["accounts"]] == ["acct_2"]
+    assert ipc_calls == [("canvas_account_logout", {"timeout": 15, "profile": "acct_1"})]
+    assert "acct_1" not in canvas._cooldown_until
+    assert canvas._rate_pool.scale_for("acct_1") == 1.0
+    assert "acct_1" not in canvas._last_synced_status
+    assert canvas._check_cache == {}
+    assert list(canvas._warm_contexts.keys()) == [(str(tmp_path), "acct_2", "https://gemini.google.com/share/test")]
+    assert "acct_1" not in canvas._exclusive_profiles
+
+
+def test_multi_account_preflight_skips_expired_without_popup_and_falls_back_once_when_all_expired(
+    tmp_path, monkeypatch, model,
+):
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(jitter=lambda: 0.0))
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+
+    registry = [
+        {"id": "acct_1", "profile": "acct_1", "enabled": True, "status": "signed_in"},
+        {"id": "acct_2", "profile": "acct_2", "enabled": True, "status": "signed_in"},
+    ]
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [dict(item) for item in registry])
+
+    def fake_sync(profile, **kw):
+        for item in registry:
+            if item["profile"] == profile and kw.get("status"):
+                item["status"] = kw["status"]
+        return {}
+
+    monkeypatch.setattr(canvas, "_sync_account_status", fake_sync)
+
+    # 1. 一好一坏：并行预检均不弹登录窗，坏账号写入 login_required，返回健康账号并发并命中后续缓存。
+    calls = []
+
+    @contextmanager
+    def partial_expired(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+        profile = target_model["browser_profile"]
+        calls.append((profile, allow_interactive))
+        if profile == "acct_1":
+            raise canvas.gemini_browser_session.CanvasLoginRequired("会话已过期")
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", partial_expired)
+    res = canvas.check_canvas_connection(tmp_path, model)
+    assert res == {"ready_accounts": 1, "max_concurrency": 2}
+    assert all(flag is False for _, flag in calls)
+    assert registry[0]["status"] == "login_required"
+    assert canvas._select_candidate_profiles(model) == ["acct_2"]
+    calls.clear()
+    assert canvas.check_canvas_connection(tmp_path, model) == {"ready_accounts": 1, "max_concurrency": 2}
+    assert calls == []
+
+    # 2. 全部过期：先静默检查全部账号，再仅对最后一个过期账号发起一次交互登录兜底。
+    canvas._check_cache.clear()
+    for item in registry:
+        item["status"] = "signed_in"
+    all_calls = []
+
+    @contextmanager
+    def all_expired_then_login(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+        profile = target_model["browser_profile"]
+        all_calls.append((profile, allow_interactive))
+        if not allow_interactive:
+            raise canvas.gemini_browser_session.CanvasLoginRequired("会话已过期")
+        fake_sync(profile, status="signed_in")
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", all_expired_then_login)
+    recovered = canvas.check_canvas_connection(tmp_path, model)
+    assert recovered == {"ready_accounts": 1, "max_concurrency": 2}
+    assert len([c for c in all_calls if c[1] is False]) == 2
+    assert len([c for c in all_calls if c[1] is True]) == 1
+
+
+@pytest.mark.parametrize("prep_exc,expected_reason,expect_login_sync", [
+    (canvas.gemini_browser_session.CanvasLoginRequired("登录失效"), "login_required_switch_account", True),
+    (canvas.CanvasPreparationError("未检测到 Canvas 预览"), "prep_error_switch_account", False),
+    (canvas.gemini_browser_session.CanvasPreparationTimeout("准备超时"), "prep_error_switch_account", False),
+])
+def test_edit_images_fails_over_on_preparation_errors_without_blocking_popup(
+    tmp_path, monkeypatch, model, source, prep_exc, expected_reason, expect_login_sync,
+):
+    blue = png("blue")
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_1", "profile": "acct_1", "enabled": True, "status": "signed_in"},
+        {"id": "acct_2", "profile": "acct_2", "enabled": True, "status": "signed_in"},
+    ])
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(jitter=lambda: 0.0))
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+    synced = []
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: synced.append((a, kw)))
+    calls = []
+
+    class FakeCdp:
+        def call(self, method, params, **kwargs):
+            return {"result": {"value": {"images": [{"data": base64.b64encode(blue).decode(), "mimeType": "image/png"}]}}}
+
+    @contextmanager
+    def connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+        profile = target_model["browser_profile"]
+        calls.append((profile, allow_interactive))
+        if profile == "acct_1":
+            raise prep_exc
+        yield FakeCdp(), "frame", 1
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    results = canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "改为蓝色", [source]))
+    assert results[0]["bytes"] == blue
+    assert calls == [("acct_1", False), ("acct_2", True)]
+    assert results[0]["trace"]["retried_reasons"] == [expected_reason]
+    marked = any(args[0] == "acct_1" and kw.get("status") == "login_required" for args, kw in synced)
+    assert marked is expect_login_sync
+
+
+def test_select_candidate_skips_login_required_and_decorate_clears_expired_rate_limit(monkeypatch, model):
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(jitter=lambda: 0.0))
+    monkeypatch.setattr(canvas, "_profile_inflight", {"acct_2": 1})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_exclusive_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+
+    # 冷却已过期的 rate_limited 装饰为 signed_in 并清空旧错误；Python 侧在途态体现在 busy。
+    decorated = canvas._decorate_accounts([
+        {"id": "acct_1", "profile": "acct_1", "status": "rate_limited", "last_error": "HTTP 429", "busy": False},
+        {"id": "acct_2", "profile": "acct_2", "status": "signed_in", "busy": False},
+    ])
+    assert decorated[0]["status"] == "signed_in"
+    assert decorated[0]["last_error"] == ""
+    assert decorated[0]["cooldown_seconds"] == 0
+    assert decorated[1]["busy"] is True
+
+    # 全部已启用账号均为 login_required / signed_out 时直接拒绝调度。
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_1", "profile": "acct_1", "enabled": True, "status": "login_required"},
+        {"id": "acct_2", "profile": "acct_2", "enabled": True, "status": "signed_out"},
+    ])
+    with pytest.raises(canvas.CanvasPreparationError, match="未登录或登录已过期"):
+        canvas._select_candidate_profiles(model)
+
+    # 仅一个 login_required、另一个在冷却中时，报冷却而不把 login_required 拉去弹窗。
+    canvas._cooldown_until["acct_2"] = canvas.time.monotonic() + 25
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_1", "profile": "acct_1", "enabled": True, "status": "login_required"},
+        {"id": "acct_2", "profile": "acct_2", "enabled": True, "status": "rate_limited"},
+    ])
+    with pytest.raises(RuntimeError, match="限流冷却中"):
+        canvas._select_candidate_profiles(model)
+
+
+def test_default_profile_fallback_and_owner_switch_reset_and_removed_profile_cleanup(tmp_path, monkeypatch, model):
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_active_owner_hash", "")
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    pool = canvas.AdaptiveAccountPool(jitter=lambda: 0.0)
+    monkeypatch.setattr(canvas, "_rate_pool", pool)
+    monkeypatch.setattr(canvas, "_warm_contexts", {})
+    monkeypatch.setattr(canvas, "_last_synced_status", {})
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_rr_cursor", 3)
+
+    # 缺失 browser_profile 时统一回落到 canvas。
+    assert canvas._resolve_profile(model) == "canvas"
+
+    # 首次读取记录 owner-1，随后写入 owner-1 的冷却与缓存。
+    monkeypatch.setattr(canvas.embedded_browser, "request", lambda action, **kw: {
+        "owner_hash": "owner-1",
+        "accounts": [{"id": "canvas", "profile": "canvas", "status": "signed_in", "enabled": True}],
+    })
+    assert len(canvas.list_canvas_accounts()) == 1
+    canvas._cooldown_until["canvas"] = canvas.time.monotonic() + 90
+    pool.record_rate_limit("canvas", request_id="r1", sent_at=0.0, now=canvas.time.monotonic())
+    canvas._warm_contexts[(str(tmp_path), "canvas", "u")] = ("p1", "f", 1)
+    canvas._last_synced_status["canvas"] = ("a@gmail.com", "A", "signed_in", "")
+    canvas._check_cache[(str(tmp_path), "u", ("canvas",))] = (canvas.time.monotonic() + 60, 1, 2)
+
+    # 切换 ERP 账号（owner-2）后，owner-1 的内存状态全部清空。
+    monkeypatch.setattr(canvas.embedded_browser, "request", lambda action, **kw: {
+        "owner_hash": "owner-2",
+        "accounts": [{"id": "canvas", "profile": "canvas", "status": "signed_in", "enabled": True}],
+    })
+    accounts_b = canvas.list_canvas_accounts()
+    assert accounts_b[0]["status"] == "signed_in"
+    assert canvas._cooldown_until == {}
+    assert pool.scale_for("canvas") == 1.0
+    assert canvas._warm_contexts == {}
+    assert canvas._last_synced_status == {}
+    assert canvas._check_cache == {}
+    assert canvas._rr_cursor == 0
+
+    # 去重返回 removed_profiles 时自动清理旧会话缓存，only_if_exists 未命中时不写入 _last_synced_status。
+    canvas._cooldown_until["old_acct"] = canvas.time.monotonic() + 60
+    canvas._warm_contexts[(str(tmp_path), "old_acct", "u")] = ("p-old", "f", 1)
+    canvas._last_synced_status["old_acct"] = ("a@gmail.com", "A", "signed_in", "")
+    monkeypatch.setattr(canvas.embedded_browser, "request", lambda action, **kw: {
+        "owner_hash": "owner-2",
+        "account": {"profile": "new_acct"},
+        "removed_profiles": ["old_acct"],
+        "accounts": [],
+    })
+    canvas._sync_account_status("new_acct", email="a@gmail.com", name="A", status="signed_in", force=True)
+    assert "old_acct" not in canvas._cooldown_until
+    assert "old_acct" not in canvas._last_synced_status
+    assert canvas._warm_contexts == {}
+
+    seen_payloads = []
+
+    def skip_missing(action, **kw):
+        seen_payloads.append(kw)
+        return {"owner_hash": "owner-2", "account": None, "removed_profiles": [], "accounts": []}
+
+    monkeypatch.setattr(canvas.embedded_browser, "request", skip_missing)
+    canvas._sync_account_status("gone_acct", status="login_required", only_if_exists=True, force=True)
+    assert seen_payloads[0]["only_if_exists"] is True
+    assert "gone_acct" not in canvas._last_synced_status
+
+
+def test_canvas_context_does_not_reveal_window_when_allow_reveal_false(monkeypatch):
+    from unittest.mock import Mock
+    page = Mock()
+    clock = [0.0]
+    monkeypatch.setattr(canvas.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(canvas.time, "sleep", lambda _: clock.__setitem__(0, clock[0] + 5))
+    page.call.return_value = {}
+    with pytest.raises(canvas.CanvasPreparationError, match="未检测到 Canvas 应用预览"):
+        canvas._canvas_context(page, timeout=20, allow_reveal=False)
+    page.show.assert_not_called()

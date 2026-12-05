@@ -322,7 +322,7 @@ function createExtensionBridge({
     return true
   }
 
-  async function handleContext(req, res, requestUrl) {
+  async function handleContext(req, res) {
     if (!hasDesktopSession()) {
       sendJson(res, 200, {
         ok: true,
@@ -332,16 +332,13 @@ function createExtensionBridge({
         backendOrigin,
         authenticated: false,
         user: null,
-        rate: null,
         imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
       })
       return
     }
-    let refresh = requestUrl.searchParams.get('refresh') === '1'
     if (req.method === 'POST') {
       try {
-        const body = await readJsonBody(req, 16 * 1024)
-        if (body.refresh) refresh = true
+        await readJsonBody(req, 16 * 1024)
       } catch (err) {
         sendJson(res, err.statusCode || 400, { ok: false, error_code: err.errorCode || 'INVALID_JSON', error: err.message })
         return
@@ -361,24 +358,13 @@ function createExtensionBridge({
           backendOrigin,
           authenticated: false,
           user: null,
-          rate: null,
           imported: { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 },
         })
         return
       }
-      const [rateRes, productsRes] = await Promise.all([
-        backendJsonRequest(backendBaseUrl, `/api/pricing/exchange-rates${refresh ? '?refresh=1' : ''}`, {
-          method: 'GET', session, client,
-        }).catch(() => ({ status: 502, data: null })),
-        backendJsonRequest(backendBaseUrl, '/api/products-index?view=list', {
-          method: 'GET', session, client,
-        }).catch(() => ({ status: 502, data: null })),
-      ])
-
-      const rubCny = Number(rateRes.data?.rates?.rub_cny_rate || 0)
-      const rate = rateRes.status === 200 && rateRes.data?.ok && rubCny > 0
-        ? { rubCnyRate: rubCny, source: 'erp', stale: Boolean(rateRes.data.stale) }
-        : null
+      const productsRes = await backendJsonRequest(backendBaseUrl, '/api/products-index?view=list', {
+        method: 'GET', session, client,
+      }).catch(() => ({ status: 502, data: null }))
 
       let imported = { ok: false, urls: [], skus: [], total: 0, ozonCount: 0 }
       if (productsRes.status === 200 && productsRes.data?.ok && Array.isArray(productsRes.data.items)) {
@@ -409,7 +395,6 @@ function createExtensionBridge({
         backendOrigin,
         authenticated: true,
         user,
-        rate,
         imported,
       })
     } catch (err) {

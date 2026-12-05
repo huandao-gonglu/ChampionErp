@@ -158,7 +158,7 @@ def connect_gemini_page(
     open_kwargs = {
         'kind': 'gemini',
         'url': url,
-        'profile': model.get('browser_profile') or 'default',
+        'profile': str(model.get('browser_profile') or '').strip() or 'canvas',
         'proxy': normalize_browser_proxy(model.get('browser_proxy')),
         'timeout': timeout,
     }
@@ -171,6 +171,10 @@ def connect_gemini_page(
     # 命中热复用页面时跳过冗余登录探测，交由调用方做单次轻量 Canvas 通道探针（失败自动回退完整检测）。
     if not page.reused_warm and (force_login or _wait_auth_state(page, timeout) != 'signed_in'):
         if not allow_interactive:
+            try:
+                request('close', page=page_id)
+            except Exception:
+                pass
             raise CanvasLoginRequired("当前 Google 账号未登录或登录已过期，请重新登录。")
         if not force_login:
             page.show()

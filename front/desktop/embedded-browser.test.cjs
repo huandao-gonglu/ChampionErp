@@ -3,7 +3,7 @@ const { EventEmitter } = require('node:events')
 const { test } = require('node:test')
 const { createEmbeddedBrowser, allowedNavigation, CANVAS_IDLE_MS } = require('./embedded-browser.cjs')
 
-function fixture(development = false) {
+function fixture(development = false, options = {}) {
   let account = 'erp/first'
   const keys = []
   const windows = []
@@ -13,6 +13,7 @@ function fixture(development = false) {
   const partitionCookies = new Map()
   const userAgents = new Map()
   const permissionChecks = new Map()
+  const cookieGetHooks = options.cookieGetHooks || new Map()
   class View {
     constructor({ webPreferences }) {
       assert.equal(webPreferences.nodeIntegration, false)
@@ -41,7 +42,7 @@ function fixture(development = false) {
   }
   const storesByKey = new Map()
   const browser = createEmbeddedBrowser({ BaseWindow: Window, WebContentsView: View, parent: () => undefined,
-    development, account: () => account, session: { fromPartition(key) {
+    development, accountsFile: options.accountsFile || '', account: () => account, session: { fromPartition(key) {
       keys.push(key)
       if (!storesByKey.has(key)) {
         storesByKey.set(key, {
@@ -54,7 +55,11 @@ function fixture(development = false) {
           setUserAgent(value) { userAgents.set(key, value) },
           cookies: {
             async flushStore() {},
-            async get() { return partitionCookies.get(key) || [] },
+            async get() {
+              const hook = cookieGetHooks.get(key)
+              if (hook) return hook()
+              return partitionCookies.get(key) || []
+            },
           },
           setPermissionRequestHandler() {},
           setPermissionCheckHandler(handler) { permissionChecks.set(key, handler) },
@@ -449,4 +454,90 @@ test('后台 Gemini 窗口手动点关闭改为安全隐藏，登录窗口仍正
   let loginPrevented = false
   windows[1].emit('close', { preventDefault() { loginPrevented = true } })
   assert.equal(loginPrevented, false)
+})
+
+test('账号配置文件损坏时不覆盖原文件，并支持原子 only_if_exists、owner_hash 与失 Cookie 降级', async () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'erp-canvas-reg-'))
+  const accountsFile = path.join(tmpDir, 'canvas-accounts.json')
+  try {
+    fs.writeFileSync(accountsFile, '{corrupt json', 'utf8')
+    const { call, switchAccount } = fixture(false, { accountsFile })
+    const listed = await call('canvas_accounts_list', {})
+    assert.deepEqual(listed.accounts, [])
+    assert.ok(listed.owner_hash)
+    await assert.rejects(
+      call('canvas_account_upsert', { profile: 'acct_a', email: 'a@gmail.com', status: 'signed_in' }),
+      /保留原文件未覆盖/,
+    )
+    await assert.rejects(call('canvas_account_set_enabled', { profile: 'acct_a', enabled: false }), /保留原文件未覆盖/)
+    await assert.rejects(call('canvas_account_logout', { profile: 'acct_a' }), /保留原文件未覆盖/)
+    assert.equal(fs.readFileSync(accountsFile, 'utf8'), '{corrupt json')
+
+    // 恢复空文件后验证 only_if_exists、换邮箱清旧昵称、rate_limited 无 Cookie 降级与 owner_hash 隔离。
+    fs.rmSync(accountsFile)
+    const skipped = await call('canvas_account_upsert', {
+      profile: 'gone', status: 'login_required', only_if_exists: true,
+    })
+    assert.equal(skipped.account, null)
+    assert.deepEqual(skipped.accounts, [])
+
+    await call('canvas_account_upsert', {
+      profile: 'acct_1', email: 'alice@gmail.com', name: 'Alice', status: 'rate_limited',
+    })
+    const downgraded = await call('canvas_accounts_list', {})
+    assert.equal(downgraded.accounts[0].status, 'signed_out')
+
+    const switchedEmail = await call('canvas_account_upsert', {
+      profile: 'acct_1', email: 'bob@gmail.com', status: 'signed_in',
+    })
+    assert.equal(switchedEmail.account.email, 'bob@gmail.com')
+    assert.equal(switchedEmail.account.name, '')
+
+    const firstOwner = downgraded.owner_hash
+    switchAccount('erp/second')
+    const secondOwner = (await call('canvas_accounts_list', {})).owner_hash
+    assert.notEqual(firstOwner, secondOwner)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('旧分区承接不覆盖并发新增账号，邮箱去重时在用旧分区在任务结束后自动清理', async () => {
+  const { createHash } = require('node:crypto')
+  const legacyKey = 'persist:erp-browser-' + createHash('sha256').update(JSON.stringify(['erp/first', 'gemini', 'canvas'])).digest('hex')
+  const acctAKey = 'persist:erp-browser-' + createHash('sha256').update(JSON.stringify(['erp/first', 'gemini', 'acct_a'])).digest('hex')
+  const acctA2Key = 'persist:erp-browser-' + createHash('sha256').update(JSON.stringify(['erp/first', 'gemini', 'acct_a2'])).digest('hex')
+
+  let releaseLegacyCheck
+  const legacyGate = new Promise(resolve => { releaseLegacyCheck = resolve })
+  const cookieGetHooks = new Map([
+    [legacyKey, async () => { await legacyGate; return [{ name: 'SID', value: 'legacy' }] }],
+  ])
+  const { call, clearedPartitions, partitionCookies } = fixture(false, { cookieGetHooks })
+  partitionCookies.set(acctAKey, [{ name: 'SID', value: 'a' }])
+  partitionCookies.set(acctA2Key, [{ name: 'SID', value: 'a2' }])
+
+  // 1. listCanvasAccounts 等待旧分区 Cookie 期间并发写入 acct_a，承接完成不得覆盖 acct_a。
+  const listPromise = call('canvas_accounts_list', {}, 'list-1')
+  await call('canvas_account_upsert', { profile: 'acct_a', email: 'alice@gmail.com', name: 'Alice', status: 'signed_in' }, 'upsert-1')
+  releaseLegacyCheck()
+  const listed = await listPromise
+  assert.deepEqual(listed.accounts.map(item => item.profile), ['acct_a'])
+
+  // 2. acct_a 正在执行任务时，同一邮箱在 acct_a2 登录：立即返回 removed_profiles，并在 acct_a 释放后清理其旧分区。
+  const busyPage = await call('open', { ...canvas, profile: 'acct_a' }, 'edit-a')
+  const deduped = await call('canvas_account_upsert', {
+    profile: 'acct_a2', email: 'alice@gmail.com', name: 'Alice', status: 'signed_in',
+  }, 'login-a2')
+  assert.deepEqual(deduped.removed_profiles, ['acct_a'])
+  assert.deepEqual(deduped.accounts.map(item => item.profile), ['acct_a2'])
+  assert.equal(clearedPartitions.includes(acctAKey), false)
+  await assert.rejects(call('open', { ...canvas, profile: 'acct_a' }, 'edit-a-next'), /正在清理登录态/)
+
+  await call('release_canvas', { page: busyPage }, 'edit-a')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(clearedPartitions.includes(acctAKey), true)
 })
