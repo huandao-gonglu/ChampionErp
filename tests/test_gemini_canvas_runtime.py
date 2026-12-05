@@ -403,7 +403,7 @@ def test_multi_account_rotation_and_rate_limit_failover(tmp_path, monkeypatch, m
             return {"result": {"value": next(responses)}}
 
     @contextmanager
-    def connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+    def connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True, **_kw):
         seen_profiles.append(target_model.get("browser_profile"))
         yield Cdp(), "frame", 1
 
@@ -502,7 +502,7 @@ def test_canvas_hot_path_atomic_claim_cache_and_sync_throttle(tmp_path, monkeypa
     warmed = []
 
     @contextmanager
-    def fake_connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+    def fake_connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True, **_kw):
         warmed.append(target_model.get("browser_profile"))
         yield object(), "f", 1
 
@@ -749,7 +749,7 @@ def test_enabled_accounts_scale_concurrency_linearly_with_guardrail_and_load_spr
     monkeypatch.setattr(canvas, "_rr_cursor", 0)
 
     @contextmanager
-    def fake_connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+    def fake_connect(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True, **_kw):
         yield object(), "f", 1
 
     monkeypatch.setattr(canvas, "_connection", fake_connect)
@@ -1211,7 +1211,7 @@ def test_multi_account_preflight_skips_expired_without_popup_and_falls_back_once
     calls = []
 
     @contextmanager
-    def partial_expired(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+    def partial_expired(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True, **_kw):
         profile = target_model["browser_profile"]
         calls.append((profile, allow_interactive))
         if profile == "acct_1":
@@ -1235,7 +1235,7 @@ def test_multi_account_preflight_skips_expired_without_popup_and_falls_back_once
     all_calls = []
 
     @contextmanager
-    def all_expired_then_login(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True):
+    def all_expired_then_login(app_dir, target_model, timeout, force_login=False, *, allow_interactive=True, **_kw):
         profile = target_model["browser_profile"]
         all_calls.append((profile, allow_interactive))
         if not allow_interactive:
@@ -1410,3 +1410,84 @@ def test_canvas_context_does_not_reveal_window_when_allow_reveal_false(monkeypat
     with pytest.raises(canvas.CanvasPreparationError, match="未检测到 Canvas 应用预览"):
         canvas._canvas_context(page, timeout=20, allow_reveal=False)
     page.show.assert_not_called()
+
+
+def test_multi_account_preflight_retries_transient_prep_error_with_shorter_timeout_and_logs(
+    tmp_path, monkeypatch, model, caplog,
+):
+    import logging
+
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_sleep_cancellable", lambda seconds: None)
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool(jitter=lambda: 0.0))
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_profile_inflight", {})
+    monkeypatch.setattr(canvas, "_profile_claims", {})
+    monkeypatch.setattr(canvas, "_inflight_profiles", set())
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda *a, **kw: {})
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_1", "profile": "acct_1", "enabled": True, "status": "signed_in"},
+        {"id": "acct_2", "profile": "acct_2", "enabled": True, "status": "signed_in"},
+        {"id": "acct_3", "profile": "acct_3", "enabled": True, "status": "signed_in"},
+    ])
+
+    seen: list[tuple[str, bool, float | None, bool]] = []
+    acct1_attempts = 0
+
+    @contextmanager
+    def fake_connect(
+        app_dir, target_model, timeout, force_login=False, *,
+        allow_interactive=True, preview_timeout=None, use_warm=True,
+    ):
+        nonlocal acct1_attempts
+        profile = target_model["browser_profile"]
+        seen.append((profile, allow_interactive, preview_timeout, use_warm))
+        if profile == "acct_3":
+            raise canvas.gemini_browser_session.CanvasLoginRequired("已过期")
+        if profile == "acct_1":
+            acct1_attempts += 1
+            if acct1_attempts == 1:
+                raise canvas.CanvasPreparationError("未检测到 Canvas 应用预览")
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", fake_connect)
+    with caplog.at_level(logging.INFO, logger=canvas.logger.name):
+        res = canvas.check_canvas_connection(tmp_path, model)
+
+    # acct_1 首次冷启动超时后自动关闭重开（use_warm=False）成功，最终恢复 2 账号 4 并发；acct_3 过期不重试。
+    assert res == {"ready_accounts": 2, "max_concurrency": 4}
+    acct1_calls = [row for row in seen if row[0] == "acct_1"]
+    assert acct1_calls == [
+        ("acct_1", False, canvas.MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS, True),
+        ("acct_1", False, canvas.MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS, False),
+    ]
+    assert len([row for row in seen if row[0] == "acct_3"]) == 1
+    assert any("acct_1" in rec.message and "重开重试" in rec.message for rec in caplog.records)
+    assert any("acct_3" in rec.message and "登录已过期" in rec.message for rec in caplog.records)
+
+
+def test_shared_app_confirmation_reclicks_if_dialog_persists_without_preview_context(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(canvas.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(canvas.time, "sleep", lambda _: clock.__setitem__(0, clock[0] + 3.0))
+    expected = "https://gemini.google.com/share/test"
+    confirmations = []
+
+    class Cdp:
+        def call(self, method, params=None, *, on_event=None, **kwargs):
+            if method == "Runtime.evaluate":
+                if canvas._SHARED_APP_CONTINUE_SCRIPT in params["expression"]:
+                    confirmations.append(clock[0])
+                    return {"result": {"value": True}}
+                return {"result": {"value": True}}
+            if method == "Page.getFrameTree" and len(confirmations) == 2:
+                on_event({"method": "Runtime.executionContextCreated", "params": {"context": {
+                    "id": 9, "origin": "https://a.scf.usercontent.goog", "auxData": {"isDefault": True},
+                }}})
+            return {}
+
+    assert canvas._canvas_context(Cdp(), timeout=20, expected_url=expected, allow_reveal=False) == ("", 9)
+    assert len(confirmations) == 2
+    assert confirmations[1] - confirmations[0] >= canvas.CONSENT_RECLICK_INTERVAL_SECONDS

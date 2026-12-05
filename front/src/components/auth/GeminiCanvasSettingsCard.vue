@@ -70,6 +70,12 @@ const customModelMode = ref(false)
 const accounts = computed<BackendCanvasAccountSummary[]>(() => props.canvasStatus.accounts || [])
 const enabledAccounts = computed(() => accounts.value.filter(item => item.enabled !== false))
 const signedInCount = computed(() => accounts.value.filter(item => item.status === 'signed_in').length)
+const healthyEnabledCount = computed(() => (
+  accounts.value.filter(item => item.enabled !== false && item.status === 'signed_in').length
+))
+const estimatedMaxConcurrency = computed(() => Math.min(8, healthyEnabledCount.value * 2))
+const expiredAccounts = computed(() => accounts.value.filter(isExpiredAccount))
+const enabledExpiredCount = computed(() => expiredAccounts.value.filter(item => item.enabled !== false).length)
 const desktopBlocked = computed(() => props.desktopShell && !props.localOperations)
 const controlsBusy = computed(() => props.locked || Boolean(pendingAction.value))
 const managedCanvasUrl = computed(() => fieldText('canvas_url') || fieldText('browser_url'))
@@ -140,6 +146,10 @@ function eventChecked(event: Event): boolean {
   return (event.target as HTMLInputElement).checked
 }
 
+function isExpiredAccount(account: BackendCanvasAccountSummary): boolean {
+  return account.status === 'login_required' || account.status === 'signed_out'
+}
+
 function accountTitle(account: BackendCanvasAccountSummary): string {
   return String(account.email || account.name || '已登录 Google 账号（未识别邮箱）')
 }
@@ -147,9 +157,9 @@ function accountTitle(account: BackendCanvasAccountSummary): string {
 function accountStatusLabel(account: BackendCanvasAccountSummary): string {
   switch (account.status) {
     case 'signed_in': return '已登录'
-    case 'login_required': return '需重新登录'
+    case 'login_required': return '已过期 · 需重新登录'
     case 'rate_limited': return account.cooldown_seconds ? `限流冷却中（${account.cooldown_seconds}s）` : '限流冷却中'
-    case 'signed_out': return '未登录'
+    case 'signed_out': return '未登录 · 需重新登录'
     default: return '待核验'
   }
 }
@@ -157,7 +167,9 @@ function accountStatusLabel(account: BackendCanvasAccountSummary): string {
 function accountStatusClass(account: BackendCanvasAccountSummary): string {
   switch (account.status) {
     case 'signed_in': return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200'
-    case 'login_required': return 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-200'
+    case 'login_required':
+    case 'signed_out':
+      return 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200'
     case 'rate_limited': return 'bg-orange-100 text-orange-800 dark:bg-orange-500/15 dark:text-orange-200'
     default: return 'bg-slate-200 text-slate-700 dark:bg-dark-700 dark:text-slate-300'
   }
@@ -187,6 +199,30 @@ async function reconcileCanvasStatusFromServer(): Promise<BackendCanvasAccountSt
     return status
   } catch {
     return null
+  }
+}
+
+async function handleRefreshAccounts() {
+  if (controlsBusy.value) return
+  pendingAction.value = 'refresh'
+  feedback.value = null
+  try {
+    const refreshed = await reconcileCanvasStatusFromServer()
+    if (!refreshed) {
+      feedback.value = { type: 'error', text: '刷新 Google 账号状态失败，请稍后重试。' }
+      return
+    }
+    const expired = (refreshed.accounts || []).filter(isExpiredAccount)
+    if (expired.length) {
+      feedback.value = {
+        type: 'info',
+        text: `状态已刷新：${expired.map(accountTitle).join('、')} 登录已过期，请重新登录。`,
+      }
+      return
+    }
+    feedback.value = { type: 'success', text: '已刷新 Google 账号状态。' }
+  } finally {
+    pendingAction.value = ''
   }
 }
 
@@ -396,7 +432,7 @@ function handleThinkingLevelChange(event: Event) {
             <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-dark-800 dark:text-slate-300">图像编辑</span>
           </div>
           <p class="mt-1 text-sm text-accent-500 dark:text-accent-400">
-            通过本机桌面端登录的 Google 账号免费修图；启用多个 Google 账号后自动并行（最多 3 路）并在限流时轮换。
+            通过本机桌面端登录的 Google 账号免费修图；启用多个 Google 账号后自动并行（单账号 2 路、最高 8 路），限流或过期时自动轮换跳过。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -426,7 +462,7 @@ function handleThinkingLevelChange(event: Event) {
         class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-100"
       >
         <p v-if="canvasStatus.desktop_online">
-          在线桌面已连接（已启用 {{ enabledAccounts.length }} 个 / 已登录 {{ signedInCount }} 个 Google 账号），网页端修图可直接由桌面代执行。登录、取消登录或修改代理需在桌面端操作。
+          在线桌面已连接（已启用 {{ enabledAccounts.length }} 个 / 已登录 {{ signedInCount }} 个 Google 账号<template v-if="expiredAccounts.length"> / {{ expiredAccounts.length }} 个已过期需重新登录</template>），网页端修图可直接由桌面代执行。登录、取消登录或修改代理需在桌面端操作。
         </p>
         <p v-else>
           当前为网页端视图。Google 账号登录、取消登录与本机代理配置需在桌面端完成。
@@ -451,18 +487,86 @@ function handleThinkingLevelChange(event: Event) {
         <div>
           <h4 class="font-semibold text-accent-950 dark:text-white">Google 账号</h4>
           <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">
-            已启用 {{ enabledAccounts.length }} / 共 {{ accounts.length }} 个账号（每个账号独立隔离本机登录态，互不影响）。
+            已启用 {{ enabledAccounts.length }} / 共 {{ accounts.length }} 个账号<template v-if="accounts.length">（正常 {{ healthyEnabledCount }} 个，约可并行 {{ estimatedMaxConcurrency }} 路）</template><template v-if="expiredAccounts.length"> · <span class="font-medium text-amber-700 dark:text-amber-300">{{ expiredAccounts.length }} 个已过期需重新登录</span></template>（每个账号独立隔离本机登录态，互不影响）。
           </p>
         </div>
-        <button
-          data-testid="canvas-add-account"
-          class="btn btn-primary py-1.5 text-sm"
-          type="button"
-          :disabled="controlsBusy || desktopBlocked"
-          @click="handleAddAccount"
-        >
-          {{ pendingAction === 'add' ? '正在等待登录…' : '+ 添加 Google 账号' }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            data-testid="canvas-refresh-accounts"
+            class="btn btn-outline py-1.5 text-sm"
+            type="button"
+            :disabled="controlsBusy"
+            @click="handleRefreshAccounts"
+          >
+            {{ pendingAction === 'refresh' ? '刷新中…' : '刷新状态' }}
+          </button>
+          <button
+            data-testid="canvas-add-account"
+            class="btn btn-primary py-1.5 text-sm"
+            type="button"
+            :disabled="controlsBusy || desktopBlocked"
+            @click="handleAddAccount"
+          >
+            {{ pendingAction === 'add' ? '正在等待登录…' : '+ 添加 Google 账号' }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="expiredAccounts.length"
+        role="alert"
+        data-testid="canvas-expired-accounts-banner"
+        class="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p class="font-semibold">
+              {{ expiredAccounts.length }} 个 Google 账号登录已过期，请重新登录
+            </p>
+            <p class="mt-0.5 text-xs text-amber-800 dark:text-amber-200/90">
+              <template v-if="enabledExpiredCount">
+                已启用的过期账号在修图时会自动跳过，当前并行路数会相应下降。
+              </template>
+              <template v-else>
+                以下账号当前已停用，如需恢复参与轮换请先重新登录。
+              </template>
+            </p>
+          </div>
+          <button
+            v-if="!desktopShell"
+            data-testid="canvas-expired-open-desktop"
+            class="btn btn-primary shrink-0 py-1 text-xs"
+            type="button"
+            @click="emit('handoffDesktop')"
+          >
+            前往桌面端重新登录
+          </button>
+        </div>
+        <ul class="mt-2 space-y-1.5">
+          <li
+            v-for="item in expiredAccounts"
+            :key="`expired-${String(item.profile || item.id)}`"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200/80 bg-white/80 px-2.5 py-1.5 text-xs dark:border-amber-500/30 dark:bg-dark-900/60"
+          >
+            <div class="min-w-0 flex-1">
+              <span class="font-semibold text-amber-950 dark:text-amber-100">{{ accountTitle(item) }}</span>
+              <span v-if="item.enabled === false" class="ml-1.5 text-amber-700 dark:text-amber-300">（已停用）</span>
+              <span v-if="item.last_checked_at" class="ml-1.5 text-amber-700/90 dark:text-amber-300/80">
+                检测于 {{ formatDateTime(item.last_checked_at) }}
+              </span>
+            </div>
+            <button
+              v-if="desktopShell"
+              class="btn btn-primary shrink-0 py-1 text-xs"
+              type="button"
+              :disabled="controlsBusy || desktopBlocked"
+              :data-testid="`canvas-banner-relogin-${item.profile}`"
+              @click="handleReloginAccount(item)"
+            >
+              {{ pendingAction === `relogin:${item.profile}` ? '登录中…' : '重新登录' }}
+            </button>
+          </li>
+        </ul>
       </div>
 
       <div
@@ -483,7 +587,10 @@ function handleThinkingLevelChange(event: Event) {
           v-for="account in accounts"
           :key="String(account.profile || account.id)"
           data-testid="canvas-account-row"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-200 bg-accent-50/50 px-3 py-2.5 dark:border-dark-700 dark:bg-dark-950/60"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
+          :class="isExpiredAccount(account)
+            ? 'border-amber-300 bg-amber-50/70 dark:border-amber-500/40 dark:bg-amber-500/10'
+            : 'border-accent-200 bg-accent-50/50 dark:border-dark-700 dark:bg-dark-950/60'"
         >
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
@@ -523,7 +630,8 @@ function handleThinkingLevelChange(event: Event) {
               {{ pendingAction === `check:${account.profile}` ? '检查中…' : '检查状态' }}
             </button>
             <button
-              class="btn btn-outline py-1 text-xs"
+              class="btn py-1 text-xs"
+              :class="isExpiredAccount(account) ? 'btn-primary' : 'btn-outline'"
               type="button"
               :disabled="controlsBusy || desktopBlocked"
               :data-testid="`canvas-relogin-${account.profile}`"

@@ -520,3 +520,48 @@ def test_canvas_batch_rebinds_to_reconnected_same_session_desktop_without_cross_
         assert broker.poll(other, wait_seconds=0)['calls'] == []
     finally:
         broker.close()
+
+
+def test_overlapping_desktop_poll_supersedes_orphaned_waiter_without_400_or_dropping_calls(monkeypatch):
+    from urllib.parse import urlsplit
+    from erp_web.http_route_units import desktop_routes
+
+    broker = DesktopConnections()
+    key = broker.connect(session_hash='session-a')['connection_id']
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            stale_poll = pool.submit(broker.poll, key, wait_seconds=5)
+            deadline = time.monotonic() + 2
+            while not broker.connections[key].polling and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert broker.connections[key].polling is True
+
+            # 模拟链路闪断后桌面端在旧长轮询尚未退出前发起新 poll：旧 poll 立即空返回且不报 400。
+            fresh_poll = pool.submit(broker.poll, key, wait_seconds=2)
+            assert stale_poll.result(timeout=2) == {'ok': True, 'calls': []}
+
+            # 入队新调用仅由最新 poll 领取，不会丢进旧连接或重复派发。
+            from contextvars import copy_context
+            with bind_desktop_connection(key, session_hash='session-a'):
+                caller = pool.submit(copy_context().run, broker.call, 'canvas.accounts', {}, timeout=2)
+                delivered = fresh_poll.result(timeout=2)['calls']
+                assert len(delivered) == 1
+                assert delivered[0]['operation'] == 'canvas.accounts'
+                broker.complete(key, {'id': delivered[0]['id'], 'ok': True, 'result': {'accounts': []}})
+                assert caller.result(timeout=2) == {'accounts': []}
+        assert broker.connections[key].polling is False
+    finally:
+        broker.close()
+
+    # 响应写回遇到客户端断开（BrokenPipeError）时安静返回，不再抛出 500 级联异常。
+    class DisconnectedHandler:
+        path = '/api/desktop/poll'
+
+        def read_body(self):
+            return {}
+
+        def send_json(self, payload, status=200):
+            raise BrokenPipeError(32, 'Broken pipe')
+
+    monkeypatch.setitem(desktop_routes.POST_HANDLERS, '/api/desktop/poll', lambda _body: {'ok': True, 'calls': []})
+    assert desktop_routes.handle_post(DisconnectedHandler(), urlsplit('/api/desktop/poll')) is True

@@ -207,4 +207,80 @@ describe('GeminiCanvasSettingsCard', () => {
     expect(wrapper.emitted('handoffDesktop')).toHaveLength(2)
     expect(wrapper.emitted('updateField')).toBeUndefined()
   })
+
+  it('醒目提示已过期的 Google 账号名单，支持一键重新登录与手动刷新状态', async () => {
+    const loginSpy = vi.spyOn(settingsApi, 'loginCanvasAccount').mockResolvedValueOnce({
+      ok: true,
+      account: { id: 'acct_exp', profile: 'acct_exp', email: 'huandaogonglu@gmail.com', enabled: true, status: 'signed_in' },
+      accounts: [
+        { id: 'acct_ok', profile: 'acct_ok', email: 'freefall405@gmail.com', enabled: true, status: 'signed_in' },
+        { id: 'acct_exp', profile: 'acct_exp', email: 'huandaogonglu@gmail.com', enabled: true, status: 'signed_in' },
+      ],
+      canvasStatus: {
+        scope: 'desktop',
+        desktop_online: true,
+        accounts: [
+          { id: 'acct_ok', profile: 'acct_ok', email: 'freefall405@gmail.com', enabled: true, status: 'signed_in' },
+          { id: 'acct_exp', profile: 'acct_exp', email: 'huandaogonglu@gmail.com', enabled: true, status: 'signed_in' },
+        ],
+      },
+    })
+    const fetchSpy = vi.spyOn(settingsApi, 'fetchAiConfig').mockResolvedValueOnce({
+      raw: {
+        canvas_status: {
+          scope: 'desktop',
+          desktop_online: true,
+          accounts: [
+            { id: 'acct_ok', profile: 'acct_ok', email: 'freefall405@gmail.com', enabled: true, status: 'signed_in' },
+            { id: 'acct_exp', profile: 'acct_exp', email: 'huandaogonglu@gmail.com', enabled: true, status: 'login_required' },
+          ],
+        },
+      },
+    })
+
+    const wrapper = mount(GeminiCanvasSettingsCard, {
+      props: {
+        model: { id: 'gemini_canvas_browser', name: 'Gemini Canvas 修图', connection_type: 'browser', canvas_managed: true },
+        canvasStatus: {
+          scope: 'desktop',
+          desktop_online: true,
+          accounts: [
+            { id: 'acct_ok', profile: 'acct_ok', email: 'freefall405@gmail.com', enabled: true, status: 'signed_in' },
+            {
+              id: 'acct_exp',
+              profile: 'acct_exp',
+              email: 'huandaogonglu@gmail.com',
+              enabled: true,
+              status: 'login_required',
+              last_error: '当前 Google 账号未登录或登录已过期，请重新登录。',
+            },
+          ],
+        },
+        isBoundToImageTranslate: true,
+        desktopShell: true,
+        localOperations: true,
+        desktopReason: '',
+        locked: false,
+      },
+    })
+
+    const banner = wrapper.get('[data-testid="canvas-expired-accounts-banner"]')
+    expect(banner.text()).toContain('1 个 Google 账号登录已过期')
+    expect(banner.text()).toContain('huandaogonglu@gmail.com')
+    expect(wrapper.text()).toContain('单账号 2 路、最高 8 路')
+    expect(wrapper.text()).toContain('约可并行 2 路')
+    expect(wrapper.get('[data-testid="canvas-relogin-acct_exp"]').classes()).toContain('btn-primary')
+
+    await wrapper.get('[data-testid="canvas-refresh-accounts"]').trigger('click')
+    await flushPromises()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('huandaogonglu@gmail.com 登录已过期')
+
+    await wrapper.get('[data-testid="canvas-banner-relogin-acct_exp"]').trigger('click')
+    await flushPromises()
+    expect(loginSpy).toHaveBeenCalledWith(expect.objectContaining({
+      profile: 'acct_exp',
+      forceLogin: true,
+    }))
+  })
 })

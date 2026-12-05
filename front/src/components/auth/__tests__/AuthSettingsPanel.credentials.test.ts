@@ -289,6 +289,30 @@ describe('AuthSettingsPanel 固定 Gemini Canvas 多账号与桌面交接', () =
     wrapper.unmount()
   })
 
+  it('存在过期的 Canvas 账号时在授权配置顶部与侧栏醒目提示，点击可直达重新登录', async () => {
+    const wrapper = mountPanel({
+      ai_models: [apiModel, fixedCanvas],
+      canvas_status: {
+        scope: 'desktop',
+        desktop_online: true,
+        accounts: [
+          { id: 'acct_ok', profile: 'acct_ok', email: 'alice@gmail.com', enabled: true, status: 'signed_in' },
+          { id: 'acct_exp', profile: 'acct_exp', email: 'expired@gmail.com', enabled: true, status: 'login_required' },
+        ],
+      },
+      ai_use_cases: [{ id: 'image.translate', label: '图片翻译', required_capabilities: ['image_edit'], desktop_capability: 'image_edit' }],
+    })
+    expect(wrapper.get('[data-testid="auth-tab-canvas-expired-badge"]').text()).toContain('1 个过期')
+    expect(wrapper.get('[data-testid="model-tab-gemini-canvas"]').text()).toContain('已登录 1 / 2 · 1 个过期')
+    const topBanner = wrapper.get('[data-testid="auth-canvas-expired-banner"]')
+    expect(topBanner.text()).toContain('expired@gmail.com')
+
+    await wrapper.get('[data-testid="auth-canvas-expired-goto"]').trigger('click')
+    expect(wrapper.find('[data-testid="auth-canvas-expired-banner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="canvas-expired-accounts-banner"]').text()).toContain('expired@gmail.com')
+    wrapper.unmount()
+  })
+
   it('只有改绑到本机模型时才交接，桌面恢复待保存的绑定', async () => {
     vi.stubGlobal('championDesktop', undefined)
     vi.mocked(launchDesktop).mockClear()

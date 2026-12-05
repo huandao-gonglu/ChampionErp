@@ -9,6 +9,7 @@ from contextvars import ContextVar, copy_context
 from datetime import datetime, timezone
 from io import BytesIO
 import json
+import logging
 import re
 import time
 from threading import Condition, Lock
@@ -45,7 +46,11 @@ EMPTY_IMAGE_RETRY_FINISH_REASONS = frozenset({"MAX_TOKENS", "STOP"})
 EMPTY_IMAGE_RETRY_SETTLE_SECONDS = 1.0
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PREVIEW_REVEAL_SECONDS = 15
+MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS = 30.0
+MULTI_ACCOUNT_WARMUP_RETRY_SETTLE_SECONDS = 1.0
+CONSENT_RECLICK_INTERVAL_SECONDS = 5.0
 _UNAVAILABLE_ACCOUNT_STATUSES = frozenset({"signed_out", "login_required"})
+logger = logging.getLogger(__name__)
 # 单账号保守天花板（不越界探测以免触发 Google 风控），横向随已启用健康账号数自动扩容，总护栏 8 路。
 SINGLE_ACCOUNT_MAX_CONCURRENCY = 2
 MAX_TOTAL_CONCURRENCY = 8
@@ -397,15 +402,28 @@ def _canvas_context(
     start = time.monotonic()
     deadline = start + max(0, timeout)
     shown_reason = ""
-    # 热复用页面已通过共享弹窗确认，跳过重跑确认脚本以减少往返。
-    consent_clicked = bool(getattr(cdp, "reused_warm", False))
+    # 热复用页面已通过共享弹窗确认，跳过重跑确认脚本以减少往返；
+    # 若冷启动首次点击发生在弹窗事件尚未绑定时，间隔数秒且仍无 iframe 时补点一次。
+    reused_warm = bool(getattr(cdp, "reused_warm", False))
+    consent_clicked = reused_warm
+    consent_clicked_at = 0.0
     while True:
         check_cancellation()
-        if expected_url and not consent_clicked:
+        now_loop = time.monotonic()
+        should_check_consent = bool(expected_url) and not reused_warm and (
+            not consent_clicked
+            or (not contexts and now_loop - consent_clicked_at >= CONSENT_RECLICK_INTERVAL_SECONDS)
+        )
+        if should_check_consent:
             try:
-                consent_clicked = _evaluate(
+                clicked = _evaluate(
                     cdp, f"{_SHARED_APP_CONTINUE_SCRIPT}({json.dumps(expected_url)})",
                 ) is True
+                if clicked:
+                    consent_clicked = True
+                    consent_clicked_at = time.monotonic()
+                elif consent_clicked:
+                    consent_clicked_at = time.monotonic()
             except RuntimeError as exc:
                 if not is_navigation_error(exc):
                     raise
@@ -559,9 +577,19 @@ def _open_and_prepare(
     force_login: bool,
     allow_interactive: bool,
     use_warm: bool,
+    preview_timeout: float | None = None,
 ) -> tuple[ExitStack, Any, str, int]:
     attempt_stack = ExitStack()
     cdp = None
+
+    def _discover_context(target_cdp) -> tuple[str, int]:
+        ctx_kwargs: dict[str, Any] = {"expected_url": expected_url}
+        if not allow_interactive:
+            ctx_kwargs["allow_reveal"] = False
+        if preview_timeout is not None:
+            return _canvas_context(target_cdp, timeout=preview_timeout, **ctx_kwargs)
+        return _canvas_context(target_cdp, **ctx_kwargs)
+
     try:
         warm_entry = None
         if use_warm and not force_login:
@@ -586,17 +614,9 @@ def _open_and_prepare(
             # 缓存上下文失效：仅本调用持有时卸载调试器重探；有其他并发调用在飞时标记退场并新开页面。
             if not _detach_page_debugger(cdp):
                 return attempt_stack, cdp, "", -1
-            session, context = (
-                _canvas_context(cdp, expected_url=expected_url)
-                if allow_interactive
-                else _canvas_context(cdp, expected_url=expected_url, allow_reveal=False)
-            )
+            session, context = _discover_context(cdp)
             return attempt_stack, cdp, session, context
-        session, context = (
-            _canvas_context(cdp, expected_url=expected_url)
-            if allow_interactive
-            else _canvas_context(cdp, expected_url=expected_url, allow_reveal=False)
-        )
+        session, context = _discover_context(cdp)
         if not reused_warm:
             # 人工展开预览时可能导航到其他分享页；提交前再次核对归属。
             _verify_page(cdp, expected)
@@ -611,7 +631,16 @@ def _open_and_prepare(
 
 
 @contextmanager
-def _connection(app_dir, model, timeout, force_login=False, *, allow_interactive: bool = True):
+def _connection(
+    app_dir,
+    model,
+    timeout,
+    force_login=False,
+    *,
+    allow_interactive: bool = True,
+    preview_timeout: float | None = None,
+    use_warm: bool = True,
+):
     check_cancellation()
     expected = urlsplit(_canvas_url(model))
     expected_url = f"{expected.scheme}://{expected.netloc}{expected.path}"
@@ -637,7 +666,8 @@ def _connection(app_dir, model, timeout, force_login=False, *, allow_interactive
                 check_cancellation()
                 attempt_stack, cdp, session, context = _open_and_prepare(
                     app_dir, model, expected, expected_url, profile, app_key, timeout,
-                    force_login=force_login, allow_interactive=allow_interactive, use_warm=True,
+                    force_login=force_login, allow_interactive=allow_interactive,
+                    use_warm=use_warm, preview_timeout=preview_timeout,
                 )
                 if context == -1:
                     stale_page_id = str(getattr(cdp, "id", "") or "")
@@ -649,7 +679,8 @@ def _connection(app_dir, model, timeout, force_login=False, *, allow_interactive
                     attempt_stack.close()
                     attempt_stack, cdp, session, context = _open_and_prepare(
                         app_dir, model, expected, expected_url, profile, app_key, timeout,
-                        force_login=force_login, allow_interactive=allow_interactive, use_warm=False,
+                        force_login=force_login, allow_interactive=allow_interactive,
+                        use_warm=False, preview_timeout=preview_timeout,
                     )
                 stack.push(attempt_stack.pop_all())
                 page_id = str(getattr(cdp, "id", "") or "")
@@ -786,30 +817,74 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                     return {"ready_accounts": cached[1], "max_concurrency": cached[2]}
             warmup_targets = candidates[:min(MAX_TOTAL_CONCURRENCY, len(candidates))]
             multi_target = len(warmup_targets) > 1
+            warmup_started = time.monotonic()
 
-            def _warm_one(profile: str, *, allow_interactive: bool) -> str | None:
+            def _warm_one(
+                profile: str,
+                *,
+                allow_interactive: bool,
+                retry_on_prep_error: bool = False,
+                preview_timeout: float | None = None,
+            ) -> str | None:
                 effective = {**model, "browser_profile": profile}
-                try:
-                    connection_cm = (
-                        _connection(app_dir, effective, timeout, force_login=False)
-                        if allow_interactive
-                        else _connection(app_dir, effective, timeout, force_login=False, allow_interactive=False)
-                    )
-                    with connection_cm:
-                        return profile
-                except gemini_browser_session.CanvasLoginRequired as exc:
-                    _sync_account_status(
-                        profile,
-                        status="login_required",
-                        last_error=str(exc),
-                        only_if_exists=True,
-                        force=True,
-                    )
-                    raise
+                max_attempts = 2 if retry_on_prep_error else 1
+                started = time.monotonic()
+                for attempt in range(1, max_attempts + 1):
+                    try:
+                        conn_kwargs: dict[str, Any] = {}
+                        if not allow_interactive:
+                            conn_kwargs["allow_interactive"] = False
+                        if preview_timeout is not None:
+                            conn_kwargs["preview_timeout"] = preview_timeout
+                        if attempt > 1:
+                            conn_kwargs["use_warm"] = False
+                        with _connection(app_dir, effective, timeout, force_login=False, **conn_kwargs):
+                            if attempt > 1:
+                                logger.info(
+                                    "Canvas 账号 %s 预热重试成功（第 %d/%d 次，总耗时 %.1fs）",
+                                    profile, attempt, max_attempts, time.monotonic() - started,
+                                )
+                            return profile
+                    except gemini_browser_session.CanvasLoginRequired as exc:
+                        logger.warning(
+                            "Canvas 账号 %s 预检发现登录已过期（耗时 %.1fs）：%s",
+                            profile, time.monotonic() - started, exc,
+                        )
+                        _sync_account_status(
+                            profile,
+                            status="login_required",
+                            last_error=str(exc),
+                            only_if_exists=True,
+                            force=True,
+                        )
+                        raise
+                    except (CanvasPreparationError, gemini_browser_session.CanvasPreparationTimeout) as exc:
+                        check_cancellation()
+                        elapsed = time.monotonic() - started
+                        if attempt < max_attempts:
+                            logger.warning(
+                                "Canvas 账号 %s 预热失败（第 %d/%d 次，耗时 %.1fs），关闭旧页并重开重试：%s",
+                                profile, attempt, max_attempts, elapsed, exc,
+                            )
+                            _invalidate_warm_profile(profile)
+                            _sleep_cancellable(MULTI_ACCOUNT_WARMUP_RETRY_SETTLE_SECONDS)
+                            continue
+                        logger.warning(
+                            "Canvas 账号 %s 预热失败（第 %d/%d 次，耗时 %.1fs）：%s",
+                            profile, attempt, max_attempts, elapsed, exc,
+                        )
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "Canvas 账号 %s 预热异常（耗时 %.1fs）：%s",
+                            profile, time.monotonic() - started, exc,
+                        )
+                        raise
+                return None
 
             ready_profiles: list[str] = []
             login_required_profiles: list[str] = []
-            other_failed_count = 0
+            failed_profiles: list[str] = []
             last_error: Exception | None = None
             if not multi_target:
                 try:
@@ -820,13 +895,24 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                     login_required_profiles.append(warmup_targets[0])
                     last_error = exc
                 except Exception as exc:
-                    other_failed_count += 1
+                    failed_profiles.append(warmup_targets[0])
                     last_error = exc
             else:
-                # 多账号并行预检禁止弹出登录窗，避免单个过期账号阻塞整批预检或叠加弹出多个窗口。
+                # 多账号并行预检禁止弹出登录窗，缩短单次冷启动预览等待并允许关闭重开重试 1 次，
+                # 避免单个账号偶发卡满 95s 拖慢整批启动或把并发腰斩。
                 with ThreadPoolExecutor(max_workers=len(warmup_targets), thread_name_prefix="canvas-warmup") as pool:
                     futures = [
-                        (profile, pool.submit(copy_context().run, _warm_one, profile, allow_interactive=False))
+                        (
+                            profile,
+                            pool.submit(
+                                copy_context().run,
+                                _warm_one,
+                                profile,
+                                allow_interactive=False,
+                                retry_on_prep_error=True,
+                                preview_timeout=MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS,
+                            ),
+                        )
                         for profile in warmup_targets
                     ]
                     for profile, future in futures:
@@ -838,7 +924,7 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                             login_required_profiles.append(profile)
                             last_error = exc
                         except Exception as exc:
-                            other_failed_count += 1
+                            failed_profiles.append(profile)
                             last_error = exc
                 if not ready_profiles and login_required_profiles:
                     check_cancellation()
@@ -856,7 +942,7 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                     now_after = time.monotonic()
                     total_capacity = sum(max(1, _profile_concurrency_limit_unlocked(p, now_after)) for p in ready_profiles)
                     max_concurrency = min(MAX_TOTAL_CONCURRENCY, max(1, total_capacity))
-                    if other_failed_count == 0:
+                    if not failed_profiles:
                         expired_set = set(login_required_profiles)
                         active_candidates = tuple(sorted(p for p in candidates if p not in expired_set))
                         result_cache_key = (str(app_dir or ""), _canvas_url(model), active_candidates)
@@ -865,6 +951,17 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                             effective_ready,
                             max_concurrency,
                         )
+                if login_required_profiles or failed_profiles:
+                    logger.info(
+                        "Canvas 预检完成（耗时 %.1fs）：就绪 %d/%d（%s），并发上限 %d，过期 %s，失败 %s",
+                        time.monotonic() - warmup_started,
+                        len(ready_profiles),
+                        len(warmup_targets),
+                        ",".join(ready_profiles),
+                        max_concurrency,
+                        ",".join(login_required_profiles) or "-",
+                        ",".join(failed_profiles) or "-",
+                    )
                 return {"ready_accounts": effective_ready, "max_concurrency": max_concurrency}
             if last_error is not None:
                 raise last_error

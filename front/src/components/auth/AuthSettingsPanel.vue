@@ -580,12 +580,35 @@ const isCanvasBoundToImageTranslate = computed(() => {
   return useCaseBindingField('image.translate', 'model_id') === firstText(selectedAiModel.value.id)
 })
 
+const expiredCanvasAccounts = computed(() => (
+  (canvasStatus.value.accounts || []).filter(
+    item => item.status === 'login_required' || item.status === 'signed_out',
+  )
+))
+const expiredCanvasAccountLabels = computed(() => (
+  expiredCanvasAccounts.value
+    .map(item => {
+      const label = String(item.email || item.name || item.profile || item.id || '未命名账号')
+      return item.enabled === false ? `${label}（已停用）` : label
+    })
+    .join('、')
+))
+
+function focusGeminiCanvasSettings() {
+  activeAuthSettingsTab.value = 'ai_models'
+  const canvasIndex = aiModels.value.findIndex(item => item.canvas_managed === true)
+  if (canvasIndex >= 0) selectedAiModelIndex.value = canvasIndex
+}
+
 function canvasSidebarSummary(): string {
   const list = canvasStatus.value.accounts || []
   const enabledCount = list.filter(item => item.enabled !== false).length
   const signedInCount = list.filter(item => item.status === 'signed_in').length
+  const expiredCount = expiredCanvasAccounts.value.length
   if (!desktopShell && !canvasStatus.value.desktop_online) return '固定 · 需桌面端登录'
   if (!list.length) return '固定 · 未登录 Google 账号'
+  if (expiredCount > 0 && signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${expiredCount} 个过期`
+  if (expiredCount > 0) return `固定 · ${expiredCount} 个账号需重新登录`
   if (signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} 个账号`
   return `固定 · ${enabledCount} 个账号待核验`
 }
@@ -2082,8 +2105,35 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
           @click="activeAuthSettingsTab = tab.key"
         >
           <span class="font-semibold">{{ tab.label }}</span>
+          <span
+            v-if="tab.key === 'ai_models' && expiredCanvasAccounts.length"
+            data-testid="auth-tab-canvas-expired-badge"
+            class="ml-1.5 inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+          >
+            {{ expiredCanvasAccounts.length }} 个过期
+          </span>
         </button>
       </nav>
+
+      <div
+        v-if="expiredCanvasAccounts.length && !(activeAuthSettingsTab === 'ai_models' && selectedFixedCanvas)"
+        role="alert"
+        data-testid="auth-canvas-expired-banner"
+        class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100"
+      >
+        <p class="min-w-0 flex-1">
+          <span class="font-semibold">Gemini Canvas 有 {{ expiredCanvasAccounts.length }} 个 Google 账号登录已过期：</span>
+          <span>{{ expiredCanvasAccountLabels }}。修图时会自动跳过，请重新登录以恢复并发。</span>
+        </p>
+        <button
+          type="button"
+          data-testid="auth-canvas-expired-goto"
+          class="btn btn-primary shrink-0 py-1 text-xs"
+          @click="focusGeminiCanvasSettings"
+        >
+          前往重新登录
+        </button>
+      </div>
 
       <div class="mt-5">
         <section v-show="activeAuthSettingsTab === 'ai_models'" class="relative rounded-lg border border-accent-200 bg-accent-50 p-4 dark:border-dark-700 dark:bg-dark-950/70">
@@ -2113,7 +2163,12 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
                 @click="selectedAiModelIndex = entry.index"
               >
                 <span class="block truncate font-semibold">{{ entry.model.name || entry.model.id || '未命名模型' }}</span>
-                <span class="mt-1 block truncate text-xs text-accent-500 dark:text-accent-400">
+                <span
+                  class="mt-1 block truncate text-xs"
+                  :class="entry.model.canvas_managed === true && expiredCanvasAccounts.length
+                    ? 'font-medium text-amber-700 dark:text-amber-300'
+                    : 'text-accent-500 dark:text-accent-400'"
+                >
                   {{ entry.model.canvas_managed === true ? canvasSidebarSummary() : `${entry.model.system_managed ? '系统 · New API' : aiModelProviderLabel(entry.model)} · ${entry.model.model || '未选模型'}` }}
                 </span>
               </button>

@@ -112,6 +112,7 @@ class _Connection:
     queue: deque = field(default_factory=deque)
     calls: dict[str, _Call] = field(default_factory=dict)
     polling: bool = False
+    poll_generation: int = 0
 
 
 class DesktopConnections:
@@ -197,14 +198,24 @@ class DesktopConnections:
     def poll(self, key, *, wait_seconds=15):
         with self.condition:
             connection = self._get(key)
-            if connection.polling:
-                raise ValueError('同一桌面连接不能并行等待调用。')
+            # 网关/链路闪断后客户端可能在旧长轮询尚未退出前重发 poll；由新轮询按代次接管，
+            # 旧轮询立即返回空列表且不消费队列，避免返回 400 触发整条连接断开误杀在途任务。
+            connection.poll_generation += 1
+            my_generation = connection.poll_generation
             connection.polling = True
             connection.touched = time.monotonic()
+            self.condition.notify_all()
             deadline = time.monotonic() + min(15, max(0, wait_seconds))
             try:
-                while not connection.queue and key in self.connections and time.monotonic() < deadline:
+                while (
+                    not connection.queue
+                    and key in self.connections
+                    and connection.poll_generation == my_generation
+                    and time.monotonic() < deadline
+                ):
                     self.condition.wait(deadline - time.monotonic())
+                if connection.poll_generation != my_generation:
+                    return {'ok': True, 'calls': []}
                 self._get(key)
                 connection.touched = time.monotonic()
                 messages = []
@@ -218,7 +229,8 @@ class DesktopConnections:
                         messages.append(message)
                 return {'ok': True, 'calls': messages}
             finally:
-                connection.polling = False
+                if connection.poll_generation == my_generation:
+                    connection.polling = False
 
     def complete(self, key, reply):
         with self.condition:
