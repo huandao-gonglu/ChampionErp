@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { PhFloppyDisk } from '@phosphor-icons/vue'
+import { PhCheckCircle, PhFloppyDisk, PhSpinnerGap, PhWarningCircle } from '@phosphor-icons/vue'
 import type { PageSaveAction } from '@/composables/usePageSaveAction'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   action: PageSaveAction
-}>()
+  showFeedback?: boolean
+}>(), {
+  showFeedback: false,
+})
 
 function handleClick(event: MouseEvent) {
   if (props.action.disabled) return
@@ -21,15 +24,32 @@ function handleClick(event: MouseEvent) {
 </script>
 
 <template>
-  <button
-    :type="props.action.form ? 'submit' : 'button'"
-    :form="props.action.form || undefined"
-    :data-testid="props.action.testId || 'page-save-button'"
-    :title="props.action.title || undefined"
-    :disabled="props.action.disabled"
-    class="btn btn-primary page-save-btn"
-    @click="handleClick"
-  >
-    <PhFloppyDisk :size="15" aria-hidden="true" />{{ props.action.label }}
-  </button>
+  <div class="inline-flex flex-wrap items-center justify-end gap-2">
+    <span
+      v-if="props.showFeedback && props.action.feedback"
+      :role="props.action.feedbackTone === 'error' ? 'alert' : 'status'"
+      data-testid="page-save-feedback"
+      class="inline-flex items-center gap-1 text-xs font-medium"
+      :class="props.action.feedbackTone === 'error'
+        ? 'text-red-600 dark:text-red-400'
+        : 'text-green-700 dark:text-green-400'"
+    >
+      <PhWarningCircle v-if="props.action.feedbackTone === 'error'" :size="14" aria-hidden="true" />
+      <PhCheckCircle v-else :size="14" aria-hidden="true" />
+      <span>{{ props.action.feedback }}</span>
+    </span>
+    <button
+      :type="props.action.form ? 'submit' : 'button'"
+      :form="props.action.form || undefined"
+      :data-testid="props.action.testId || 'page-save-button'"
+      :title="props.action.title || undefined"
+      :disabled="props.action.disabled"
+      :aria-busy="props.action.busy || undefined"
+      class="btn btn-primary page-save-btn"
+      @click="handleClick"
+    >
+      <PhSpinnerGap v-if="props.action.busy" :size="15" class="animate-spin" aria-hidden="true" />
+      <PhFloppyDisk v-else :size="15" aria-hidden="true" />{{ props.action.label }}
+    </button>
+  </div>
 </template>

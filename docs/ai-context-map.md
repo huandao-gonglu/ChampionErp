@@ -124,7 +124,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 
 万邦卡发起授权后，用户粘贴万邦回跳地址至 `POST /api/alibaba/authorization/onebound/complete`。完成入口只使用当前登录账号的待完成记录，按企业配置核对固定回跳地址与 `state`，兑换一次性授权码后用外层 `access_token` 核对 1688 会员 ID 和登录名。核验成功后将 Token、身份和有效期保存至该用户的 `onebound` 凭据，并为新买家发放一次默认基础额度。等待网络期间允许发起新授权，迟到回执须通过凭据快照校验才能写入。旧 Session 凭据保留原协议。
 
-万邦两层额度与持久化状态由企业共享库 `stores/onebound_quota_store.py`（`shared_paths.data_dir / onebound-quota.sqlite3`，schema v2，含 `grant/earn/spend/adjust` 流水）和 `services/onebound_quota_service.py` 维护：`onebound_api_transport.py` 通过 `RequestContext.before_send` 原子执行平台层（Key 停用/过期/每日上限与 `max(50, max×5%)` 保留额度）与买家层（按企业 Key 指纹 + `member_id` 共用余额）先扣后发，`trade`/`auth` 始终放行并记账，`collect` 余额不足或触达保留线时本地拒绝；响应中的 `api_info` 按白名单更新快照；自采购服务与独立万邦直购服务在免密支付成功或对账确认已付款时按 `floor(实付元) × 2` 幂等入账（不扣回）；管理员在「用户管理」页经 `GET /api/admin/users`（只读查看各用户万邦绑定与余额，不给未登录账号建库）和 `POST /api/admin/users/onebound-quota` 按目标余额写入 `adjust` 差值流水；`shop_bind_list` 对同一买家 10 分钟限频一次；管理员通过 `POST /api/alibaba/onebound/key/restore` 清除 4016/4007/4005 持久停用与内存熔断；页面与 AI 共用 `BusinessQuery` `alibaba.onebound_quota`。
+万邦两层额度与持久化状态由企业共享库 `stores/onebound_quota_store.py`（`shared_paths.data_dir / onebound-quota.sqlite3`，schema v2，含 `grant/earn/spend/adjust` 流水）和 `services/onebound_quota_service.py` 维护：`onebound_api_transport.py` 通过 `RequestContext.before_send` 原子执行平台层（Key 停用/过期/每日上限与 `max(50, max×5%)` 保留额度）与买家层（按企业 Key 指纹 + `member_id` 共用余额）先扣后发，`trade`/`auth` 始终放行并记账，`collect` 余额不足或触达保留线时本地拒绝；响应中的 `api_info` 按白名单更新快照；自采购服务与独立万邦直购服务在免密支付成功或对账确认已付款时按 `floor(实付元) × 2` 幂等入账（不扣回）；管理员在「用户管理」页经 `GET /api/admin/users`（只读查看各用户万邦绑定与余额，不给未登录账号建库）和 `POST /api/admin/users/onebound-quota` 按目标余额写入 `adjust` 差值流水；`shop_bind_list` 对同一买家 10 分钟限频一次；管理员通过 `POST /api/alibaba/onebound/key/restore` 或在 `/api/admin/settings` 更新/提交万邦 Key/Secret 时同步清除 4016/4007/4005 持久停用、已过期的 `key_snapshots.expires` 快照、当日限流冷却与内存熔断；页面与 AI 共用 `BusinessQuery` `alibaba.onebound_quota`。
 
 独立 1688 万邦直购由 `stores/alibaba_direct_purchase_store.py`（独立库 `data/alibaba-direct-purchases.sqlite3`）、`services/alibaba_direct_purchase_service.py`、`facades/alibaba_direct_purchase_facade.py` 与 `http_route_units/alibaba_direct_purchase_routes.py` 实现，前端入口为左侧独立 Tab `directPurchase`（`AlibabaDirectPurchaseView.vue`，面向所有登录用户）。经 `alibaba_onebound_runtime_config` 固定走万邦企业 Key + 当前已核验买家的万邦授权（经 `onebound_trade_ready` 统一校验，支持自助授权 `access_token` 与历史已核验 `session`），支持多 SKU 复选、1688 地址选取及手动输入/解析地址、预览下单与收银台/免密付款；不导入也不写入 `ProductStore`、订单、履约或 AI 工具目录（覆盖清单标记为 `internal_only`，GET 入口在 `business_query_inventory.py` 登记为个人万邦直购边界）。
 
@@ -890,7 +890,7 @@ POST /api/v1/ai-chat/runs（Vercel SubmitMessage，可带 target_draft_ids）
 
 - `POST /api/v1/ai-chat/runs`：新用户消息、关联待答问题的用户回复（`answer_to`）或官方 approval-responded 消息。用户消息 ID 幂等领取与输入同事务保存；仅服务端历史参与模型调用。
 - 对话输入框支持粘贴和选择 JPEG、PNG、WebP 图片。服务端按全局 AI 实际绑定的 API 模型校验 `image_understanding`，验证原图后交由 Vercel Adapter 转为原生消息。图片随收件箱和对话历史保存。模型输入投影附上内容 ID，切换文本模型后仅提供附件引用。
-- `runtime_units/image_capabilities.py` 的 `product_image_read` 按商品列出素材，由商品 SKU 的 `image_asset_id` 反查每张图关联的全部 SKU，并通过 `ai_direct_request_service.image_to_text` 用同一模型读取指定原图。`chat_images_save_to_product` 从当前会话的用户消息取指定附件，以短锁合入最新商品图片池。两条入口分别使用商品读权限和图片写权限。
+- `runtime_units/image_capabilities.py` 的 `product_image_read` 按商品列出素材（SKU 与组合子件原图置顶并附 `sku_names`/`bundle_sku_ids`/`width`/`height`，传 `draft_id` 时优先当前草稿已选 SKU 及组合引用的未勾选子 SKU 原图），支持 `mode="locate"` 经 `image_content.build_contact_sheets` 将最多 24 张候选原图拼成编号联系表网格单次快筛定位含尺寸/规格标注的图块，再通过 `ai_direct_request_service.image_to_text` 高清精读指定原图并记录会话内已读素材到 `pricing_cache.read_product_images`。`chat_images_save_to_product` 从当前会话的用户消息取指定附件，以短锁合入最新商品图片池。两条入口分别使用商品读权限和图片写权限。
 - `POST /api/v1/ai-chat/queue` 按会话与消息 ID 处理仍在排队的输入。删除清除正文并保留幂等身份。立即发送由 `chat_queue_service.py` 将新消息和活动任务交给全局模型判断是否取代旧要求，提交前重核目标轮次。撤下过期审批、交接新输入和保护其他排队项使用同一事务。进度查询和独立任务使用自己的原生执行范围、审批及回执，在原对话按提问时间展示。独立即时回合携带主对话和近期即时回合的事实摘要，即使分流时旧任务已经结束也保留主对话背景。`AgentRunStorage` 将服务端保存的 `immediate_context` 交给原生动态 instructions，恢复运行时沿用；摘要只提供上下文，不复制开放工具协议或扩大授权。回归见 `tests/test_chat_queue_actions.py` 中等待回答时补发截图及旧任务结束后的即时分流场景。
   已核对 Pydantic AI 2.44.0 的原生队列、并发运行及取消令牌。ERP 负责用户收件箱和业务意图分流，Agent 循环和原生事件继续由框架负责。框架原生支持并发处理可撤回输入并按意图取消时，可移除对应适配。[Pydantic AI 运行与取消](https://pydantic.dev/docs/ai/core-concepts/agent/#cancelling-a-run)
 - `POST /api/v1/ai-chat/cancel`：接收 `{id, message_id}`，直接取消本轮原生令牌；不排队发送取消 prompt。相同消息的停止幂等，已知旧消息不能取消新回合；取消先于发送到达时，现有 claim 幂等记录阻止迟到消息启动。
@@ -1429,7 +1429,7 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   发布计划与库存证据保存选中仓库及其实际 Campaign，确认查询使用该 Campaign。
   合批不改变发布成功判定、手动重试与未知写入规则，不增加重启后续发。
 - `erp_web/facades/agent_tool_visibility.py` 在原生工具集的 `prepared` 阶段检查目标草稿已选、启用的 SKU。缺包装边长时，当前允许的商品读取、原图识别、运费区间试算与估算确认工具直接可见；无页面目标时从本轮真实的草稿读取或核价缺项回执定位。工具可见性不产生写入或授权。
-- 核价页或主对话可以发起包装外尺寸估算。`package_estimate_capabilities.py` 使用草稿已选 SKU 和商品版本，复用核价批处理比较区间端点，保留整组 SKU 共同选仓语义。端点报价只供估算比较。确认建议使用 Pydantic AI 原生审批，快照标记 `approval_tier="local"`（询问审批等待人工核对，自动审批与完全授权自动批准）。确认后经 ProductStore 保存建议值和逐边依据，商品编辑及重采集按当前值保留适用标记。
+- 核价页或主对话可以发起包装外尺寸估算。`package_estimate_capabilities.py` 使用草稿已选 SKU 和商品版本，复用核价批处理比较区间端点，保留整组 SKU 共同选仓语义。`draft_package_estimates_propose` 在视觉模型可用时按会话校验目标 SKU 及组合 SKU 引用的全部子 SKU（含未勾选子件）来源原图是否已通过 `product_image_read` 查看或网格快筛（合并进程内缓存与原生 `pydantic_messages` 历史），并对刚性容器执行标称容积（组合按 `bundle_components` 求和）与外箱体积物理下限自检。端点报价只供估算比较。确认建议使用 Pydantic AI 原生审批，快照标记 `approval_tier="local"`（询问审批等待人工核对，自动审批与完全授权自动批准）。确认后经 ProductStore 保存建议值和逐边依据，商品编辑及重采集按当前值保留适用标记。
 - 前端 `ProductSkuEditor.vue` 维护商品事实，`DraftSkuPanel.vue` 负责草稿选品和覆盖，`actions/pricing.ts` 按 SKU × 目标调用现有核价引擎。包装资料或费用改变后必须重新应用售价。
 - `erp_web/product_model/sku_image_model.py`：SKU 图片资产引用与原图地址迁移的纯函数 owner。采集统一下载规格图并按来源去重；内部 `image_asset_id` 是唯一关联，草稿以同名覆盖字段单独选图。旧持久化 `image` 只在读取边界迁移，发布不再按 URL/路径匹配。
 - 前端 `SkuImagePicker.vue` 从素材池选图；商品素材池“关联 SKU”复用商品保存入口；草稿 V2 不提供配图入口。`replace_selected` 处理结果只替换当前草稿的相应 SKU 引用，换图不使核价失效。无调用方的 `set_sku` 素材标记 action 已删除。
@@ -1556,7 +1556,7 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
 - `erp_web/services/image_hosting_config.py`：纯字段校验、目标指纹及公开 URL 拼接。
   上传 Endpoint 与公开入口独立配置；目标指纹绑定 Endpoint、Region、Bucket、路径、
   公开入口与寻址方式。改名与凭据轮换不改变对象身份，凭据轮换使测试版本失效。
-- `erp_web/services/image_content.py`：纯图片字节校验与格式识别；统一限制读取大小，
+- `erp_web/services/image_content.py`：纯图片字节校验、格式识别与 `build_contact_sheets` 联系表网格拼图；统一限制读取大小，
   提供真实内容哈希，独立于 S3、网络和持久化。
 - `erp_web/services/image_media_service.py`：媒体入库优化、本地 WebP 缩略图与 S3 `preview/` 异步同步的单一 owner。
   本地磁盘原图是唯一事实源，数据库不持久化 CDN 域名；入库时（`image_service.py`、`image_translate_service.py`、`desktop_asset_service.py`）将无透明通道 PNG 压缩为高画质 JPEG（Q92 + EXIF 校正），含真实透明通道原样保留，并原子生成 `data/images/.thumbs/<sha[:2]>/<sha>_{thumb,preview}.webp`（长边 320px/960px，并发按 `(sha, variant)` 加锁去重）。

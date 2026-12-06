@@ -58,6 +58,8 @@ export interface ProductMutationResponse {
   deletedDraftId?: string
   deletedDraftIds?: string[]
   deletedIds?: string[]
+  deletedProductIds?: string[]
+  skippedProductIds?: string[]
   missingIds?: string[]
   affectedProductIds?: string[]
   diagnostics?: UnknownRecord

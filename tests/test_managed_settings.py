@@ -513,3 +513,53 @@ def test_image_hosting_is_admin_shared_isolated_and_used_by_all_users(accounts_h
     with pytest.raises(ImageHostingError) as exc:
         default_profile(user_ctx.config.load_app_config())
     assert exc.value.code == 'IMAGE_HOSTING_NOT_CONFIGURED'
+
+
+def test_saving_onebound_credentials_clears_expired_and_disabled_key_state(accounts_http):
+    from erp_web.schemas.external_requests import ExternalRequestBlocked, RequestFailure
+    from erp_web.services import onebound_quota_service
+
+    url, runtime, login = accounts_http
+    admin = login()
+    body = settings_body(admin, url)
+    body['onebound'] = dict(api_key='ob-key-1', api_secret='ob-secret-1', initial_grant=200)
+    post_settings(admin, url, body)
+
+    fp1 = onebound_quota_service.key_fingerprint('ob-key-1')
+    runtime.root.onebound_quota.observe_snapshot(fp1, today=12, daily_max=200, expires='2020-01-01')
+    runtime.root.onebound_quota.disable_key(fp1, code='ONEBOUND_ACCOUNT_DISABLED', message='万邦账户余额不足（4016）')
+    runtime.root.external_requests.limiter._auth_blocks[('onebound', 'key:' + fp1, 'account', '')] = RequestFailure(
+        'ONEBOUND_ACCOUNT_DISABLED', '万邦账户余额不足（4016）', 'account', status=200,
+    )
+
+    # 1) 仅保存与万邦凭据无关的共享设置，不误解除万邦 Key 的到期或停用状态。
+    unrelated = settings_body(admin, url)
+    unrelated['exchange_rates']['exchange_rate_cache_ttl_seconds'] = 1200
+    post_settings(admin, url, unrelated)
+    unchanged_status = runtime.root.onebound_quota.read_key_status(fp1, configured=True)
+    assert unchanged_status['expired'] is True and unchanged_status['disabled'] is True
+
+    # 2) 原 Key 续费后重新填写 Secret 并保存，自动清除过期快照、停用状态与内存熔断。
+    renewed = settings_body(admin, url)
+    renewed['onebound']['api_secret'] = 'ob-secret-1'
+    post_settings(admin, url, renewed)
+    restored_status = runtime.root.onebound_quota.read_key_status(fp1, configured=True)
+    assert restored_status['expired'] is False
+    assert restored_status['expires'] == ''
+    assert restored_status['disabled'] is False
+    assert ('onebound', 'key:' + fp1, 'account', '') not in runtime.root.external_requests.limiter._auth_blocks
+    runtime.root.onebound_quota.admit_and_spend(fp1, 'buyer-1', 'collect')
+
+    # 3) 切换为此前有过到期记录的另一个 Key 时，也同步清除该新 Key 的旧到期拦截。
+    fp2 = onebound_quota_service.key_fingerprint('ob-key-2')
+    runtime.root.onebound_quota.observe_snapshot(fp2, today=5, daily_max=200, expires='2020-01-01')
+    with pytest.raises(ExternalRequestBlocked) as err_before:
+        runtime.root.onebound_quota.admit_and_spend(fp2, 'buyer-1', 'collect')
+    assert err_before.value.code == 'ONEBOUND_KEY_EXPIRED'
+
+    switched = settings_body(admin, url)
+    switched['onebound']['api_key'] = 'ob-key-2'
+    switched['onebound']['api_secret'] = 'ob-secret-2'
+    post_settings(admin, url, switched)
+    assert runtime.root.onebound_quota.read_key_status(fp2, configured=True)['expired'] is False
+    runtime.root.onebound_quota.admit_and_spend(fp2, 'buyer-1', 'collect')

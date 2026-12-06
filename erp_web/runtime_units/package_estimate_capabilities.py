@@ -5,10 +5,12 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 import hashlib
 import json
+import re
 from typing import Annotated, Any, Protocol
 from uuid import uuid4
 
 from erp_web.international_shipping.tables import extra_small_size_excess
+from erp_web.product_model import SOURCE_IMAGE_ORIGINS
 from erp_web.product_model.sku_model import PACKAGE_FIELDS, positive_measurement
 from erp_web.runtime_units.draft_pricing import DraftPricingStore, prepare_pricing_inputs
 from erp_web.runtime_units.market_capability_support import load_draft
@@ -39,6 +41,27 @@ PROPOSE = "draft_package_estimates_propose"
 CONFIRM = "draft_package_estimates_confirm"
 EDGE_LABELS = {"length_cm": "长", "width_cm": "宽", "height_cm": "高"}
 _WRITE_CHUNK_SIZE = 500
+_REQUIRED_SKU_IMAGE_SCAN_CAP = 16
+_CAPACITY_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?\s*(?:ml|mL|ML|毫升|l|L|升)?\s*[-~～至到]\s*\d+(?:\.\d+)?\s*(?:ml|mL|ML|毫升|l|L|升)(?![A-Za-z])"
+)
+_CAPACITY_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(ml|mL|ML|毫升|l|L|升)(?![A-Za-z])(?:\s*[*xX×]\s*(\d{1,3})(?![A-Za-z0-9.]))?"
+)
+_NON_RIGID_OR_ACCESSORY_KEYWORDS = (
+    "折叠", "可折叠", "伸缩", "充气", "气囊", "抽真空",
+    "真空袋", "压缩袋", "垃圾袋", "收纳袋", "防水袋", "手提袋", "包装袋",
+    "购物袋", "保鲜袋", "密封袋", "自封袋", "布袋", "行李袋", "软袋", "水袋", "冰袋", "米袋",
+    "背包", "双肩包", "书包", "斜挎包", "旅行包", "帆布包", "无纺布", "软包", "软瓶",
+    "平板包装", "平板发货", "拆装", "拼装", "自装",
+    "替换芯", "替换装", "补充装", "滤芯", "内胆", "密封圈", "配件", "专用盖",
+    "浓缩", "泡腾", "兑水", "适用", "适配",
+    "foldable", "collapsible", "inflatable", "backpack", "bag", "pouch", "sack",
+    "flat-pack", "unassembled", "replacement", "refill", "filter", "gasket", "concentrate",
+)
+_NESTABLE_KEYWORDS = (
+    "套叠", "嵌套", "叠放", "叠装", "可叠", "堆叠发货", "nestable", "nested", "stackable",
+)
 
 
 class PackageEstimateStore(DraftPricingStore, Protocol):
@@ -52,6 +75,335 @@ class PackageEstimateScope:
     products: PackageEstimateStore
     load_tariff: Callable[..., dict]
     proposals: ExpiringCache = field(default_factory=lambda: ExpiringCache(ttl=1800, capacity=256))
+    vision_available: Callable[[], bool] | None = None
+    read_images_loader: Callable[[str, str], set[str]] | None = None
+
+
+def _valid_source_image_ids(product: dict[str, Any]) -> set[str]:
+    source = product.get("source") if isinstance(product.get("source"), dict) else {}
+    pool = source.get("image_pool") if isinstance(source.get("image_pool"), list) else []
+    origins = SOURCE_IMAGE_ORIGINS | {"local_upload"}
+    return {
+        str(item.get("id") or "").strip()
+        for item in pool
+        if isinstance(item, dict)
+        and str(item.get("id") or "").strip()
+        and item.get("status") not in {"empty", "failed", "error", "pending"}
+        and item.get("origin") in origins
+        and not item.get("derived_from_id")
+    }
+
+
+def _check_unread_source_images(
+    *,
+    draft_id: str,
+    product: dict[str, Any],
+    expanded: list[SkuPackageEstimate],
+    scope: PackageEstimateScope,
+    execution: AiExecutionContext | None,
+) -> None:
+    if execution is None or scope.vision_available is None or scope.read_images_loader is None:
+        return
+    conversation_id = str(execution.business_scope.get("conversation_id") or "").strip()
+    if not conversation_id or not scope.vision_available():
+        return
+    valid_source_ids = _valid_source_image_ids(product)
+    if not valid_source_ids:
+        return
+
+    all_skus_by_id = {
+        str(sku.get("id") or "").strip(): sku
+        for sku in product.get("sku_items") or []
+        if isinstance(sku, dict) and str(sku.get("id") or "").strip()
+    }
+    required_assets: dict[str, list[str]] = {}
+
+    def _register_asset(asset_id: str, label: str) -> None:
+        if not asset_id or asset_id not in valid_source_ids:
+            return
+        labels = required_assets.setdefault(asset_id, [])
+        if label and label not in labels:
+            labels.append(label)
+
+    for item in expanded:
+        row = all_skus_by_id.get(item.sku_id)
+        if not row:
+            continue
+        own_asset = str(row.get("image_asset_id") or "").strip()
+        _register_asset(own_asset, str(row.get("name") or item.sku_id))
+        for comp in row.get("bundle_components") or []:
+            if not isinstance(comp, dict):
+                continue
+            child_id = str(comp.get("sku_id") or "").strip()
+            child = all_skus_by_id.get(child_id)
+            if not child:
+                continue
+            child_asset = str(child.get("image_asset_id") or "").strip()
+            child_label = f"{str(child.get('name') or child_id)}（组合子件）"
+            _register_asset(child_asset, child_label)
+
+    product_id = str(product.get("product_id") or "").strip()
+    already_read = scope.read_images_loader(conversation_id, product_id)
+
+    if required_assets:
+        required_target = min(len(required_assets), _REQUIRED_SKU_IMAGE_SCAN_CAP)
+        covered = sum(1 for aid in required_assets if aid in already_read)
+        if covered < required_target:
+            unread_ids = [aid for aid in required_assets if aid not in already_read]
+            unread_items = [
+                {"asset_id": aid, "sku_labels": required_assets[aid][:4]}
+                for aid in unread_ids[:20]
+            ]
+            sample = "、".join(
+                f"{aid}（{'/'.join(required_assets[aid][:2])}）" for aid in unread_ids[:4]
+            )
+            raise BusinessCapabilityError(
+                "UNREAD_SKU_SOURCE_IMAGES",
+                (
+                    f"尚有 {len(unread_ids)} 张目标规格（含组合 SKU 引用的未勾选子 SKU）对应的来源原图未查看：{sample}。"
+                    f"请先用 product_image_read(product_id='{product_id}', asset_id=...) 精读这些原图，"
+                    f"或调用 product_image_read(product_id='{product_id}', draft_id='{draft_id}', mode='locate') "
+                    "网格快筛全部原图核查尺寸标注与外观比例后，再提交估算。"
+                ),
+                retryable=True,
+                details={
+                    "product_id": product_id,
+                    "draft_id": draft_id,
+                    "unread_count": len(unread_ids),
+                    "unread_asset_ids": unread_ids[:20],
+                    "unread_items": unread_items,
+                },
+            )
+        return
+
+    if not (already_read & valid_source_ids):
+        raise BusinessCapabilityError(
+            "UNREAD_SKU_SOURCE_IMAGES",
+            (
+                f"当前商品共有 {len(valid_source_ids)} 张可用来源原图，但尚未查看任何图片。"
+                f"请先调用 product_image_read(product_id='{product_id}', draft_id='{draft_id}', mode='locate') "
+                "网格快筛（或指定 asset_id 读图）排查详情图/主图中的尺寸标注与外观形态后，再提交估算。"
+            ),
+            retryable=True,
+            details={
+                "product_id": product_id,
+                "draft_id": draft_id,
+                "available_source_image_count": len(valid_source_ids),
+            },
+        )
+
+
+def _parse_capacity_text_ml(text: str) -> tuple[float, float, int] | None:
+    raw = str(text or "").strip()
+    if not raw or _CAPACITY_RANGE_RE.search(raw):
+        return None
+    segments = [seg.strip() for seg in re.split(r"[+＋]", raw) if seg.strip()]
+    if not segments:
+        return None
+    total_ml = 0.0
+    max_single_ml = 0.0
+    total_units = 0
+    matched_any = False
+
+    for segment in segments:
+        matches = list(_CAPACITY_TOKEN_RE.finditer(segment))
+        if not matches:
+            continue
+        parsed_values: list[tuple[float, int]] = []
+        for match in matches:
+            try:
+                amount = float(match.group(1))
+            except ValueError:
+                return None
+            unit = match.group(2).lower()
+            single_ml = amount * 1000.0 if unit in {"l", "升"} else amount
+            if not (50.0 <= single_ml <= 200_000.0):
+                continue
+            mult = int(match.group(3)) if match.group(3) else 1
+            if mult < 1 or mult > 100:
+                continue
+            parsed_values.append((single_ml, mult))
+        if not parsed_values:
+            continue
+        if len(parsed_values) > 1:
+            base_ml, base_mult = parsed_values[0]
+            if all(
+                mult == base_mult and abs(val - base_ml) <= max(base_ml * 0.05, 1.0)
+                for val, mult in parsed_values[1:]
+            ):
+                parsed_values = [(base_ml, base_mult)]
+            else:
+                return None
+        single_ml, mult = parsed_values[0]
+        total_ml += single_ml * mult
+        max_single_ml = max(max_single_ml, single_ml)
+        total_units += mult
+        matched_any = True
+
+    if not matched_any or total_ml <= 0:
+        return None
+    return total_ml, max_single_ml, max(1, total_units)
+
+
+def _sku_rated_capacity_ml(
+    row: dict[str, Any],
+    all_skus_by_id: dict[str, dict[str, Any]],
+    *,
+    title_fallback: tuple[float, float, int] | None = None,
+    title_label: str = "",
+) -> tuple[float, float, int, str] | None:
+    components = row.get("bundle_components") or []
+    if components:
+        total_ml = 0.0
+        max_single_ml = 0.0
+        total_units = 0
+        parts: list[str] = []
+        for comp in components:
+            if not isinstance(comp, dict):
+                continue
+            child = all_skus_by_id.get(str(comp.get("sku_id") or "").strip())
+            if not child:
+                continue
+            qty = max(1, int(comp.get("quantity") or 1))
+            parsed = _parse_capacity_text_ml(str(child.get("name") or ""))
+            if parsed is None and isinstance(child.get("options"), dict):
+                parsed = _parse_capacity_text_ml(" ".join(str(v or "") for v in child["options"].values()))
+            if parsed is None and title_fallback is not None:
+                parsed = title_fallback
+            if parsed is None:
+                continue
+            child_total, child_max_single, child_units = parsed
+            total_ml += child_total * qty
+            max_single_ml = max(max_single_ml, child_max_single)
+            total_units += child_units * qty
+            parts.append(f"{child.get('name') or child.get('id')}×{qty}")
+        if total_ml > 0:
+            return total_ml, max_single_ml, max(1, total_units), " + ".join(parts)
+        return None
+
+    name = str(row.get("name") or "").strip()
+    parsed = _parse_capacity_text_ml(name)
+    if parsed is None and isinstance(row.get("options"), dict):
+        parsed = _parse_capacity_text_ml(" ".join(str(v or "") for v in row["options"].values()))
+    if parsed is None and title_fallback is not None:
+        total_ml, max_single_ml, total_units = title_fallback
+        return total_ml, max_single_ml, total_units, title_label or name or str(row.get("id") or "")
+    if parsed is None:
+        return None
+    total_ml, max_single_ml, total_units = parsed
+    return total_ml, max_single_ml, total_units, name or str(row.get("id") or "")
+
+
+def _check_capacity_volume_consistency(
+    *,
+    product: dict[str, Any],
+    expanded: list[SkuPackageEstimate],
+) -> None:
+    all_skus_by_id = {
+        str(sku.get("id") or "").strip(): sku
+        for sku in product.get("sku_items") or []
+        if isinstance(sku, dict) and str(sku.get("id") or "").strip()
+    }
+    source = product.get("source") if isinstance(product.get("source"), dict) else {}
+    product_title = " ".join(
+        str(value or "")
+        for value in (product.get("name"), product.get("title"), source.get("title"))
+        if value
+    )
+    # 若全部原子 SKU 均未在规格名/选项写明容量（例如仅按颜色分 SKU 的“5L长方形储物桶”），才回退读取商品标题的单一容量。
+    any_atomic_has_capacity = any(
+        (
+            _parse_capacity_text_ml(str(sku.get("name") or "")) is not None
+            or (
+                isinstance(sku.get("options"), dict)
+                and _parse_capacity_text_ml(" ".join(str(v or "") for v in sku["options"].values())) is not None
+            )
+        )
+        for sku in all_skus_by_id.values()
+        if not sku.get("bundle_components")
+    )
+    title_fallback = None if any_atomic_has_capacity else _parse_capacity_text_ml(product_title)
+
+    violations: list[dict[str, Any]] = []
+    for item in expanded:
+        row = all_skus_by_id.get(item.sku_id)
+        if not row:
+            continue
+        options = row.get("options") if isinstance(row.get("options"), dict) else {}
+        context_text = " ".join(
+            [
+                product_title,
+                str(row.get("name") or ""),
+                " ".join(str(v or "") for v in options.values()),
+                str(item.basis or ""),
+            ]
+        ).lower()
+        if any(keyword in context_text for keyword in _NON_RIGID_OR_ACCESSORY_KEYWORDS):
+            continue
+        rated = _sku_rated_capacity_ml(
+            row,
+            all_skus_by_id,
+            title_fallback=title_fallback,
+            title_label=product_title[:40],
+        )
+        if rated is None:
+            continue
+        total_ml, max_single_ml, total_units, breakdown = rated
+
+        existing_dims = row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {}
+        resolved_edges: dict[str, Decimal] = {}
+        for edge in PACKAGE_FIELDS[:3]:
+            if edge in item.dimensions:
+                resolved_edges[edge] = item.dimensions[edge].suggested
+            else:
+                existing_val = positive_measurement(existing_dims.get(edge))
+                if existing_val is not None:
+                    resolved_edges[edge] = existing_val
+        if len(resolved_edges) < 3:
+            continue
+
+        is_nestable = total_units >= 2 and any(keyword in context_text for keyword in _NESTABLE_KEYWORDS)
+        effective_ml = max_single_ml if is_nestable else total_ml
+        min_ratio = 1.12 if max_single_ml < 10_000.0 else 1.05
+        box_vol_cm3 = float(
+            resolved_edges["length_cm"] * resolved_edges["width_cm"] * resolved_edges["height_cm"]
+        )
+        if box_vol_cm3 < effective_ml * min_ratio:
+            violations.append(
+                {
+                    "sku_id": item.sku_id,
+                    "sku_name": str(row.get("name") or item.sku_id),
+                    "rated_capacity_ml": round(effective_ml, 1),
+                    "rated_breakdown": breakdown,
+                    "proposed_box_volume_cm3": round(box_vol_cm3, 1),
+                    "volume_ratio": round(box_vol_cm3 / effective_ml, 3),
+                    "min_required_ratio": min_ratio,
+                    "suggested_edges_cm": {
+                        edge: float(resolved_edges[edge]) for edge in PACKAGE_FIELDS[:3]
+                    },
+                }
+            )
+
+    if violations:
+        sample = "；".join(
+            (
+                f"{v['sku_name']} 标称容积 {round(v['rated_capacity_ml'] / 1000.0, 2)}L"
+                f"（{int(round(v['rated_capacity_ml']))} cm³），当前建议外箱仅 "
+                f"{int(round(v['proposed_box_volume_cm3']))} cm³（{v['volume_ratio']:.2f}×，"
+                f"低于刚性容器最小外包下限 {v['min_required_ratio']:.2f}×）"
+            )
+            for v in violations[:4]
+        )
+        raise BusinessCapabilityError(
+            "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL",
+            (
+                f"物理容积自检未通过（共 {len(violations)} 个规格）：{sample}。"
+                "刚性容器包装外箱体积须计入壁厚、盖子/提手/量杯等凸起结构与装箱余量（常见带盖容器外包体积约为标称容积的 1.4–2.3 倍），"
+                "不能把内部标称容积直接当成外箱长×宽×高；若该商品确属可嵌套叠放或拆装/平板发货，请在 basis 中明确说明套叠或拆装方式后重新提议。"
+            ),
+            retryable=True,
+            details={"violation_count": len(violations), "violations": violations[:20]},
+        )
 
 
 def _validate_estimates(
@@ -283,15 +635,19 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
     description=(
         "在 run_code 内生成并校验包装外尺寸估算提议（不写入商品资料），返回 proposal_id 供顶层 "
         "draft_package_estimates_confirm(proposal_id=...) 审批写入。优先用 groups 按同尺寸规格分组提交，"
-        "服务端自动展开到逐 SKU 并校验完整覆盖、范围、版本与区间合法性（不受 100 项限制）。"
+        "服务端自动展开到逐 SKU 并校验完整覆盖、范围、版本、区间合法性、SKU/组合子件来源原图是否已查看，"
+        "以及标称容积与外箱体积的物理一致性（不受 100 项限制）。"
+        "估算前务必通过 product_image_read（多图用 mode='locate' 快筛后再精读）核查目标 SKU 及组合 SKU 全部子件原图（即使子 SKU 未勾选）；"
+        "刚性带盖容器外箱体积须计入壁厚、提手/盖子/量杯凸起与装箱余量，不可将内部标称容积直接当作外箱体积。"
         "估算组合 SKU（bundle_components 非空）外箱尺寸时，须先核对各子 SKU 尺寸与实物图形态："
-        "可叠放/嵌套品（如盘碗/衣物/收纳盒）长宽取最大、厚度按叠放增量估算；不可叠放刚体按并排装箱排布并留外箱余量。"
+        "可叠放/嵌套品（如盘碗/衣物/开放式收纳盒）长宽取最大、厚度按叠放增量估算并在 basis 注明套叠；不可叠放刚体按并排装箱排布并留外箱余量。"
         "仅组合 SKU 支持传 allow_overwrite=true 重估已有边长（审批卡片会显示旧值对比）。"
     ),
 )
 def draft_package_estimates_propose(
     request: PackageEstimatesProposeRequest,
     scope: Annotated[PackageEstimateScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()] = None,  # type: ignore[assignment]
 ) -> PackageEstimatesProposeResult:
     with scope.products.mutation_scope({"draft_id": request.draft_id}):
         draft, product = load_draft(scope.products, request.draft_id)
@@ -303,6 +659,17 @@ def draft_package_estimates_propose(
             estimates=expanded,
             scope=scope,
             require_full_coverage=request.require_full_coverage,
+        )
+        _check_unread_source_images(
+            draft_id=request.draft_id,
+            product=product,
+            expanded=expanded,
+            scope=scope,
+            execution=execution,
+        )
+        _check_capacity_volume_consistency(
+            product=product,
+            expanded=expanded,
         )
     estimates_dump = [item.model_dump(mode="json") for item in expanded]
     proposal_id = f"pkg_{uuid4().hex}"

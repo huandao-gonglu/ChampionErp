@@ -69,7 +69,61 @@ export interface SkuImageAssignment {
   skuId: string; name: string; imageAssetId: string; inherited: boolean; selected: boolean
   isBundle?: boolean; bundleKey?: string
 }
+export interface MissingSkuGroupLike {
+  group_key: string
+  sku_ids: string[]
+  names: string[]
+  options_summary: string
+  has_visual_facts: boolean
+  auto_description: string
+  candidate_reference_ids: string[]
+  is_bundle?: boolean
+}
 export interface SkuImageBatchChange { assetId: string; skuIds: string[]; mode: 'assign' | 'inherit' | 'public' }
+export function filterUnresolvedMissingSkuGroups<T extends MissingSkuGroupLike>(
+  groups: readonly T[] | undefined,
+  draft: DraftDetail,
+  assignments: readonly SkuImageAssignment[],
+  imagePoolById: ReadonlyMap<string, ImageAsset>,
+  productSkus?: readonly ProductSku[],
+): T[] {
+  if (!groups?.length) return []
+  const resolvedOrExcluded = new Set<string>()
+  for (const sku of assignments) {
+    if (!sku.selected) {
+      resolvedOrExcluded.add(sku.skuId)
+    } else if (sku.imageAssetId && imagePoolById.has(sku.imageAssetId)) {
+      resolvedOrExcluded.add(sku.skuId)
+    }
+  }
+  for (const row of draft.skuItems) {
+    if (!row.selected) resolvedOrExcluded.add(row.sku_id)
+  }
+  if (productSkus) {
+    for (const sku of productSkus) {
+      if (!sku.active) resolvedOrExcluded.add(sku.id)
+    }
+  }
+  if (!resolvedOrExcluded.size) return [...groups]
+  const filtered: T[] = []
+  for (const group of groups) {
+    const keepIndices: number[] = []
+    for (let i = 0; i < group.sku_ids.length; i += 1) {
+      if (!resolvedOrExcluded.has(group.sku_ids[i]!)) keepIndices.push(i)
+    }
+    if (!keepIndices.length) continue
+    if (keepIndices.length === group.sku_ids.length) {
+      filtered.push(group)
+      continue
+    }
+    const nextSkuIds = keepIndices.map(i => group.sku_ids[i]!)
+    const nextNames = group.names.length === group.sku_ids.length
+      ? keepIndices.map(i => group.names[i]!)
+      : group.names
+    filtered.push({ ...group, sku_ids: nextSkuIds, names: nextNames })
+  }
+  return filtered
+}
 export function skuImageAssignments(skus: ProductSku[], draft?: DraftDetail): SkuImageAssignment[] {
   return skus.filter(sku => sku.active).map(sku => {
     const row = draft?.skuItems.find(item => item.sku_id === sku.id)

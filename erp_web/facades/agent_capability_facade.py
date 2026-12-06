@@ -87,6 +87,7 @@ from erp_web.ai_capability_composition import (
     bind_global_chat_toolset as bind_chat_capabilities,
 )
 from erp_web.services import ai_model_config, product_research_service
+from erp_web.services.ai_code_mode import iter_message_parts
 from erp_web.services.ai_tool_catalog import AiToolBindingScope
 from erp_web.services.ai_tool_registry import AiToolSet
 from erp_web.services.collection_link_resolution import add_collection_links
@@ -94,6 +95,7 @@ from erp_web.services.desktop_connection_service import desktop_unavailable_reas
 from erp_web.services.gemini_canvas_runtime import is_canvas_model
 from erp_web.services.chat_images import chat_image_reason
 from erp_web.services.operation_availability import model_platform_reason
+from pydantic_ai.messages import ToolReturnPart
 
 
 from erp_web.runtime_units.domain_job_readers import (
@@ -125,6 +127,41 @@ def _create_research_run(
         app_config,
     )
     return product_research_service.build_run_response(run)
+
+
+def _read_product_images_in_conversation(
+    context: AppContext,
+    conversation_id: str,
+    product_id: str,
+) -> set[str]:
+    """合并进程内当轮缓存与原生对话历史中该商品已精读或网格快筛过的素材 ID。"""
+
+    read_ids = context.pricing_cache.get_read_product_images(conversation_id, product_id)
+    conv = str(conversation_id or "").strip()
+    prod = str(product_id or "").strip()
+    if not conv or not prod:
+        return read_ids
+    history = context.pydantic_messages.get(conv)
+    if not history:
+        return read_ids
+    for message in history.model_messages():
+        for part in iter_message_parts(message):
+            if not isinstance(part, ToolReturnPart) or part.tool_name != "product_image_read":
+                continue
+            payload = part.content
+            if not isinstance(payload, dict) or str(payload.get("product_id") or "").strip() != prod:
+                continue
+            for aid in payload.get("scanned_asset_ids") or ():
+                cleaned = str(aid or "").strip()
+                if cleaned:
+                    read_ids.add(cleaned)
+            if str(payload.get("content") or "").strip():
+                images = payload.get("images") or ()
+                if isinstance(images, list) and len(images) == 1 and isinstance(images[0], dict):
+                    cleaned = str(images[0].get("asset_id") or "").strip()
+                    if cleaned:
+                        read_ids.add(cleaned)
+    return read_ids
 
 
 def build_capability_binding_scope(
@@ -215,6 +252,12 @@ def build_capability_binding_scope(
                 context.products,
                 lambda platform: context.tariffs.load(platform),
                 proposals=context.pricing_cache.package_proposals,
+                vision_available=lambda: not chat_image_reason(
+                    chat_config if chat_config is not None else context.config.load_app_config()
+                ),
+                read_images_loader=lambda conversation_id, product_id: _read_product_images_in_conversation(
+                    context, conversation_id, product_id,
+                ),
             ),
             DraftPricingCapabilityScope: DraftPricingCapabilityScope(products=context.products),
             UpcCapabilityScope: UpcCapabilityScope(

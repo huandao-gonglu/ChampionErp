@@ -494,13 +494,27 @@ def _chat_response(
 
 
 def image_to_text(
-    *, app_dir: Path | str, use_case_id: str, model: dict[str, Any], image: BinaryContent,
-    instructions: str, prompt: str, generation_settings: dict[str, Any] | None, timeout_seconds: float,
+    *,
+    app_dir: Path | str,
+    use_case_id: str,
+    model: dict[str, Any],
+    image: BinaryContent | None = None,
+    images: Sequence[BinaryContent] = (),
+    instructions: str,
+    prompt: str,
+    generation_settings: dict[str, Any] | None,
+    timeout_seconds: float,
 ) -> str:
+    content: list[Any] = [prompt]
+    if image is not None:
+        content.append(image)
+    content.extend(images)
+    if len(content) <= 1:
+        raise ValueError("image_to_text 至少需要一张图片")
     response = _chat_response(
         app_dir=app_dir, use_case_id=use_case_id, model=model,
         required_capabilities=[ai_model_config.CAP_CHAT, ai_model_config.CAP_IMAGE_UNDERSTANDING],
-        messages=[ModelRequest(parts=[UserPromptPart([prompt, image])], instructions=instructions)],
+        messages=[ModelRequest(parts=[UserPromptPart(content)], instructions=instructions)],
         generation_settings=generation_settings,
         temperature=0, max_tokens=None, timeout_seconds=timeout_seconds, response_format=False, stream=False,
     )

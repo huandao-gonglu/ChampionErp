@@ -658,7 +658,12 @@ class ExternalRequestLimiter:
             if key[2] == "account" or credential_id is None or key[3] == credential_id:
                 self._auth_blocks.pop(key, None)
         for key in list(self._cooldowns):
-            if key[0] == platform and key[1] == account_id and self._cooldowns[key].kind == "interface_403":
+            if key[0] != platform or key[1] != account_id:
+                continue
+            cd = self._cooldowns[key]
+            if cd.kind == "interface_403" or (
+                platform == "onebound" and cd.failure.code == "ONEBOUND_DAILY_RATE_LIMITED"
+            ):
                 self._cooldowns.pop(key, None)
         for key in list(self._cred_403_interfaces):
             if key[0] == platform and key[1] == account_id:

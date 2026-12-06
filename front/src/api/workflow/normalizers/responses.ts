@@ -113,6 +113,8 @@ export function normalizeDraftIndexItem(value: unknown): DraftIndexItem {
   const primaryPlatform = effectivePlatforms.includes(platform) ? platform : effectivePlatforms[0] || platform
   const categoryId = getString(record, ['category_id'])
   const categoryPath = getString(record, ['category_path'])
+  const hasProductDraftCount = record.product_draft_count != null || record.productDraftCount != null
+  const hasProductInLibrary = record.product_in_library != null || record.productInLibrary != null
   return {
     draftId: getString(record, ['draft_id']),
     productId: getString(record, ['product_id']),
@@ -142,6 +144,12 @@ export function normalizeDraftIndexItem(value: unknown): DraftIndexItem {
     createdAt: getString(record, ['created_at']),
     updatedAt: getString(record, ['updated_at']),
     productFilePath: getString(record, ['product_file_path']),
+    productDraftCount: hasProductDraftCount
+      ? getNumber(record, ['product_draft_count', 'productDraftCount'])
+      : undefined,
+    productInLibrary: hasProductInLibrary
+      ? getBoolean(record, ['product_in_library', 'productInLibrary'], true)
+      : undefined,
     raw: record,
   }
 }
@@ -379,6 +387,8 @@ export function normalizeProductMutation(data: unknown): ProductMutationResponse
     deletedDraftId: getString(record, ['deletedDraftId']),
     deletedDraftIds: wireStringList(record.deletedDraftIds),
     deletedIds: wireStringList(record.deletedIds),
+    deletedProductIds: wireStringList(record.deletedProductIds),
+    skippedProductIds: wireStringList(record.skippedProductIds),
     missingIds: wireStringList(record.missingIds),
     affectedProductIds: wireStringList(record.affectedProductIds),
     diagnostics: asRecord(record.diagnostics),

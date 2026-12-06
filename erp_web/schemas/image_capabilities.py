@@ -20,9 +20,36 @@ TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
 class ProductImageReadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     product_id: TrimmedText = Field(min_length=1, max_length=160)
-    asset_id: TrimmedText = Field(default="", max_length=200, description="留空列出商品图片，传入素材 ID 读取指定原图。")
+    asset_id: TrimmedText = Field(default="", max_length=200, description="留空按 mode 列出或网格快筛商品图片；传入素材 ID 高清读取指定原图。")
+    mode: Literal["auto", "list", "read", "locate"] = Field(
+        default="auto",
+        description=(
+            "默认 auto（传 asset_id 时高清读单图，留空时列出候选原图并将 SKU/组合子件原图排在最前）；"
+            "传 locate 时把多张原图拼成带编号与 asset_id 标题栏的联系表网格，一次扫描快速定位包含尺寸、规格表、重量或包装标注的图块，随后再对命中 asset_id 高清精读。"
+        ),
+    )
+    draft_id: TrimmedText = Field(
+        default="",
+        max_length=160,
+        description="可选草稿 ID；传入后优先置顶并标记该草稿已选 SKU 及组合 SKU 引用的全部子 SKU 对应原图（即使子 SKU 未勾选）。",
+    )
+    asset_ids: list[Annotated[TrimmedText, StringConstraints(min_length=1, max_length=200)]] = Field(
+        default_factory=list,
+        max_length=24,
+        description="仅 mode='locate' 可选指定要拼图快筛的素材 ID 列表；留空时自动优先纳入全部 SKU/组合子件原图及详情/主图原图（最多 24 张）。",
+    )
     source_only: bool = Field(default=True, description="提取商品事实只读取采集原图。明确查看加工效果时可设为 false。")
     question: TrimmedText = Field(default="转录可辨认的原文，并描述图片主体。", max_length=2000)
+
+    @model_validator(mode="after")
+    def _validate_mode(self):
+        if self.mode == "read" and not self.asset_id:
+            raise ValueError("mode='read' 时必须提供 asset_id。")
+        if self.mode == "locate" and self.asset_id:
+            raise ValueError("mode='locate' 批量快筛时不要同时传单个 asset_id；请改用 asset_ids 或留空自动筛选。")
+        if self.asset_ids and self.mode != "locate":
+            raise ValueError("asset_ids 仅支持与 mode='locate' 一起使用。")
+        return self
 
 
 class ProductImageChoice(BaseModel):
@@ -32,6 +59,10 @@ class ProductImageChoice(BaseModel):
     is_main: bool
     sku: str
     sku_ids: list[str] = Field(default_factory=list, description="将该素材用作默认图片的全部商品 SKU ID。")
+    sku_names: list[str] = Field(default_factory=list, description="关联商品 SKU 的规格名称（含组合子 SKU）。")
+    bundle_sku_ids: list[str] = Field(default_factory=list, description="通过 bundle_components 引用到该子 SKU 原图的组合 SKU ID。")
+    width: int | None = None
+    height: int | None = None
 
 
 class ProductImageReadResult(BaseModel):
@@ -39,6 +70,7 @@ class ProductImageReadResult(BaseModel):
     product_id: str
     images: list[ProductImageChoice]
     content: str = ""
+    scanned_asset_ids: list[str] = Field(default_factory=list, description="本次实际送入视觉模型精读或网格快筛过的素材 ID。")
 
 
 class ChatImagesSaveRequest(BaseModel):

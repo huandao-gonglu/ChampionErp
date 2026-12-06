@@ -34,10 +34,21 @@ const dirty = computed(() => Boolean(settings.value) && (hasSecretInput.value ||
 const saveAction = computed<PageSaveAction>(() => ({
   label: operation.value === 'save' ? '保存中…' : '保存共享设置',
   disabled: !settings.value || operation.value !== null || !dirty.value,
+  busy: operation.value === 'save',
+  title: operation.value === 'save' ? '正在保存共享设置' : !dirty.value && settings.value ? '当前没有未保存的修改' : undefined,
+  feedback: error.value || notice.value || undefined,
+  feedbackTone: error.value ? 'error' : notice.value ? 'success' : undefined,
   form: formId,
   submitForm: () => formEl.value?.requestSubmit(),
 }))
 const { hasHost } = usePageSaveAction(saveAction)
+const oneboundKeyAlertMessage = computed(() => {
+  const key = oneboundQuota.value?.key
+  if (!key) return ''
+  if (key.disabled) return key.disabled_message || '万邦企业 Key 已暂停使用'
+  if (key.expired) return `万邦企业 Key 已于 ${key.expires} 到期，续费或更换 Key 后可恢复使用`
+  return ''
+})
 
 async function loadOneBoundQuota() {
   try { oneboundQuota.value = await fetchOneBoundQuota() }
@@ -169,10 +180,11 @@ onMounted(load)
           <input v-model.number="settings.onebound.initial_grant" type="number" min="0" max="100000" step="1" required class="input mt-2 w-full" />
         </label>
         <div
-          v-if="oneboundQuota?.key?.disabled"
+          v-if="oneboundQuota?.key?.disabled || oneboundQuota?.key?.expired"
+          data-testid="onebound-key-alert"
           class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
         >
-          <span>{{ oneboundQuota.key.disabled_message || '万邦企业 Key 已暂停使用' }}</span>
+          <span>{{ oneboundKeyAlertMessage }}</span>
           <button type="button" class="btn btn-secondary" :disabled="operation !== null" @click="restoreKey">
             {{ operation === 'restore' ? '恢复中…' : '已处理，恢复使用' }}
           </button>

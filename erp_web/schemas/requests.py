@@ -361,7 +361,8 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         required=("source_url", "html"),
     ),
     "/api/delete-draft": _contract(
-        required_any=(("draft_ids", "draftIds", "draft_id", "draftId"),)
+        fields={"delete_product": BOOLEAN},
+        required_any=(("draft_ids", "draftIds", "draft_id", "draftId"),),
     ),
     "/api/delete-products": _contract(required=("product_ids",)),
     "/api/products/export": _contract(required=("product_ids",)),

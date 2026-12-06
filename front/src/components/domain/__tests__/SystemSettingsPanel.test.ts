@@ -12,7 +12,7 @@ import { fetchUserAgents } from '@/api/userAgents'
 vi.mock('@/api/userAgents', () => ({ fetchUserAgents: vi.fn(), saveUserAgents: vi.fn() }))
 import { fetchYandexWarehouses } from '@/api/yandexWarehouses'
 import { fetchForbiddenCategories } from '@/api/forbiddenCategories'
-import { fetchManagedSettings } from '@/api/managedSettings'
+import { fetchManagedSettings, saveManagedSettings } from '@/api/managedSettings'
 import { fetchOneBoundQuota } from '@/api/alibabaAuthorization'
 import { loadImageHosting } from '@/api/imageHosting'
 vi.mock('@/api/forbiddenCategories', () => ({ fetchForbiddenCategories: vi.fn(), importForbiddenCategories: vi.fn() }))
@@ -246,5 +246,55 @@ describe('系统设置入口与同步间隔', () => {
     route.query.settings_section = 'about'
     await flushPromises()
     expect(header().find('button.page-save-btn').exists()).toBe(false)
+  })
+
+  it('管理员共享设置通过吸顶保存按钮提交时，在顶栏实时展示保存中、已保存与错误反馈', async () => {
+    const account = useAccountStore()
+    account.user = { id: 'a1', email: 'admin@example.com', display_name: '管理员', role: 'admin', status: 'enabled', created_at: 0, updated_at: 0 }
+    let resolveSave!: (value: Awaited<ReturnType<typeof saveManagedSettings>>) => void
+    vi.mocked(saveManagedSettings).mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve }))
+    const route = reactive({ query: { settings_section: 'managed' } })
+    const wrapper = mount(SystemSettingsPanel, {
+      attachTo: document.body,
+      global: { ...global, provide: { [routeLocationKey as symbol]: route } },
+    })
+    await flushPromises()
+    const header = () => wrapper.get('header.page-header-sticky')
+    const saveBtn = () => header().get('button.page-save-btn')
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+
+    const oneboundSection = wrapper.get('[aria-label="万邦企业配置"]')
+    await oneboundSection.get('input[autocomplete="off"]').setValue('new-vendor-key')
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+
+    await saveBtn().trigger('click')
+    await flushPromises()
+    expect(saveBtn().text()).toBe('保存中…')
+    expect(saveBtn().attributes('aria-busy')).toBe('true')
+
+    resolveSave({
+      ok: true,
+      revision: 'rev-2',
+      alibaba_api_application: 'onebound',
+      exchange_rates: { exchange_rate_api_url: 'https://rates.example/api', exchange_rate_timeout_seconds: '10', exchange_rate_cache_ttl_seconds: '3600' },
+      alibaba: { app_key: '', redirect_uri: '', secret_configured: false },
+      alibaba_crossborder: { app_key: '', redirect_uri: '', secret_configured: false },
+      onebound: { api_key: 'new-vendor-key', secret_configured: true, initial_grant: 200 },
+      crossborderbus_secret_configured: false,
+      gemini_canvas_url: 'https://gemini.google.com/share/a3adc37e7008',
+    })
+    await flushPromises()
+    expect(saveBtn().text()).toBe('保存共享设置')
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+    expect(saveBtn().attributes('title')).toBe('当前没有未保存的修改')
+    expect(header().get('[data-testid="page-save-feedback"]').text()).toBe('共享设置已保存')
+
+    vi.mocked(saveManagedSettings).mockRejectedValueOnce(new Error('万邦 API Key 和 Secret 须填写完整'))
+    await oneboundSection.get('input[autocomplete="off"]').setValue('another-key')
+    await saveBtn().trigger('click')
+    await flushPromises()
+    expect(header().get('[data-testid="page-save-feedback"]').attributes('role')).toBe('alert')
+    expect(header().get('[data-testid="page-save-feedback"]').text()).toBe('万邦 API Key 和 Secret 须填写完整')
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
   })
 })

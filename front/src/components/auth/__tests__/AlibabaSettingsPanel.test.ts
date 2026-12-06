@@ -222,4 +222,45 @@ describe('1688 浏览器授权', () => {
     expect(wrapper.text()).toContain('已恢复万邦企业 Key 使用')
     expect(wrapper.find('[data-testid="restore-onebound-key"]').exists()).toBe(false)
   })
+
+  it('万邦卡在企业 Key 到期时也展示恢复按钮，点击后恢复使用', async () => {
+    account.isAdmin = true
+    const onebound = { ...status, application_type: 'onebound' as const, refreshable: false }
+    vi.mocked(api.fetchAlibabaAuthorization).mockResolvedValue(onebound)
+    vi.mocked(api.fetchOneBoundQuota).mockResolvedValue({
+      ok: true, configured: true, is_admin: true, active_provider: 'onebound', authorized: true,
+      buyer: { member_id: 'buyer-a', account_name: '采购甲', balance: 185, granted: 200, earned: 10, adjusted: 0, spent_total: 25, spent_trade: 5, spent_auth: 2, spent_collect: 18 },
+      buyers: [],
+      key: {
+        configured: true, today_snapshot: 20, today_estimated: 20, daily_max: 200, reserve: 50,
+        expires: '2026-11-30', days_until_expiry: -6, expiring_soon: false, expired: true,
+        observed_at: 1700000000, disabled: false, disabled_code: '',
+        disabled_message: '', disabled_at: null, exhausted_until: null, initial_grant: 200,
+      },
+      entries: [],
+    })
+    vi.mocked(api.restoreOneBoundKey).mockResolvedValue({
+      ok: true, restored: true,
+      quota: {
+        ok: true, configured: true, is_admin: true, active_provider: 'onebound', authorized: true,
+        buyer: { member_id: 'buyer-a', account_name: '采购甲', balance: 185, granted: 200, earned: 10, adjusted: 0, spent_total: 25, spent_trade: 5, spent_auth: 2, spent_collect: 18 },
+        buyers: [],
+        key: {
+          configured: true, today_snapshot: 20, today_estimated: 20, daily_max: 200, reserve: 50,
+          expires: '', days_until_expiry: null, expiring_soon: false, expired: false,
+          observed_at: 1700000000, disabled: false, disabled_code: '', disabled_message: '',
+          disabled_at: null, exhausted_until: null, initial_grant: 200,
+        },
+        entries: [],
+      },
+    })
+    const wrapper = await panel('onebound')
+    expect(wrapper.text()).toContain('到期日：2026-11-30（已过期）')
+    expect(wrapper.text()).toContain('万邦企业 Key 已于 2026-11-30 到期')
+    await wrapper.get('[data-testid="restore-onebound-key"]').trigger('click')
+    await flushPromises()
+    expect(api.restoreOneBoundKey).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('已恢复万邦企业 Key 使用')
+    expect(wrapper.find('[data-testid="restore-onebound-key"]').exists()).toBe(false)
+  })
 })

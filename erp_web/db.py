@@ -1733,8 +1733,13 @@ class ErpDatabase:
                 result[slug_id] = product_id
         return result
 
-    def delete_draft_models(self, draft_ids: Iterable[str]) -> dict[str, list[str]]:
-        """在单个写事务内批量删除草稿，并清理已移出采集箱且无草稿/任务的孤儿商品。"""
+    def delete_draft_models(
+        self,
+        draft_ids: Iterable[str],
+        *,
+        delete_products: bool = False,
+    ) -> dict[str, list[str]]:
+        """在单个写事务内批量删除草稿；可选一并删除严格 1 对 1 的在库采集商品，并清理孤儿商品。"""
         ordered_pairs: list[tuple[str, str]] = []
         slugs: list[str] = []
         seen_slugs: set[str] = set()
@@ -1753,6 +1758,8 @@ class ErpDatabase:
                 "deleted_ids": [],
                 "missing_ids": [],
                 "affected_product_ids": [],
+                "deleted_product_ids": [],
+                "skipped_product_ids": [],
             }
         with self._write_lock:
             with self._connect() as conn:
@@ -1784,6 +1791,43 @@ class ErpDatabase:
                             affected_product_ids.append(product_id)
                     else:
                         missing_ids.append(cleaned)
+                deleted_product_ids: list[str] = []
+                skipped_product_ids: list[str] = []
+                if delete_products and affected_product_ids:
+                    product_rows = conn.execute(
+                        """
+                        SELECT p.product_id,
+                               p.in_library,
+                               json_type(p.product_json, '$.in_library') AS in_library_type,
+                               (
+                                   SELECT COUNT(*)
+                                   FROM platform_drafts d
+                                   WHERE d.product_id = p.product_id
+                               ) AS draft_count
+                        FROM products p
+                        WHERE p.product_id IN (SELECT value FROM json_each(?))
+                        """,
+                        (json_dumps(affected_product_ids),),
+                    ).fetchall()
+                    meta_by_product = {
+                        str(row["product_id"] or ""): (
+                            int(row["in_library"]) if row["in_library"] is not None else 1,
+                            str(row["in_library_type"] or ""),
+                            int(row["draft_count"] or 0),
+                        )
+                        for row in product_rows
+                    }
+                    for product_id in affected_product_ids:
+                        meta = meta_by_product.get(product_id)
+                        if meta is None:
+                            skipped_product_ids.append(product_id)
+                            continue
+                        in_library_col, in_library_type, draft_count = meta
+                        in_library = in_library_col != 0 and in_library_type != "false"
+                        if in_library and draft_count == 1:
+                            deleted_product_ids.append(product_id)
+                        else:
+                            skipped_product_ids.append(product_id)
                 if deleted_slugs:
                     conn.execute(
                         """
@@ -1792,7 +1836,20 @@ class ErpDatabase:
                         """,
                         (json_dumps(deleted_slugs),),
                     )
-                if affected_product_ids:
+                if deleted_product_ids:
+                    conn.execute(
+                        """
+                        DELETE FROM products
+                        WHERE product_id IN (SELECT value FROM json_each(?))
+                        """,
+                        (json_dumps(deleted_product_ids),),
+                    )
+                remaining_affected_ids = (
+                    [pid for pid in affected_product_ids if pid not in set(deleted_product_ids)]
+                    if deleted_product_ids
+                    else affected_product_ids
+                )
+                if remaining_affected_ids:
                     orphan_rows = conn.execute(
                         """
                         SELECT p.product_id
@@ -1806,7 +1863,7 @@ class ErpDatabase:
                               SELECT 1 FROM publish_jobs j WHERE j.product_id = p.product_id
                           )
                         """,
-                        (json_dumps(affected_product_ids),),
+                        (json_dumps(remaining_affected_ids),),
                     ).fetchall()
                     orphan_ids = [str(row["product_id"] or "") for row in orphan_rows if row["product_id"]]
                     if orphan_ids:
@@ -1822,6 +1879,8 @@ class ErpDatabase:
             "deleted_ids": deleted_ids,
             "missing_ids": missing_ids,
             "affected_product_ids": affected_product_ids,
+            "deleted_product_ids": deleted_product_ids,
+            "skipped_product_ids": skipped_product_ids,
         }
 
     def delete_draft_model(self, draft_id: str) -> bool:
@@ -2547,7 +2606,7 @@ class ErpDatabase:
                 SELECT d.draft_id, d.product_id, d.platform, d.site, d.status AS raw_status,
                        d.created_at, d.updated_at, d.list_summary_json,
                        coalesce(nullif(p.title, ''), json_extract(p.product_json, '$.name'), '') AS product_title,
-                       p.source_platform, p.source_url,
+                       p.source_platform, p.source_url, p.in_library AS product_in_library,
                        (SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url)
                         FROM media_assets m WHERE m.product_id = d.product_id
                         ORDER BY m.is_main DESC, m.sort_order, m.id LIMIT 1) AS main_image
@@ -2555,9 +2614,13 @@ class ErpDatabase:
                 ORDER BY d.created_at DESC, d.rowid DESC
             """).fetchall()
 
+            draft_counts_by_product: dict[str, int] = {}
             parsed_summaries: dict[str, dict[str, Any]] = {}
             missing_rows: list[tuple[str, str, str, str]] = []
             for row in rows:
+                pid = str(row["product_id"] or "")
+                if pid:
+                    draft_counts_by_product[pid] = draft_counts_by_product.get(pid, 0) + 1
                 draft_id = str(row["draft_id"] or "")
                 raw_summary = str(row["list_summary_json"] or "").strip()
                 parsed = json_loads(raw_summary, None) if raw_summary else None
@@ -2688,6 +2751,8 @@ class ErpDatabase:
                 "target_sites": projected_targets,
                 "platforms": _draft_platforms({"target_sites": projected_targets}, row["platform"]),
                 "source_product_id": str(summary.get("source_product_id") or "").strip() or product_id,
+                "product_draft_count": draft_counts_by_product.get(product_id, 0),
+                "product_in_library": bool(row["product_in_library"]),
                 "_progress_facts": {
                     "title": title_val.strip(),
                     "has_description": bool(summary.get("has_description")),
@@ -2723,9 +2788,17 @@ class ErpDatabase:
         resolved_batch_size = max(1, int(batch_size or 200))
         with self._connect() as conn:
             jobs_by_draft = self._load_draft_publish_jobs_map(conn)
+            draft_counts_by_product = {
+                str(crow["product_id"] or ""): int(crow["cnt"] or 0)
+                for crow in conn.execute(
+                    "SELECT product_id, COUNT(*) AS cnt FROM platform_drafts GROUP BY product_id"
+                ).fetchall()
+                if crow["product_id"]
+            }
             cursor = conn.execute(
                 """
                 SELECT d.*, p.title AS product_title, p.source_platform, p.source_url, p.product_json,
+                       p.in_library AS product_in_library,
                        (
                          SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url) FROM media_assets m
                          WHERE m.product_id = d.product_id
@@ -2742,6 +2815,7 @@ class ErpDatabase:
                     item = self._draft_record_from_row(
                         row,
                         job_entries=jobs_by_draft.get(row["draft_id"], []),
+                        product_draft_count=draft_counts_by_product.get(str(row["product_id"] or ""), 0),
                     )
                     if not _draft_matches_scope(str(item.get("publish_state") or "unpublished"), scope):
                         continue
@@ -2768,6 +2842,7 @@ class ErpDatabase:
         row: sqlite3.Row,
         *,
         job_entries: list[tuple[str, str]] | None = None,
+        product_draft_count: int | None = None,
     ) -> dict[str, Any]:
         product = json_loads(row["product_json"], {})
         draft = cls._draft_from_row(row)
@@ -2843,6 +2918,16 @@ class ErpDatabase:
             "publish_status": effective_publish_status,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "product_in_library": bool(
+                row["product_in_library"]
+                if "product_in_library" in row.keys()
+                else _dict(product).get("in_library", True) is not False
+            ),
+            **(
+                {"product_draft_count": int(product_draft_count)}
+                if product_draft_count is not None
+                else {}
+            ),
             "product_file_path": f"sqlite://products/{row['product_id']}",
             "_processed_image_count": processed_image_count,
             "raw": draft,

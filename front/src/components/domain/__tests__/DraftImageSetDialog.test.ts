@@ -566,4 +566,29 @@ describe('预设直出套图与缺图 SKU 合成', () => {
     expect(firstCard().text()).not.toContain('正在读取结果…')
     expect(firstCard().text()).toContain('该结果已不在商品素材池中')
   })
+
+  it('缺图诊断包含已绑图 SKU 时自动剔除，不将其继续列为缺图待补目标', async () => {
+    const staleInspection: DraftSkuImageInspection = {
+      bound_sku_count: 0,
+      candidate_reference_ids: ['source'],
+      missing_with_facts: [
+        {
+          group_key: 'm_already_bound', sku_ids: ['red-small', 'red-large'], names: ['red-small', 'red-large'],
+          options_summary: '红色', has_visual_facts: true, auto_description: '目标规格：红色。',
+          candidate_reference_ids: ['source'],
+        },
+      ],
+      missing_needs_visual_fact: [],
+    }
+    const { wrapper, controller } = await fixture(undefined, true, staleInspection)
+    // red-small / red-large 在 skus 中已绑定有效图片 red-original，不应再出现缺图区或「仅补画缺图 SKU」选项。
+    expect(wrapper.text()).not.toContain('缺图 SKU · 规格明确')
+    expect(wrapper.find('input[name="image-set-scope"][value="missing_only"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('预计生成 5 张图片')
+    await button(wrapper, '按预设直出 5 张').trigger('click')
+    await flushPromises()
+    expect(controller.planSet).toHaveBeenCalledWith(['source'], 4, '', ['red-small', 'red-large'], {
+      presetId: 'clean_white_ecom', commonStrategy: 'preset_slots', skuVisualSpecs: [],
+    })
+  })
 })

@@ -352,4 +352,56 @@ describe('草稿图片 V2 工作台', () => {
     await button(wrapper.get('[data-region="sku"]'), '全选本区').trigger('click')
     expect(wrapper.text()).toContain('已选 1 张')
   })
+
+  it('陈旧 skuInspection 含已绑图或已取消勾选的 SKU 时自动过滤，绝不同时展示成图与缺图卡片', async () => {
+    const { wrapper, draft, product, controller } = fixture()
+    product.skuItems.push(
+      { id: 'bundle-bound', name: '2.5L*5', image_asset_id: '', active: true } as typeof product.skuItems[number],
+      { id: 'bundle-missing', name: '1.75*3', image_asset_id: '', active: true } as typeof product.skuItems[number],
+      { id: 'bundle-unselected', name: '1.75*5', image_asset_id: '', active: true } as typeof product.skuItems[number],
+    )
+    draft.skuItems.push(
+      { sku_id: 'bundle-bound', selected: true, overrides: { image_asset_id: 'result' }, sku: 'B1', stock: '10', pricing: {}, publications: {}, attributes_by_target: {} },
+      { sku_id: 'bundle-missing', selected: true, overrides: {}, sku: 'B2', stock: '10', pricing: {}, publications: {}, attributes_by_target: {} },
+      { sku_id: 'bundle-unselected', selected: false, overrides: {}, sku: 'B3', stock: '10', pricing: {}, publications: {}, attributes_by_target: {} },
+    )
+    controller.skuInspection.value = {
+      bound_sku_count: 2,
+      candidate_reference_ids: ['common'],
+      missing_with_facts: [
+        {
+          group_key: 'g_bound', sku_ids: ['bundle-bound'], names: ['2.5L*5'],
+          options_summary: '2.5L*5', has_visual_facts: true, auto_description: '目标组合套装：2.5L*5',
+          candidate_reference_ids: ['common'], is_bundle: true,
+        },
+        {
+          group_key: 'g_mixed', sku_ids: ['bundle-bound', 'bundle-missing'], names: ['2.5L*5', '1.75*3'],
+          options_summary: '组合', has_visual_facts: true, auto_description: '目标组合套装',
+          candidate_reference_ids: ['common'], is_bundle: true,
+        },
+      ],
+      missing_needs_visual_fact: [
+        {
+          group_key: 'g_unselected', sku_ids: ['bundle-unselected'], names: ['1.75*5'],
+          options_summary: '1.75*5', has_visual_facts: false, auto_description: '',
+          candidate_reference_ids: ['common'], is_bundle: true,
+        },
+      ],
+    }
+    await flushPromises()
+
+    // 2.5L*5 已绑定成图，只保留成图卡片，不重复显示缺图卡片；1.75*5 已取消勾选，同样过滤掉；仅 1.75*3 保留为缺图卡片。
+    expect(wrapper.find('[data-region="sku"] [data-image-id="result"]').exists()).toBe(true)
+    const clearCards = wrapper.findAll('[data-testid="missing-sku-card-clear"]')
+    expect(clearCards).toHaveLength(1)
+    expect(clearCards[0].text()).toContain('1.75*3')
+    expect(clearCards[0].text()).not.toContain('2.5L*5')
+    expect(wrapper.findAll('[data-testid="missing-sku-card-ambiguous"]')).toHaveLength(0)
+
+    // 当剩余的 1.75*3 也绑上图片后，缺图态势条和缺图卡片全部消失。
+    draft.skuItems.find(row => row.sku_id === 'bundle-missing')!.overrides.image_asset_id = 'pink'
+    await flushPromises()
+    expect(wrapper.find('[data-testid="missing-sku-banner"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="missing-sku-card-clear"]')).toHaveLength(0)
+  })
 })

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { draftListTitle } from '@/utils/draftDisplayTitle'
 import { handleImageFallback } from '@/utils/draftImages'
-import { computed, ref, watch } from 'vue'
-import { PhCheckCircle, PhDownloadSimple, PhMagnifyingGlass, PhUploadSimple, PhX } from '@phosphor-icons/vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { PhCheck, PhCheckCircle, PhCopy, PhDownloadSimple, PhMagnifyingGlass, PhUploadSimple, PhX } from '@phosphor-icons/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
@@ -12,7 +12,7 @@ import DraftLanguageSelect from '@/components/domain/DraftLanguageSelect.vue'
 import DraftMarketSelect from '@/components/domain/DraftMarketSelect.vue'
 import DraftStatusCell from '@/components/domain/DraftStatusCell.vue'
 import { formatDateTime } from '@/utils/format'
-import type { DraftIndexItem, DraftPrepStage, DraftProgressTab, DraftPublishState, Marketplace, MarketplaceOption, MarketplaceTargetSite, UnknownRecord } from '@/types/workflow'
+import type { DeleteDraftOptions, DraftIndexItem, DraftPrepStage, DraftProgressTab, DraftPublishState, Marketplace, MarketplaceOption, MarketplaceTargetSite, UnknownRecord } from '@/types/workflow'
 
 const props = defineProps<{
   drafts: DraftIndexItem[]
@@ -29,8 +29,8 @@ const emit = defineEmits<{
   refresh: []
   edit: [item: DraftIndexItem, tab?: DraftProgressTab]
   duplicateDraft: [item: DraftIndexItem]
-  deleteDraft: [item: DraftIndexItem]
-  deleteDrafts: [items: DraftIndexItem[]]
+  deleteDraft: [item: DraftIndexItem, options?: DeleteDraftOptions]
+  deleteDrafts: [items: DraftIndexItem[], options?: DeleteDraftOptions]
   exportDrafts: [draftIds: string[]]
   importDrafts: [file: File]
   clearNotice: []
@@ -52,6 +52,8 @@ const search = ref('')
 const selectedDraftIds = ref<string[]>([])
 const localError = ref('')
 const importFileInput = ref<HTMLInputElement | null>(null)
+const copiedDraftId = ref('')
+let copiedDraftTimer: number | null = null
 const displayError = computed(() => localError.value || props.error || '')
 
 function draftPublishStateOf(item: DraftIndexItem): DraftPublishState {
@@ -159,6 +161,88 @@ const selectedForbiddenCount = computed(() => selectedDrafts.value.filter((item)
 const deletableSelectedDrafts = computed(() => selectedDrafts.value.filter((item) => draftPublishStateOf(item) !== 'publishing'))
 const blockedPublishingSelectedCount = computed(() => selectedDrafts.value.length - deletableSelectedDrafts.value.length)
 const pendingDeleteConfirmation = ref<{ mode: 'single'; item: DraftIndexItem } | { mode: 'batch'; items: DraftIndexItem[]; skippedPublishingCount: number } | null>(null)
+const deleteWithProduct = ref(false)
+const localDraftCountByProduct = computed(() => {
+  const counts = new Map<string, number>()
+  for (const row of props.drafts) {
+    const pid = String(row.productId || '').trim()
+    if (pid) counts.set(pid, (counts.get(pid) || 0) + 1)
+  }
+  return counts
+})
+const resolvedPendingDeleteItems = computed(() => {
+  const pending = pendingDeleteConfirmation.value
+  if (!pending) return []
+  const byId = new Map(props.drafts.map((row) => [draftIdOf(row), row]))
+  const list = pending.mode === 'single' ? [pending.item] : pending.items
+  return list.map((item) => byId.get(draftIdOf(item)) || item)
+})
+const pendingDeleteHasPublished = computed(() => resolvedPendingDeleteItems.value.some(isPublishedDraft))
+const pendingDeleteTitle = computed(() => {
+  const pending = pendingDeleteConfirmation.value
+  if (!pending) return '确认删除草稿'
+  if (pendingDeleteHasPublished.value) return '确认删除已发布草稿'
+  return pending.mode === 'single' ? '确认删除草稿' : '确认批量删除草稿'
+})
+
+function draftProductRelation(item: DraftIndexItem) {
+  const productId = String(item.productId || '').trim()
+  if (!productId) return { eligible: false, reason: 'missing' as const, draftCount: 0 }
+  if (item.productInLibrary === false) return { eligible: false, reason: 'not_in_library' as const, draftCount: 0 }
+  const localCount = localDraftCountByProduct.value.get(productId) ?? 1
+  const draftCount = typeof item.productDraftCount === 'number' && Number.isFinite(item.productDraftCount)
+    ? Math.max(item.productDraftCount, localCount)
+    : localCount
+  if (draftCount !== 1) return { eligible: false, reason: 'multi_draft' as const, draftCount }
+  return { eligible: true, reason: 'one_to_one' as const, draftCount: 1 }
+}
+
+const deleteProductEligibility = computed(() => {
+  const pending = pendingDeleteConfirmation.value
+  const items = resolvedPendingDeleteItems.value
+  if (!pending || !items.length) return { canDelete: false, productCount: 0, hint: '' }
+  if (pending.mode === 'single') {
+    const rel = draftProductRelation(items[0])
+    if (rel.eligible) {
+      return {
+        canDelete: true,
+        productCount: 1,
+        hint: '当前草稿与采集商品为 1 对 1 关系，勾选后将同步删除该采集商品。',
+      }
+    }
+    if (rel.reason === 'missing') {
+      return { canDelete: false, productCount: 0, hint: '当前草稿未关联采集商品，不可勾选。' }
+    }
+    if (rel.reason === 'not_in_library') {
+      return { canDelete: false, productCount: 0, hint: '关联的采集商品已不在采集箱中，不可勾选。' }
+    }
+    return {
+      canDelete: false,
+      productCount: 0,
+      hint: `关联的采集商品共有 ${rel.draftCount} 份草稿，仅在 1 对 1 关系下可用。`,
+    }
+  }
+  const relations = items.map(draftProductRelation)
+  const blockedCount = relations.filter((rel) => !rel.eligible).length
+  const productIds = new Set(items.map((item) => String(item.productId || '').trim()).filter(Boolean))
+  if (blockedCount === 0 && productIds.size === items.length) {
+    return {
+      canDelete: true,
+      productCount: productIds.size,
+      hint: `所选 ${items.length} 份草稿均与各自采集商品为 1 对 1 关系，勾选后将同步删除这 ${productIds.size} 个采集商品。`,
+    }
+  }
+  const invalidCount = Math.max(blockedCount, items.length - productIds.size)
+  return {
+    canDelete: false,
+    productCount: 0,
+    hint: `仅当所有待删草稿均与采集箱商品为 1 对 1 关系时可用（其中 ${invalidCount} 份非 1 对 1 或已移出采集箱）。`,
+  }
+})
+
+watch(() => deleteProductEligibility.value.canDelete, (canDelete) => {
+  if (!canDelete) deleteWithProduct.value = false
+})
 useAiPageContext(() => ({
   page: 'drafts', selected_draft_ids: selectedDrafts.value.map(draftIdOf).filter(Boolean),
 }), 1)
@@ -176,6 +260,28 @@ function isPublishedDraft(item: DraftIndexItem) {
 function draftIdOf(item: DraftIndexItem) {
   return String(item.draftId || '').trim()
 }
+
+async function copyDraftId(draftId: string) {
+  if (!draftId) return
+  try {
+    await navigator.clipboard?.writeText(draftId)
+    copiedDraftId.value = draftId
+    if (copiedDraftTimer !== null) window.clearTimeout(copiedDraftTimer)
+    copiedDraftTimer = window.setTimeout(() => {
+      if (copiedDraftId.value === draftId) copiedDraftId.value = ''
+      copiedDraftTimer = null
+    }, 1500)
+  } catch {
+    // 忽略剪贴板权限拒绝
+  }
+}
+
+onBeforeUnmount(() => {
+  if (copiedDraftTimer !== null) {
+    window.clearTimeout(copiedDraftTimer)
+    copiedDraftTimer = null
+  }
+})
 
 function draftMatchesPlatform(item: DraftIndexItem, platform: Marketplace) {
   if (item.platform === platform || (item.platforms || []).includes(platform)) return true
@@ -202,35 +308,39 @@ function selectVisibleDrafts(checked: boolean) {
   selectedDraftIds.value = Array.from(new Set([...selectedDraftIds.value, ...visibleDraftIds.value]))
 }
 
+function closeDeleteConfirmation() {
+  pendingDeleteConfirmation.value = null
+  deleteWithProduct.value = false
+}
+
 function requestDeleteDraft(item: DraftIndexItem) {
   if (props.loading || isPublishingDraft(item)) return
-  if (isPublishedDraft(item)) {
-    pendingDeleteConfirmation.value = { mode: 'single', item }
-    return
-  }
-  emit('deleteDraft', item)
+  deleteWithProduct.value = false
+  pendingDeleteConfirmation.value = { mode: 'single', item }
 }
 
 function deleteSelectedDrafts() {
   if (props.loading || !deletableSelectedDrafts.value.length) return
-  const targets = deletableSelectedDrafts.value
-  if (targets.some(isPublishedDraft)) {
-    pendingDeleteConfirmation.value = {
-      mode: 'batch',
-      items: targets,
-      skippedPublishingCount: blockedPublishingSelectedCount.value,
-    }
-    return
+  deleteWithProduct.value = false
+  pendingDeleteConfirmation.value = {
+    mode: 'batch',
+    items: deletableSelectedDrafts.value,
+    skippedPublishingCount: blockedPublishingSelectedCount.value,
   }
-  emit('deleteDrafts', targets)
 }
 
 function confirmPendingDelete() {
   const pending = pendingDeleteConfirmation.value
-  pendingDeleteConfirmation.value = null
+  const shouldDeleteProduct = deleteWithProduct.value && deleteProductEligibility.value.canDelete
+  closeDeleteConfirmation()
   if (!pending) return
-  if (pending.mode === 'single') emit('deleteDraft', pending.item)
-  else emit('deleteDrafts', pending.items)
+  if (pending.mode === 'single') {
+    if (shouldDeleteProduct) emit('deleteDraft', pending.item, { deleteProduct: true })
+    else emit('deleteDraft', pending.item)
+  } else {
+    if (shouldDeleteProduct) emit('deleteDrafts', pending.items, { deleteProduct: true })
+    else emit('deleteDrafts', pending.items)
+  }
 }
 
 function triggerExportSelected() {
@@ -450,7 +560,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
         class="mt-5"
         overflow="visible"
         :empty="!draftRows.length"
-        :empty-colspan="8"
+        :empty-colspan="7"
         :empty-text="props.refreshing ? '正在读取草稿列表…' : '暂无草稿。可先从采集箱勾选商品并推到草稿箱。'"
       >
         <template #colgroup>
@@ -460,7 +570,6 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
           <col class="w-[84px]" />
           <col class="w-[144px]" />
           <col class="w-[196px]" />
-          <col class="w-[12%]" />
           <col class="w-[176px]" />
         </template>
         <template #head>
@@ -471,7 +580,6 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
             <th>语言</th>
             <th>市场</th>
             <th>状态与进度</th>
-            <th>来源</th>
             <th class="text-right">操作</th>
           </tr>
         </template>
@@ -486,8 +594,22 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
             <div class="flex items-center gap-2">
               <img v-if="row.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :src="row.mainImage" class="ws-table-thumb" @error="handleImageFallback($event, row.mainImageFallback)" />
               <div v-else class="ws-table-thumb--empty">无图</div>
-              <div class="min-w-0">
-                <div class="truncate font-semibold text-accent-950 dark:text-white">{{ draftListTitle(row) || '-' }}</div>
+              <div class="min-w-0 flex-1">
+                <div class="truncate font-semibold text-accent-950 dark:text-white" :title="draftListTitle(row) || undefined">{{ draftListTitle(row) || '-' }}</div>
+                <div v-if="draftIdOf(row)" class="mt-0.5 flex items-center gap-1 text-[11px] text-accent-500 dark:text-accent-400">
+                  <span data-testid="draft-id" class="truncate font-mono" :title="draftIdOf(row)">{{ draftIdOf(row) }}</span>
+                  <button
+                    type="button"
+                    data-testid="copy-draft-id-button"
+                    class="inline-flex shrink-0 items-center rounded p-0.5 text-accent-400 transition hover:bg-accent-200/60 hover:text-accent-800 dark:hover:bg-white/10 dark:hover:text-white"
+                    :title="copiedDraftId === draftIdOf(row) ? '已复制草稿 ID' : '复制草稿 ID'"
+                    :aria-label="`复制草稿 ID ${draftIdOf(row)}`"
+                    @click="copyDraftId(draftIdOf(row))"
+                  >
+                    <PhCheck v-if="copiedDraftId === draftIdOf(row)" :size="11" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
+                    <PhCopy v-else :size="11" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             </div>
           </td>
@@ -520,9 +642,6 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
               @open-step="emit('edit', row, $event)"
             />
           </td>
-          <td class="min-w-0">
-            <div class="truncate font-mono text-[11px] text-accent-600 dark:text-accent-300" :title="`${row.sourceProductId || row.productId || '-'} · ${row.sourcePlatform || '-'} · ${row.sourceUrl || '-'}`">{{ row.sourceProductId || row.productId || '-' }} · {{ row.sourcePlatform || '-' }} · {{ row.sourceUrl || '-' }}</div>
-          </td>
           <td class="text-right">
             <div class="ws-table-actions">
               <button class="ws-row-btn ws-row-btn--primary" :disabled="props.loading || !draftIdOf(row)" @click="emit('edit', row)">{{ props.openingDraftId === row.draftId ? '打开中…' : '编辑' }}</button>
@@ -545,16 +664,16 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
     <WorkspaceDialog
       v-if="pendingDeleteConfirmation"
       :open="true"
-      title="确认删除已发布草稿"
+      :title="pendingDeleteTitle"
       width="30rem"
       :close-disabled="props.loading"
-      @close="pendingDeleteConfirmation = null"
+      @close="closeDeleteConfirmation"
     >
       <template #close>取消</template>
       <template #header-actions>
         <button
           type="button"
-          data-testid="confirm-delete-published-draft"
+          data-testid="confirm-delete-draft"
           class="btn !min-h-9 bg-rose-600 !px-3.5 !py-1.5 text-sm text-white hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
           :disabled="props.loading"
           @click="confirmPendingDelete"
@@ -562,17 +681,44 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
           确认删除
         </button>
       </template>
-      <div class="space-y-2.5 text-sm text-accent-700 dark:text-accent-200">
+      <div class="space-y-3 text-sm text-accent-700 dark:text-accent-200">
         <p v-if="pendingDeleteConfirmation.mode === 'single'">
-          确认删除已发布草稿「<strong>{{ draftListTitle(pendingDeleteConfirmation.item) || pendingDeleteConfirmation.item.draftId }}</strong>」吗？
+          确认删除{{ pendingDeleteHasPublished ? '已发布' : '' }}草稿「<strong>{{ draftListTitle(pendingDeleteConfirmation.item) || pendingDeleteConfirmation.item.draftId }}</strong>」吗？
         </p>
         <p v-else>
-          确认删除已选中的 <strong>{{ pendingDeleteConfirmation.items.length }}</strong> 份草稿（其中包含已发布草稿）吗？
+          确认删除已选中的 <strong>{{ pendingDeleteConfirmation.items.length }}</strong> 份草稿<span v-if="pendingDeleteHasPublished">（其中包含已发布草稿）</span>吗？
           <span v-if="pendingDeleteConfirmation.skippedPublishingCount">（已自动跳过 {{ pendingDeleteConfirmation.skippedPublishingCount }} 份发布中的草稿）</span>
         </p>
-        <p class="rounded-lg border border-amber-200/80 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
-          删除草稿不会下架或修改平台已发布的线上商品，仅清理本地草稿记录；采集箱仍会保留历史已发布平台标记。
+        <p
+          v-if="pendingDeleteHasPublished"
+          class="rounded-lg border border-amber-200/80 bg-amber-50/70 p-2.5 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+        >
+          删除草稿不会下架或修改平台已发布的线上商品，仅清理本地草稿记录；{{ deleteWithProduct && deleteProductEligibility.canDelete ? '勾选「一并删除采集」后，关联采集商品也将从采集箱删除。' : '采集箱仍会保留历史已发布平台标记。' }}
         </p>
+        <label
+          class="flex items-start gap-2.5 rounded-lg border p-3 text-xs transition"
+          :class="!deleteProductEligibility.canDelete
+            ? 'cursor-not-allowed border-accent-200/70 bg-accent-50/60 text-accent-400 dark:border-dark-700 dark:bg-dark-900/40 dark:text-accent-500'
+            : deleteWithProduct
+              ? 'cursor-pointer border-rose-300 bg-rose-50/70 text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200'
+              : 'cursor-pointer border-accent-200/80 bg-accent-50/70 text-accent-700 hover:border-accent-300 dark:border-dark-700 dark:bg-dark-800/60 dark:text-accent-200 dark:hover:border-dark-600'"
+        >
+          <input
+            v-model="deleteWithProduct"
+            type="checkbox"
+            data-testid="delete-draft-with-product-checkbox"
+            class="mt-0.5 size-4 shrink-0 accent-rose-600 disabled:cursor-not-allowed"
+            :disabled="props.loading || !deleteProductEligibility.canDelete"
+          />
+          <span class="min-w-0 space-y-0.5">
+            <span class="block text-sm font-medium" :class="deleteProductEligibility.canDelete ? 'text-accent-900 dark:text-white' : 'text-accent-400 dark:text-accent-500'">
+              一并删除采集
+            </span>
+            <span class="block leading-relaxed">
+              {{ deleteProductEligibility.hint }}
+            </span>
+          </span>
+        </label>
       </div>
     </WorkspaceDialog>
   </section>

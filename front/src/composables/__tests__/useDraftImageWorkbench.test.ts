@@ -6,6 +6,7 @@ import { fetchDraftImageState, generateDraftImageSet, planDraftImageSet, process
 import { saveDraft, uploadImages } from '@/api/workflow/catalog'
 import type { DraftMutationResponse } from '@/api/workflow/normalizers'
 import type { ImageBatchSnapshot } from '@/api/imageBatches'
+import type { DraftProductContext, ProductSku } from '@/types/workflow'
 import { useDraftImageWorkbench } from '../useDraftImageWorkbench'
 import { setOperationAvailability } from '@/utils/desktop'
 import { launchDesktop } from '@/utils/desktopHandoff'
@@ -674,5 +675,214 @@ describe('图片工作台操作与恢复', () => {
     expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({
       pricing: { common: { domestic_freight_cny: 15 } },
     }))
+  })
+
+  it('同草稿在外部补齐组合 SKU 图片后重新打开或重载，会失效旧缺图诊断且不再残留幽灵缺图', async () => {
+    const draft = ref(createEmptyDraftDetail())
+    draft.value.draftId = 'd-bundle'
+    draft.value.productId = 'p-bundle'
+    draft.value.updatedAt = 'v1'
+    draft.value.images = [{ assetId: 'common', role: 'main', order: 0 }]
+    draft.value.skuItems = [
+      { sku_id: 'b1', selected: true, overrides: {}, pricing: {}, sku: 'B1', stock: '10', attributes_by_target: {}, publications: {} },
+      { sku_id: 'b2', selected: true, overrides: {}, pricing: {}, sku: 'B2', stock: '10', attributes_by_target: {}, publications: {} },
+    ]
+    const productContext = ref<DraftProductContext>({
+      ...createEmptyDraftProductContext(),
+      productId: 'p-bundle',
+      updatedAt: 'pv1',
+      skuItems: [
+        { id: 'b1', name: '2.5L*3', image_asset_id: '', active: true } as ProductSku,
+        { id: 'b2', name: '1.75*5', image_asset_id: '', active: true } as ProductSku,
+      ],
+      imagePool: [{ id: 'common' }] as DraftImageState['imagePool'],
+    })
+    const active = ref(true)
+    const initialInspection = {
+      bound_sku_count: 0,
+      candidate_reference_ids: ['common'],
+      missing_with_facts: [
+        { group_key: 'g1', sku_ids: ['b1'], names: ['2.5L*3'], options_summary: '2.5L*3', has_visual_facts: true, auto_description: 'desc1', candidate_reference_ids: ['common'], is_bundle: true },
+        { group_key: 'g2', sku_ids: ['b2'], names: ['1.75*5'], options_summary: '1.75*5', has_visual_facts: true, auto_description: 'desc2', candidate_reference_ids: ['common'], is_bundle: true },
+      ],
+      missing_needs_visual_fact: [],
+    }
+    vi.mocked(fetchDraftImageState).mockImplementation(async (_id, _req, version) => {
+      if (version) return { unchanged: true, batch: null } as never
+      return {
+        ok: true,
+        draft: clone(draft.value),
+        product: clone(createEmptyProduct()),
+        productContext: clone(productContext.value),
+        imagePool: clone(productContext.value.imagePool),
+        productsIndex: [],
+        draftsIndex: [],
+        batch: null,
+        skuInspection: initialInspection,
+      } as unknown as DraftImageState
+    })
+
+    const scope = effectScope(); scopes.push(scope)
+    const work = scope.run(() => useDraftImageWorkbench({
+      draft,
+      productContext,
+      active,
+      save: async () => true,
+      accept: result => {
+        if (result.draft) draft.value = result.draft
+        if (result.productContext) productContext.value = result.productContext
+      },
+    }))!
+    await flushPromises()
+    expect(work.skuInspection.value?.missing_with_facts).toHaveLength(2)
+
+    // 关闭草稿后，AI 在服务端完成了全部 2 个组合 SKU 的生图与绑定，前端重新 loadDraft 再打开同一份草稿。
+    active.value = false
+    await nextTick()
+    vi.mocked(fetchDraftImageState).mockClear()
+    const updatedDraft = clone(draft.value)
+    updatedDraft.updatedAt = 'v2'
+    updatedDraft.skuItems[0].overrides.image_asset_id = 'edited-b1'
+    updatedDraft.skuItems[1].overrides.image_asset_id = 'edited-b2'
+    draft.value = updatedDraft
+    productContext.value = {
+      ...clone(productContext.value),
+      updatedAt: 'pv2',
+      imagePool: [{ id: 'common' }, { id: 'edited-b1' }, { id: 'edited-b2' }] as DraftImageState['imagePool'],
+    }
+    active.value = true
+    await flushPromises()
+
+    // 即使 /api/draft-images/state 因版本号一致返回 unchanged，旧缺图诊断也必须清空，且不再额外发起全量查询。
+    expect(work.skuInspection.value).toBeNull()
+    expect(vi.mocked(fetchDraftImageState).mock.calls.filter(call => !call[2])).toHaveLength(0)
+
+    // 留在草稿内原地重载时，如果其中 1 个组合 SKU 仍缺图，自动重刷最新缺图诊断。
+    const partialInspection = {
+      bound_sku_count: 1,
+      candidate_reference_ids: ['common'],
+      missing_with_facts: [
+        { group_key: 'g2', sku_ids: ['b2'], names: ['1.75*5'], options_summary: '1.75*5', has_visual_facts: true, auto_description: 'desc2', candidate_reference_ids: ['common'], is_bundle: true },
+      ],
+      missing_needs_visual_fact: [],
+    }
+    vi.mocked(fetchDraftImageState).mockResolvedValueOnce({
+      ok: true,
+      draft: clone(draft.value),
+      product: clone(createEmptyProduct()),
+      productContext: clone(productContext.value),
+      imagePool: clone(productContext.value.imagePool),
+      productsIndex: [],
+      draftsIndex: [],
+      batch: null,
+      skuInspection: partialInspection,
+    } as unknown as DraftImageState)
+    const partialDraft = clone(draft.value)
+    partialDraft.updatedAt = 'v3'
+    delete partialDraft.skuItems[1].overrides.image_asset_id
+    draft.value = partialDraft
+    await flushPromises()
+
+    expect(work.skuInspection.value?.missing_with_facts.map(g => g.group_key)).toEqual(['g2'])
+    expect(vi.mocked(fetchDraftImageState).mock.calls.filter(call => !call[2])).toHaveLength(1)
+  })
+
+  it('手动采用套图补齐全部缺图 SKU 后立即清空旧缺图诊断，撤销后自动重查缺图诊断', async () => {
+    const draft = ref(createEmptyDraftDetail())
+    draft.value.draftId = 'd-apply'
+    draft.value.productId = 'p-apply'
+    draft.value.updatedAt = 'v1'
+    draft.value.images = [{ assetId: 'common', role: 'main', order: 0 }]
+    draft.value.skuItems = [
+      { sku_id: 'b1', selected: true, overrides: {}, pricing: {}, sku: 'B1', stock: '10', attributes_by_target: {}, publications: {} },
+    ]
+    const productContext = ref<DraftProductContext>({
+      ...createEmptyDraftProductContext(),
+      productId: 'p-apply',
+      skuItems: [
+        { id: 'b1', name: '2.5L*3', image_asset_id: '', active: true } as ProductSku,
+      ],
+      imagePool: [{ id: 'common' }, { id: 'syn-b1' }] as DraftImageState['imagePool'],
+    })
+    const active = ref(true)
+    const missingInspection = {
+      bound_sku_count: 0,
+      candidate_reference_ids: ['common'],
+      missing_with_facts: [
+        { group_key: 'g1', sku_ids: ['b1'], names: ['2.5L*3'], options_summary: '2.5L*3', has_visual_facts: true, auto_description: 'desc1', candidate_reference_ids: ['common'], is_bundle: true },
+      ],
+      missing_needs_visual_fact: [],
+    }
+    const plan: ImageSetPlan = {
+      style: '简洁白底',
+      pages: [
+        { key: 'sku_syn_1', title: '组合 SKU 合成图 · 2.5L*3', role: 'main', prompt: '合成', source_image_ids: ['common'], scope: 'sku', sku_ids: ['b1'], sku_source_mode: 'synthesized' },
+      ],
+    }
+    const doneBatch: ImageBatchSnapshot = {
+      ...batch(true),
+      conversation_id: 'set-apply',
+      draft_id: 'd-apply',
+      product_id: 'p-apply',
+      total: 1,
+      completed: 1,
+      success: 1,
+      failed: 0,
+      image_set: plan,
+      items: [{ index: 0, source_id: 'sku_syn_1', source_url: '', status: 'success', error: '', outcome_unknown: false, result_urls: ['/syn-b1.jpg'], result_asset_ids: ['syn-b1'], started_at: '', finished_at: '' }],
+    }
+    vi.mocked(fetchDraftImageState).mockImplementation(async (_id, _req, version) => {
+      if (version) return { unchanged: true, batch: doneBatch } as never
+      return {
+        ok: true,
+        draft: clone(draft.value),
+        product: clone(createEmptyProduct()),
+        productContext: clone(productContext.value),
+        imagePool: clone(productContext.value.imagePool),
+        productsIndex: [],
+        draftsIndex: [],
+        batch: doneBatch,
+        skuInspection: missingInspection,
+      } as unknown as DraftImageState
+    })
+    let saveCounter = 1
+    vi.mocked(saveDraft).mockImplementation(async next => {
+      saveCounter += 1
+      return {
+        ok: true,
+        draft: { ...clone(next), updatedAt: `v${saveCounter}` },
+        productContext: clone(productContext.value),
+        productsIndex: [],
+        draftsIndex: [],
+        raw: {},
+      } as DraftMutationResponse
+    })
+
+    const scope = effectScope(); scopes.push(scope)
+    const work = scope.run(() => useDraftImageWorkbench({
+      draft,
+      productContext,
+      active,
+      save: async () => true,
+      accept: result => {
+        if (result.draft) draft.value = result.draft
+        if (result.productContext) productContext.value = result.productContext
+      },
+    }))!
+    await flushPromises()
+    expect(work.skuInspection.value?.missing_with_facts).toHaveLength(1)
+
+    vi.mocked(fetchDraftImageState).mockClear()
+    await work.applySet([], ['sku_syn_1'])
+    await flushPromises()
+    expect(draft.value.skuItems[0].overrides.image_asset_id).toBe('syn-b1')
+    expect(work.skuInspection.value).toBeNull()
+    expect(fetchDraftImageState).not.toHaveBeenCalled()
+
+    await work.undo()
+    await flushPromises()
+    expect(draft.value.skuItems[0].overrides.image_asset_id).toBeUndefined()
+    expect(work.skuInspection.value?.missing_with_facts).toHaveLength(1)
+    expect(fetchDraftImageState).toHaveBeenCalledTimes(1)
   })
 })

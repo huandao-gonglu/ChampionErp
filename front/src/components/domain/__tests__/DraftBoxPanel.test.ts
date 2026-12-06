@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 // @vitest-environment jsdom
 
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
 import { formatDateTime } from '@/utils/format'
@@ -136,6 +136,50 @@ describe('DraftBoxPanel', () => {
     expect(wrapper.text()).toContain('复制草稿')
   })
 
+  it('移除来源列并在商品标题下方展示草稿 ID 与一键复制，同时保留来源字段搜索', async () => {
+    const row = {
+      ...draft('d1a2b3c4d5e6f', 'claimed', '真空封口机'),
+      sourceUrl: 'https://detail.1688.com/offer/987654.html',
+    }
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const wrapper = mount(DraftBoxPanel, {
+      props: {
+        drafts: [row],
+        platformOptions: [],
+        storeConfig: {},
+        loading: false,
+      },
+    })
+
+    const headers = wrapper.findAll('thead th').map((th) => th.text().trim())
+    expect(headers).toEqual(['', '商品', '创建时间', '语言', '市场', '状态与进度', '操作'])
+    expect(headers).not.toContain('来源')
+
+    const draftIdEl = wrapper.get('[data-testid="draft-id"]')
+    expect(draftIdEl.text()).toBe('d1a2b3c4d5e6f')
+    expect(wrapper.get('tbody').text()).not.toContain(row.sourceProductId)
+
+    const copyBtn = wrapper.get('[data-testid="copy-draft-id-button"]')
+    expect(copyBtn.attributes('title')).toBe('复制草稿 ID')
+    await copyBtn.trigger('click')
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledWith('d1a2b3c4d5e6f')
+    expect(copyBtn.attributes('title')).toBe('已复制草稿 ID')
+
+    // 搜索框仍支持按来源商品 ID、来源链接和草稿 ID 检索
+    const searchInput = wrapper.get('input[type="search"]')
+    await searchInput.setValue(row.sourceProductId)
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    await searchInput.setValue('987654')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    await searchInput.setValue('d1a2b3c4d5e6f')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+  })
+
   it('草稿箱按待发布、发布中、发布失败和已发布区分展示并支持搜索', async () => {
     const wrapper = mount(DraftBoxPanel, {
       props: {
@@ -247,7 +291,7 @@ describe('DraftBoxPanel', () => {
     expect(wrapper.text()).toContain('确认删除已发布草稿')
     expect(wrapper.text()).toContain('不会下架或修改平台已发布的线上商品')
 
-    await wrapper.get('[data-testid="confirm-delete-published-draft"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
     expect(wrapper.emitted('deleteDraft')).toEqual([[publishedRow]])
   })
 
@@ -371,5 +415,144 @@ describe('DraftBoxPanel', () => {
     // 点击「价」步骤胶囊直接透传对应编辑 Tab
     await wrapper.get('[data-testid="draft-step-pricing"]').trigger('click')
     expect(wrapper.emitted('edit')?.[0]).toEqual([forbiddenRow, 'pricing'])
+  })
+
+  it('删除草稿确认框仅在草稿与在库采集商品 1 对 1 时允许勾选一并删除采集，且支持安全遮罩手势', async () => {
+    const soloRow: DraftIndexItem = {
+      ...draft('draft-solo', 'claimed', '独立商品草稿'),
+      productId: 'prod-solo',
+      productDraftCount: 1,
+      productInLibrary: true,
+    }
+    const multiRow: DraftIndexItem = {
+      ...draft('draft-multi-1', 'claimed', '多草稿商品'),
+      productId: 'prod-multi',
+      productDraftCount: 2,
+      productInLibrary: true,
+    }
+    const detachedRow: DraftIndexItem = {
+      ...draft('draft-detached', 'claimed', '已移出采集箱商品'),
+      productId: 'prod-detached',
+      productDraftCount: 1,
+      productInLibrary: false,
+    }
+    const wrapper = mount(DraftBoxPanel, {
+      props: {
+        drafts: [soloRow, multiRow, detachedRow],
+        platformOptions: [],
+        storeConfig: {},
+        loading: false,
+      },
+      global: { stubs: { Teleport: true } },
+    })
+
+    const deleteButtons = () => wrapper.findAll('[data-testid="delete-draft-button"]')
+
+    // 1) 1 对 1 在库草稿：默认未勾选、可勾选；内部按下外部松开不关闭，正常遮罩点击关闭并重置勾选
+    await deleteButtons()[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('确认删除草稿')
+    const soloCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
+    expect(soloCheckbox.element.disabled).toBe(false)
+    expect(soloCheckbox.element.checked).toBe(false)
+    await soloCheckbox.setValue(true)
+    expect(soloCheckbox.element.checked).toBe(true)
+
+    const dialog = wrapper.get('dialog')
+    const pointer = { button: 0, pointerId: 1, isPrimary: true }
+    await soloCheckbox.trigger('pointerdown', pointer)
+    await dialog.trigger('pointerup', pointer)
+    expect(wrapper.find('dialog').exists()).toBe(true)
+
+    await dialog.trigger('pointerdown', pointer)
+    await dialog.trigger('pointerup', pointer)
+    await flushPromises()
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(wrapper.emitted('deleteDraft')).toBeUndefined()
+
+    // 重新打开应重置为未勾选，勾选后确认透传 { deleteProduct: true }
+    await deleteButtons()[0].trigger('click')
+    await flushPromises()
+    const reopenedCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
+    expect(reopenedCheckbox.element.checked).toBe(false)
+    await reopenedCheckbox.setValue(true)
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
+    expect(wrapper.emitted('deleteDraft')?.[0]).toEqual([soloRow, { deleteProduct: true }])
+
+    // 2) 多草稿商品（1 对多）：复选框禁用并提示草稿数
+    await deleteButtons()[1].trigger('click')
+    await flushPromises()
+    const multiCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
+    expect(multiCheckbox.element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('共有 2 份草稿')
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
+    expect(wrapper.emitted('deleteDraft')?.[1]).toEqual([multiRow])
+
+    // 3) 已移出采集箱商品：复选框禁用并说明原因
+    await deleteButtons()[2].trigger('click')
+    await flushPromises()
+    const detachedCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
+    expect(detachedCheckbox.element.disabled).toBe(true)
+    expect(wrapper.text()).toContain('已不在采集箱中')
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
+    expect(wrapper.emitted('deleteDraft')?.[2]).toEqual([detachedRow])
+  })
+
+  it('批量删除草稿仅在全部所选草稿均为 1 对 1 在库关系时允许勾选一并删除采集', async () => {
+    const soloA: DraftIndexItem = {
+      ...draft('d-a', 'claimed', '商品A'),
+      productId: 'p-a',
+      productDraftCount: 1,
+      productInLibrary: true,
+    }
+    const soloB: DraftIndexItem = {
+      ...draft('d-b', 'claimed', '商品B'),
+      productId: 'p-b',
+      productDraftCount: 1,
+      productInLibrary: true,
+    }
+    const shared1: DraftIndexItem = {
+      ...draft('d-s1', 'claimed', '共享商品1'),
+      productId: 'p-shared',
+    }
+    const shared2: DraftIndexItem = {
+      ...draft('d-s2', 'claimed', '共享商品2'),
+      productId: 'p-shared',
+    }
+    const wrapper = mount(DraftBoxPanel, {
+      props: {
+        drafts: [soloA, soloB, shared1, shared2],
+        platformOptions: [],
+        storeConfig: {},
+        loading: false,
+      },
+      global: { stubs: { Teleport: true } },
+    })
+
+    const rowChecks = wrapper.findAll('input[aria-label="勾选草稿"]')
+    const batchDeleteBtn = () => wrapper.findAll('button').find((btn) => btn.text().includes('批量删除选中'))!
+
+    // 全为独立 1 对 1 草稿：可用
+    await rowChecks[0].setValue(true)
+    await rowChecks[1].setValue(true)
+    await batchDeleteBtn().trigger('click')
+    await flushPromises()
+    const checkboxOk = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
+    expect(checkboxOk.element.disabled).toBe(false)
+    await checkboxOk.setValue(true)
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
+    expect(wrapper.emitted('deleteDrafts')?.[0]).toEqual([[soloA, soloB], { deleteProduct: true }])
+
+    // 勾选同一商品的 2 份草稿（即使 productDraftCount 未下发，也按本地同 productId 计数识别为非 1 对 1）：禁用
+    await rowChecks[0].setValue(false)
+    await rowChecks[1].setValue(false)
+    await rowChecks[2].setValue(true)
+    await rowChecks[3].setValue(true)
+    await batchDeleteBtn().trigger('click')
+    await flushPromises()
+    const checkboxBlocked = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
+    expect(checkboxBlocked.element.disabled).toBe(true)
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
+    expect(wrapper.emitted('deleteDrafts')?.[1]).toEqual([[shared1, shared2]])
   })
 })

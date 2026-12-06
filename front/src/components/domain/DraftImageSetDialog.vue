@@ -15,7 +15,7 @@ import {
   PhWarningCircle,
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
-import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageThumbUrl, type SkuImageAssignment } from '@/utils/draftImages'
+import { filterUnresolvedMissingSkuGroups, handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageThumbUrl, type SkuImageAssignment } from '@/utils/draftImages'
 import type { DraftDetail, DraftImageRef, ImageAsset } from '@/types/workflow'
 import type { ImageSetCommonStrategy, ImageSetPlan, SkuVisualSpec } from '@/api/draftImages'
 import { fetchImagePresets, type ImageStylePreset } from '@/api/imagePresets'
@@ -107,8 +107,12 @@ const skuGroups = computed(() => {
   }))
 })
 const availableSkuGroups = computed(() => skuGroups.value.filter(group => group.image))
-const missingWithFacts = computed(() => skuInspection.value?.missing_with_facts || [])
-const missingNeedsFacts = computed(() => skuInspection.value?.missing_needs_visual_fact || [])
+const missingWithFacts = computed(() =>
+  filterUnresolvedMissingSkuGroups(skuInspection.value?.missing_with_facts, props.draft, props.skus || [], byId.value),
+)
+const missingNeedsFacts = computed(() =>
+  filterUnresolvedMissingSkuGroups(skuInspection.value?.missing_needs_visual_fact, props.draft, props.skus || [], byId.value),
+)
 const missingGroupTotal = computed(() => missingWithFacts.value.length + missingNeedsFacts.value.length)
 const hasMissingTargets = computed(() => missingGroupTotal.value > 0)
 const hasAnySkuTargets = computed(() => availableSkuGroups.value.length > 0 || hasMissingTargets.value)
@@ -533,6 +537,10 @@ watch(resultFilterTabs, tabs => {
 })
 watch(skuInspection, () => {
   if (!plan.value && props.open) syncMissingDefaults()
+})
+watch(missingWithFacts, groups => {
+  const valid = new Set(groups.map(group => group.group_key))
+  missingFactKeys.value = missingFactKeys.value.filter(key => valid.has(key))
 })
 watch(
   results,

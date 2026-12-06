@@ -494,4 +494,19 @@ describe('AlibabaDirectPurchaseView', () => {
     await wrapper.get('button[aria-label="减少 颜色：白色 数量"]').trigger('click')
     expect((wrapper.get('input[aria-label="选择规格 颜色：白色"]').element as HTMLInputElement).checked).toBe(false)
   })
+
+  it('切离再返回 1688 直购页时清理上次残留的解析错误提示', async () => {
+    vi.mocked(api.resolveDirectPurchaseProduct).mockRejectedValueOnce(new Error('万邦 1688 请求已暂停：万邦企业 Key 已于 2026-11-30 到期'))
+    const first = mount(AlibabaDirectPurchaseView, mountOpts)
+    await flushPromises()
+    await first.get('input[aria-label="1688 商品链接或分享文案"]').setValue('https://detail.1688.com/offer/7788990011.html')
+    await first.findAll('button').find((b) => b.text().includes('解析商品'))!.trigger('click')
+    await flushPromises()
+    expect(first.text()).toContain('万邦企业 Key 已于 2026-11-30 到期')
+    first.unmount()
+
+    const second = mount(AlibabaDirectPurchaseView, mountOpts)
+    await flushPromises()
+    expect(second.text()).not.toContain('万邦企业 Key 已于 2026-11-30 到期')
+  })
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { draftContextTitle, draftListTitle } from '@/utils/draftDisplayTitle'
+import { draftContextTitle } from '@/utils/draftDisplayTitle'
 import { modelOperationReason } from '@/utils/desktop'
 import { vDesktop } from '@/utils/desktopHandoffDirective'
 import { useDesktopHandoffContext, receivedDesktopHandoff, acknowledgeDesktopHandoff, type DesktopWorkflowState } from '@/utils/desktopHandoff'
@@ -65,7 +65,7 @@ import { provideDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 import { useWorkflowCollectionStore } from '@/stores/workflow/collection'
 import { useWorkflowPublishingStore } from '@/stores/workflow/publishing'
 import { useWorkflowSettingsStore } from '@/stores/workflow/settings'
-import type { DraftIndexItem, MarketplaceTargetSite, ProductIndexItem } from '@/types/workflow'
+import type { DeleteDraftOptions, DraftIndexItem, MarketplaceTargetSite, ProductIndexItem } from '@/types/workflow'
 
 const store = useWorkflowStore()
 useOrderCenterEntrySync()
@@ -593,17 +593,14 @@ async function editEditorImages(request: { prompt: string; imageIds: string[] })
   await runProductMutationWithDraftSync(() => store.editImagesWithPrompt(request.prompt, { sourceImageIds: request.imageIds }))
 }
 
-async function deleteDraft(item: DraftIndexItem) {
-  const title = draftListTitle(item)
-  if (!window.confirm(`确认删除草稿「${title}」？商品本身不会被删除。`)) return
-  await store.deleteDraft(item)
+async function deleteDraft(item: DraftIndexItem, options?: DeleteDraftOptions) {
+  await store.deleteDraft(item, options)
 }
 
-async function deleteDrafts(items: DraftIndexItem[]) {
+async function deleteDrafts(items: DraftIndexItem[], options?: DeleteDraftOptions) {
   const validItems = items.filter((item) => String(item.draftId || '').trim())
   if (!validItems.length) return
-  if (!window.confirm(`确认批量删除已勾选的 ${validItems.length} 个草稿？商品本身不会被删除。`)) return
-  await store.deleteDrafts(validItems)
+  await store.deleteDrafts(validItems, options)
 }
 
 function closeProductEditor() {

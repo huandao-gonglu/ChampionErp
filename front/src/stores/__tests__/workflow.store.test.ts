@@ -3186,4 +3186,49 @@ describe('workflow store live API flow', () => {
     expect(store.pricingInput.targets.map(t => t.targetKey)).toEqual(['yandex:global'])
     expect(store.pricingInput.domesticFreightCny).toBe(18)
   })
+
+  it('删除草稿并勾选一并删除采集时同步清空最后一条商品索引且不回拉已删商品', async () => {
+    const store = useWorkflowStore()
+    const current = createEmptyProduct()
+    current.productId = 'prod-last'
+    current.name = '最后一个商品'
+    store.product = current
+    store.productsIndex = [{ productId: 'prod-last', title: '最后一个商品' } as typeof store.productsIndex[number]]
+    store.selectedProductIds = ['prod-last']
+
+    const targetDraft = normalizeDraftIndexItem({
+      draft_id: 'draft-last',
+      product_id: 'prod-last',
+      platform: 'yandex',
+      product_draft_count: 1,
+      product_in_library: true,
+    })
+    expect(targetDraft.productDraftCount).toBe(1)
+    expect(targetDraft.productInLibrary).toBe(true)
+
+    vi.mocked(workflowApi.deleteDraft).mockResolvedValueOnce({
+      ok: true,
+      product: createEmptyProduct(),
+      imagePool: [],
+      productsIndex: [],
+      draftsIndex: [],
+      deleted: 1,
+      deletedDraftId: 'draft-last',
+      deletedDraftIds: ['draft-last'],
+      deletedIds: ['draft-last'],
+      deletedProductIds: ['prod-last'],
+      skippedProductIds: [],
+      affectedProductIds: ['prod-last'],
+      message: '草稿及关联的采集商品已删除。',
+      raw: { productsIndex: [] },
+    })
+
+    await store.deleteDraft(targetDraft, { deleteProduct: true })
+
+    expect(workflowApi.deleteDraft).toHaveBeenCalledWith('draft-last', { deleteProduct: true })
+    expect(store.productsIndex).toEqual([])
+    expect(store.selectedProductIds).toEqual([])
+    expect(store.product.productId).toBe('')
+    expect(workflowApi.loadProduct).not.toHaveBeenCalled()
+  })
 })

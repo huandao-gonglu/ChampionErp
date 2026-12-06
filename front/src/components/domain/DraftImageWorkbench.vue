@@ -24,7 +24,7 @@ import {
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import DraftSkuImagePreview from './DraftSkuImagePreview.vue'
 import DraftImageSetDialog, { type ImageSetDialogScope } from './DraftImageSetDialog.vue'
-import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageSourceLabel, imageThumbUrl, imageUrl, skuImageAssignments } from '@/utils/draftImages'
+import { filterUnresolvedMissingSkuGroups, handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageSourceLabel, imageThumbUrl, imageUrl, skuImageAssignments } from '@/utils/draftImages'
 import type { DraftDetail, DraftProductContext, ImageAsset } from '@/types/workflow'
 import type { DraftImageWorkbenchController } from '@/composables/useDraftImageWorkbench'
 
@@ -75,8 +75,24 @@ const canResetOriginal = computed(() =>
   )),
 )
 const skuIds = computed(() => [...new Set(assignments.value.map(sku => sku.imageAssetId).filter(Boolean))])
-const missingClearGroups = computed(() => skuInspection.value?.missing_with_facts || [])
-const missingAmbiguousGroups = computed(() => skuInspection.value?.missing_needs_visual_fact || [])
+const missingClearGroups = computed(() =>
+  filterUnresolvedMissingSkuGroups(
+    skuInspection.value?.missing_with_facts,
+    props.draft,
+    assignments.value,
+    byId.value,
+    props.productContext.skuItems,
+  ),
+)
+const missingAmbiguousGroups = computed(() =>
+  filterUnresolvedMissingSkuGroups(
+    skuInspection.value?.missing_needs_visual_fact,
+    props.draft,
+    assignments.value,
+    byId.value,
+    props.productContext.skuItems,
+  ),
+)
 const localMissingSelectedSkus = computed(() => assignments.value.filter(sku => sku.selected && (!sku.imageAssetId || !byId.value.has(sku.imageAssetId))))
 const missingGroupCount = computed(() => {
   const inspected = missingClearGroups.value.length + missingAmbiguousGroups.value.length

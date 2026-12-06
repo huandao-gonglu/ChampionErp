@@ -207,8 +207,8 @@ onUnmounted(() => {
         <div v-if="quota.key.exhausted_until" class="text-xs text-amber-700 dark:text-amber-300">
           今日调用次数已达上限，预计恢复时间：{{ new Date(quota.key.exhausted_until * 1000).toLocaleString() }}
         </div>
-        <div v-if="quota.key.disabled" class="flex flex-wrap items-center justify-between gap-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
-          <span>{{ quota.key.disabled_message || '万邦企业 Key 已暂停使用' }}</span>
+        <div v-if="quota.key.disabled || quota.key.expired" class="flex flex-wrap items-center justify-between gap-2 rounded border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+          <span>{{ quota.key.disabled ? (quota.key.disabled_message || '万邦企业 Key 已暂停使用') : `万邦企业 Key 已于 ${quota.key.expires} 到期，续费后点击恢复使用` }}</span>
           <button
             data-testid="restore-onebound-key"
             type="button"

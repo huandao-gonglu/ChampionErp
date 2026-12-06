@@ -164,3 +164,32 @@ it('管理员可修改并恢复默认 Google Gemini Canvas 修图项目地址', 
   expect(saveManagedSettings).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 'revision-2', gemini_canvas_url: '' }))
   expect((input.element as HTMLInputElement).value).toBe('https://gemini.google.com/share/a3adc37e7008')
 })
+
+it('万邦企业 Key 到期时也展示到期告警与恢复按钮，点击后清除过期提示', async () => {
+  const expiredKey = {
+    configured: true, today_snapshot: 23, today_estimated: 23, daily_max: 200, reserve: 50,
+    expires: '2026-11-30', days_until_expiry: -6, expiring_soon: false, expired: true,
+    observed_at: 1700000000, disabled: false, disabled_code: '',
+    disabled_message: '', disabled_at: null, exhausted_until: null, initial_grant: 200,
+  }
+  vi.mocked(fetchOneBoundQuota).mockResolvedValue({
+    ok: true, configured: true, is_admin: true, active_provider: 'onebound', authorized: true,
+    buyer: null, buyers: [], key: expiredKey, entries: [],
+  })
+  vi.mocked(restoreOneBoundKey).mockResolvedValue({
+    ok: true, restored: true,
+    quota: {
+      ok: true, configured: true, is_admin: true, active_provider: 'onebound', authorized: true,
+      buyer: null, buyers: [], key: { ...expiredKey, expires: '', days_until_expiry: null, expired: false }, entries: [],
+    },
+  })
+  const wrapper = mount(ManagedSettingsPanel)
+  await flushPromises()
+  const alert = wrapper.get('[data-testid="onebound-key-alert"]')
+  expect(alert.text()).toContain('2026-11-30')
+  await alert.get('button').trigger('click')
+  await flushPromises()
+  expect(restoreOneBoundKey).toHaveBeenCalledTimes(1)
+  expect(wrapper.find('[data-testid="onebound-key-alert"]').exists()).toBe(false)
+  expect(wrapper.text()).toContain('已恢复万邦企业 Key 使用')
+})

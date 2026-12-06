@@ -170,11 +170,12 @@ def restore_key(
     api_key: str,
     *,
     clear_auth_block=None,
+    now: float | None = None,
 ) -> bool:
     fp = key_fingerprint(api_key)
     if not fp:
         return False
-    restored = store.restore_key(fp)
+    restored = store.restore_key(fp, now=now)
     if callable(clear_auth_block):
         clear_auth_block("onebound", "key:" + fp)
     return restored

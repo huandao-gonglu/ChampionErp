@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from erp_web.context import get_context
 from erp_web.schemas.requests import RequestValidationError
+from erp_web.services import onebound_quota_service
 from erp_web.services.account_request import current_session
 
 
@@ -19,9 +20,27 @@ def _result(action):
         return {'ok': False, 'error': str(exc)}, 400
 
 
+def _save_managed_settings(context, body):
+    store = context.config.shared_config
+    previous_onebound_key = str(store.enterprise_application('onebound').get('api_key') or '').strip()
+    incoming_onebound = body.get('onebound') if isinstance(body, dict) and isinstance(body.get('onebound'), dict) else None
+    raw_secret = incoming_onebound.get('api_secret') if incoming_onebound else None
+    submitted_secret = isinstance(raw_secret, str) and bool(raw_secret.strip())
+    saved = store.save_managed_settings(body)
+    saved_onebound_key = str((saved.get('onebound') or {}).get('api_key') or '').strip()
+    if saved_onebound_key and (saved_onebound_key != previous_onebound_key or submitted_secret):
+        onebound_quota_service.restore_key(
+            context.onebound_quota,
+            saved_onebound_key,
+            clear_auth_block=context.external_requests.clear_auth_block,
+        )
+    return saved
+
+
 def managed_settings_payload(body=None):
-    store = get_context().config.shared_config
-    return _result(lambda: store.managed_settings() if body is None else store.save_managed_settings(body))
+    context = get_context()
+    store = context.config.shared_config
+    return _result(lambda: store.managed_settings() if body is None else _save_managed_settings(context, body))
 
 
 def tariff_settings_payload(body, *, upgrade=False):

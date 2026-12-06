@@ -132,8 +132,12 @@ export async function saveDraftBundleSku(payload: SaveDraftBundleSkuPayload): Pr
   return response.data
 }
 
-export async function deleteDraft(draftIds: string | string[]): Promise<ProductMutationResponse> {
-  const payload = Array.isArray(draftIds) ? { draft_ids: draftIds } : { draft_id: draftIds }
+export async function deleteDraft(
+  draftIds: string | string[],
+  options: { deleteProduct?: boolean } = {},
+): Promise<ProductMutationResponse> {
+  const basePayload = Array.isArray(draftIds) ? { draft_ids: draftIds } : { draft_id: draftIds }
+  const payload = options.deleteProduct ? { ...basePayload, delete_product: true } : basePayload
   const response = await apiClient.post('/api/delete-draft', payload)
   return normalizeProductMutation(response.data)
 }

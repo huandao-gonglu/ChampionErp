@@ -68,11 +68,55 @@ export function useDraftImageWorkbench(options: {
   let processingLabel = ''
   let acceptedSignature = ''
   let observedBatch = ''
+  let skuInspectionSignature = ''
   const busy = computed(() => checking.value || saving.value || Boolean(pending.value) || Boolean(batch.value && !batch.value.terminal))
   const undoLabel = computed(() => past.value.at(-1)?.label || '')
   const redoLabel = computed(() => future.value.at(-1)?.label || '')
   const storagePrefix = businessStorageKey('draft-image-request')
   const key = (id: string) => `${storagePrefix}:${id}`
+  function skuBindingState() {
+    const poolIds = new Set(options.productContext.value.imagePool.map(image => image.id))
+    const sourceById = new Map(options.productContext.value.skuItems.map(sku => [sku.id, sku]))
+    return draft.value.skuItems.map(row => {
+      const sku = sourceById.get(row.sku_id)
+      const assetId = String(row.overrides.image_asset_id ?? sku?.image_asset_id ?? '').trim()
+      const bundleSig = (sku?.bundle_components || [])
+        .map(comp => {
+          const childAssetId = String(sourceById.get(comp.sku_id)?.image_asset_id ?? '').trim()
+          return `${comp.sku_id}*${comp.quantity}:${childAssetId && poolIds.has(childAssetId) ? childAssetId : ''}`
+        })
+        .join('+')
+      return [
+        row.sku_id,
+        Boolean(row.selected),
+        Boolean(sku?.active ?? true),
+        assetId && poolIds.has(assetId) ? assetId : '',
+        bundleSig,
+      ] as const
+    })
+  }
+  function skuInspectionBindingSignature() {
+    return JSON.stringify([
+      draft.value.draftId,
+      draft.value.updatedAt,
+      options.productContext.value.updatedAt || '',
+      skuBindingState(),
+    ])
+  }
+  function hasUnboundSelectedSku() {
+    return skuBindingState().some(([, selected, activeSku, boundAssetId]) => selected && activeSku && !boundAssetId)
+  }
+  function setSkuInspection(next: DraftSkuImageInspection | null) {
+    skuInspection.value = next
+    const sig = skuInspectionBindingSignature()
+    skuInspectionSignature = next ? sig : ''
+    inspectionRequested = sig
+  }
+  function clearSkuInspection() {
+    skuInspection.value = null
+    skuInspectionSignature = ''
+    inspectionRequested = ''
+  }
   function remember(id: string, value: string) {
     try { if (value) localStorage.setItem(key(id), value); else localStorage.removeItem(key(id)) } catch { /* 后端仍按草稿恢复任务。 */ }
   }
@@ -124,7 +168,11 @@ export function useDraftImageWorkbench(options: {
         accept(result)
       }
     }
-    if ('skuInspection' in result && result.skuInspection !== undefined) skuInspection.value = result.skuInspection ?? null
+    if ('skuInspection' in result && result.skuInspection !== undefined) {
+      setSkuInspection(result.skuInspection ?? null)
+    } else if (skuInspection.value !== null && skuInspectionBindingSignature() !== skuInspectionSignature) {
+      clearSkuInspection()
+    }
     batch.value = next
     if (!next) return
     observedBatch = next.conversation_id
@@ -168,9 +216,9 @@ export function useDraftImageWorkbench(options: {
     if (!missing.some(id => !checkedMissingAssets.has(id))) return result
     const full = await fetchDraftImageState(draft.value.draftId, result.batch.conversation_id)
     if (token !== epoch || saving.value) return result
-    inspectionRequested = `${draft.value.draftId}:${draft.value.updatedAt}`
     // 只合入素材与缺图诊断，不覆盖页面上尚未保存的草稿编辑。
     options.productContext.value.imagePool = full.imagePool
+    inspectionRequested = skuInspectionBindingSignature()
     const nextBatch = full.batch === undefined ? result.batch : full.batch
     const refreshedIds = new Set(full.imagePool.map(image => image.id))
     for (const id of missing) {
@@ -190,22 +238,23 @@ export function useDraftImageWorkbench(options: {
       skuInspection: full.skuInspection,
     }
   }
+  async function fetchMissingSkuInspection(token: number) {
+    if (!active.value || !draft.value.draftId || token !== epoch || skuInspection.value !== null) return
+    const sig = skuInspectionBindingSignature()
+    if (inspectionRequested === sig) return
+    if (!hasUnboundSelectedSku()) return
+    inspectionRequested = sig
+    try {
+      const full = await fetchDraftImageState(draft.value.draftId)
+      if (token !== epoch || skuInspectionBindingSignature() !== sig) return
+      if (full.skuInspection !== undefined) setSkuInspection(full.skuInspection ?? null)
+    } catch {
+      if (inspectionRequested === sig) inspectionRequested = ''
+    }
+  }
   async function refreshMissingSkuInspection(result: DraftImagePoll, token: number) {
     if (!('unchanged' in result) || skuInspection.value !== null) return
-    const versionKey = `${draft.value.draftId}:${draft.value.updatedAt}`
-    if (inspectionRequested === versionKey) return
-    const poolIds = new Set(options.productContext.value.imagePool.map(image => image.id))
-    const sourceById = new Map(options.productContext.value.skuItems.map(sku => [sku.id, sku]))
-    const hasUnboundSelectedSku = draft.value.skuItems.some(row => {
-      if (!row.selected) return false
-      const assetId = String(row.overrides.image_asset_id ?? sourceById.get(row.sku_id)?.image_asset_id ?? '')
-      return !assetId || !poolIds.has(assetId)
-    })
-    if (!hasUnboundSelectedSku) return
-    inspectionRequested = versionKey
-    const full = await fetchDraftImageState(draft.value.draftId)
-    if (token !== epoch) return
-    if (full.skuInspection !== undefined) skuInspection.value = full.skuInspection ?? null
+    await fetchMissingSkuInspection(token)
   }
   async function poll(token = epoch) {
     if (!active.value || token !== epoch) return
@@ -239,9 +288,17 @@ export function useDraftImageWorkbench(options: {
     ++epoch
     clearTimeout(timer)
     batch.value = null; pending.value = ''; past.value = []; future.value = []
+    const currentSig = skuInspectionBindingSignature()
     if (id !== prevId) {
-      skuInspection.value = null
-      inspectionRequested = ''
+      clearSkuInspection()
+    } else {
+      if (skuInspection.value !== null && currentSig !== skuInspectionSignature) {
+        skuInspection.value = null
+        skuInspectionSignature = ''
+      }
+      if (inspectionRequested && currentSig !== inspectionRequested) {
+        inspectionRequested = ''
+      }
     }
     awaitingDesktop.value = null; checkedMissingAssets.clear()
     processingBefore = null; observedBatch = ''; saving.value = false; notice.value = ''
@@ -251,6 +308,30 @@ export function useDraftImageWorkbench(options: {
     try { pending.value = localStorage.getItem(key(id)) || '' } catch { /* 本地存储不可用时按草稿查询。 */ }
     void poll()
   }, { immediate: true })
+  watch(
+    () => [
+      skuInspectionBindingSignature(),
+      draft.value.updatedAt,
+      options.productContext.value.updatedAt || '',
+    ] as const,
+    ([nextSig, nextDraftUpdatedAt, nextProductUpdatedAt], [prevSig, prevDraftUpdatedAt, prevProductUpdatedAt]) => {
+      if (nextSig === prevSig || nextSig === skuInspectionSignature || nextSig === inspectionRequested) return
+      clearSkuInspection()
+      const serverVersionChanged = nextDraftUpdatedAt !== prevDraftUpdatedAt || nextProductUpdatedAt !== prevProductUpdatedAt
+      if (
+        serverVersionChanged
+        && active.value
+        && draft.value.draftId
+        && !saving.value
+        && !checking.value
+        && !pending.value
+        && !awaitingDesktop.value
+        && hasUnboundSelectedSku()
+      ) {
+        void fetchMissingSkuInspection(epoch)
+      }
+    },
+  )
   watch(() => signature(snapshotDraftImages(draft.value)), value => {
     if (value !== acceptedSignature && !saving.value && !pending.value && !checking.value) {
       past.value = []; future.value = []
@@ -334,7 +415,7 @@ export function useDraftImageWorkbench(options: {
       if (token !== epoch) return
       const result = await planDraftImageSet(draft.value, ids, count, prompt, skuIds, planOptions)
       if (token === epoch) {
-        if (result.skuInspection !== undefined) skuInspection.value = result.skuInspection ?? null
+        if (result.skuInspection !== undefined) setSkuInspection(result.skuInspection ?? null)
         return result
       }
     } catch (error) {
@@ -416,15 +497,19 @@ export function useDraftImageWorkbench(options: {
     if (busy.value) return
     const token = epoch
     const before = snapshotDraftImages(draft.value)
+    const beforeSkuBindingSig = JSON.stringify(skuBindingState())
     const next = clone(draft.value)
     change(next)
     if (signature(before) === signature(snapshotDraftImages(next))) return
     saving.value = true; notice.value = ''
+    let skuBindingChanged = false
     try {
       const payload = options.prepareSave ? options.prepareSave(next) : next
       const result = await saveDraft(payload)
       if (token !== epoch) return
       accept(result)
+      skuBindingChanged = JSON.stringify(skuBindingState()) !== beforeSkuBindingSig
+      if (skuBindingChanged) clearSkuInspection()
       if (direction === 'undo') future.value.push(past.value.pop()!)
       else if (direction === 'redo') past.value.push(future.value.pop()!)
       else record(label, before)
@@ -436,10 +521,19 @@ export function useDraftImageWorkbench(options: {
       // 回执丢失时重新读取真实状态；不把本地历史游标当作已保存事实。
       try {
         const result = await fetchDraftImageState(draft.value.draftId)
-        if (token === epoch) { accept(result); past.value = []; future.value = []; notice.value += ' 已重新读取草稿，请核对图片。' }
+        if (token === epoch) {
+          accept(result)
+          if ('skuInspection' in result && result.skuInspection !== undefined) setSkuInspection(result.skuInspection ?? null)
+          past.value = []; future.value = []; notice.value += ' 已重新读取草稿，请核对图片。'
+        }
       } catch { if (token === epoch) { checking.value = true; notice.value = '保存结果待确认，正在重新读取…' } }
     } finally {
-      if (token === epoch) { saving.value = false; clearTimeout(timer); if (busy.value) timer = setTimeout(() => void poll(token), 1000) }
+      if (token === epoch) {
+        saving.value = false
+        clearTimeout(timer)
+        if (busy.value) timer = setTimeout(() => void poll(token), 1000)
+        else if (skuBindingChanged && !awaitingDesktop.value && hasUnboundSelectedSku()) void fetchMissingSkuInspection(token)
+      }
     }
   }
   const normalize = (copy: DraftDetail) => { copy.images = copy.images.map((image, order) => ({ ...image, order, role: order === 0 ? 'main' : image.role === 'main' ? 'detail' : image.role })) }
@@ -492,7 +586,7 @@ export function useDraftImageWorkbench(options: {
       if (token !== epoch) return
       accept(result)
       if ('skuInspection' in result && result.skuInspection !== undefined) {
-        skuInspection.value = result.skuInspection ?? null
+        setSkuInspection(result.skuInspection ?? null)
       }
       batch.value = result.batch ?? null
       observedBatch = ''

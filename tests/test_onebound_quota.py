@@ -609,3 +609,57 @@ def test_admin_users_lists_onebound_quota_without_creating_dbs_and_adjusts_targe
     bq = client_a.get(origin + "/api/business-queries/alibaba.onebound_quota").json()
     assert bq["buyer"]["balance"] == 500 and bq["buyer"]["adjusted"] == 300
     assert bq["entries"][0]["kind"] == "adjust" and bq["entries"][0]["note"] == "人工补额"
+
+
+def test_restore_key_clears_expired_snapshot_and_in_process_daily_cooldown(monkeypatch, tmp_path):
+    store = OneBoundQuotaStore(tmp_path / "onebound-quota.sqlite3")
+    fp = quota_service.key_fingerprint("renewed-key")
+    day1 = datetime(2026, 11, 22, 12, 0, 0, tzinfo=_CST).timestamp()
+    after_expiry = datetime(2026, 12, 6, 10, 0, 0, tzinfo=_CST).timestamp()
+
+    # 1) 尚未到期的快照调用 restore_key 不清除未来到期日。
+    store.observe_snapshot(fp, today=10, daily_max=200, expires="2026-11-30", now=day1)
+    assert store.restore_key(fp, now=day1) is False
+    assert store.read_key_status(fp, configured=True, now=day1)["expires"] == "2026-11-30"
+
+    # 2) 到期后 admit_and_spend 被本地拦截；调用 restore_key 后清除过期 expires，保留当日用量并放行后续请求。
+    with pytest.raises(ExternalRequestBlocked) as err_exp:
+        store.admit_and_spend(fp, "buyer-r", "collect", now=after_expiry)
+    assert err_exp.value.code == "ONEBOUND_KEY_EXPIRED"
+    assert store.read_key_status(fp, configured=True, now=after_expiry)["expired"] is True
+
+    assert store.restore_key(fp, now=after_expiry) is True
+    status_after = store.read_key_status(fp, configured=True, now=after_expiry)
+    assert status_after["expired"] is False
+    assert status_after["expires"] == ""
+    assert status_after["daily_max"] == 200
+    # 再次恢复已处于可用态返回 False，且后续请求正常放行。
+    assert store.restore_key(fp, now=after_expiry) is False
+    store.admit_and_spend(fp, "buyer-r", "collect", now=after_expiry)
+
+    # 3) 同一进程内触发 4013 每日限流冷却后，调用 restore_onebound_key_payload 立即清除内存冷却。
+    ctx = get_context()
+    configure(ctx.config)
+    sent_urls: list[str] = []
+    next_payload = [{"error_code": "4013", "error": "daily limit reached"}]
+
+    def opener(*_args):
+        def fake_open(req, timeout=20):
+            sent_urls.append(req.full_url)
+            return _json_response(next_payload[0])
+        return SimpleNamespace(open=fake_open)
+
+    monkeypatch.setattr(urllib.request, "build_opener", opener)
+    provider = alibaba_provider({**DIRECTORY_CONFIG, "initial_grant": 200})
+    with pytest.raises(AlibabaApiRejected, match="4013"):
+        provider.get_order("7001")
+    with pytest.raises(ExternalRequestBlocked) as err_cd:
+        provider.get_order("7002")
+    assert err_cd.value.code == "ONEBOUND_DAILY_RATE_LIMITED"
+    before_restore = len(sent_urls)
+
+    payload, status_code = alibaba_authorization_facade.restore_onebound_key_payload()
+    assert status_code == 200 and payload["restored"] is True
+    next_payload[0] = {"error_code": "0000", "response": {"baseInfo": {"idOfStr": "7003", "status": "success"}}}
+    assert provider.get_order("7003").status["order_number"] == "7003"
+    assert len(sent_urls) == before_restore + 1

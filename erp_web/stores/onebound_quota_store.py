@@ -461,9 +461,10 @@ class OneBoundQuotaStore:
             )
             conn.commit()
 
-    def restore_key(self, key_fp: str) -> bool:
+    def restore_key(self, key_fp: str, *, now: float | None = None) -> bool:
         if not key_fp:
             return False
+        current = time.time() if now is None else now
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute("SELECT disabled_code, exhausted_until FROM key_state WHERE key_fp=?", (key_fp,)).fetchone()
@@ -472,8 +473,13 @@ class OneBoundQuotaStore:
                 "UPDATE key_state SET disabled_code='', disabled_message='', disabled_at=NULL, exhausted_until=NULL WHERE key_fp=?",
                 (key_fp,),
             )
+            snapshot = conn.execute("SELECT expires FROM key_snapshots WHERE key_fp=?", (key_fp,)).fetchone()
+            expires = str(snapshot["expires"] or "") if snapshot is not None else ""
+            _, _, expired = self._expiry_state(expires, current)
+            if expired:
+                conn.execute("UPDATE key_snapshots SET expires='' WHERE key_fp=?", (key_fp,))
             conn.commit()
-            return had_state
+            return had_state or expired
 
     def read_buyer_summary(
         self,

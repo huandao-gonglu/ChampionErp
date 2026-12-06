@@ -518,7 +518,11 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     await updateDraftTargets(item, existingTargets.length ? existingTargets : matchingTargets.slice(0, 1))
   }
 
-  async function deleteDraftsByIds(draftIds: string[], items: DraftIndexItem[] = []) {
+  async function deleteDraftsByIds(
+    draftIds: string[],
+    items: DraftIndexItem[] = [],
+    options: { deleteProduct?: boolean } = {},
+  ) {
     const ids = Array.from(new Set(draftIds.map((id) => String(id || '').trim()).filter(Boolean)))
     if (!ids.length) {
       setError('请先选择要删除的草稿。')
@@ -527,8 +531,20 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     loading.value = true
     setError('')
     try {
-      const result = await deleteDraftApi(ids.length === 1 ? ids[0] : ids)
+      const targetArg = ids.length === 1 ? ids[0] : ids
+      const result = options.deleteProduct
+        ? await deleteDraftApi(targetArg, { deleteProduct: true })
+        : await deleteDraftApi(targetArg)
       applyMutationIndexes(result)
+      const deletedProductIds = result.deletedProductIds || []
+      if (deletedProductIds.length) {
+        if (Array.isArray(result.raw?.productsIndex)) {
+          productsIndex.value = result.productsIndex
+        } else {
+          productsIndex.value = productsIndex.value.filter((item) => !deletedProductIds.includes(item.productId))
+        }
+        selectedProductIds.value = selectedProductIds.value.filter((id) => !deletedProductIds.includes(id))
+      }
       const deletedIds = result.deletedDraftIds?.length
         ? result.deletedDraftIds
         : result.deletedIds?.length
@@ -540,7 +556,11 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
         ? result.affectedProductIds
         : Array.from(new Set(items.filter((item) => deletedIds.includes(item.draftId)).map((item) => item.productId).filter(Boolean)))
       const currentProductId = product.value.productId
-      if (result.product.productId && result.product.productId === product.value.productId) {
+      if (currentProductId && deletedProductIds.includes(currentProductId)) {
+        product.value = result.product
+        syncCollectDiagnosticsFromProduct('当前商品已删除。')
+        syncPricingInputFromProduct()
+      } else if (result.product.productId && result.product.productId === product.value.productId) {
         product.value = result.product
         restoreCategoryFromProduct()
         restorePrecheckFromProduct()
@@ -567,12 +587,12 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     }
   }
 
-  async function deleteDraft(item: DraftIndexItem) {
-    await deleteDraftsByIds([item.draftId], [item])
+  async function deleteDraft(item: DraftIndexItem, options?: { deleteProduct?: boolean }) {
+    await deleteDraftsByIds([item.draftId], [item], options)
   }
 
-  async function deleteDrafts(items: DraftIndexItem[]) {
-    await deleteDraftsByIds(items.map((item) => item.draftId), items)
+  async function deleteDrafts(items: DraftIndexItem[], options?: { deleteProduct?: boolean }) {
+    await deleteDraftsByIds(items.map((item) => item.draftId), items, options)
   }
 
   async function deleteProductsByIds(productIds: string[]) {

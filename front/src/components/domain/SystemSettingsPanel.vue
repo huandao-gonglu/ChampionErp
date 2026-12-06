@@ -57,9 +57,14 @@ const valid = computed(() => Number.isInteger(hours.value) && hours.value >= 5)
 const { action: childSaveAction } = providePageSaveAction()
 const pageSaveAction = computed<PageSaveAction | null>(() => {
   if (section.value === 'general') {
+    const clean = savedHours.value !== null && hours.value === savedHours.value
     return {
       label: saving.value ? '保存中…' : '保存设置',
-      disabled: loading.value || saving.value || savedHours.value === null || !valid.value || hours.value === savedHours.value,
+      disabled: loading.value || saving.value || savedHours.value === null || !valid.value || clean,
+      busy: saving.value,
+      title: saving.value ? '正在保存设置' : clean ? '当前没有未保存的修改' : undefined,
+      feedback: error.value || message.value || undefined,
+      feedbackTone: error.value ? 'error' : message.value ? 'success' : undefined,
       form: 'system-settings-form',
       submitForm: () => generalForm.value?.requestSubmit(),
     }
@@ -95,7 +100,7 @@ onMounted(load)
   <section class="space-y-3">
     <PageHeader sticky title="系统设置" :description="activeTab.summary">
       <template v-if="pageSaveAction" #actions>
-        <PageSaveButton :action="pageSaveAction" />
+        <PageSaveButton :action="pageSaveAction" show-feedback />
       </template>
     </PageHeader>
     <div class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">

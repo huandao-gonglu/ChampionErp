@@ -14,8 +14,11 @@ import {
 export interface PageSaveAction {
   label: string
   disabled?: boolean
+  busy?: boolean
   title?: string
   testId?: string
+  feedback?: string
+  feedbackTone?: 'success' | 'error'
   form?: string
   submitForm?: () => void
   onClick?: () => void

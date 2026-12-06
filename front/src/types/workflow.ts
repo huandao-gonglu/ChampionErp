@@ -941,7 +941,13 @@ export interface DraftIndexItem {
   createdAt: string
   updatedAt: string
   productFilePath: string
+  productDraftCount?: number
+  productInLibrary?: boolean
   raw: UnknownRecord
+}
+
+export interface DeleteDraftOptions {
+  deleteProduct?: boolean
 }
 
 export type ProductResearchSearchMode = 'target_only' | 'target_plus_reference' | 'global_scan'

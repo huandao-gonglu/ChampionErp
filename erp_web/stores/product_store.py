@@ -1202,6 +1202,7 @@ class ProductStore:
         self,
         draft_id: Any,
         *,
+        delete_product: bool = False,
         include_indexes: bool = True,
     ) -> dict[str, Any]:
         normalized_ids = _normalize_delete_ids(draft_id)
@@ -1213,6 +1214,8 @@ class ProductStore:
                 "deletedDraftId": "",
                 "deletedDraftIds": [],
                 "deletedIds": [],
+                "deletedProductIds": [],
+                "skippedProductIds": [],
                 "missingIds": [],
             }
             if include_indexes:
@@ -1228,18 +1231,45 @@ class ProductStore:
             else:
                 deletable_ids.append(normalized_id)
 
-        batch_outcome = self._db.delete_draft_models(deletable_ids)
+        batch_outcome = self._db.delete_draft_models(
+            deletable_ids,
+            delete_products=bool(delete_product),
+        )
         deleted_ids = batch_outcome["deleted_ids"]
         missing_ids = batch_outcome["missing_ids"]
         affected_product_ids = batch_outcome["affected_product_ids"]
+        deleted_product_ids = batch_outcome.get("deleted_product_ids", [])
+        skipped_product_ids = batch_outcome.get("skipped_product_ids", [])
 
         deleted_count = len(deleted_ids)
-        if deleted_count and blocked_ids:
-            message = f"已删除 {deleted_count} 个草稿；已跳过 {len(blocked_ids)} 个发布中的草稿（请等待任务完成后再删除）。"
-        elif deleted_count:
-            message = (
-                "草稿已删除。" if deleted_count == 1 else f"已删除 {deleted_count} 个草稿。"
-            )
+        if deleted_count:
+            if delete_product:
+                if (
+                    deleted_count == 1
+                    and len(deleted_product_ids) == 1
+                    and not skipped_product_ids
+                    and not blocked_ids
+                ):
+                    message = "草稿及关联的采集商品已删除。"
+                else:
+                    parts = [f"已删除 {deleted_count} 个草稿"]
+                    if deleted_product_ids:
+                        parts.append(f"一并删除 {len(deleted_product_ids)} 个 1 对 1 采集商品")
+                    if skipped_product_ids:
+                        parts.append(
+                            f"保留 {len(skipped_product_ids)} 个非 1 对 1 或已移出采集箱的商品"
+                        )
+                    if blocked_ids:
+                        parts.append(
+                            f"已跳过 {len(blocked_ids)} 个发布中的草稿（请等待任务完成后再删除）"
+                        )
+                    message = "；".join(parts) + "。"
+            elif blocked_ids:
+                message = f"已删除 {deleted_count} 个草稿；已跳过 {len(blocked_ids)} 个发布中的草稿（请等待任务完成后再删除）。"
+            else:
+                message = (
+                    "草稿已删除。" if deleted_count == 1 else f"已删除 {deleted_count} 个草稿。"
+                )
         elif blocked_ids:
             message = "发布中的草稿暂不支持删除，请等待发布任务完成后再操作。"
         else:
@@ -1251,6 +1281,8 @@ class ProductStore:
             "deletedDraftId": deleted_ids[0] if deleted_count == 1 else "",
             "deletedDraftIds": deleted_ids,
             "deletedIds": deleted_ids,
+            "deletedProductIds": deleted_product_ids,
+            "skippedProductIds": skipped_product_ids,
             "missingIds": missing_ids,
             "blockedIds": blocked_ids,
             "affectedProductIds": affected_product_ids,
@@ -1258,9 +1290,11 @@ class ProductStore:
             "error": "" if deleted_count else message,
         }
         if include_indexes:
+            deleted_product_set = set(deleted_product_ids)
             product = (
                 self.load_product_from_index(affected_product_ids[0], "")
                 if len(affected_product_ids) == 1
+                and affected_product_ids[0] not in deleted_product_set
                 else self.load_product()
             )
             payload.update(

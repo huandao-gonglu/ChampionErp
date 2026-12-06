@@ -1731,3 +1731,81 @@ def test_normalize_platform_draft_keeps_caller_inputs_immutable():
     normalized["attributes"]["brand"] = "CHANGED"
     assert original_draft["attributes"]["brand"] == "ACME"
     assert normalized["target_sites"][0]["attributes"]["brand"] == "ACME"
+
+
+def test_delete_draft_with_delete_product_only_deletes_strict_one_to_one_library_products():
+    from erp_web.schemas.requests import RequestValidationError, validate_request_payload
+
+    validated = validate_request_payload(
+        {"draft_id": "d-1", "delete_product": True},
+        endpoint="/api/delete-draft",
+    )
+    assert validated["delete_product"] is True
+    with pytest.raises(RequestValidationError):
+        validate_request_payload(
+            {"draft_id": "d-1", "delete_product": "invalid"},
+            endpoint="/api/delete-draft",
+        )
+
+    context = get_context()
+    products = context.products
+
+    solo = products.save_product(
+        _sample_product("product-solo-1to1", "https://example.com/product-solo-1to1")
+    )
+    solo_draft_id = solo["drafts"]["mercadolibre"]["draft_id"]
+
+    multi = products.save_product(
+        _sample_product("product-multi-1to2", "https://example.com/product-multi-1to2")
+    )
+    multi_draft_1 = multi["drafts"]["mercadolibre"]["draft_id"]
+    multi_draft_2 = context.db.upsert_draft_model(
+        multi["product_id"],
+        "yandex",
+        {"platform": "yandex", "site": "global", "title": "第二份草稿"},
+    )
+
+    detached = products.save_product(
+        _sample_product("product-detached-1to1", "https://example.com/product-detached-1to1")
+    )
+    detached_draft_id = detached["drafts"]["mercadolibre"]["draft_id"]
+    context.db.remove_product_from_library(detached["product_id"])
+
+    # 草稿列表投影应准确返回 product_draft_count 与 product_in_library
+    rows_by_id = {row["draft_id"]: row for row in products.load_draft_list_rows(scope="all")}
+    assert rows_by_id[solo_draft_id]["product_draft_count"] == 1
+    assert rows_by_id[solo_draft_id]["product_in_library"] is True
+    assert rows_by_id[multi_draft_1]["product_draft_count"] == 2
+    assert rows_by_id[multi_draft_2]["product_draft_count"] == 2
+    assert rows_by_id[multi_draft_1]["product_in_library"] is True
+    assert rows_by_id[detached_draft_id]["product_draft_count"] == 1
+    assert rows_by_id[detached_draft_id]["product_in_library"] is False
+
+    # 1) 单删严格 1 对 1 在库草稿并勾选 delete_product=True：草稿与采集商品一并删除
+    solo_res = products.delete_draft_from_index(solo_draft_id, delete_product=True)
+    assert solo_res["ok"] is True
+    assert solo_res["deletedDraftIds"] == [solo_draft_id]
+    assert solo_res["deletedProductIds"] == [solo["product_id"]]
+    assert solo_res["skippedProductIds"] == []
+    assert "采集商品已删除" in solo_res["message"]
+    assert context.db.load_draft_model(solo_draft_id) == {}
+    assert context.db.load_product_model(solo["product_id"]) == {}
+    assert all(item["product_id"] != solo["product_id"] for item in solo_res["productsIndex"])
+
+    # 2) 多草稿商品即使在同一批次删掉全部 2 份草稿，因删前非 1 对 1，也不应一并删除采集商品
+    multi_res = products.delete_draft_from_index(
+        [multi_draft_1, multi_draft_2],
+        delete_product=True,
+    )
+    assert multi_res["ok"] is True
+    assert set(multi_res["deletedDraftIds"]) == {multi_draft_1, multi_draft_2}
+    assert multi_res["deletedProductIds"] == []
+    assert multi_res["skippedProductIds"] == [multi["product_id"]]
+    assert context.db.load_product_model(multi["product_id"])["product_id"] == multi["product_id"]
+
+    # 3) 已移出采集箱的 1 对 1 商品不计入 deletedProductIds，仍按既有逻辑回收孤儿主档
+    detached_res = products.delete_draft_from_index(detached_draft_id, delete_product=True)
+    assert detached_res["ok"] is True
+    assert detached_res["deletedProductIds"] == []
+    assert detached_res["skippedProductIds"] == [detached["product_id"]]
+    assert context.db.load_product_model(detached["product_id"]) == {}

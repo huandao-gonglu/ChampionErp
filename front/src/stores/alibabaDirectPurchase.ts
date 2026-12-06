@@ -379,8 +379,12 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     stateLoading.value = true
     stateError.value = ''
     try {
-      state.value = await fetchDirectPurchaseState()
+      const nextState = await fetchDirectPurchaseState()
+      state.value = nextState
       initialized.value = true
+      if (nextState.blocked_reason) {
+        actionError.value = ''
+      }
       if (activeRecord.value && activeRecord.value.state !== 'preview') {
         const updated = state.value.records.find((row) => row.id === activeRecord.value?.id)
         if (updated) activeRecord.value = updated
@@ -396,6 +400,7 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
   }
 
   async function ensureLoaded() {
+    actionError.value = ''
     if (!initialized.value) {
       await loadState(true)
       return

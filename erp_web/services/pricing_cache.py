@@ -55,6 +55,28 @@ class PricingCache:
         self.rules = ExpiringCache(ttl=3600, capacity=4096)
         self.previews = ExpiringCache(ttl=600, capacity=32)
         self.package_proposals = ExpiringCache(ttl=1800, capacity=256)
+        self.read_product_images = ExpiringCache(ttl=3600, capacity=512)
+
+    def record_read_product_images(self, conversation_id: str, product_id: str, asset_ids) -> None:
+        conv = str(conversation_id or "").strip()
+        prod = str(product_id or "").strip()
+        if not conv or not prod:
+            return
+        cleaned = [str(item or "").strip() for item in asset_ids if str(item or "").strip()]
+        if not cleaned:
+            return
+        key = (conv, prod)
+        existing = self.read_product_images.get(key)
+        merged = list(dict.fromkeys([*(existing if isinstance(existing, list) else []), *cleaned]))
+        self.read_product_images.put(key, merged)
+
+    def get_read_product_images(self, conversation_id: str, product_id: str) -> set[str]:
+        conv = str(conversation_id or "").strip()
+        prod = str(product_id or "").strip()
+        if not conv or not prod:
+            return set()
+        stored = self.read_product_images.get((conv, prod))
+        return {str(item) for item in stored if item} if isinstance(stored, list) else set()
 
 
 __all__ = ["ExpiringCache", "PricingCache"]

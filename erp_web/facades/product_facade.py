@@ -201,7 +201,8 @@ def delete_draft_payload(body: dict[str, Any]) -> ResponseWithStatus:
         draft_ids = body.get("draftIds")
     if draft_ids is None:
         draft_ids = body.get("draft_id", "") or body.get("draftId", "")
-    result = products.delete_draft_from_index(draft_ids)
+    delete_product = bool(body.get("delete_product", False))
+    result = products.delete_draft_from_index(draft_ids, delete_product=delete_product)
     return result, 200 if result.get("ok") else 404
 
 
