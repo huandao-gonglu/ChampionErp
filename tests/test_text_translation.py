@@ -200,3 +200,38 @@ def test_text_translation_route_only_validates_delegates_and_sends(monkeypatch) 
             202,
         )
     ]
+
+
+def test_text_translation_persists_completed_chunks_on_partial_failure(
+    isolated_glossary_store: CategoryCatalogStore,
+) -> None:
+    content = {f"k{i}": f"term_{i}" for i in range(45)}
+
+    def partial_translate(*args: object, **kwargs: object) -> dict[str, str]:
+        del kwargs
+        messages = args[3]
+        payload = json.loads(str(messages[1]["content"]).split("Input:\n", 1)[1])["content"]
+        if len(payload) < 40:
+            raise TimeoutError("second chunk timed out")
+        return {k: f"译_{v}" for k, v in payload.items()}
+
+    with (
+        patch.object(translation_facade, "require_model_platform"),
+        patch.object(ai_use_case.ai_gateway, "chat_json", side_effect=partial_translate),
+    ):
+        result, status = translation_facade.text_translate_payload(
+            {
+                "domain": "yandex",
+                "target_language": "zh-CN",
+                "silent": True,
+                "content": content,
+            }
+        )
+
+    assert status == 200
+    assert result["ok"] is True
+    assert result["degraded"] is True
+    assert len(result["translations"]) == 40
+    # 第一批 40 条已立即沉淀进 L2 词典，无需重复消耗模型 Token。
+    persisted = isolated_glossary_store.get_glossary("yandex", "zh-CN", ["term_0", "term_39", "term_44"])
+    assert persisted == {"term_0": "译_term_0", "term_39": "译_term_39"}

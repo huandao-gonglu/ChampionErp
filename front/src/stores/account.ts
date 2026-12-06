@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { fetchAccountSession, loginAccount, logoutAccount, type AccountUser } from '@/api/accounts'
+import { clearCategoryAttrsCache } from '@/api/workflow/publishing'
 import { accountDestination, clearBusinessStorage, setCsrfToken, setAccountIdentity } from '@/utils/accountTransport'
 
 export const useAccountStore = defineStore('account', () => {
@@ -31,6 +32,7 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   function reloadIdentity(destination: string) {
+    clearCategoryAttrsCache()
     clearBusinessStorage()
     try {
       const channel = new BroadcastChannel('champion-account')
@@ -55,6 +57,7 @@ export const useAccountStore = defineStore('account', () => {
     user.value = null
     setAccountIdentity('')
     setCsrfToken('')
+    clearCategoryAttrsCache()
     clearBusinessStorage()
     // 清除 KeepAlive、Pinia、进行中的订阅和页面缓存，不向领域任务发送取消。
     window.location.replace('/login')

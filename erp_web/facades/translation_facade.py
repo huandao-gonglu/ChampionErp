@@ -90,6 +90,19 @@ def text_translate_payload(body: Payload) -> ResponseWithStatus:
             except Exception as exc:
                 if not silent:
                     raise
+                if not bypass_cache:
+                    try:
+                        partial_meta = translate_texts_with_meta(
+                            language,
+                            missing_batch,
+                            domain=domain,
+                            cache_only=True,
+                        )
+                        if partial_meta["translations"]:
+                            translations.update(partial_meta["translations"])
+                            total_ai_translated += int(partial_meta["cache_hits"])
+                    except Exception:
+                        pass
                 logger.info(
                     "静默本地化补翻已降级返回原文（domain=%s, missing=%d）：%s",
                     domain,

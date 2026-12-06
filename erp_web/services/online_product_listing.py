@@ -8,6 +8,14 @@ from erp_web.schemas.online_product_capabilities import (
 )
 from erp_web.schemas.online_products import OnlineFeedbackSummary, OnlineListing, OnlineProductGroup, digest
 from erp_web.product_model.online_listing_summary import summarize_yandex_status
+from erp_web.product_model.online_published_at import listing_sort_key, resolve_listing_published_at
+
+
+def _with_resolved_published_at(listing: OnlineListing) -> OnlineListing:
+    ts, source = resolve_listing_published_at(listing)
+    if listing.published_at == ts and listing.published_at_source == source:
+        return listing
+    return listing.model_copy(update={"published_at": ts, "published_at_source": source})
 
 
 def warehouse_projection(listing, warehouse_id=''):
@@ -98,12 +106,19 @@ def _matching_groups(records: list[OnlineListing], *, query: str, status: str, m
         raise ValueError("商品形态筛选参数无效")
     groups: dict[str, list[OnlineListing]] = {}
     for listing in records:
-        key = _group_identity(listing) or "single-" + listing.id
-        groups.setdefault(key, []).append(listing)
+        resolved = _with_resolved_published_at(listing)
+        key = _group_identity(resolved) or "single-" + resolved.id
+        groups.setdefault(key, []).append(resolved)
+
+    ordered_groups = [
+        (key, sorted(members, key=listing_sort_key))
+        for key, members in groups.items()
+    ]
+    ordered_groups.sort(key=lambda pair: listing_sort_key(pair[1][0]))
 
     needle = query.strip().casefold()
     matched_groups: list[tuple[OnlineProductGroup, list[OnlineListing]]] = []
-    for key, members in groups.items():
+    for key, members in ordered_groups:
         if group_id and key != group_id:
             continue
         kind: Literal["group", "single"] = "group" if len(members) > 1 else "single"
@@ -150,6 +165,7 @@ def listing_page(records: list[OnlineListing], *, query: str, status: str, marke
 
 def project_listing_fields(listing: OnlineListing, fields: list[str], *, group_id: str = "") -> dict[str, Any]:
     """投影公开业务字段；数组完整返回，缺失值与真实 null 分开报告。"""
+    listing = _with_resolved_published_at(listing)
     fields = validate_online_fields(fields)
     data = listing.model_dump(include={path.split(".")[0] for path in fields})
     values: dict[str, Any] = {}

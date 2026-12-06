@@ -121,9 +121,28 @@ const listingGroups = computed(() => {
   return page.value?.groups.map(group => {
     const rows = group.item_ids.flatMap(id => { const row = items.get(id); return row ? [row] : [] })
     const sales = platform.value === 'yandex' && group.kind === 'group' ? groupSales(rows) : null
-    return {...group, rows, sales}
+    const published = groupPublished(rows)
+    return {...group, rows, sales, published}
   }) || []
 })
+function publishedLabel(source?: OnlineListing['published_at_source']) {
+  return source === 'price_updated' ? '参考发布' : '发布'
+}
+function publishedTitle(source?: OnlineListing['published_at_source']) {
+  if (source === 'price_updated') return 'Yandex 平台接口不返回商品创建时间；未匹配到本地发布记录，按首次同步到的基础价时间排序'
+  if (source === 'local_publish') return '来自本 ERP 发布记录（Yandex 平台接口不返回商品创建时间）'
+  return '平台商品发布时间'
+}
+function groupPublished(rows: OnlineListing[]) {
+  let best: { at: string; source: OnlineListing['published_at_source']; epoch: number } | null = null
+  for (const row of rows) {
+    if (!row.published_at) continue
+    const epoch = Date.parse(row.published_at)
+    if (!Number.isFinite(epoch)) continue
+    if (!best || epoch > best.epoch) best = { at: row.published_at, source: row.published_at_source, epoch }
+  }
+  return best
+}
 function groupSales(rows: OnlineListing[]) {
   const ranges = new Map<string, {min: number; max: number}>()
   let quantity = 0, known = 0, partial = false, cached = false, missingPrice = false
@@ -859,7 +878,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                 <th class="w-[136px]">价格</th>
                 <th class="w-[132px]">库存</th>
                 <th class="w-[210px]">销售状态</th>
-                <th class="w-[156px]">最近同步</th>
+                <th class="w-[176px]">发布 / 同步时间</th>
                 <th class="w-[164px] text-right">操作</th>
               </tr>
             </template>
@@ -893,7 +912,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       <p v-if="group.sales.partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">仅合计已知库存</p>
                     </td>
                   </template>
-                  <td :colspan="group.sales ? 3 : 5">
+                  <td :colspan="group.sales ? 1 : 3">
                     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                       <span v-if="group.rows.length < group.total_count" class="font-medium text-accent-800 dark:text-accent-200">当前筛选匹配 {{ group.rows.length }} / {{ group.total_count }} 个 SKU</span>
                       <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
@@ -905,6 +924,11 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       </div>
                     </div>
                   </td>
+                  <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+                    <p v-if="group.published" data-testid="group-published-at" class="font-medium text-accent-700 dark:text-accent-200" :title="publishedTitle(group.published.source)">{{ publishedLabel(group.published.source) }}：{{ time(group.published.at) }}</p>
+                    <span v-else class="text-accent-400">—</span>
+                  </td>
+                  <td />
                 </tr>
                 <template v-if="group.kind === 'single' || expandedGroups.has(group.id)">
                   <tr v-for="row in group.rows" :key="row.id" data-testid="online-listing" :data-child="group.kind === 'group' || undefined" :data-selected="checkedListings.has(row.id) || undefined" @click="focusedProduct={group_id:group.id,listing_id:row.id}" @focusin="focusedProduct={group_id:group.id,listing_id:row.id}">
@@ -944,7 +968,8 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       <p v-if="issueSummary(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
                     </td>
                     <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
-                      <p>{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
+                      <p v-if="row.published_at" data-testid="listing-published-at" class="font-medium text-accent-700 dark:text-accent-200" :title="publishedTitle(row.published_at_source)">{{ publishedLabel(row.published_at_source) }}：{{ time(row.published_at) }}</p>
+                      <p :class="{'mt-0.5': !!row.published_at}">{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
                       <p v-if="row.sales_checked_at && row.sales_checked_at !== row.basic_synced_at" class="mt-0.5">价格与库存查询：{{ time(row.sales_checked_at) }}</p>
                       <p v-if="cachedDetails(row)" class="mt-0.5 text-amber-700 dark:text-amber-300">价格与库存为缓存 · {{ time(row.synced_at) }}</p>
                       <p v-if="row.status_checked_at" class="mt-0.5">状态查询：{{ time(row.status_checked_at) }}</p>
@@ -1077,7 +1102,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
           <OnlineBuyerLinks :links="selected.buyer_links" />
           <button type="button" data-testid="detail-refresh-status" class="ml-auto text-sm text-primary-700 disabled:opacity-50 dark:text-primary-300" :disabled="statusRefreshBlocked(selected)" title="只刷新销售状态和平台反馈" @click="refreshStatus(selected)">{{ checkingStatus.has(selected.id) ? '查询中…' : '刷新状态' }}</button>
         </div>
-        <p class="muted mt-2 text-xs">{{ selected.status_checked_at ? `状态查询：${time(selected.status_checked_at)}` : `最近同步：${time(selected.synced_at)}` }}</p>
+        <p class="muted mt-2 text-xs"><template v-if="selected.published_at"><span :title="publishedTitle(selected.published_at_source)">{{ publishedLabel(selected.published_at_source) }}：{{ time(selected.published_at) }}</span> · </template>{{ selected.status_checked_at ? `状态查询：${time(selected.status_checked_at)}` : `最近同步：${time(selected.synced_at)}` }}</p>
         <p v-if="statusErrors[selected.id]" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ statusErrors[selected.id] }}</p>
         <p v-if="detailLoading" role="status" data-testid="detail-loading" class="mt-3 text-sm text-accent-500">正在读取当前商品详情…</p>
         <div v-if="detailError" role="alert" data-testid="detail-error" class="mt-3 space-y-2 text-sm text-rose-700 dark:text-rose-300">
@@ -1151,6 +1176,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
         <details class="mt-6 border-t border-accent-200 pt-4 dark:border-dark-700" data-testid="platform-details">
           <summary class="cursor-pointer text-sm text-accent-500 dark:text-accent-300">平台与同步详情</summary>
           <div class="muted mt-4 space-y-3 break-words">
+            <p v-if="selected.published_at" :title="publishedTitle(selected.published_at_source)">{{ selected.published_at_source === 'price_updated' ? '参考发布时间（首次基础价）' : selected.published_at_source === 'local_publish' ? '发布时间（本地发布记录）' : '发布时间' }}：{{ time(selected.published_at) }}</p>
             <p v-if="selected.basic_synced_at">基础同步：{{ time(selected.basic_synced_at) }}</p><p>详情读取：{{ time(selected.synced_at) }}</p>
             <p>状态查询：{{ selected.status_checked_at ? time(selected.status_checked_at) : '尚未查询' }}</p>
             <p>刷新状态只更新销售状态及平台反馈；重新打开详情会读取当前商品的详细数据。</p>

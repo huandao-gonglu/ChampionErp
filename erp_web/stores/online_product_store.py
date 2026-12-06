@@ -12,6 +12,14 @@ from uuid import uuid4
 from erp_web.db import ErpDatabase, utc_now
 from erp_web.product_model.online_listing_summary import summarize_yandex_status, yandex_issues
 from erp_web.product_model.online_operation_model import UNRESOLVED_STATUSES, blocks_modification, effective_job_status, submission_status
+from erp_web.product_model.online_published_at import (
+    PublishedAtSource,
+    hydrate_listing_published_at,
+    merge_published_at,
+    normalize_published_at,
+    resolve_listing_published_at,
+    snapshot_published_at,
+)
 from erp_web.schemas.online_products import BuyerLink, MarketSnapshot, OnlineListing, OnlineStatus, snapshot_version
 from erp_web.services.external_request_context import current_task_origin
 
@@ -40,6 +48,9 @@ class OnlineProductStore:
             conn.execute("BEGIN IMMEDIATE")
             if lease:
                 self._assert_lease(conn, lease)
+            previous = self._existing_published_meta(conn, [listing.id]).get(listing.id)
+            if previous is not None:
+                self._apply_merged_published_at(listing, previous)
             self._write_listing(conn, listing)
             conn.commit()
         return self.get(listing.id)
@@ -63,7 +74,10 @@ class OnlineProductStore:
                 conn.execute("BEGIN IMMEDIATE")
                 if lease:
                     self._assert_lease(conn, lease)
+                existing_meta = self._existing_published_meta(conn, [item.id for item in chunk])
                 for item in chunk:
+                    if previous := existing_meta.get(item.id):
+                        self._apply_merged_published_at(item, previous)
                     self._write_listing(conn, item)
                 conn.commit()
         return listings
@@ -86,7 +100,54 @@ class OnlineProductStore:
                 conn.commit()
 
     @staticmethod
+    def _apply_merged_published_at(listing: OnlineListing, candidate: tuple[str, PublishedAtSource]) -> None:
+        listing.published_at, listing.published_at_source = merge_published_at(
+            candidate, resolve_listing_published_at(listing),
+        )
+
+    @staticmethod
+    def _existing_published_meta(conn, ids: list[str]) -> dict[str, tuple[str, PublishedAtSource]]:
+        unique_ids = list(dict.fromkeys(ids))
+        if not unique_ids:
+            return {}
+        marks = ",".join("?" for _ in unique_ids)
+        rows = conn.execute(
+            f"""SELECT id, platform,
+                json_extract(snapshot_json, '$.published_at') AS published_at,
+                json_extract(snapshot_json, '$.published_at_source') AS published_at_source,
+                json_extract(snapshot_json, '$.snapshot.offer.basicPrice.updatedAt') AS yx_offer_price_at,
+                json_extract(snapshot_json, '$.snapshot.default_price.updatedAt') AS yx_default_price_at,
+                json_extract(snapshot_json, '$.snapshot.campaign.basicPrice.updatedAt') AS yx_camp_price_at,
+                json_extract(snapshot_json, '$.snapshot.info.created_at') AS ozon_created_at,
+                json_extract(snapshot_json, '$.snapshot.parent.date_created') AS ml_created_at,
+                json_extract(snapshot_json, '$.snapshot.parent.start_time') AS ml_start_at,
+                json_extract(snapshot_json, '$.snapshot.user_product.date_created') AS ml_up_created_at
+                FROM online_listings WHERE id IN ({marks})""",
+            unique_ids,
+        ).fetchall()
+        valid_sources = {"", "platform", "local_publish", "price_updated"}
+        meta: dict[str, tuple[str, PublishedAtSource]] = {}
+        for row in rows:
+            raw_source = str(row["published_at_source"] or "")
+            source: PublishedAtSource = raw_source if raw_source in valid_sources else ""
+            explicit = (str(row["published_at"] or ""), source)
+            platform = str(row["platform"] or "")
+            derived = snapshot_published_at(platform, {
+                "offer": {"basicPrice": {"updatedAt": row["yx_offer_price_at"]}},
+                "default_price": {"updatedAt": row["yx_default_price_at"]},
+                "campaign": {"basicPrice": {"updatedAt": row["yx_camp_price_at"]}},
+                "info": {"created_at": row["ozon_created_at"]},
+                "parent": {"date_created": row["ml_created_at"], "start_time": row["ml_start_at"]},
+                "user_product": {"date_created": row["ml_up_created_at"]},
+            })
+            merged = merge_published_at(explicit, derived)
+            if merged[0]:
+                meta[row["id"]] = merged
+        return meta
+
+    @staticmethod
     def _write_listing(conn, listing):
+        hydrate_listing_published_at(listing)
         listing.version = snapshot_version(listing)
         conn.execute("""INSERT INTO online_listings
             (id,platform,account_id,remote_id,version,snapshot_json,synced_at) VALUES(?,?,?,?,?,?,?)
@@ -164,8 +225,11 @@ class OnlineProductStore:
                     summarize_yandex_status(listing)
 
     def _merge_basic_in_conn(self, conn, listing: OnlineListing, existing_row, now: str, status_now: str) -> OnlineListing:
+        incoming_published = resolve_listing_published_at(listing)
         if existing_row:
             previous = OnlineListing.model_validate_json(existing_row["snapshot_json"])
+            previous_published = resolve_listing_published_at(previous)
+            listing.published_at, listing.published_at_source = merge_published_at(previous_published, incoming_published)
             if previous.details_state == "ready" and previous.synced_at:
                 self._retain_price_permissions(listing, previous)
             self._strip_unused_campaign_price_errors(listing, previous)
@@ -227,7 +291,9 @@ class OnlineProductStore:
         if existing_row is None:
             return None
         if hot.platform != "yandex":
-            # Ozon / Mercado Libre 热刷跳过目录翻页，直接拉取最新完整商品快照；保留本地停售意图。
+            # Ozon / Mercado Libre 热刷跳过目录翻页，直接拉取最新完整商品快照；保留本地停售意图与首次发布时间。
+            if prev_pub := self._existing_published_meta(conn, [hot.id]).get(hot.id):
+                self._apply_merged_published_at(hot, prev_pub)
             hot.desired_sale_state = existing_row["desired_sale_state"]
             hot.details_state = "ready"
             hot.synced_at = now
@@ -237,6 +303,10 @@ class OnlineProductStore:
             self._write_listing(conn, hot)
             return hot
         previous = OnlineListing.model_validate_json(existing_row["snapshot_json"])
+        previous.published_at, previous.published_at_source = merge_published_at(
+            resolve_listing_published_at(previous),
+            resolve_listing_published_at(hot),
+        )
         previous.desired_sale_state = existing_row["desired_sale_state"]
         has_fresh_campaign = (
             bool(hot.snapshot.get("campaign"))
@@ -328,6 +398,7 @@ class OnlineProductStore:
                 raise OnlineConflict("查询期间商品已更新，请重新打开详情")
             if detail.platform == "yandex":
                 self._preserve_missing_sales(detail, current)
+            self._apply_merged_published_at(detail, resolve_listing_published_at(current))
             detail.desired_sale_state = current.desired_sale_state
             detail.details_state = "ready"
             detail.synced_at = utc_now()
@@ -380,6 +451,7 @@ class OnlineProductStore:
             self._retain_price_permissions(sales, current)
             self._strip_unused_campaign_price_errors(sales, current)
             self._preserve_missing_sales(sales, current)
+            self._apply_merged_published_at(current, resolve_listing_published_at(sales))
             if not has_fresh_sales:
                 # 平台对全部店铺、价格和仓库均未返回该 SKU（如已在平台删除或目录已变动）：
                 # 保留原有库存结构与销售状态，仅在基础价上保留读取异常与旧值时间，避免把既有状态降级为“待核实”。
@@ -419,7 +491,7 @@ class OnlineProductStore:
             raise ValueError("在线商品不存在，请先同步店铺")
         result = OnlineListing.model_validate_json(row["snapshot_json"])
         result.desired_sale_state = row["desired_sale_state"]
-        return result
+        return hydrate_listing_published_at(result)
 
     def sync_state(self, listing_id: str, state: str, errors: list[str], *, lease: dict[str, Any]) -> None:
         """详情进度独立于业务快照；读取失败不覆盖旧价格、库存、版本和同步时间。"""
@@ -535,20 +607,121 @@ class OnlineProductStore:
         return cursor.rowcount == 1
 
     def listings(self, platform: str, account: str, *, list_only: bool = False) -> list[OnlineListing]:
-        # 组合身份、旧归档事实及仓库状态来自原始快照，只投影列表实际使用的路径。
+        # 组合身份、发布时间、旧归档事实及仓库状态来自原始快照，只投影列表实际使用的路径。
         projection = """json_set(json_remove(snapshot_json, '$.content', '$.snapshot',
                      '$.capabilities.content', '$.capabilities.stock', '$.capabilities.price'), '$.snapshot',
             json_patch('{}', json_object(
                 'offer', json_object('groupId', snapshot_json -> '$.snapshot.offer.groupId',
-                                     'archived', snapshot_json -> '$.snapshot.offer.archived'),
-                'user_product', json_object('family_id', snapshot_json -> '$.snapshot.user_product.family_id'),
+                                     'archived', snapshot_json -> '$.snapshot.offer.archived',
+                                     'basicPrice', json_object('updatedAt', snapshot_json -> '$.snapshot.offer.basicPrice.updatedAt')),
+                'default_price', json_object('updatedAt', snapshot_json -> '$.snapshot.default_price.updatedAt'),
+                'campaign', json_object('basicPrice', json_object('updatedAt', snapshot_json -> '$.snapshot.campaign.basicPrice.updatedAt')),
+                'info', json_object('created_at', snapshot_json -> '$.snapshot.info.created_at'),
+                'parent', json_object('date_created', snapshot_json -> '$.snapshot.parent.date_created',
+                                      'start_time', snapshot_json -> '$.snapshot.parent.start_time'),
+                'user_product', json_object('family_id', snapshot_json -> '$.snapshot.user_product.family_id',
+                                            'date_created', snapshot_json -> '$.snapshot.user_product.date_created'),
                 'warehouse_catalog', snapshot_json -> '$.snapshot.warehouse_catalog',
                 'hidden_campaigns', snapshot_json -> '$.snapshot.hidden_campaigns',
                 'hidden', snapshot_json -> '$.snapshot.hidden'
             )))""" if list_only else "snapshot_json"
         with self.db._connect() as conn:
             rows = conn.execute(f"SELECT {projection} AS snapshot_json,desired_sale_state FROM online_listings WHERE platform=? AND account_id=? ORDER BY synced_at DESC,id", (platform, account)).fetchall()
-        return [OnlineListing.model_validate({**json.loads(row["snapshot_json"]), "desired_sale_state": row["desired_sale_state"]}) for row in rows]
+        return [
+            hydrate_listing_published_at(
+                OnlineListing.model_validate({**json.loads(row["snapshot_json"]), "desired_sale_state": row["desired_sale_state"]})
+            )
+            for row in rows
+        ]
+
+    def publish_jobs_watermark(self) -> tuple[int, str]:
+        """O(1) 轻量水位，避免重复扫描 publish_jobs.payload_json。"""
+        with self.db._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_updated FROM publish_jobs"
+            ).fetchone()
+        return (int(row["cnt"] or 0), str(row["max_updated"] or "")) if row is not None else (0, "")
+
+    def yandex_local_published_at(self, account_id: str) -> dict[str, str]:
+        """按 Yandex business_id 严格匹配本地发布任务，返回各 offer_id 最早发布 UTC 时间。"""
+        business_id = str(account_id or "").split(":", 1)[0].strip()
+        if not business_id:
+            return {}
+        with self.db._connect() as conn:
+            rows = conn.execute(
+                """SELECT created_at,
+                    json_extract(payload_json, '$.platforms.yandex.result.sku_results') AS sku_results_json,
+                    json_extract(payload_json, '$.approved_publications.yandex.payload.items') AS items_json
+                    FROM publish_jobs
+                    WHERE (platform='yandex' OR json_type(payload_json, '$.platforms.yandex')='object')
+                      AND COALESCE(json_extract(payload_json, '$.platforms.yandex.status'), status)
+                          NOT IN ('failed', 'queued', 'cancelled', 'rejected')
+                      AND stage != 'failed'"""
+            ).fetchall()
+        resolved: dict[str, str] = {}
+
+        def _record(offer_id: str, ts: str) -> None:
+            if not offer_id or not ts:
+                return
+            prev = resolved.get(offer_id, "")
+            resolved[offer_id] = merge_published_at((prev, "local_publish"), (ts, "local_publish"))[0]
+
+        for row in rows:
+            job_ts = normalize_published_at(row["created_at"], assume_local=True)
+            step_ts_by_offer: dict[str, str] = {}
+            failed_offers: set[str] = set()
+            raw_sku_results = row["sku_results_json"]
+            if isinstance(raw_sku_results, str) and raw_sku_results:
+                try:
+                    sku_results = json.loads(raw_sku_results)
+                except ValueError:
+                    sku_results = []
+                if isinstance(sku_results, list):
+                    for item in sku_results:
+                        if not isinstance(item, dict):
+                            continue
+                        res = item.get("result") if isinstance(item.get("result"), dict) else {}
+                        checkpoint = res.get("checkpoint") if isinstance(res.get("checkpoint"), dict) else {}
+                        biz = str(res.get("business_id") or checkpoint.get("business_id") or "").strip()
+                        if biz and biz != business_id:
+                            continue
+                        offer_id = str(item.get("offer_id") or res.get("offer_id") or item.get("sku") or "").strip()
+                        if not offer_id:
+                            continue
+                        steps = checkpoint.get("completed_steps") if isinstance(checkpoint.get("completed_steps"), list) else []
+                        if str(item.get("status") or "").strip().lower() == "failed" and "offer_mapping" not in steps:
+                            failed_offers.add(offer_id)
+                            continue
+                        evidence = checkpoint.get("evidence") if isinstance(checkpoint.get("evidence"), dict) else {}
+                        step_ts = ""
+                        for step in ("offer_mapping", "campaign_offer", "price"):
+                            ev_row = evidence.get(step)
+                            if isinstance(ev_row, dict) and (cand := normalize_published_at(ev_row.get("at"), assume_local=True)):
+                                step_ts = cand
+                                break
+                        if step_ts:
+                            prev_step = step_ts_by_offer.get(offer_id, "")
+                            step_ts_by_offer[offer_id] = merge_published_at((prev_step, "local_publish"), (step_ts, "local_publish"))[0]
+                        if biz == business_id:
+                            _record(offer_id, step_ts or job_ts)
+            raw_items = row["items_json"]
+            if isinstance(raw_items, str) and raw_items:
+                try:
+                    items = json.loads(raw_items)
+                except ValueError:
+                    items = []
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                        if str(payload.get("business_id") or "").strip() != business_id:
+                            continue
+                        offer_id = str(payload.get("offer_id") or item.get("offer_id") or item.get("sku") or "").strip()
+                        if not offer_id or offer_id in failed_offers:
+                            continue
+                        _record(offer_id, step_ts_by_offer.get(offer_id) or job_ts)
+        return resolved
 
     def thumbnails(self, platform: str, account: str, remote_ids: set[str]) -> dict[str, str]:
         """按完整账号和远端商品身份批量读取平台缩略图；不使用本地资产或采购图片。"""

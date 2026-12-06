@@ -135,20 +135,18 @@ class CategoryCatalog:
         site: str = "",
         timeout_seconds: float | None = None,
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
     ) -> CategoryDefinition:
         provider = self.provider_for(platform)
+        kwargs: dict[str, Any] = {
+            "site": site,
+            "timeout_seconds": timeout_seconds,
+        }
         if force_refresh:
-            return provider.attribute_definitions(
-                category_id,
-                site=site,
-                timeout_seconds=timeout_seconds,
-                force_refresh=True,
-            )
-        return provider.attribute_definitions(
-            category_id,
-            site=site,
-            timeout_seconds=timeout_seconds,
-        )
+            kwargs["force_refresh"] = True
+        elif allow_stale_revalidate:
+            kwargs["allow_stale_revalidate"] = True
+        return provider.attribute_definitions(category_id, **kwargs)
 
     def refresh_yandex_variant_settings(
         self, category_id: str, *, site: str, timeout_seconds: float,
@@ -212,6 +210,7 @@ class CategoryCatalog:
         limit: int = 50,
         timeout_seconds: float | None = None,
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
     ) -> CategoryAttributePage:
         """前端/Agent 的有界属性页；不含 platform_binding，并自动回填 L2 中文词典。"""
 
@@ -221,6 +220,7 @@ class CategoryCatalog:
             site=site,
             timeout_seconds=timeout_seconds,
             force_refresh=force_refresh,
+            allow_stale_revalidate=allow_stale_revalidate,
         )
         page = project_attribute_page(definition, cursor=cursor, limit=limit)
         return enrich_attribute_page_l2(page)

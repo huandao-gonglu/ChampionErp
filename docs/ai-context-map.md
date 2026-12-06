@@ -404,6 +404,7 @@ Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model
   准备后的实际目标图集写入领域任务回执，人工回读比较该图集，不比较本地资产引用。
   图片准备不修改源草稿、SKU 默认图或源图片池，临时上传文件随准备作用域清理。
   `services/online_product_listing.py` 从快照中的平台组合标识生成父节点，筛选 SKU 后按节点分页，组合不跨页；
+  列表与 AI `online_products_read` 默认按 `product_model/online_published_at.py` 解析的 UTC 发布时间倒序排列（最新在前，合卡按组内最新发布 SKU 排序且组内成员同步倒序；缺失发布时间时按 `max(basic_synced_at, synced_at)` 倒序兜底）：Mercado Libre 取 `parent.date_created` / `parent.start_time` / `user_product.date_created`（`platform`），Ozon 取 `info.created_at`（`platform`），Yandex 因 Partner API v2 不返回创建时间，优先取同 `business_id` 本地发布任务或 `source=publish` 定向入库时间（`local_publish`，`OnlineProductService` 按 `publish_jobs` 水位缓存只读叠加，同步时写回快照），无本地记录时取首次同步到的 `basicPrice.updatedAt`（`price_updated`）并在后续同步/热刷/改价时按来源优先级（`platform > local_publish > price_updated`）与同级最早时刻保留，`published_at` / `published_at_source` 不进入 `snapshot_version` 并发校验；
   `total` 统计节点，`listing_total` 统计匹配刊登，公开 `groups.item_ids` 引用本页 `items`，父节点不接受修改。
   `catalog=current/archived/all` 在分组和统计前限定普通商品、归档商品或全目录，默认普通商品；
   `groups.feedback_summary` 汇总当前目录内整个组合的受影响 SKU 数、平台错误和警告条数，覆盖其他筛选隐藏的 SKU；
@@ -1002,8 +1003,8 @@ Direct 边界仅在异常确实来自此终态的 Pydantic OpenAI adapter、API 
 - Mercado Libre OAuth 的 `code_verifier` 只在生成授权链接到兑换 code 期间存在；兑换
   成功后必须删除，授权检查清单在 Access Token 与 Refresh Token 已就绪时不再把它显示为
   缺失项。
-- `erp_web/runtime_units/ozon_category_api.py`：Ozon 类目语料、属性定义与枚举分页的刷新、双语合并、FTS5 检索和树导航入口；由于 Ozon 类目树、属性定义与枚举字典均属平台公共元数据，统一以 `scope_key="global"` 跨多账号共享缓存（读取与刷新前仍先校验当前账号 Ozon 凭据，授权测试使用 `force_refresh=True` 穿透验证）；L1 先拉 `DEFAULT` 发布事实再成对补拉 `ZH_HANS` 官方中文（非品牌枚举分页同样成对合表，品牌/型号跳过并保留 `last_value_id` 独立缓存键），采用 `(description_category_id, type_id)` 复合键保留同 `type_id` 不同父类目记录，支持中文/俄文/ID 检索；24 小时内复用 SQLite 缓存，远端瞬时网络错误时最多使用 7 天旧语料（60s 冷却），认证错误不允许 stale fallback。完整树不会进入 AI 上下文。
-- `erp_web/runtime_units/yandex_category_api.py`：Yandex 类目树、树导航、O(log N) 祖先反查与类目参数（保留 `description` 帮助说明）的刷新与 SQLite 缓存 owner；平台公共类目树按语言以 `scope_key="global"` 跨多账号共享写入 `CategoryCatalogStore`（读取与刷新前仍先校验已配置凭据，6 小时新鲜窗口避开每小时限额，远端瞬时错误最多使用 7 天旧语料）；因 `distinctive` 变体参数归属具体店铺业务，底层类目参数与归一化后的 `CategoryDefinition` 统一按稳定 `business:{business_id}` 作用域隔离缓存（6 小时窗口，不掺入 `api_token`，令牌轮换不失效）。
+- `erp_web/runtime_units/ozon_category_api.py`：Ozon 类目语料、属性定义与枚举分页的刷新、双语合并、FTS5 检索和树导航入口；由于 Ozon 类目树、属性定义与枚举字典均属平台公共元数据，统一以 `scope_key="global"` 跨多账号共享缓存（读取与刷新前仍先校验当前账号 Ozon 凭据，授权测试使用 `force_refresh=True` 穿透验证）；L1 并发拉取 `DEFAULT` 发布事实与 `ZH_HANS` 官方中文（`ZH_HANS` 失败降级；非品牌枚举分页同样成对合表，品牌/型号跳过并保留 `last_value_id` 独立缓存键），采用 `(description_category_id, type_id)` 复合键保留同 `type_id` 不同父类目记录，支持中文/俄文/ID 检索；24 小时内复用 SQLite 缓存，远端瞬时网络错误时最多使用 7 天旧语料（60s 冷却），认证错误不允许 stale fallback；单类目读取属性或枚举值时优先复用本地 stale 叶子快照并后台单飞刷新整树（仅查无该叶子时同步拉树）。完整树不会进入 AI 上下文。
+- `erp_web/runtime_units/yandex_category_api.py`：Yandex 类目树、树导航、O(log N) 祖先反查与类目参数（保留 `description` 帮助说明）的刷新与 SQLite 缓存 owner；平台公共类目树按语言以 `scope_key="global"` 跨多账号共享写入 `CategoryCatalogStore`（读取与刷新前仍先校验已配置凭据，6 小时新鲜窗口避开每小时限额，远端瞬时错误最多使用 7 天旧语料；单类目读取属性 `include_attributes=True` 时优先复用本地 stale 叶子快照并后台单飞更新整树，查无该叶子再同步拉树）；因 `distinctive` 变体参数归属具体店铺业务，底层类目参数与归一化后的 `CategoryDefinition` 统一按稳定 `business:{business_id}` 作用域隔离缓存（6 小时新鲜窗口、30 天 `max_age`，不掺入 `api_token`，令牌轮换不失效）。
 - `erp_web/schemas/category.py`：规范化候选（含双语 `name_zh/path_zh`）、搜索结果、匹配结果 shape，以及
   Agent Service 与领域工具共同使用的请求级 `CategoryCandidateLedger`（支持 `record_prefetched` 与 `mark_forbidden`）；
   `normalize_category_attribute_definition` 为带单位属性暴露 `unit_options/default_unit`。
@@ -1021,14 +1022,14 @@ Direct 边界仅在异常确实来自此终态的 Pydantic OpenAI adapter、API 
 - `erp_web/http_route_units/translation_routes.py`：唯一公开入口 `POST /api/text-translate`；
   接受 `target_language`、扁平 `content` 及可选 `domain`/`cache_only`/`bypass_cache`/`silent`。
 - `erp_web/facades/translation_facade.py`：0ms L2 词典优先命中（全命中时跳过 AI 模型检查），仅对未命中生词走模型补翻；`silent=true` 在模型未配置或故障时优雅降级返回已命中项与 `degraded=true`，不阻断页面编辑。
-- `erp_web/runtime_units/text_translation.py`：唯一 `text.translate` AI 用例调用方；结合 `CategoryCatalogStore` 共享 `translation_glossary` 执行 L2 读写与请求内同文案去重，校验模型响应与代表键集合一致并永久入库。
-- `erp_web/assets/prompts/text_translate.json`：唯一“翻译” Prompt。前端不再提供「翻译候选类目」「翻译平台属性」手动按钮，改为非阻塞静默 L3 补翻（大字典属性仅打开下拉时按当前页懒本地化，跳过品牌/型号/纯数字）。
+- `erp_web/runtime_units/text_translation.py`：唯一 `text.translate` AI 用例调用方；结合 `CategoryCatalogStore` 共享 `translation_glossary` 执行 L2 读写、请求内同文案去重与有界并发分片（每片 40 条、最多 3 并发），每片完成后立即落库词典（`silent=true` 部分失败时即时回填已落库分片），校验模型响应与代表键集合一致。
+- `erp_web/assets/prompts/text_translate.json`：唯一“翻译” Prompt。前端不再提供「翻译候选类目」「翻译平台属性」手动按钮，改为非阻塞静默 L3 补翻（首屏仅补翻属性名、说明与当前草稿已填枚举值并按原文去重、超 200 条自动分片；未展开下拉候选由 `CategoryAttributeField` 在打开时按当前页懒本地化，跳过品牌/型号/纯数字）。
 
 已退役的类目结果翻译、类目属性翻译端点、用例、Prompt 和 runtime unit 不提供兼容路径。
 
 ## 类目匹配 Capability
 
-- `POST /api/category-attrs` 返回平台类目属性定义；Ozon 字典字段保留
+- `POST /api/category-attrs` 返回平台类目属性定义（非 `force_refresh` 交互读取经 `allow_stale_revalidate=True` 启用 SWR：命中 30 天内 `stale` 缓存立即返回并在后台延续账号上下文单飞刷新，预检/写入/手动刷新保持同步新鲜校验；`MercadoLibreCategoryProvider` 并发拉取 `detail`、`technical_specs` 与 `attributes`；`CategoryCatalogStore.read_definition` 按主键等值优先查找；前端 `fetchCategoryAttrs` 维护跨草稿 LRU 缓存与在途单飞去重，`WorkflowView` 在空闲期预热已选类目，`DraftCategoryWorkspace` 优先加载激活 Tab 并使用局部加载态不遮挡已填属性，`targetEditors` 预检失效监听在无预检结果时短路并仅序列化轻量 SKU 投影）；Ozon 字典字段保留
   `dictionary_id/is_dictionary/is_collection/max_value_count/category_dependent`，不把大字典内联到类目响应。
   带单位的平台属性（Yandex）通过共享的 `unit_options/default_unit` 暴露可选单位，
   属性值以 `{value, unit}` 提交；`dictionary_value_id` 按字符串传输与校验，

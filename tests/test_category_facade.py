@@ -30,6 +30,22 @@ def test_category_attrs_payload_preserves_validation_and_live_error_contract(
     assert result["error"] == "远端类目不可用"
     assert result["error_code"] == "CATEGORY_LIVE_API_FAILED"
 
+    captured_kwargs: list[dict[str, Any]] = []
+
+    def capture_fetch(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        del args
+        captured_kwargs.append(kwargs)
+        return {"ok": True, "platform": "yandex", "site": "global", "category_id": "123", "attributes": [], "has_more": False, "next_cursor": ""}
+
+    monkeypatch.setattr(category_facade, "fetch_category_attribute_page", capture_fetch)
+    _, s1 = category_facade.category_attrs_payload({"platform": "yandex", "category_id": "123"})
+    _, s2 = category_facade.category_attrs_payload({"platform": "yandex", "category_id": "123", "force_refresh": True})
+    assert (s1, s2) == (200, 200)
+    assert captured_kwargs[0]["force_refresh"] is False
+    assert captured_kwargs[0]["allow_stale_revalidate"] is True
+    assert captured_kwargs[1]["force_refresh"] is True
+    assert captured_kwargs[1]["allow_stale_revalidate"] is False
+
 
 def test_category_search_payload_delegates_platform_dispatch_to_provider(
     monkeypatch,

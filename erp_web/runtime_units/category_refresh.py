@@ -181,6 +181,37 @@ def mercadolibre_category_attributes(
     }
 
 
+def apply_mercadolibre_technical_specs(
+    attrs: dict[str, list[dict[str, Any]]],
+    technical_specs: dict[str, Any] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """将 technical_specs 的 allow_custom_value 规则合并到已归一化属性字典。"""
+
+    custom_value_rules = mercadolibre_technical_spec_custom_value_rules(
+        technical_specs or {}
+    )
+    if not custom_value_rules:
+        return attrs
+    merged: dict[str, list[dict[str, Any]]] = {}
+    for group in ("required", "optional"):
+        updated: list[dict[str, Any]] = []
+        for item in attrs.get(group) or []:
+            if not isinstance(item, dict):
+                continue
+            attr_id = str(item.get("id") or "").strip()
+            if attr_id in custom_value_rules and isinstance(item.get("raw"), dict):
+                updated.append(
+                    normalize_ml_attribute(
+                        item["raw"],
+                        allow_custom_values=custom_value_rules[attr_id],
+                    )
+                )
+            else:
+                updated.append(item)
+        merged[group] = updated
+    return merged
+
+
 def mercadolibre_category_technical_specs(
     category_id: str,
     access_token: str | None = None,
@@ -313,6 +344,7 @@ def mercadolibre_category_record(
 
 __all__ = [
     "JsonClient",
+    "apply_mercadolibre_technical_specs",
     "http_json",
     "mercadolibre_catalog_attribute_top_values",
     "mercadolibre_category_attributes",

@@ -375,11 +375,53 @@ export async function enqueuePublish(draft: DraftDetail, target: MarketplaceTarg
   }
 }
 
-export async function fetchCategoryAttrs(
+const CATEGORY_ATTRS_CACHE_MAX_SIZE = 64
+const CATEGORY_ATTRS_FRESH_TTL_MS = 5 * 60_000
+const CATEGORY_ATTRS_STALE_TTL_MS = 15_000
+
+const categoryAttrsCache = new Map<string, { value: CategorySelection; expiresAt: number }>()
+const categoryAttrsInFlight = new Map<string, Promise<CategorySelection>>()
+
+function categoryAttrsCacheKey(platform: Marketplace, categoryId: string, site: string): string {
+  return `${String(platform || '').trim().toLowerCase()}:${String(site || '').trim().toLowerCase()}:${String(categoryId || '').trim()}`
+}
+
+function readCategoryAttrsCache(key: string): CategorySelection | null {
+  const entry = categoryAttrsCache.get(key)
+  if (!entry) return null
+  if (entry.expiresAt <= Date.now()) {
+    categoryAttrsCache.delete(key)
+    return null
+  }
+  categoryAttrsCache.delete(key)
+  categoryAttrsCache.set(key, entry)
+  return entry.value
+}
+
+function writeCategoryAttrsCache(key: string, value: CategorySelection): void {
+  const ttlMs = value.cacheSource === 'stale'
+    ? CATEGORY_ATTRS_STALE_TTL_MS
+    : CATEGORY_ATTRS_FRESH_TTL_MS
+  categoryAttrsCache.delete(key)
+  categoryAttrsCache.set(key, { value, expiresAt: Date.now() + ttlMs })
+  while (categoryAttrsCache.size > CATEGORY_ATTRS_CACHE_MAX_SIZE) {
+    const oldest = categoryAttrsCache.keys().next().value
+    if (oldest === undefined) break
+    categoryAttrsCache.delete(oldest)
+  }
+}
+
+/** 清理前端跨草稿类目属性内存缓存（用于账号切换或测试隔离）。 */
+export function clearCategoryAttrsCache(): void {
+  categoryAttrsCache.clear()
+  categoryAttrsInFlight.clear()
+}
+
+async function fetchCategoryAttrsFromServer(
   platform: Marketplace,
   categoryId: string,
-  site = '',
-  options: { forceRefresh?: boolean } = {},
+  site: string,
+  forceRefresh: boolean,
 ): Promise<CategorySelection> {
   // 完整取得属性定义后再更新编辑态；任何分页失败都不返回看似完整的半份规则。
   const rows: unknown[] = []
@@ -396,7 +438,7 @@ export async function fetchCategoryAttrs(
       site,
       limit: 100,
       ...(cursor ? { cursor } : {}),
-      ...(isFirstPage && options.forceRefresh ? { force_refresh: true } : {}),
+      ...(isFirstPage && forceRefresh ? { force_refresh: true } : {}),
     })
     isFirstPage = false
     data = asRecord(response.data)
@@ -489,6 +531,37 @@ export async function fetchCategoryAttrs(
     fetchedAt: new Date().toISOString(),
     raw: data,
   }
+}
+
+export async function fetchCategoryAttrs(
+  platform: Marketplace,
+  categoryId: string,
+  site = '',
+  options: { forceRefresh?: boolean; bypassCache?: boolean } = {},
+): Promise<CategorySelection> {
+  const forceRefresh = Boolean(options.forceRefresh)
+  const bypassCache = Boolean(options.bypassCache)
+  const key = categoryAttrsCacheKey(platform, categoryId, site)
+  if (!forceRefresh && !bypassCache) {
+    const cached = readCategoryAttrsCache(key)
+    if (cached) return cached
+    const existing = categoryAttrsInFlight.get(key)
+    if (existing) return existing
+  }
+  const request = fetchCategoryAttrsFromServer(platform, categoryId, site, forceRefresh)
+    .then((selection) => {
+      writeCategoryAttrsCache(key, selection)
+      return selection
+    })
+    .finally(() => {
+      if (categoryAttrsInFlight.get(key) === request) {
+        categoryAttrsInFlight.delete(key)
+      }
+    })
+  if (!forceRefresh && !bypassCache) {
+    categoryAttrsInFlight.set(key, request)
+  }
+  return request
 }
 
 export async function fetchCategoryAttributeValues(

@@ -182,36 +182,34 @@ def _load_bilingual_trees_from_remote(
     *,
     timeout_seconds: float | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """先拉取 DEFAULT（必填发布事实），成功后再补拉 ZH_HANS（官方中文展示，失败优雅降级）。"""
+    """并发拉取 DEFAULT（必填发布事实）与 ZH_HANS（官方中文展示，失败优雅降级）。"""
 
-    deadline_at = (
-        time.monotonic() + float(timeout_seconds)
-        if timeout_seconds is not None
-        else None
-    )
-    tree_default = _load_tree_from_remote(
-        client_id,
-        api_key,
-        language="DEFAULT",
-        timeout_seconds=timeout_seconds,
-    )
-    if not tree_default:
-        return tree_default, []
-    try:
-        remaining = (
-            max(1.0, deadline_at - time.monotonic())
-            if deadline_at is not None
-            else None
-        )
-        tree_zh = _load_tree_from_remote(
+    def fetch_zh() -> list[dict[str, Any]]:
+        try:
+            return _load_tree_from_remote(
+                client_id,
+                api_key,
+                language="ZH_HANS",
+                timeout_seconds=timeout_seconds,
+            )
+        except Exception:
+            logger.debug("Ozon ZH_HANS 类目树拉取失败，已降级为仅 DEFAULT", exc_info=True)
+            return []
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ozon-tree") as pool:
+        fut_def = pool.submit(
+            copy_context().run,
+            _load_tree_from_remote,
             client_id,
             api_key,
-            language="ZH_HANS",
-            timeout_seconds=remaining,
+            language="DEFAULT",
+            timeout_seconds=timeout_seconds,
         )
-    except Exception:
-        logger.debug("Ozon ZH_HANS 类目树拉取失败，已降级为仅 DEFAULT", exc_info=True)
-        tree_zh = []
+        fut_zh = pool.submit(copy_context().run, fetch_zh)
+        tree_default = fut_def.result()
+        if not tree_default:
+            return tree_default, []
+        tree_zh = fut_zh.result()
     return tree_default, tree_zh
 
 
@@ -434,6 +432,7 @@ def _ensure_ozon_taxonomy(
     *,
     timeout_seconds: float | None = None,
     force_refresh: bool = False,
+    allow_stale_revalidate: bool = False,
     credentials: tuple[str, str] | None = None,
 ) -> tuple[str, CategoryCorpusInfo]:
     client_id, api_key = credentials or _ozon_credentials()
@@ -476,12 +475,41 @@ def _ensure_ozon_taxonomy(
         _TAXONOMY_LOCALE,
         live_loader=live_loader,
         force_refresh=force_refresh,
+        allow_stale_revalidate=allow_stale_revalidate,
         fresh_ttl=OZON_CATEGORY_CACHE_FRESH_TTL,
         max_age=OZON_CATEGORY_CACHE_MAX_AGE,
         is_transient_error=_is_transient_provider_error,
         cooldown_seconds=_STALE_RETRY_COOLDOWN_SECONDS,
     )
     return scope_hash, snapshot.to_corpus_info(cache_source=cache_source, stale=stale)  # type: ignore[return-value]
+
+
+def _resolve_ozon_leaf_record(
+    type_id_text: str,
+    *,
+    timeout_seconds: float | None = None,
+    allow_stale_taxonomy: bool = False,
+) -> dict[str, Any]:
+    """按 type_id 查叶子记录；已知类目读取属性/枚举时优先复用 stale 快照并后台刷新整树。"""
+
+    scope_hash, corpus_info = _ensure_ozon_taxonomy(
+        timeout_seconds=timeout_seconds,
+        allow_stale_revalidate=allow_stale_taxonomy,
+    )
+    record = _catalog_store().find_leaf_by_category_id(
+        "ozon", scope_hash, _TAXONOMY_LOCALE, type_id_text
+    )
+    if record is None and allow_stale_taxonomy and corpus_info.get("stale"):
+        scope_hash, _ = _ensure_ozon_taxonomy(
+            timeout_seconds=timeout_seconds,
+            allow_stale_revalidate=False,
+        )
+        record = _catalog_store().find_leaf_by_category_id(
+            "ozon", scope_hash, _TAXONOMY_LOCALE, type_id_text
+        )
+    if record is None:
+        raise RuntimeError("未找到 Ozon 商品类型。请从类目检索结果中选择可发布的商品类型。")
+    return record
 
 
 def load_ozon_category_corpus(
@@ -881,14 +909,11 @@ def fetch_ozon_category_attribute_values(
         if timeout_seconds is not None
         else time.monotonic() + 30
     )
-    scope_hash, _ = _ensure_ozon_taxonomy(
-        timeout_seconds=max(0.1, deadline_at - time.monotonic())
+    record = _resolve_ozon_leaf_record(
+        type_id_text,
+        timeout_seconds=max(0.1, deadline_at - time.monotonic()),
+        allow_stale_taxonomy=True,
     )
-    record = _catalog_store().find_leaf_by_category_id(
-        "ozon", scope_hash, _TAXONOMY_LOCALE, type_id_text
-    )
-    if record is None:
-        raise RuntimeError("未找到 Ozon 商品类型。请从类目检索结果中选择可发布的商品类型。")
     try:
         description_category_id = int(_text(record.get("description_category_id")))
     except ValueError as exc:
@@ -975,14 +1000,11 @@ def fetch_ozon_category_record(
             raise TimeoutError("Ozon 类目详情 deadline 已耗尽")
         return remaining
 
-    scope_hash, _ = _ensure_ozon_taxonomy(
-        timeout_seconds=None if deadline_at is None else remaining_timeout()
+    record = _resolve_ozon_leaf_record(
+        type_id,
+        timeout_seconds=None if deadline_at is None else remaining_timeout(),
+        allow_stale_taxonomy=include_attributes,
     )
-    record = _catalog_store().find_leaf_by_category_id(
-        "ozon", scope_hash, _TAXONOMY_LOCALE, type_id
-    )
-    if record is None:
-        raise RuntimeError("未找到 Ozon 商品类型。请从类目检索结果中选择可发布的商品类型。")
     record["attributes"] = {"required": [], "optional": []}
     if not include_attributes:
         return record

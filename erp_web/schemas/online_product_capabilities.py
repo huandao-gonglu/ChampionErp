@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from erp_web.schemas.online_products import (
     JobStatus, OnlineChange, OnlineFeedbackSummary, OnlineProduct, Operation, Platform,
-    PriceScope, SourceImageSelection, StockScope, OnlineWarehouse,
+    PriceScope, PublishedAtSource, SourceImageSelection, StockScope, OnlineWarehouse,
 )
 
 
@@ -114,6 +114,8 @@ class OnlineListingSummary(BaseModel):
     archived: bool = False
     prices: list[PriceScope]
     stocks: list[StockScope]
+    published_at: str = ""
+    published_at_source: PublishedAtSource = ""
     synced_at: str
     sales_checked_at: str = ""
     basic_synced_at: str = ""

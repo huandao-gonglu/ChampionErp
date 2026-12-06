@@ -6,6 +6,7 @@ from typing import Any
 from erp_web.marketplaces.online_buyer_links import yandex_buyer_links
 from erp_web.marketplaces.yandex_currency import yandex_internal_currency
 from erp_web.product_model.online_listing_summary import summarize_yandex_status, yandex_issues
+from erp_web.product_model.online_published_at import hydrate_listing_published_at, snapshot_published_at
 from erp_web.schemas.online_products import Capability, MarketSnapshot, OnlineListing, PriceScope, StockScope, listing_identity
 
 
@@ -83,12 +84,14 @@ def build_listing(mapping, campaign, hidden, card, default_price, stocks, *, acc
     attrs = card_attributes(card, attribute_names)
     content = {"title": str(offer.get("name") or ""), "description": str(offer.get("description") or ""), "pictures": offer.get("pictures") or [], "attributes": attrs,
                "attribute_names_error": attribute_names_error, "guarantee_period": offer.get("guaranteePeriod") or {}}
+    snapshot = {"mapping": mapping.get("mapping", {}), "offer": offer, "default_price": default_price, "campaign": campaign, "card": card, "hidden": hidden}
+    published_at, published_at_source = snapshot_published_at("yandex", snapshot)
     return OnlineListing(id=listing_identity("yandex", account_id, remote_id), platform="yandex", account_id=account_id,
         remote_id=remote_id, model="business_offer", title=content["title"], seller_sku=remote_id, thumbnail=next(iter(content["pictures"]), ""),
         buyer_links=yandex_buyer_links(mapping),
         sale_state="paused" if hidden else ("active" if raw_status == "PUBLISHED" and not offer.get("archived") else "unknown"), raw_status=raw_status, raw_sub_status=[str(card.get("cardStatus") or "")], platform_issues=card_issues(card)+card_issues(campaign, source="campaign"), prices=prices, stocks=stocks,
         markets=[MarketSnapshot(id=campaign_id, site_id=campaign_id, seller_id=account_id.split(":", 1)[0], raw_status=raw_status)], content=content,
-        snapshot={"mapping": mapping.get("mapping", {}), "offer": offer, "default_price": default_price, "campaign": campaign, "card": card, "hidden": hidden},
+        published_at=published_at, published_at_source=published_at_source, snapshot=snapshot,
         capabilities={"price": Capability(enabled=any(p.writable for p in prices), scope="所选账号 / 店铺"),
             "stock": Capability(enabled=any(s.writable for s in stocks), scope="所选卖家仓 / 仓库组"),
             "content": Capability(enabled=True, scope="账号商品内容（全部店铺）", fields=["title","description","pictures","guarantee_period"]+(["attributes"] if attrs else [])),
@@ -135,6 +138,7 @@ def with_warehouses(listing, warehouses, campaigns, hidden, *, settings=None):
                     writable=enabled and bool(currency), reason='' if enabled else '店铺仅使用账号基础价'))
                 market.price, market.currency = listing.prices[-1].amount, currency
         summarize_yandex_status(listing)
+        hydrate_listing_published_at(listing)
     return listing
 
 

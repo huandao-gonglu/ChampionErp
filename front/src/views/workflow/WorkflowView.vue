@@ -58,6 +58,7 @@ import {
   loadProduct as loadProductForEditor,
   saveDraftBundleSku,
 } from '@/api/workflow/catalog'
+import { fetchCategoryAttrs } from '@/api/workflow/publishing'
 import { normalizeDraftSkuRow } from '@/api/workflow/normalizers/product'
 import { useAiDraftSync } from '@/composables/useAiDraftSync'
 import { provideDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
@@ -577,6 +578,9 @@ async function openDraftWorkspace(item: DraftIndexItem, tab: DraftWorkspaceTab =
   listScrollBeforeDraft = window.scrollY
   draftWorkspaceTab.value = tab
   draftWorkspaceOpen.value = true
+  if (tab !== 'category') {
+    scheduleIdleDraftCategoryPrefetch(currentDraft.value.draftId)
+  }
   await nextTick()
   scrollWindowTo(0)
 }
@@ -615,6 +619,8 @@ function closeProductEditor() {
 function closeDraftWorkspace() {
   if (imageSaveState.dirty.value && !window.confirm('图片设置尚未保存，离开将放弃这些修改。确认返回？')) return false
   if (draftSync.dirty.value && !window.confirm('草稿内容或平台属性有未保存修改，离开将放弃这些修改。确认返回？')) return false
+  cancelCategoryPrefetch?.()
+  cancelCategoryPrefetch = null
   draftWorkspaceOpen.value = false
   activityStore.clearError()
   const row = draftsIndex.value.find(item => item.draftId === currentDraft.value.draftId)
@@ -632,6 +638,38 @@ let settingsLoad: Promise<void> | undefined
 let fullStateLoad: Promise<void> | undefined
 let navigationSequence = 0
 let cancelCatalogPrefetch: (() => void) | null = null
+let cancelCategoryPrefetch: (() => void) | null = null
+
+function scheduleIdleDraftCategoryPrefetch(draftId: string) {
+  cancelCategoryPrefetch?.()
+  cancelCategoryPrefetch = null
+  const targets = (currentDraft.value.targetSites || [])
+    .filter((target) => target.platform && String(target.categoryId || '').trim())
+    .map((target) => ({
+      platform: target.platform,
+      categoryId: String(target.categoryId || '').trim(),
+      site: target.site || '',
+    }))
+  if (!draftId || !targets.length) return
+  const run = () => {
+    cancelCategoryPrefetch = null
+    if (!draftWorkspaceOpen.value || currentDraft.value.draftId !== draftId || draftWorkspaceTab.value === 'category') return
+    for (const target of targets) {
+      void fetchCategoryAttrs(target.platform, target.categoryId, target.site).catch(() => {})
+    }
+  }
+  const idleApi = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number
+    cancelIdleCallback?: (id: number) => void
+  }
+  if (typeof idleApi.requestIdleCallback === 'function') {
+    const id = idleApi.requestIdleCallback(run, { timeout: 1200 })
+    cancelCategoryPrefetch = () => idleApi.cancelIdleCallback?.(id)
+  } else {
+    const timer = window.setTimeout(run, 200)
+    cancelCategoryPrefetch = () => window.clearTimeout(timer)
+  }
+}
 
 function scheduleIdleCatalogPrefetch() {
   const needsDrafts = !store.draftsLoaded && activeNav.value !== 'drafts'
@@ -751,6 +789,8 @@ onActivated(() => {
 onBeforeUnmount(() => {
   cancelCatalogPrefetch?.()
   cancelCatalogPrefetch = null
+  cancelCategoryPrefetch?.()
+  cancelCategoryPrefetch = null
   draftWorkspaceOpen.value = false
   window.removeEventListener('beforeunload', warnUnsavedImages)
   window.removeEventListener('focus', checkDraftUpdates)

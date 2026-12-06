@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { PhLightning } from '@phosphor-icons/vue'
 import CategoryAttributesPanel from '@/components/domain/CategoryAttributesPanel.vue'
@@ -99,19 +99,41 @@ function targetTabStatus(editor: (typeof targetEditors.value)[number]): {
   return { tone: 'ready', text: '已选类目' }
 }
 
-// 进入页面或切换草稿时，为所有已选类目的目标并行自动加载属性定义（只读不触发多余保存）。
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+})
+
+function needsAutoLoad(editor: (typeof targetEditors.value)[number]): boolean {
+  const categoryId = String(editor.target.categoryId || '').trim()
+  return Boolean(
+    categoryId
+    && !editor.state.busy
+    && !editor.state.categoryAttributeLoading
+    && !editor.state.categoryAttributeError
+    && (!editor.state.category?.fetchedAt || editor.state.category.categoryId !== categoryId),
+  )
+}
+
+function autoLoadEditorAttributes(editor: (typeof targetEditors.value)[number]): Promise<void> {
+  // 自动加载走局部 categoryAttributeLoading，不启用 state.busy 全屏遮罩，保留顶部类目条与已填属性可读。
+  return editor.actions.loadCategoryAttributes({ auto: true })
+}
+
+// 优先加载当前激活平台的属性定义；激活平台就绪后再静默加载其余已选类目平台，切 Tab 时立即触发对应平台加载。
 watch(
-  () => targetEditors.value.map((editor) => `${editor.key}:${editor.target.categoryId || ''}`).join('|'),
-  () => {
-    const pending = targetEditors.value.filter(
-      (editor) => editor.target.categoryId
-        && !editor.state.busy
-        && (!editor.state.category?.fetchedAt || editor.state.category.categoryId !== editor.target.categoryId),
+  () => `${activeTargetKey.value}||${targetEditors.value.map((editor) => `${editor.key}:${editor.target.categoryId || ''}`).join('|')}`,
+  async () => {
+    const current = activeEditor.value
+    if (current && needsAutoLoad(current)) {
+      await autoLoadEditorAttributes(current)
+    }
+    if (disposed) return
+    const background = targetEditors.value.filter(
+      (editor) => editor.key !== activeTargetKey.value && needsAutoLoad(editor),
     )
-    if (!pending.length) return
-    void Promise.allSettled(
-      pending.map((editor) => editor.run(() => editor.actions.loadCategoryAttributes({ auto: true }))),
-    )
+    if (!background.length) return
+    void Promise.allSettled(background.map((editor) => autoLoadEditorAttributes(editor)))
   },
   { immediate: true },
 )

@@ -517,6 +517,109 @@ describe('workflow store live API flow', () => {
     }
   })
 
+  it('自动加载类目属性优先加载当前激活标签，且不启用全屏遮罩保留已填属性可读', async () => {
+    const store = useWorkflowStore()
+    const draft = multiMarketCategoryDraft()
+    draft.targetSites[0].categoryPath = '家居 / 清洁用具'
+    draft.targetSites[0].attributes = { material: '纯棉' }
+
+    const callOrder: string[] = []
+    let resolveYandex!: (val: Awaited<ReturnType<typeof workflowApi.fetchCategoryAttrs>>) => void
+    let resolveOzon!: (val: Awaited<ReturnType<typeof workflowApi.fetchCategoryAttrs>>) => void
+    vi.mocked(workflowApi.fetchCategoryAttrs).mockImplementation((platform) => {
+      callOrder.push(platform)
+      return new Promise((resolve) => {
+        if (platform === 'yandex') resolveYandex = resolve
+        else resolveOzon = resolve
+      })
+    })
+
+    store.currentDraft = draft
+    const wrapper = mount(DraftCategoryWorkspace, { attachTo: document.body })
+    try {
+      await flushPromises()
+      // 仅优先发起当前激活 Tab（yandex）请求，未阻塞发 ozon。
+      expect(callOrder).toEqual(['yandex'])
+      const [yandexFieldset] = wrapper.findAll('[data-testid="category-target-editor"]')
+      // 自动加载不设置 busy，不禁用 fieldset 也不显示全屏毛玻璃遮罩，已填属性只读预览立即可见。
+      expect(yandexFieldset.attributes('disabled')).toBeUndefined()
+      expect(yandexFieldset.text()).toContain('正在读取平台属性定义')
+      expect(yandexFieldset.text()).toContain('纯棉')
+      expect(yandexFieldset.text()).not.toContain('正在处理该平台的类目与属性')
+
+      resolveYandex({
+        platform: 'yandex',
+        categoryId: 'yandex-old',
+        categoryPath: '家居 / 清洁用具',
+        requiredAttributes: [],
+        optionalAttributes: [],
+        fetchedAt: '2026-12-06T00:00:00Z',
+        raw: {},
+      })
+      await flushPromises()
+      // 激活 Tab 就绪后，后台自动预热另一平台。
+      expect(callOrder).toEqual(['yandex', 'ozon'])
+      resolveOzon({
+        platform: 'ozon',
+        categoryId: 'ozon-old',
+        categoryPath: 'Одежда',
+        descriptionCategoryId: 'ozon-parent',
+        requiredAttributes: [],
+        optionalAttributes: [],
+        fetchedAt: '2026-12-06T00:00:00Z',
+        raw: {},
+      })
+      await flushPromises()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('无预检结果时短路跳过大草稿 JSON.stringify 监听，仅在有预检时轻量监听失效', () => {
+    const store = useWorkflowStore()
+    const draft = multiMarketCategoryDraft()
+    draft.skuItems = [{
+      sku_id: 's1',
+      selected: true,
+      sku: 'SKU-1',
+      stock: '5',
+      overrides: {},
+      pricing: {
+        applied: true,
+        targets: {
+          'yandex:global': {
+            applied_price: { amount: '100', currency: 'RUB' },
+            shipping_candidates: [{ giant: 'x'.repeat(2048) }],
+            calculation_basis: { giant: 'y'.repeat(2048) },
+          },
+        },
+      },
+      publications: {},
+      attributes_by_target: {},
+    }]
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    try {
+      store.currentDraft = draft
+      const [yandex] = store.targetEditors
+      stringifySpy.mockClear()
+      // precheck 与 payloadPreview 均为空时，编辑属性不触发 JSON.stringify。
+      yandex!.draft.attributes.material = '亚麻'
+      expect(stringifySpy).not.toHaveBeenCalled()
+
+      // 设置 precheck 后仅序列化轻量投影（不含 shipping_candidates / calculation_basis）。
+      yandex!.state.precheck = { ok: true, errors: [], warnings: [], errorItems: [], warningItems: [], checkedAt: '2026-12-06' }
+      const serialized = String(stringifySpy.mock.results.at(-1)?.value || '')
+      expect(serialized).not.toContain('shipping_candidates')
+      expect(serialized).not.toContain('calculation_basis')
+
+      // 修改真实字段仍同步失效 precheck。
+      yandex!.draft.attributes.material = '涤纶'
+      expect(yandex!.state.precheck).toBeNull()
+    } finally {
+      stringifySpy.mockRestore()
+    }
+  })
+
   it('多平台类目区不切换当前平台即可独立搜索和编辑', async () => {
     const store = useWorkflowStore()
     store.currentDraft = multiMarketCategoryDraft()
@@ -1849,7 +1952,13 @@ describe('workflow store live API flow', () => {
           name: 'Material',
           description: 'Indica el material',
           required: true,
-          options: ['Plástico'],
+          options: ['Plástico', 'Metal'],
+        },
+        {
+          id: 'SECONDARY_MATERIAL',
+          name: 'Material',
+          required: false,
+          options: ['Plástico', 'Vidrio'],
         },
         {
           id: 'BRAND',
@@ -1895,9 +2004,16 @@ describe('workflow store live API flow', () => {
     expect(store.logs.some((line) => line.includes('ventilador'))).toBe(true)
 
     store.currentDraft.categoryId = 'MLM-FAN'
+    store.currentDraft.targetSites[0].categoryId = 'MLM-FAN'
+    store.currentDraft.attributes = {
+      MATERIAL: { values: [{ dictionaryValueId: '1', value: 'Plástico' }] },
+      SECONDARY_MATERIAL: 'Plástico',
+    }
+    store.currentDraft.targetSites[0].attributes = { ...store.currentDraft.attributes }
     await store.loadCategoryAttributes({ auto: true })
     await flushPromises()
 
+    // 首屏仅补翻属性名、说明与当前已填枚举值（未填选项 Metal/Vidrio 延后至展开下拉懒翻译），且重复原文去重只发一次。
     expect(workflowApi.translateTextSilent).toHaveBeenNthCalledWith(
       2,
       'zh-CN',
@@ -1911,6 +2027,11 @@ describe('workflow store live API flow', () => {
     expect(store.categoryAttributeTranslations.MATERIAL).toEqual({
       label: '材质',
       help: '选择主要材质',
+      values: { 'Plástico': '塑料' },
+    })
+    expect(store.categoryAttributeTranslations.SECONDARY_MATERIAL).toEqual({
+      label: '材质',
+      help: '',
       values: { 'Plástico': '塑料' },
     })
   })

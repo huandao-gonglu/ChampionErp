@@ -206,3 +206,192 @@ def test_glossary_persists_across_reopen_and_falls_back_to_general(tmp_path: Pat
     reopened = CategoryCatalogStore(db_path)
     hits = reopened.get_glossary("ozon", "zh-CN", ["Цвет товара", "Color", "Unknown"])
     assert hits == {"Цвет товара": "商品颜色", "Color": "颜色"}
+
+
+def test_definition_swr_serves_stale_immediately_and_revalidates_singleflight(tmp_path: Path) -> None:
+    import threading
+
+    store = _store(tmp_path)
+    _load(store, _definition, now=T0)
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"live": 0}
+
+    def updated_loader() -> CategoryDefinition:
+        calls["live"] += 1
+        started.set()
+        assert release.wait(timeout=5.0)
+        return CategoryDefinition(
+            platform="ozon",
+            site="global",
+            category_id="1001",
+            category_path="测试类目",
+            required=(
+                CategoryAttributeDefinition(id="85", name="品牌", required=True),
+                CategoryAttributeDefinition(id="99", name="材质", required=True),
+            ),
+        )
+
+    stale_time = T0 + timedelta(days=20)
+    first = store.load_definition_through_cache(
+        platform="ozon",
+        credential_scope_hash="sha256:test-scope",
+        site="global",
+        category_id="1001",
+        live_loader=updated_loader,
+        is_transient_error=is_transient_category_api_error,
+        unavailable_error_factory=CategoryAttributesUnavailableError,
+        allow_stale_revalidate=True,
+        now=stale_time,
+    )
+    second = store.load_definition_through_cache(
+        platform="ozon",
+        credential_scope_hash="sha256:test-scope",
+        site="global",
+        category_id="1001",
+        live_loader=updated_loader,
+        is_transient_error=is_transient_category_api_error,
+        unavailable_error_factory=CategoryAttributesUnavailableError,
+        allow_stale_revalidate=True,
+        now=stale_time,
+    )
+    assert first.cache.source == "stale"
+    assert first.cache.stale is True
+    assert len(first.required) == 1
+    assert second.cache.source == "stale"
+    assert started.wait(timeout=5.0)
+    assert calls["live"] == 1, "并发 SWR 读取应仅启动一次后台刷新"
+
+    release.set()
+    for _ in range(100):
+        latest = store.read_definition(
+            platform="ozon",
+            scope_key="sha256:test-scope",
+            site="global",
+            category_id="1001",
+            now=stale_time + timedelta(seconds=1),
+        )
+        if latest is not None and len(latest.definition.required) == 2:
+            break
+        threading.Event().wait(0.02)
+    else:
+        pytest.fail("后台 SWR 刷新未在预期时间内写回最新定义")
+
+    refreshed = store.load_definition_through_cache(
+        platform="ozon",
+        credential_scope_hash="sha256:test-scope",
+        site="global",
+        category_id="1001",
+        live_loader=lambda: pytest.fail("刷新完成后 fresh 窗口内不得再调用 live"),
+        is_transient_error=is_transient_category_api_error,
+        unavailable_error_factory=CategoryAttributesUnavailableError,
+        allow_stale_revalidate=True,
+        now=stale_time + timedelta(seconds=1),
+    )
+    assert refreshed.cache.source == "cache"
+    assert refreshed.cache.stale is False
+    assert [attr.id for attr in refreshed.required] == ["85", "99"]
+    store.close()
+
+
+def test_read_definition_uses_full_primary_key_and_handles_site_case(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.load_definition_through_cache(
+        platform="mercadolibre",
+        credential_scope_hash="sha256:ml",
+        site="CBT",
+        category_id="CBT123",
+        live_loader=lambda: CategoryDefinition(
+            platform="mercadolibre",
+            site="CBT",
+            category_id="CBT123",
+            category_path="Electronics",
+        ),
+        is_transient_error=is_transient_category_api_error,
+        unavailable_error_factory=CategoryAttributesUnavailableError,
+        now=T0,
+    )
+    store._definition_lru.clear()
+    hit_lower = store.read_definition(
+        platform="mercadolibre",
+        scope_key="sha256:ml",
+        site="cbt",
+        category_id="CBT123",
+        now=T0,
+    )
+    assert hit_lower is not None
+    assert hit_lower.site == "CBT"
+    with store._connect() as conn:
+        plan = conn.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT platform FROM category_definitions
+            WHERE platform = ? AND scope_key = ? AND site = ?
+              AND category_id = ? AND format_version = ?
+            LIMIT 1
+            """,
+            ("mercadolibre", "sha256:ml", "CBT", "CBT123", 7),
+        ).fetchone()
+    assert "category_id=?" in str(plan["detail"])
+    assert "format_version=?" in str(plan["detail"])
+    store.close()
+
+
+def test_taxonomy_swr_serves_stale_immediately_and_updates_in_background(tmp_path: Path) -> None:
+    import threading
+
+    store = _store(tmp_path)
+    base_node = {
+        "node_key": "10",
+        "category_id": "10",
+        "level": "product_type",
+        "depth": 1,
+        "name": "OldLeaf",
+        "path_segments": ["OldLeaf"],
+        "publishable": True,
+    }
+    store.save_taxonomy(
+        "yandex",
+        "global",
+        "RU",
+        [base_node],
+        corpus_hash="h1",
+        retrieved_at=T0,
+        fresh_ttl=timedelta(hours=6),
+        max_age=timedelta(days=7),
+    )
+    started = threading.Event()
+    release = threading.Event()
+
+    def live_loader():
+        started.set()
+        assert release.wait(timeout=5.0)
+        return [{**base_node, "name": "NewLeaf", "path_segments": ["NewLeaf"]}], "h2", None
+
+    stale_now = T0 + timedelta(hours=10)
+    snapshot, source, stale = store.ensure_taxonomy(
+        "yandex",
+        "global",
+        "RU",
+        live_loader=live_loader,
+        allow_stale_revalidate=True,
+        fresh_ttl=timedelta(hours=6),
+        max_age=timedelta(days=7),
+        is_transient_error=lambda exc: True,
+        now=stale_now,
+    )
+    assert source == "stale_cache"
+    assert stale is True
+    assert snapshot.corpus_hash == "h1"
+    assert started.wait(timeout=5.0)
+    release.set()
+
+    for _ in range(100):
+        latest = store.read_taxonomy_snapshot("yandex", "global", "RU", now=stale_now)
+        if latest is not None and latest.corpus_hash == "h2":
+            break
+        threading.Event().wait(0.02)
+    else:
+        pytest.fail("后台类目树 SWR 刷新未完成")
+    store.close()

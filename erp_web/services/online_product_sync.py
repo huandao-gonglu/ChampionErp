@@ -2,6 +2,7 @@
 import logging
 
 from erp_web.marketplaces.online_sync import raise_if_access_blocked
+from erp_web.product_model.online_published_at import merge_published_at, normalize_published_at, resolve_listing_published_at
 from erp_web.schemas.online_products import OnlineSyncBatch
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,24 @@ def run_sync(service, job, adapter, result):
     catalog = job["request"].get("catalog", "current")
     mode = job["request"].get("mode", "full")
     records = service.store.listings(job["platform"], job["account_id"])
+    local_published: dict[str, str] = {}
+    is_publish_ingest = job["request"].get("source") == "publish"
+    if is_publish_ingest:
+        raw_map = job["request"].get("published_at_map")
+        fallback_ts = normalize_published_at(job.get("created_at"))
+        for remote_id in job["request"].get("ids") or ():
+            key = str(remote_id or "").strip()
+            if not key:
+                continue
+            cand = normalize_published_at(raw_map.get(key)) if isinstance(raw_map, dict) else ""
+            if cand or fallback_ts:
+                local_published[key] = cand or fallback_ts
+    if job["platform"] == "yandex" and mode != "hot":
+        requested_ids = job["request"].get("ids")
+        if not is_publish_ingest or not isinstance(requested_ids, list) or any(str(rid) not in local_published for rid in requested_ids):
+            for offer_id, ts in service.store.yandex_local_published_at(job["account_id"]).items():
+                prev = local_published.get(offer_id, "")
+                local_published[offer_id] = merge_published_at((prev, "local_publish"), (ts, "local_publish"))[0]
     known = {row.remote_id: row.id for row in records}
     # 失败重试中的商品可能已移入另一目录；不得把另一目录快照标记为同步失败。
     identities = {row.remote_id: row.id for row in records if row.archived is (catalog == "archived")}
@@ -105,6 +124,10 @@ def run_sync(service, job, adapter, result):
                 if listing.platform != job["platform"] or listing.account_id != job["account_id"]:
                     raise ValueError("同步批次商品与当前店铺身份不一致")
                 remote_id = listing.remote_id
+                if local_ts := local_published.get(remote_id):
+                    listing.published_at, listing.published_at_source = merge_published_at(
+                        resolve_listing_published_at(listing), (local_ts, "local_publish"),
+                    )
                 discovered.add(remote_id)
                 identities[remote_id] = listing.id
                 if batch.phase == "catalog":

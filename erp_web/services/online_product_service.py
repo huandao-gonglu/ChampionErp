@@ -16,6 +16,7 @@ from uuid import uuid4
 from erp_web.release_guard import release_guard
 from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.product_model.online_operation_model import receipt_errors, submission_status
+from erp_web.product_model.online_published_at import merge_published_at, resolve_listing_published_at
 from erp_web.db import utc_now
 from erp_web.schemas.online_products import ChangeRequest, CloseOnlineOperationRequest, OnlineAttributeQuery, OnlineAttributeResponse, snapshot_version
 from erp_web.services.online_product_attributes import validate_yandex_attributes
@@ -67,6 +68,8 @@ class OnlineProductService:
         self._shop_names_cache: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
         self._warehouses_lock = threading.Lock()
         self._warehouses_cache: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
+        self._yandex_published_lock = threading.Lock()
+        self._yandex_published_cache: dict[str, tuple[tuple[int, str], dict[str, str]]] = {}
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = threading.Thread(target=server_worker_context().run, args=(self._loop,), name="online-products", daemon=True)
@@ -145,6 +148,35 @@ class OnlineProductService:
             self._shop_names_cache[cache_key] = (time.monotonic() + SHOP_NAMES_TTL_SECONDS, dict(names))
         return dict(names)
 
+    def _yandex_local_published_at(self, account: str) -> dict[str, str]:
+        business_id = str(account or "").split(":", 1)[0].strip()
+        if not business_id:
+            return {}
+        watermark = self.store.publish_jobs_watermark()
+        if watermark[0] == 0:
+            return {}
+        with self._yandex_published_lock:
+            cached = self._yandex_published_cache.get(business_id)
+            if cached is not None and cached[0] == watermark:
+                return cached[1]
+        resolved = self.store.yandex_local_published_at(account)
+        with self._yandex_published_lock:
+            self._yandex_published_cache[business_id] = (watermark, resolved)
+        return resolved
+
+    def _overlay_yandex_published_at(self, listings) -> None:
+        items = [row for row in listings if row.platform == "yandex" and row.published_at_source != "local_publish"]
+        if not items:
+            return
+        local_map = self._yandex_local_published_at(items[0].account_id)
+        if not local_map:
+            return
+        for row in items:
+            if local_ts := local_map.get(row.remote_id):
+                row.published_at, row.published_at_source = merge_published_at(
+                    resolve_listing_published_at(row), (local_ts, "local_publish"),
+                )
+
     def _list_context(self, platform: str, catalog: str = "current", warehouse_id: str = "", *, list_only: bool = False):
         if catalog not in ("current", "archived", "all"):
             raise ValueError("商品目录范围只能为 current、archived 或 all")
@@ -155,6 +187,7 @@ class OnlineProductService:
             records = [row for row in records if row.archived is (catalog == "archived")]
         warehouses = {}
         if platform == 'yandex':
+            self._overlay_yandex_published_at(records)
             for row in records:
                 for warehouse in row.snapshot.get('warehouse_catalog', []):
                     warehouses[str(warehouse['id'])] = warehouse
@@ -204,6 +237,7 @@ class OnlineProductService:
         listing = (self.details.read(listing_id, read_scope=read_scope, expires_at=expires_at)
                    if read_scope else self.store.get(listing_id))
         self._config(listing.platform, listing.account_id)
+        self._overlay_yandex_published_at([listing])
         if fields:
             return {"ok": True, "records": [project_listing_fields(listing, fields)]}
         return {"ok": True, "item": listing.model_dump(exclude={"snapshot"})}
@@ -272,10 +306,12 @@ class OnlineProductService:
         # 查询过程中切换店铺或并发更新时，不允许旧响应覆盖当前记录。
         self._config(before.platform, before.account_id)
         listing = self.store.update_status(before, status)
+        self._overlay_yandex_published_at([listing])
         return {"ok": True, "item": listing.model_dump(exclude={"snapshot"})}
 
     def refresh_detail(self, listing_id: str, *, read_scope: tuple[str, ...] = (), expires_at: float = 0) -> dict[str, Any]:
         listing = self.details.read(listing_id, read_scope=read_scope, expires_at=expires_at)
+        self._overlay_yandex_published_at([listing])
         return {"ok": True, "item": listing.model_dump(exclude={"snapshot"})}
 
     def sync(self, platform: str, key: str, *, ids: list[str] | None = None, catalog: str = "current", mode: str = "full") -> dict[str, Any]:

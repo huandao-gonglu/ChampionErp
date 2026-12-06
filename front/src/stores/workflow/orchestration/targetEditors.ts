@@ -22,6 +22,50 @@ const listingDefaults = {
   validationErrors: [], publishStatus: '', status: 'pending', lastPrecheck: {}, lastPrecheckTarget: {},
 } satisfies Partial<DraftDetail>
 
+const HEAVY_PRICING_TARGET_KEYS = new Set(['shipping_candidates', 'calculation_basis', 'raw'])
+
+function compactRecordExcluding(source: unknown, excluded: Set<string>): unknown {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return source
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(source as Record<string, unknown>)) {
+    if (!excluded.has(k)) out[k] = v
+  }
+  return out
+}
+
+function projectPricingForFingerprint(pricing: unknown, targetKey: string): unknown {
+  if (!pricing || typeof pricing !== 'object' || Array.isArray(pricing)) return pricing
+  const record = pricing as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(record)) {
+    if (k === 'exchange_rates' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const rates = v as Record<string, unknown>
+      out[k] = { source: rates.source, fetched_at: rates.fetched_at, cached: rates.cached, ok: rates.ok }
+    } else if (k === 'targets' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const targets = v as Record<string, unknown>
+      const slice = targets[targetKey] ?? targets[targetKey.toLowerCase()]
+      out[k] = slice === undefined ? undefined : compactRecordExcluding(slice, HEAVY_PRICING_TARGET_KEYS)
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+function projectSkuForPrecheckFingerprint(row: DraftDetail['skuItems'][number], targetKey: string): unknown {
+  return {
+    sku_id: row.sku_id,
+    selected: row.selected,
+    sku: row.sku,
+    stock: row.stock,
+    overrides: row.overrides,
+    pricing_overrides: row.pricing_overrides,
+    attributes: row.attributes_by_target?.[targetKey],
+    custom_attributes: row.custom_attributes_by_target?.[targetKey],
+    pricing: projectPricingForFingerprint(row.pricing, targetKey),
+  }
+}
+
 /**
  * 方案 A：每个目标持有独立编辑状态与独立并发锁（state.busy），不再锁定全局 runtime.loading。
  * 保留 editor.draft 视图以平稳支持发布预检工作区复用，同时为类目/属性区提供直接的 target 切片访问。
@@ -198,12 +242,15 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
       })
     }
     const stopWatching = watch(() => {
-      if (!attached()) return ''
+      // 无有效预检或预览时直接短路，避免大草稿（含百余 SKU 核价快照）在初始化和日常编辑时做全量序列化。
+      if (!attached() || (!state.precheck && !state.payloadPreview)) return ''
       const value = draft.value
       return JSON.stringify({
         title: value.title, globalTitle: value.globalTitle, description: value.description,
         language: value.language,
-        skuItems: value.skuItems, grouping: value.grouping, images: value.images, pricing: value.pricing,
+        skuItems: value.skuItems.map((row) => projectSkuForPrecheckFingerprint(row, key)),
+        grouping: value.grouping, images: value.images,
+        pricing: projectPricingForFingerprint(value.pricing, key),
         saleTerms: identity.platform === 'mercadolibre' ? value.saleTerms : undefined,
         guaranteePeriod: identity.platform === 'yandex' ? value.guaranteePeriod : undefined,
         allowGtinExemption: identity.platform === 'mercadolibre' ? value.allowGtinExemption : undefined,
@@ -212,7 +259,8 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
         listingCurrency: target.value.listingCurrency, currencyFingerprint: target.value.currencyFingerprint,
         sitesToSell: target.value.sitesToSell,
       })
-    }, () => {
+    }, (next, prev) => {
+      if (!prev || !next) return
       state.precheck = null
       state.payloadPreview = null
     }, { flush: 'sync' })

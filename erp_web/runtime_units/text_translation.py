@@ -11,6 +11,8 @@ from __future__ import annotations
 - 本模块对 ``run_ai_use_case`` 仅保留唯一一处调用。
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 import logging
 from typing import Any
 
@@ -25,6 +27,7 @@ MAX_TRANSLATION_TOTAL_CHARACTERS = 50_000
 MAX_TRANSLATION_PRESERVE_TERMS = 100
 MAX_TRANSLATION_PRESERVE_TERM_LENGTH = 500
 _AI_BATCH_SIZE = 40
+_AI_BATCH_MAX_WORKERS = 3
 
 
 class TranslationRequestError(ValueError):
@@ -236,27 +239,58 @@ def translate_texts_with_meta(
     ai_by_text: dict[str, str] = {}
 
     if missing_texts and not cache_only:
-        for start in range(0, len(missing_texts), _AI_BATCH_SIZE):
-            chunk_texts = missing_texts[start : start + _AI_BATCH_SIZE]
+        chunks = [
+            missing_texts[start : start + _AI_BATCH_SIZE]
+            for start in range(0, len(missing_texts), _AI_BATCH_SIZE)
+        ]
+
+        def _persist_chunk(chunk_map: dict[str, str]) -> None:
+            if not chunk_map or not use_cache:
+                return
+            try:
+                _catalog_store().put_glossary(
+                    normalized_domain,
+                    language,
+                    chunk_map,
+                )
+            except Exception:
+                logger.warning("写入服务端翻译词典失败", exc_info=True)
+
+        def _translate_chunk(chunk_texts: list[str]) -> dict[str, str]:
             batch_payload = {rep_key_by_text[text]: text for text in chunk_texts}
             batch_result = _run_model_translation(
                 language,
                 batch_payload,
                 timeout_seconds=timeout_seconds,
             )
-            for text in chunk_texts:
-                rep_key = rep_key_by_text[text]
-                ai_by_text[text] = batch_result[rep_key]
+            return {
+                text: batch_result[rep_key_by_text[text]]
+                for text in chunk_texts
+            }
 
-        if ai_by_text and use_cache:
-            try:
-                _catalog_store().put_glossary(
-                    normalized_domain,
-                    language,
-                    ai_by_text,
-                )
-            except Exception:
-                logger.warning("写入服务端翻译词典失败", exc_info=True)
+        if len(chunks) == 1:
+            chunk_map = _translate_chunk(chunks[0])
+            ai_by_text.update(chunk_map)
+            _persist_chunk(chunk_map)
+        else:
+            first_error: Exception | None = None
+            max_workers = min(_AI_BATCH_MAX_WORKERS, len(chunks))
+            with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="text-tr") as pool:
+                futures = [
+                    pool.submit(copy_context().run, _translate_chunk, chunk_texts)
+                    for chunk_texts in chunks
+                ]
+                for future in as_completed(futures):
+                    try:
+                        chunk_map = future.result()
+                    except Exception as exc:
+                        if first_error is None:
+                            first_error = exc
+                        continue
+                    ai_by_text.update(chunk_map)
+                    _persist_chunk(chunk_map)
+            if first_error is not None:
+                raise first_error
 
     resolved_by_text = {**cached_by_text, **ai_by_text}
     translations: dict[str, str] = {}

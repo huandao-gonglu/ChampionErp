@@ -15,6 +15,7 @@ from erp_web.marketplaces.config_http import request_json
 from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.marketplaces.online_buyer_links import mercado_buyer_links
 from erp_web.product_model import canonicalize_mercadolibre_siteless_user_product_id
+from erp_web.product_model.online_published_at import snapshot_published_at
 from erp_web.marketplaces.online_sync import raise_if_access_blocked
 from erp_web.runtime_units.online_mercadolibre_read import sync_mercado, sync_mercado_hot
 from erp_web.runtime_units.online_product_status import mercado_status
@@ -171,13 +172,16 @@ class MercadoOnlineAdapter:
         content_fields = ["pictures", "attributes"]
         if not up_id and not parent.get("sold_quantity"):
             content_fields.insert(0, "title")
+        snapshot = {"parent": parent, "user_product": up, "children": children, "siteless_id": up_id}
+        published_at, published_at_source = snapshot_published_at(self.platform, snapshot)
         return OnlineListing(id=listing_identity(self.platform, self.account_id, remote_id), platform=self.platform, account_id=self.account_id,
             remote_id=remote_id, model=model, title=content["title"], seller_sku=str(base.get("seller_custom_field") or next((a.get("value_name") for a in base.get("attributes", []) if a.get("id")=="SELLER_SKU"), "") or ""),
             thumbnail=str(parent.get("secure_thumbnail") or parent.get("thumbnail") or (pictures[0]["url"] if pictures else "")),
             sale_state=str(parent.get("status") or "unknown"), raw_status=str(parent.get("status") or ""), raw_sub_status=parent.get("sub_status") or [],
             markets=markets, prices=prices, stocks=stocks, content=content, errors=errors,
             buyer_links=mercado_buyer_links(children),
-            snapshot={"parent": parent, "user_product": up, "children": children, "siteless_id": up_id},
+            published_at=published_at, published_at_source=published_at_source,
+            snapshot=snapshot,
             capabilities={
                 "price": Capability(enabled=any(p.writable for p in prices), scope="所选价格范围"),
                 "stock": Capability(enabled=any(s.writable for s in stocks), scope="Remote 共享库存", reason="User Products 需已核验的库存位置" if up_id and not any(s.writable for s in stocks) else ""),

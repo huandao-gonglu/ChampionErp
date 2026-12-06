@@ -12,6 +12,7 @@ from erp_web.schemas.category_definition import CategoryAttributePage, CategoryA
 Platform = Literal["mercadolibre", "ozon", "yandex"]
 Operation = Literal["sync", "price", "stock", "content", "sale_state", "archive"]
 JobStatus = Literal["queued", "running", "submitted", "waiting_confirmation", "confirmed", "partial", "failed", "outcome_unknown", "needs_attention", "closed_unconfirmed"]
+PublishedAtSource = Literal["", "platform", "local_publish", "price_updated"]
 
 
 class OnlineConflictResponse(BaseModel):
@@ -154,6 +155,8 @@ class OnlineProduct(BaseModel):
     content: dict[str, Any] = Field(default_factory=dict)
     capabilities: dict[str, Capability] = Field(default_factory=dict)
     version: str = ""
+    published_at: str = ""
+    published_at_source: PublishedAtSource = ""
     synced_at: str = ""
     sales_checked_at: str = ""
     basic_synced_at: str = ""

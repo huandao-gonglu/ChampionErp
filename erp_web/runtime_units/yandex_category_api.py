@@ -268,6 +268,7 @@ def _ensure_yandex_taxonomy(
     *,
     language: str = "RU",
     force_refresh: bool = False,
+    allow_stale_revalidate: bool = False,
     credentials: tuple[str, ...] | None = None,
     timeout_seconds: float | None = None,
 ) -> tuple[str, str, CategoryCorpusInfo]:
@@ -298,6 +299,7 @@ def _ensure_yandex_taxonomy(
         resolved_language,
         live_loader=live_loader,
         force_refresh=force_refresh,
+        allow_stale_revalidate=allow_stale_revalidate,
         fresh_ttl=YANDEX_CATEGORY_CACHE_FRESH_TTL,
         max_age=YANDEX_CATEGORY_CACHE_MAX_AGE,
         is_transient_error=_is_transient_category_error,
@@ -570,10 +572,23 @@ def fetch_yandex_leaf_record(
     category_id = _text(category_id)
     if not category_id:
         raise RuntimeError("缺少 Yandex 类目 ID。")
-    scope_hash, resolved_language, _ = _ensure_yandex_taxonomy(timeout_seconds=timeout_seconds)
+    # 读取单个已知叶子的属性时优先复用 stale 树快照（后台单飞更新），避免阻塞重拉整棵树；
+    # 若本地快照查无此叶子，再同步刷新一次类目树以兼容平台新增类目。
+    scope_hash, resolved_language, corpus_info = _ensure_yandex_taxonomy(
+        timeout_seconds=timeout_seconds,
+        allow_stale_revalidate=include_attributes,
+    )
     record = _catalog_store().find_leaf_by_category_id(
         "yandex", scope_hash, resolved_language, category_id
     )
+    if record is None and include_attributes and corpus_info.get("stale"):
+        scope_hash, resolved_language, _ = _ensure_yandex_taxonomy(
+            timeout_seconds=timeout_seconds,
+            allow_stale_revalidate=False,
+        )
+        record = _catalog_store().find_leaf_by_category_id(
+            "yandex", scope_hash, resolved_language, category_id
+        )
     if record is None:
         raise RuntimeError("未找到 Yandex 叶子类目。请从类目检索结果中选择可发布的叶子类目。")
     record["attributes"] = {"required": [], "optional": []}

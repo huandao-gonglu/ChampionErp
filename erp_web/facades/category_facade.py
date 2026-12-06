@@ -129,6 +129,7 @@ def category_attrs_payload(body: Payload) -> ResponseWithStatus:
         limit = int(body.get("limit") or 50)
     except (TypeError, ValueError):
         limit = 50
+    force_refresh = bool(body.get("force_refresh"))
     try:
         return (
             fetch_category_attribute_page(
@@ -137,7 +138,8 @@ def category_attrs_payload(body: Payload) -> ResponseWithStatus:
                 site=site,
                 cursor=str(body.get("cursor") or "").strip(),
                 limit=limit,
-                force_refresh=bool(body.get("force_refresh")),
+                force_refresh=force_refresh,
+                allow_stale_revalidate=not force_refresh,
             ),
             200,
         )

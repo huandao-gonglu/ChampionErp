@@ -890,3 +890,103 @@ def test_mercadolibre_unknown_attribute_values_raises_value_error(monkeypatch, t
     )
     with pytest.raises(ValueError, match="没有属性 NON_EXISTENT"):
         provider.attribute_values("MLM123", "NON_EXISTENT", site="MLM")
+
+
+def test_mercadolibre_cbt_definition_fetches_detail_specs_and_attributes_concurrently(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import threading
+    from erp_web.stores.category_catalog_store import CategoryCatalogStore
+
+    store = CategoryCatalogStore(tmp_path / "ml-parallel.sqlite3")
+    barrier = threading.Barrier(3, timeout=3.0)
+
+    def fake_http_json(url: str, access_token: str | None = None, **kwargs: Any) -> Any:
+        del access_token, kwargs
+        if url.endswith("/categories/CBT900"):
+            barrier.wait()
+            return {"id": "CBT900", "name": "Tools", "settings": {"catalog_domain": "CBT-TOOLS"}, "path_from_root": []}
+        if url.endswith("/categories/CBT900/technical_specs/input"):
+            barrier.wait()
+            return {
+                "groups": [{
+                    "components": [{
+                        "ui_config": {"allow_custom_value": False},
+                        "attributes": [{"id": "MODEL"}],
+                    }]
+                }]
+            }
+        if url.endswith("/categories/CBT900/attributes"):
+            barrier.wait()
+            return [{"id": "MODEL", "name": "Model", "value_type": "string", "tags": {"required": True}}]
+        raise AssertionError(url)
+
+    provider = category_providers.MercadoLibreCategoryProvider()
+    monkeypatch.setattr(category_providers, "_catalog_store", lambda: store)
+    monkeypatch.setattr(provider, "_store_config", lambda: {"site_id": "CBT", "access_token": "tok"})
+    monkeypatch.setattr(category_providers, "get_mercadolibre_access_token", lambda: "tok")
+    monkeypatch.setattr(category_providers, "http_json", fake_http_json)
+
+    definition = provider.attribute_definitions("CBT900", site="CBT")
+    model = definition.attribute_by_id("MODEL")
+    assert model is not None
+    assert model.allow_custom_values is False
+    store.close()
+
+
+def test_yandex_known_leaf_attributes_reuse_stale_taxonomy_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+    import threading
+    from erp_web.runtime_units import yandex_category_api as yapi
+    from erp_web.stores.category_catalog_store import CategoryCatalogStore
+
+    store = CategoryCatalogStore(tmp_path / "yandex-stale-tree.sqlite3")
+    stale_at = datetime.now(timezone.utc) - timedelta(hours=12)
+    store.save_taxonomy(
+        "yandex",
+        "global",
+        "RU",
+        [{
+            "node_key": "61838013",
+            "category_id": "61838013",
+            "level": "product_type",
+            "depth": 2,
+            "name": "Инструмент",
+            "path_segments": ["Дом", "Инструмент"],
+            "publishable": True,
+        }],
+        corpus_hash="h-old",
+        retrieved_at=stale_at,
+        fresh_ttl=yapi.YANDEX_CATEGORY_CACHE_FRESH_TTL,
+        max_age=yapi.YANDEX_CATEGORY_CACHE_MAX_AGE,
+    )
+    tree_started = threading.Event()
+    tree_release = threading.Event()
+
+    def slow_tree(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        del args, kwargs
+        tree_started.set()
+        tree_release.wait(timeout=5.0)
+        return [{"id": 61838013, "name": "Инструмент", "children": []}]
+
+    monkeypatch.setattr(yapi, "_catalog_store", lambda: store)
+    monkeypatch.setattr(yapi, "_yandex_credentials", lambda: ("tok", "216920295"))
+    monkeypatch.setattr(yapi, "fetch_yandex_category_tree", slow_tree)
+    monkeypatch.setattr(
+        yapi,
+        "fetch_yandex_category_parameters",
+        lambda *a, **kw: [{"id": 100, "name": "Цвет", "type": "TEXT", "required": False}],
+    )
+
+    try:
+        record = yapi.fetch_yandex_leaf_record("61838013", include_attributes=True)
+        assert record["category_id"] == "61838013"
+        assert len(record["attributes"]["optional"]) == 1
+        assert tree_started.wait(timeout=2.0)
+    finally:
+        tree_release.set()
+        store.close()

@@ -1146,3 +1146,46 @@ it('不混入发布动态卡片，普通/归档收归表格筛选栏并支持多
   await wrapper!.get('[data-testid="summary-attention"]').trigger('click'); await flushPromises()
   expect(fetchOnlineProducts).toHaveBeenLastCalledWith(expect.objectContaining({issue_state: 'attention'}))
 })
+
+it('表格单品行、折叠合卡父行与详情抽屉按来源如实展示发布时间与参考发布时间', async () => {
+  const newerVariant = yandexItem({
+    id: 'v-new', remote_id: 'SKU-NEW', seller_sku: 'SKU-NEW', title: '合卡新品',
+    published_at: '2026-11-20T06:34:27Z', published_at_source: 'price_updated',
+    basic_synced_at: '2026-11-22T04:00:00Z',
+  })
+  const olderVariant = yandexItem({
+    id: 'v-old', remote_id: 'SKU-OLD', seller_sku: 'SKU-OLD', title: '合卡新品',
+    published_at: '2026-11-10T06:00:00Z', published_at_source: 'price_updated',
+    basic_synced_at: '2026-11-22T04:00:00Z',
+  })
+  const localSingle = yandexItem({
+    id: 's-local', remote_id: 'SKU-LOCAL', seller_sku: 'SKU-LOCAL', title: '本地发布单品',
+    published_at: '2026-11-01T14:56:12Z', published_at_source: 'local_publish',
+    basic_synced_at: '2026-11-22T04:00:00Z',
+  })
+  vi.mocked(fetchOnlineProducts).mockResolvedValue({
+    ...response(),
+    items: [newerVariant, olderVariant, localSingle],
+    groups: [
+      { id: 'group-1', title: '合卡新品', kind: 'group', item_ids: ['v-new', 'v-old'], total_count: 2, feedback_summary: { affected_sku_count: 0, error_count: 0, warning_count: 0 } },
+      { id: 'single-local', title: '本地发布单品', kind: 'single', item_ids: ['s-local'], total_count: 1, feedback_summary: { affected_sku_count: 0, error_count: 0, warning_count: 0 } },
+    ],
+    total: 2,
+    listing_total: 3,
+    summary: { total: 3, active: 3, paused: 0, attention: 0 },
+  })
+  vi.mocked(fetchOnlineDetail).mockResolvedValue(localSingle)
+  render(); await flushPromises()
+  await click('Yandex Market')
+  const groupPublished = wrapper!.get('[data-testid="group-published-at"]')
+  expect(groupPublished.text()).toContain('参考发布：')
+  expect(groupPublished.text()).toContain('2026/11/20')
+  expect(groupPublished.attributes('title')).toContain('基础价时间')
+  const singlePublished = wrapper!.get('[data-testid="listing-published-at"]')
+  expect(singlePublished.text()).toContain('发布：')
+  expect(singlePublished.text()).toContain('2026/11/1')
+  expect(singlePublished.attributes('title')).toContain('本 ERP 发布记录')
+  await click('管理 →')
+  const drawer = wrapper!.get('[data-testid="online-detail-drawer"]').text()
+  expect(drawer).toContain('发布时间（本地发布记录）')
+})

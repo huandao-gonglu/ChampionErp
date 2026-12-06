@@ -6,6 +6,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from erp_web.context import get_context
+from erp_web.product_model.online_published_at import merge_published_at, normalize_published_at
 from erp_web.runtime_units.order_source_bindings import bindings_from_publish_job
 from erp_web.runtime_units.publish_confirmation import resolve_publish_store_binding
 from erp_web.schemas.online_products import digest
@@ -486,6 +487,45 @@ def published_online_remote_ids(job_state: dict[str, Any]) -> list[tuple[str, st
     return collected
 
 
+def _published_at_map_for_platform(job_state: dict[str, Any], platform: str, remote_ids: list[str]) -> dict[str, str]:
+    """从发布任务状态确定性提取各远端 SKU 的 UTC 发布时间，避免引入波动时间破坏幂等键。"""
+    wanted = set(remote_ids)
+    if not wanted:
+        return {}
+    fallback = (
+        normalize_published_at(job_state.get("created_at"), assume_local=True)
+        or normalize_published_at(job_state.get("updated_at"), assume_local=True)
+    )
+    platforms = job_state.get("platforms") if isinstance(job_state.get("platforms"), dict) else {}
+    item = platforms.get(platform) if isinstance(platforms.get(platform), dict) else {}
+    result = item.get("result") if isinstance(item.get("result"), dict) else {}
+    sku_results = result.get("sku_results") if isinstance(result.get("sku_results"), list) else []
+    resolved: dict[str, str] = {}
+    for row in sku_results:
+        if not isinstance(row, dict) or str(row.get("status") or "").strip().lower() != "published":
+            continue
+        remote_id = _extract_remote_id_for_platform(platform, row)
+        if not remote_id or remote_id not in wanted:
+            continue
+        nested = row.get("result") if isinstance(row.get("result"), dict) else {}
+        checkpoint = nested.get("checkpoint") if isinstance(nested.get("checkpoint"), dict) else {}
+        evidence = checkpoint.get("evidence") if isinstance(checkpoint.get("evidence"), dict) else {}
+        candidates = [
+            (evidence.get(step) or {}).get("at")
+            for step in ("offer_mapping", "campaign_offer", "price")
+            if isinstance(evidence.get(step), dict)
+        ]
+        candidates.extend([row.get("updated_at"), fallback])
+        ts = next((norm for raw in candidates if (norm := normalize_published_at(raw, assume_local=True))), "")
+        if ts:
+            prev = resolved.get(remote_id, "")
+            resolved[remote_id] = merge_published_at((prev, "local_publish"), (ts, "local_publish"))[0]
+    if fallback:
+        for remote_id in remote_ids:
+            resolved.setdefault(remote_id, fallback)
+    return resolved
+
+
 def _schedule_published_online_ingest(job_state: dict[str, Any], *, context: "AppContext") -> None:
     """发布成功后只针对新发 SKU 入队定向同步，秒级写入在线商品列表，绝不阻塞或影响发布终态落库。"""
     targets = published_online_remote_ids(job_state)
@@ -511,12 +551,21 @@ def _schedule_published_online_ingest(job_state: dict[str, Any], *, context: "Ap
                 if current_identity != store_identity:
                     continue
             key = f"publish-ingest:{job_id}:{platform}:{digest(sorted(remote_ids))[:12]}"
+            request_payload: dict[str, Any] = {
+                "ids": remote_ids,
+                "catalog": "current",
+                "source": "publish",
+                "publish_job_id": job_id,
+            }
+            published_at_map = _published_at_map_for_platform(job_state, platform, remote_ids)
+            if published_at_map:
+                request_payload["published_at_map"] = published_at_map
             online_store.enqueue(
                 platform,
                 account,
                 "sync",
                 "*",
-                {"ids": remote_ids, "catalog": "current", "source": "publish", "publish_job_id": job_id},
+                request_payload,
                 key,
             )
             enqueued = True

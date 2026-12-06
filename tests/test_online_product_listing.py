@@ -329,3 +329,196 @@ def test_campaign_group_uses_its_confirmed_hidden_state():
     row.account_id = '1:2'
     row.snapshot['hidden'] = True
     assert warehouse_projection(row).sale_state == 'paused'
+
+
+def test_listing_page_and_summary_sort_newest_published_first_across_timezones_and_groups():
+    """跨时区发布时间按 UTC 倒序排列；合卡按组内最新发布 SKU 排序且组内成员同步倒序，缺失发布时间排后。"""
+    def priced(number, updated_at, group=None):
+        row = product(number, group)
+        row.snapshot["offer"]["basicPrice"] = {"updatedAt": updated_at}
+        return row
+
+    rows = [
+        product(1, synced_at="2026-12-05T00:00:00Z"),  # 无发布时间，尽管同步最新仍排最后
+        priced(2, "2026-11-01T15:00:00+03:00", "组-旧"),  # 12:00Z
+        priced(3, "2026-10-01T00:00:00Z", "组-新"),
+        priced(4, "2026-11-01T21:30:00+08:00", "组-新"),  # 13:30Z
+        priced(5, "2026-11-01T12:30:00Z"),  # 12:30Z
+        product(6, synced_at="", basic_synced_at="2026-12-06T00:00:00Z"),  # 无发布时间，基础同步更新，排在 id-1 前
+    ]
+    before = [row.model_dump() for row in rows]
+    listed = page(rows)
+    assert [row["id"] for row in listed["items"]] == ["id-4", "id-3", "id-5", "id-2", "id-6", "id-1"]
+    assert listed["groups"][0]["kind"] == "group" and listed["groups"][0]["item_ids"] == ["id-4", "id-3"]
+    assert listed["items"][0]["published_at"] == "2026-11-01T13:30:00Z"
+    assert listed["items"][0]["published_at_source"] == "price_updated"
+    summary_groups = compact_page(rows, view="groups")
+    assert [item["id"] for item in summary_groups["items"]] == ["id-4", "id-5", "id-2", "id-6", "id-1"]
+    assert summary_groups["items"][0]["published_at"] == "2026-11-01T13:30:00Z"
+    summary_listings = compact_page(rows, view="listings")
+    assert [item["id"] for item in summary_listings["items"]] == ["id-4", "id-3", "id-5", "id-2", "id-6", "id-1"]
+    projected = project_listing_fields(rows[3], ["published_at", "published_at_source"])
+    assert projected["values"] == {"published_at": "2026-11-01T13:30:00Z", "published_at_source": "price_updated"}
+    # 纯投影不得原地修改调用方入参。
+    assert [row.model_dump() for row in rows] == before
+
+
+def test_legacy_mercadolibre_and_ozon_snapshots_sort_by_platform_created_at_in_list_only(monkeypatch):
+    """历史快照无顶层 published_at 时，list_only 投影仍能读取平台原生创建时间并按最新在前排序。"""
+    import json
+
+    app = get_context()
+    monkeypatch.setattr(app.config, "load_store_config", lambda: {
+        "mercadolibre": {"user_id": "ml-1"},
+        "ozon": {"client_id": "oz-1"},
+    })
+    service = OnlineProductService(app, adapter_factories={}, start_worker=False)
+    try:
+        legacy_rows = [
+            ("ml-old", "mercadolibre", "ml-1", "CBT100", "2026-12-02T00:00:00Z", {
+                "id": "ml-old", "platform": "mercadolibre", "account_id": "ml-1", "remote_id": "CBT100",
+                "model": "traditional_global_items", "title": "旧款", "synced_at": "2026-12-02T00:00:00Z",
+                "snapshot": {"parent": {"date_created": "2026-05-04T02:23:36.33Z"}},
+            }),
+            ("ml-new", "mercadolibre", "ml-1", "CBT200", "2026-12-01T00:00:00Z", {
+                "id": "ml-new", "platform": "mercadolibre", "account_id": "ml-1", "remote_id": "CBT200",
+                "model": "traditional_global_items", "title": "新款", "synced_at": "2026-12-01T00:00:00Z",
+                "snapshot": {"parent": {"date_created": "2026-09-01T14:05:17.275Z"}},
+            }),
+            ("ml-up", "mercadolibre", "ml-1", "CBT300", "2026-11-30T00:00:00Z", {
+                "id": "ml-up", "platform": "mercadolibre", "account_id": "ml-1", "remote_id": "CBT300",
+                "model": "user_products", "title": "最新 UP", "synced_at": "2026-11-30T00:00:00Z",
+                "snapshot": {"parent": {}, "user_product": {"family_id": "fam-1", "date_created": "2026-10-10T08:00:00Z"}},
+            }),
+            ("oz-old", "ozon", "oz-1", "1001", "2026-12-02T00:00:00Z", {
+                "id": "oz-old", "platform": "ozon", "account_id": "oz-1", "remote_id": "1001",
+                "model": "ozon_product", "title": "Ozon 旧款", "synced_at": "2026-12-02T00:00:00Z",
+                "snapshot": {"info": {"id": 1001, "created_at": "2026-06-01T00:00:00Z"}},
+            }),
+            ("oz-new", "ozon", "oz-1", "1002", "2026-12-01T00:00:00Z", {
+                "id": "oz-new", "platform": "ozon", "account_id": "oz-1", "remote_id": "1002",
+                "model": "ozon_product", "title": "Ozon 新款", "synced_at": "2026-12-01T00:00:00Z",
+                "snapshot": {"info": {"id": 1002, "created_at": "2026-11-15T10:30:00Z"}},
+            }),
+        ]
+        with app.db._connect() as conn:
+            for lid, plat, acc, rid, sa, payload in legacy_rows:
+                conn.execute(
+                    "INSERT INTO online_listings(id,platform,account_id,remote_id,version,snapshot_json,synced_at) VALUES(?,?,?,?,?,?,?)",
+                    (lid, plat, acc, rid, "v1", json.dumps(payload), sa),
+                )
+            conn.commit()
+        ml_list = service.list("mercadolibre", list_only=True)
+        assert [row["id"] for row in ml_list["items"]] == ["ml-up", "ml-new", "ml-old"]
+        assert all(row["published_at_source"] == "platform" for row in ml_list["items"])
+        assert [row.id for row in OnlineReadResult.model_validate(service.read_page("mercadolibre")).items] == ["ml-up", "ml-new", "ml-old"]
+        oz_list = service.list("ozon", list_only=True)
+        assert [row["id"] for row in oz_list["items"]] == ["oz-new", "oz-old"]
+        assert oz_list["items"][0]["published_at"] == "2026-11-15T10:30:00Z"
+        assert oz_list["items"][0]["published_at_source"] == "platform"
+    finally:
+        service.close()
+
+
+def test_yandex_price_edit_keeps_initial_published_at_and_local_publish_beats_price_time(monkeypatch):
+    """Yandex 后续改价不覆盖首次同步的基础价参考时间；本地发布任务按 business_id 严格隔离且优先级高于改价时间。"""
+    import json
+
+    app = get_context()
+    monkeypatch.setattr(app.config, "load_store_config", lambda: {
+        "yandex": {"business_id": "biz-1", "campaign_id": "camp-1"},
+    })
+    service = OnlineProductService(app, adapter_factories={}, start_worker=False)
+    try:
+        old_item = OnlineListing(
+            id="yx-old", remote_id="SKU-OLD", platform="yandex", account_id="biz-1:camp-1",
+            model="business_offer", title="老商品",
+            snapshot={"offer": {"offerId": "SKU-OLD", "basicPrice": {"updatedAt": "2026-10-10T10:00:00+03:00"}}},
+        )
+        new_item = OnlineListing(
+            id="yx-new", remote_id="SKU-NEW", platform="yandex", account_id="biz-1:camp-1",
+            model="business_offer", title="新商品",
+            snapshot={"offer": {"offerId": "SKU-NEW", "basicPrice": {"updatedAt": "2026-11-20T10:00:00+03:00"}}},
+        )
+        unpriced_local = OnlineListing(
+            id="yx-local", remote_id="SKU-LOCAL", platform="yandex", account_id="biz-1:camp-1",
+            model="business_offer", title="本地已发无价商品",
+            snapshot={"offer": {"offerId": "SKU-LOCAL"}},
+        )
+        service.store.save_many([old_item, new_item, unpriced_local])
+        version_before = service.store.get("yx-old").version
+
+        # 模拟老商品后续调价：basicPrice.updatedAt 变为 2026-12-06，但首次参考时间保持 2026-10-10T07:00:00Z。
+        job = service.store.enqueue("yandex", "biz-1:camp-1", "sync", "*", {"catalog": "current"}, "lease-key-1")
+        lease = service.store.claim(service.owner)
+        assert lease and lease["id"] == job["id"]
+        edited_old = old_item.model_copy(deep=True)
+        edited_old.snapshot = {"offer": {"offerId": "SKU-OLD", "basicPrice": {"updatedAt": "2026-12-06T12:00:00+03:00"}}}
+        service.store.save_basic_many([edited_old], lease=lease)
+        hot_old = old_item.model_copy(deep=True)
+        hot_old.snapshot = {"default_price": {"updatedAt": "2026-12-07T12:00:00+03:00"}}
+        service.store.save_hot_many([hot_old], lease=lease)
+        stored_old = service.store.get("yx-old")
+        assert stored_old.published_at == "2026-10-10T07:00:00Z"
+        assert stored_old.published_at_source == "price_updated"
+        assert stored_old.version == version_before
+
+        # 写入本地发布任务：
+        # 1) 同 business_id 成功/待确认记录 -> 生效（SKU-LOCAL=2026-11-05Z，SKU-OLD 优先取 offer_mapping.at=2026-09-20Z）
+        # 2) 不同 business_id 记录 -> 忽略（不得串店覆盖 SKU-NEW）
+        # 3) 失败 SKU 且未完成 offer_mapping -> 忽略
+        with app.db._connect() as conn:
+            conn.execute(
+                """INSERT INTO publish_jobs(job_id,idempotency_key,product_id,draft_id,platform,status,stage,attempts,error,payload_json,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("pj-1", "k-1", "p1", "d1", "yandex", "completed", "finished", 1, "", json.dumps({
+                    "platforms": {"yandex": {"status": "partial", "result": {"sku_results": [
+                        {"offer_id": "SKU-OLD", "status": "published", "result": {
+                            "business_id": "biz-1",
+                            "checkpoint": {"business_id": "biz-1", "completed_steps": ["offer_mapping"],
+                                           "evidence": {"offer_mapping": {"at": "2026-09-20T08:00:00Z"}}},
+                        }},
+                        {"offer_id": "SKU-NEW", "status": "failed", "result": {"business_id": "biz-1"}},
+                    ]}}},
+                    "approved_publications": {"yandex": {"payload": {"items": [
+                        {"sku": "SKU-OLD", "payload": {"business_id": "biz-1", "offer_id": "SKU-OLD"}},
+                        {"sku": "SKU-NEW", "payload": {"business_id": "biz-1", "offer_id": "SKU-NEW"}},
+                    ]}}},
+                }), "2026-09-20T07:59:00Z", "2026-09-20T08:05:00Z"),
+            )
+            conn.execute(
+                """INSERT INTO publish_jobs(job_id,idempotency_key,product_id,draft_id,platform,status,stage,attempts,error,payload_json,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("pj-2", "k-2", "p2", "d2", "yandex", "outcome_unknown", "outcome_unknown", 1, "", json.dumps({
+                    "platforms": {"yandex": {"status": "outcome_unknown"}},
+                    "approved_publications": {"yandex": {"payload": {"items": [
+                        {"sku": "SKU-LOCAL", "payload": {"business_id": "biz-1", "offer_id": "SKU-LOCAL"}},
+                    ]}}},
+                }), "2026-11-05T04:00:00Z", "2026-11-05T04:01:00Z"),
+            )
+            conn.execute(
+                """INSERT INTO publish_jobs(job_id,idempotency_key,product_id,draft_id,platform,status,stage,attempts,error,payload_json,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("pj-other", "k-3", "p3", "d3", "yandex", "completed", "finished", 1, "", json.dumps({
+                    "platforms": {"yandex": {"status": "success"}},
+                    "approved_publications": {"yandex": {"payload": {"items": [
+                        {"sku": "SKU-NEW", "payload": {"business_id": "biz-OTHER", "offer_id": "SKU-NEW"}},
+                    ]}}},
+                }), "2025-01-01T00:00:00Z", "2025-01-01T00:01:00Z"),
+            )
+            conn.commit()
+
+        listed = service.list("yandex", list_only=True)
+        assert [(row["id"], row["published_at"], row["published_at_source"]) for row in listed["items"]] == [
+            ("yx-new", "2026-11-20T07:00:00Z", "price_updated"),
+            ("yx-local", "2026-11-05T04:00:00Z", "local_publish"),
+            ("yx-old", "2026-09-20T08:00:00Z", "local_publish"),
+        ]
+        # detail 与 AI read_page 保持一致，且只读查询不改写数据库快照。
+        assert service.detail("yx-old")["item"]["published_at"] == "2026-09-20T08:00:00Z"
+        assert [row.id for row in OnlineReadResult.model_validate(service.read_page("yandex")).items] == [
+            "yx-new", "yx-local", "yx-old",
+        ]
+        assert service.store.get("yx-old").published_at_source == "price_updated"
+    finally:
+        service.close()

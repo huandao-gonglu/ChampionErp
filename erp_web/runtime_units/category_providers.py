@@ -46,6 +46,7 @@ from .category_definition_support import (
     paginate_value_candidates,
 )
 from .category_refresh import (
+    apply_mercadolibre_technical_specs,
     http_json,
     mercadolibre_catalog_attribute_top_values,
     mercadolibre_category_attributes,
@@ -295,6 +296,7 @@ class MercadoLibreCategoryProvider(CategoryProvider):
         site: str = "",
         timeout_seconds: float | None = None,
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
     ) -> CategoryDefinition:
         category_id = str(category_id or "").strip()
         if not category_id:
@@ -313,26 +315,38 @@ class MercadoLibreCategoryProvider(CategoryProvider):
                 scope_key=credential_scope_hash,
                 force_refresh=force_refresh,
             )
-            detail = mercadolibre_category_detail(
-                category_id,
-                access_token or None,
-                http_client=http,
-            )
-            technical_specs = (
-                mercadolibre_category_technical_specs(
+            workers = 3 if is_cbt else 2
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ml-attrs") as pool:
+                fut_detail = pool.submit(
+                    copy_context().run,
+                    mercadolibre_category_detail,
                     category_id,
-                    access_token,
+                    access_token or None,
                     http_client=http,
                 )
-                if is_cbt
-                else {}
-            )
-            attrs = mercadolibre_category_attributes(
-                category_id,
-                access_token or None,
-                http_client=http,
-                technical_specs=technical_specs,
-            )
+                fut_specs = (
+                    pool.submit(
+                        copy_context().run,
+                        mercadolibre_category_technical_specs,
+                        category_id,
+                        access_token,
+                        http_client=http,
+                    )
+                    if is_cbt
+                    else None
+                )
+                fut_attrs = pool.submit(
+                    copy_context().run,
+                    mercadolibre_category_attributes,
+                    category_id,
+                    access_token or None,
+                    http_client=http,
+                )
+                detail = fut_detail.result()
+                technical_specs = fut_specs.result() if fut_specs is not None else {}
+                attrs = fut_attrs.result()
+            if is_cbt and technical_specs:
+                attrs = apply_mercadolibre_technical_specs(attrs, technical_specs)
             settings = (
                 detail.get("settings")
                 if isinstance(detail.get("settings"), dict)
@@ -406,6 +420,7 @@ class MercadoLibreCategoryProvider(CategoryProvider):
             is_transient_error=is_transient_category_api_error,
             unavailable_error_factory=CategoryAttributesUnavailableError,
             force_refresh=force_refresh,
+            allow_stale_revalidate=allow_stale_revalidate,
             fresh_ttl=DEFINITION_CACHE_FRESH_TTL,
             max_age=DEFINITION_CACHE_MAX_AGE,
         )
@@ -679,6 +694,7 @@ class OzonCategoryProvider(CategoryProvider):
         site: str = "",
         timeout_seconds: float | None = None,
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
     ) -> CategoryDefinition:
         del site
         category_id = str(category_id or "").strip()
@@ -726,6 +742,7 @@ class OzonCategoryProvider(CategoryProvider):
             is_transient_error=is_transient_category_api_error,
             unavailable_error_factory=CategoryAttributesUnavailableError,
             force_refresh=force_refresh,
+            allow_stale_revalidate=allow_stale_revalidate,
             fresh_ttl=DEFINITION_CACHE_FRESH_TTL,
             max_age=DEFINITION_CACHE_MAX_AGE,
         )
@@ -949,6 +966,7 @@ class YandexCategoryProvider(CategoryProvider):
         site: str = "",
         timeout_seconds: float | None = None,
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
     ) -> CategoryDefinition:
         del site
         category_id = str(category_id or "").strip()
@@ -998,6 +1016,7 @@ class YandexCategoryProvider(CategoryProvider):
             is_transient_error=is_transient_category_api_error,
             unavailable_error_factory=CategoryAttributesUnavailableError,
             force_refresh=force_refresh,
+            allow_stale_revalidate=allow_stale_revalidate,
             fresh_ttl=timedelta(seconds=self.definition_fresh_ttl_seconds),
             max_age=DEFINITION_CACHE_MAX_AGE,
         )

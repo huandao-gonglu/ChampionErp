@@ -386,13 +386,16 @@ function categoryResultDisplay(item: CategorySearchResult) {
   }
 }
 
+const missingAttributeFields = computed(() => [
+  ...(props.categoryPrecheck?.missingFields || []),
+  ...(props.categoryPrecheck?.errors || []),
+  ...(props.precheck?.errorItems?.map((item) => item.field) || []),
+])
+
 function isMissingAttribute(attrId: string) {
-  const missing = [
-    ...(props.categoryPrecheck?.missingFields || []),
-    ...(props.categoryPrecheck?.errors || []),
-    ...(props.precheck?.errorItems?.map((item) => item.field) || []),
-  ]
-  return missing.some((field) => field === attrId || field === `attributes.${attrId}` || field.endsWith(`.${attrId}`))
+  return missingAttributeFields.value.some(
+    (field) => field === attrId || field === `attributes.${attrId}` || field.endsWith(`.${attrId}`),
+  )
 }
 
 function reviewAttributeIdFromField(field: string) {
@@ -481,8 +484,11 @@ function resetAttributeFilters() {
 }
 
 watch(
-  () => [targetIdentityKey.value, props.category?.categoryId || '', props.category?.fetchedAt || ''],
-  () => {
+  () => [targetIdentityKey.value, props.category?.categoryId || '', Boolean(props.category?.fetchedAt)] as const,
+  ([nextTarget, nextCatId, nextLoaded], [prevTarget, prevCatId, prevLoaded]) => {
+    const identityChanged = nextTarget !== prevTarget || nextCatId !== prevCatId
+    const newlyLoaded = !prevLoaded && nextLoaded
+    if (!identityChanged && !newlyLoaded) return
     showRequiredAttributes.value = true
     showOptionalAttributes.value = props.skuScope || requiredAttributeFields.value.length === 0
     attributeFilter.value = 'all'

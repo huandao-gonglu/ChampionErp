@@ -160,6 +160,7 @@ def fetch_category_attribute_page(
     limit: int = 50,
     timeout_seconds: float | None = None,
     force_refresh: bool = False,
+    allow_stale_revalidate: bool = False,
 ) -> dict[str, Any]:
     """前端/Agent 的有界属性页（不含 platform_binding/raw/完整枚举，带 L2 中文回填）。"""
 
@@ -172,6 +173,7 @@ def fetch_category_attribute_page(
         limit=limit,
         timeout_seconds=timeout_seconds,
         force_refresh=force_refresh,
+        allow_stale_revalidate=allow_stale_revalidate,
     )
     payload = page.model_dump(mode="json")
     payload["ok"] = True

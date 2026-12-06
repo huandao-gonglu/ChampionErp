@@ -4,6 +4,7 @@ import { isNonTranslatableText, translateTextSilent, type TextTranslationMap } f
 import { withAiConversation } from '@/services/withAiConversation'
 import type {
   CategoryAttributeTranslations,
+  CategoryAttributeValue,
   CategoryResultTranslations,
   CategorySearchResult,
   CategorySelection,
@@ -18,6 +19,37 @@ type AttributeTranslationSlot = {
 }
 
 const MAX_BACKGROUND_LOCALIZED_RESULTS = 25
+const STALE_REVALIDATE_FOLLOWUP_DELAY_MS = 2500
+
+function extractFilledOptionValues(value: CategoryAttributeValue | undefined): string[] {
+  if (value == null) return []
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? [trimmed] : []
+  }
+  if ('values' in value) {
+    return Array.isArray(value.values)
+      ? value.values.map((item) => String(item?.value ?? '').trim()).filter(Boolean)
+      : []
+  }
+  const trimmed = String(value.value ?? '').trim()
+  return trimmed ? [trimmed] : []
+}
+
+function isCategorySelectionSchemaEqual(left: CategorySelection | null, right: CategorySelection): boolean {
+  if (!left) return false
+  if (
+    left.platform !== right.platform
+    || left.categoryId !== right.categoryId
+    || (left.descriptionCategoryId || '') !== (right.descriptionCategoryId || '')
+    || (left.categoryPath || '') !== (right.categoryPath || '')
+    || (left.categoryPathZh || '') !== (right.categoryPathZh || '')
+  ) {
+    return false
+  }
+  return JSON.stringify([left.requiredAttributes, left.optionalAttributes])
+    === JSON.stringify([right.requiredAttributes, right.optionalAttributes])
+}
 
 function splitPathSegments(text: string): string[] {
   return String(text || '')
@@ -56,42 +88,67 @@ function pendingCategoryResultLocalizationContent(results: CategorySearchResult[
   return { content, keyBySegment, itemSegments }
 }
 
-function pendingCategoryAttributeLocalizationContent(selection: CategorySelection) {
+/**
+ * 首屏仅补翻属性名、说明与当前草稿已填写的枚举值，并按原文去重扇出；
+ * 未展开下拉框的候选选项统一由 CategoryAttributeField 在打开时按当前页懒本地化。
+ */
+function pendingCategoryAttributeLocalizationContent(
+  selection: CategorySelection,
+  filledAttributes?: Record<string, CategoryAttributeValue>,
+) {
   const content: TextTranslationMap = {}
-  const slots = new Map<string, AttributeTranslationSlot>()
+  const keyByText = new Map<string, string>()
+  const slotsByKey = new Map<string, AttributeTranslationSlot[]>()
+  const register = (candidateKey: string, rawText: string, slot: AttributeTranslationSlot) => {
+    const text = String(rawText || '').trim()
+    if (!text || isNonTranslatableText(text)) return
+    const existingKey = keyByText.get(text)
+    if (existingKey) {
+      slotsByKey.get(existingKey)!.push(slot)
+      return
+    }
+    keyByText.set(text, candidateKey)
+    content[candidateKey] = text
+    slotsByKey.set(candidateKey, [slot])
+  }
   const attributes = [...selection.requiredAttributes, ...selection.optionalAttributes]
   attributes.forEach((attribute, attributeIndex) => {
     const label = String(attribute.name || '').trim()
-    if (label && !attribute.nameZh && !isNonTranslatableText(label)) {
-      const key = `attribute.${attributeIndex}.label`
-      content[key] = label
-      slots.set(key, { attributeId: attribute.id, field: 'label' })
+    if (label && !attribute.nameZh) {
+      register(`attribute.${attributeIndex}.label`, label, { attributeId: attribute.id, field: 'label' })
     }
     const description = String(attribute.description || '').trim()
-    if (description && !attribute.descriptionZh && !isNonTranslatableText(description)) {
-      const key = `attribute.${attributeIndex}.description`
-      content[key] = description
-      slots.set(key, { attributeId: attribute.id, field: 'help' })
+    if (description && !attribute.descriptionZh) {
+      register(`attribute.${attributeIndex}.description`, description, { attributeId: attribute.id, field: 'help' })
     }
-    // 大字典属性或专有名词属性（品牌/型号）跳过整表预览翻译，改为打开下拉时按当前页懒本地化。
-    if (!attribute.skipValueLocalization && !attribute.hasMoreValues) {
-      for (const [optionIndex, option] of (attribute.options || []).entries()) {
-        const text = String(option || '').trim()
-        if (!text || attribute.optionLabelsZh?.[text] || isNonTranslatableText(text)) continue
-        const key = `attribute.${attributeIndex}.option.${optionIndex}`
-        content[key] = text
-        slots.set(key, { attributeId: attribute.id, field: 'option', option: text })
-      }
+    const usesOptions = Boolean(
+      attribute.isDictionary
+      || attribute.isCollection
+      || attribute.valueMode === 'strict_enum'
+      || attribute.valueMode === 'open_enum'
+      || attribute.options?.length
+      || attribute.hasMoreValues,
+    )
+    if (!attribute.skipValueLocalization && usesOptions) {
+      const filledValues = extractFilledOptionValues(filledAttributes?.[attribute.id])
+      filledValues.forEach((text, optionIndex) => {
+        if (!text || attribute.optionLabelsZh?.[text]) return
+        register(`attribute.${attributeIndex}.option.${optionIndex}`, text, {
+          attributeId: attribute.id,
+          field: 'option',
+          option: text,
+        })
+      })
     }
   })
-  return { content, slots }
+  return { content, slots: slotsByKey }
 }
 
 function mergeAttributeTranslations(
   existing: CategoryAttributeTranslations,
   selection: CategorySelection,
   translated: TextTranslationMap,
-  slots: Map<string, AttributeTranslationSlot>,
+  slotsByKey: Map<string, AttributeTranslationSlot[]>,
 ): CategoryAttributeTranslations {
   const next: CategoryAttributeTranslations = { ...existing }
   for (const attribute of [...selection.requiredAttributes, ...selection.optionalAttributes]) {
@@ -105,14 +162,17 @@ function mergeAttributeTranslations(
     }
   }
   for (const [key, text] of Object.entries(translated)) {
-    const slot = slots.get(key)
-    if (!slot || !next[slot.attributeId]) continue
-    if (slot.field === 'option' && slot.option) {
-      next[slot.attributeId].values[slot.option] = text
-    } else if (slot.field === 'label') {
-      next[slot.attributeId].label = text
-    } else {
-      next[slot.attributeId].help = text
+    const slots = slotsByKey.get(key)
+    if (!slots?.length) continue
+    for (const slot of slots) {
+      if (!next[slot.attributeId]) continue
+      if (slot.field === 'option' && slot.option) {
+        next[slot.attributeId].values[slot.option] = text
+      } else if (slot.field === 'label') {
+        next[slot.attributeId].label = text
+      } else {
+        next[slot.attributeId].help = text
+      }
     }
   }
   return next
@@ -162,11 +222,19 @@ export type WorkflowCategoryActionsPort = Pick<WorkflowRuntime,
 export interface LoadCategoryAttributesOptions {
   forceRefresh?: boolean
   auto?: boolean
+  silentRevalidate?: boolean
 }
 
 /** 类目业务动作复用显式注入的草稿与平台状态，自动执行 L3 非阻塞静默中文补翻。 */
 export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPort) {
   const isCurrent = runtime.isCurrent || (() => true)
+  let staleFollowupTimer: ReturnType<typeof setTimeout> | null = null
+  const clearStaleFollowup = () => {
+    if (staleFollowupTimer !== null) {
+      clearTimeout(staleFollowupTimer)
+      staleFollowupTimer = null
+    }
+  }
   const {
     currentDraft, currentDraftProductContext, category, categoryQuery,
     categoryResults, categoryRecommendations, categoryAutoMatching, categoryAutoMatchMessage,
@@ -232,7 +300,10 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
     selection: CategorySelection,
     target: MarketplaceTargetSite,
   ) {
-    const { content, slots } = pendingCategoryAttributeLocalizationContent(selection)
+    const { content, slots } = pendingCategoryAttributeLocalizationContent(
+      selection,
+      currentDraft.value.attributes,
+    )
     if (!Object.keys(content).length) return
     const requestId = ++requestSequence.categoryAttributeTranslation
     categoryAttributeTranslating.value = true
@@ -432,6 +503,7 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
       return
     }
     const categoryChanged = previousCategoryId !== categoryId
+    clearStaleFollowup()
     invalidateCategoryAttributeLoad()
     categoryAttributeLoading.value = true
     currentDraft.value.categoryId = categoryId
@@ -467,9 +539,13 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
   }
 
   async function loadCategoryAttributes(options: LoadCategoryAttributesOptions = {}) {
+    clearStaleFollowup()
+    const isAuto = Boolean(options.auto)
+    const isSilentRevalidate = Boolean(options.silentRevalidate)
     const target = { ...selectedPublishTarget.value }
     const categoryId = currentDraft.value.categoryId.trim()
     if (!categoryId) {
+      if (isSilentRevalidate) return
       const message = '请先填写或选择类目 ID。'
       categoryAttributeLoading.value = false
       categoryAttributeError.value = message
@@ -477,6 +553,7 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
       return
     }
     if (!target.platform) {
+      if (isSilentRevalidate) return
       const message = '当前草稿没有可读取类目属性的目标站点。'
       categoryAttributeLoading.value = false
       categoryAttributeError.value = message
@@ -490,15 +567,32 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
       && requestTargetKey === targetSiteKey(selectedPublishTarget.value)
       && categoryId === currentDraft.value.categoryId.trim()
     )
-    categoryAttributeLoading.value = true
-    categoryAttributeError.value = ''
-    loading.value = true
-    setError('')
+    if (!isSilentRevalidate) {
+      categoryAttributeLoading.value = true
+      categoryAttributeError.value = ''
+      if (!isAuto) loading.value = true
+      setError('')
+    }
     try {
       const loadedCategory = options.forceRefresh
         ? await fetchCategoryAttrs(target.platform, categoryId, target.site, { forceRefresh: true })
-        : await fetchCategoryAttrs(target.platform, categoryId, target.site)
+        : isSilentRevalidate
+          ? await fetchCategoryAttrs(target.platform, categoryId, target.site, { bypassCache: true })
+          : await fetchCategoryAttrs(target.platform, categoryId, target.site)
       if (!requestIsCurrent()) return
+      if (isSilentRevalidate) {
+        if (loadedCategory.cacheSource === 'stale') return
+        const currentCategory = category.value
+        if (isCategorySelectionSchemaEqual(currentCategory, loadedCategory)) {
+          if (currentCategory && currentCategory.cacheSource !== loadedCategory.cacheSource) {
+            category.value = {
+              ...currentCategory,
+              cacheSource: loadedCategory.cacheSource,
+            }
+          }
+          return
+        }
+      }
       const previousPath = String(currentDraft.value.categoryPath || '').trim()
       const previousDescId = String(currentDraft.value.descriptionCategoryId || '').trim()
       const categoryIdentityChanged = String(category.value?.categoryId || target.categoryId || '').trim() !== categoryId
@@ -530,7 +624,7 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
         || currentDraft.value.categoryPath.trim() !== previousPath
         || currentDraft.value.descriptionCategoryId.trim() !== previousDescId
       )
-      if (metadataChanged || !options.auto) {
+      if (metadataChanged || (!isAuto && !isSilentRevalidate)) {
         persistActiveTargetListingFields({
           descriptionCategoryId: currentDraft.value.descriptionCategoryId,
         })
@@ -538,18 +632,28 @@ export function createWorkflowCategoryActions(runtime: WorkflowCategoryActionsPo
       }
       categoryAttributeTranslations.value = {}
       categoryAttributeTranslationsSource.value = ''
-      currentStage.value = 6
-      addLog(`已读取类目属性定义：${categoryId}`)
+      if (!isSilentRevalidate) {
+        currentStage.value = 6
+        addLog(`已读取类目属性定义：${categoryId}`)
+      }
       void localizeCategoryAttributesInBackground(loadedCategory, target)
+      // 后端命中 SWR stale 时已启动后台单飞刷新；延迟静默复核一次以平滑同步最新缓存状态。
+      if (loadedCategory.cacheSource === 'stale' && !isSilentRevalidate && !options.forceRefresh) {
+        staleFollowupTimer = setTimeout(() => {
+          staleFollowupTimer = null
+          if (!requestIsCurrent() || loading.value || categoryAttributeLoading.value) return
+          void loadCategoryAttributes({ auto: true, silentRevalidate: true })
+        }, STALE_REVALIDATE_FOLLOWUP_DELAY_MS)
+      }
     } catch (exc) {
-      if (!requestIsCurrent()) return
+      if (!requestIsCurrent() || isSilentRevalidate) return
       const message = exc instanceof Error ? exc.message : '读取或保存类目属性失败'
       categoryAttributeError.value = message
       setError(message)
     } finally {
-      if (requestId === requestSequence.categoryAttributeLoad) {
+      if (!isSilentRevalidate && requestId === requestSequence.categoryAttributeLoad) {
         categoryAttributeLoading.value = false
-        loading.value = false
+        if (!isAuto) loading.value = false
       }
     }
   }

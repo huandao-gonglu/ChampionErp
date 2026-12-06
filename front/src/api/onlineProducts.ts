@@ -19,6 +19,8 @@ export interface OnlineListing {
   details_state: 'pending' | 'unloaded' | 'ready' | 'failed'
   sales_checked_at?: string
   basic_synced_at?: string
+  published_at?: string
+  published_at_source?: '' | 'platform' | 'local_publish' | 'price_updated'
   raw_status: string; sale_state: string; raw_sub_status: string[]; prices: PriceScope[]; stocks: StockScope[]; version: string; synced_at: string; status_checked_at: string; errors: string[]; desired_sale_state: string
   platform_issues: PlatformIssue[]
   archived?: boolean

@@ -517,3 +517,68 @@ def test_ozon_category_force_refresh_bypasses_fresh_cache(isolated_ozon_category
 
     assert info["cache_source"] == "remote_cache"
     assert request.call_count >= 1
+
+
+def test_ozon_bilingual_tree_fetches_default_and_zh_concurrently() -> None:
+    import threading
+
+    barrier = threading.Barrier(2, timeout=3.0)
+
+    def request(
+        method: str,
+        url: str,
+        client_id: str,
+        api_key: str,
+        payload: dict[str, object] | None = None,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        del method, client_id, api_key, kwargs
+        assert url == ozon_category_api.OZON_CATEGORY_TREE_URL
+        barrier.wait()
+        return OZON_TREE_ZH if (payload or {}).get("language") == "ZH_HANS" else OZON_TREE
+
+    with patch.object(ozon_category_api, "request_ozon_json", side_effect=request):
+        tree_default, tree_zh = ozon_category_api._load_bilingual_trees_from_remote("cid", "key")
+    assert tree_default == OZON_TREE["result"]
+    assert tree_zh == OZON_TREE_ZH["result"]
+
+
+def test_ozon_known_leaf_attributes_skip_blocking_tree_refresh(
+    isolated_ozon_category_cache: CategoryCatalogStore,
+) -> None:
+    import threading
+
+    _seed_aged_taxonomy(isolated_ozon_category_cache, age=timedelta(days=2))
+    tree_started = threading.Event()
+    tree_release = threading.Event()
+
+    def request(
+        method: str,
+        url: str,
+        client_id: str,
+        api_key: str,
+        payload: dict[str, object] | None = None,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        del method, client_id, api_key, kwargs
+        if url == ozon_category_api.OZON_CATEGORY_TREE_URL:
+            tree_started.set()
+            tree_release.wait(timeout=5.0)
+            return OZON_TREE_ZH if (payload or {}).get("language") == "ZH_HANS" else OZON_TREE
+        if url == ozon_category_api.OZON_CATEGORY_ATTRIBUTES_URL:
+            return {"result": [{"id": 85, "name": "Бренд", "is_required": True, "type": "String"}]}
+        raise AssertionError(url)
+
+    try:
+        with (
+            patch.object(ozon_category_api, "_load_store_config", _store_config),
+            patch.object(ozon_category_api, "request_ozon_json", side_effect=request),
+        ):
+            record = ozon_category_api.fetch_ozon_category_record("94765", include_attributes=True)
+        assert record["type_id"] == "94765"
+        assert record["description_category_id"] == "17027949"
+        assert len(record["attributes"]["required"]) == 1
+        assert tree_started.wait(timeout=2.0)
+    finally:
+        tree_release.set()
+        isolated_ozon_category_cache.close()

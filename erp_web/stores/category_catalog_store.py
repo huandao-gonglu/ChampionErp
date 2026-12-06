@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
+from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -53,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 STORE_SCHEMA_VERSION = 2
 DEFINITION_CACHE_FRESH_TTL = timedelta(hours=24)
-DEFINITION_CACHE_MAX_AGE = timedelta(days=7)
+DEFINITION_CACHE_MAX_AGE = timedelta(days=30)
 STALE_RETRY_COOLDOWN_SECONDS = 60.0
 
 _DEFINITION_LRU_MAXSIZE = 128
@@ -217,6 +218,8 @@ class CategoryCatalogStore:
         self._write_lock = threading.RLock()
         self._singleflight_locks: dict[str, threading.Lock] = {}
         self._cooldowns: dict[str, float] = {}
+        self._revalidating_keys: set[str] = set()
+        self._closed = False
         self._definition_lru: OrderedDict[
             tuple[str, str, str, str, int], CategoryDefinitionCacheEntry
         ] = OrderedDict()
@@ -382,6 +385,8 @@ class CategoryCatalogStore:
 
     def close(self) -> None:
         with self._meta_lock:
+            self._closed = True
+            self._revalidating_keys.clear()
             self._definition_lru.clear()
             self._value_lru.clear()
             self._glossary_lru.clear()
@@ -420,6 +425,47 @@ class CategoryCatalogStore:
     def _clear_cooldown(self, key: str) -> None:
         with self._meta_lock:
             self._cooldowns.pop(key, None)
+
+    def _schedule_background_refresh(
+        self,
+        flight_key: str,
+        task: Callable[[], None],
+    ) -> bool:
+        """在后台单飞刷新已过期缓存，延续当前账号空间 ContextVar。"""
+
+        with self._meta_lock:
+            if self._closed or flight_key in self._revalidating_keys:
+                return False
+            until = self._cooldowns.get(flight_key)
+            if until is not None:
+                if time.monotonic() < until:
+                    return False
+                self._cooldowns.pop(flight_key, None)
+            self._revalidating_keys.add(flight_key)
+
+        ctx = copy_context()
+
+        def _runner() -> None:
+            try:
+                ctx.run(task)
+            except Exception:
+                logger.debug("后台类目缓存刷新线程异常退出：%s", flight_key, exc_info=True)
+            finally:
+                with self._meta_lock:
+                    self._revalidating_keys.discard(flight_key)
+
+        worker = threading.Thread(
+            target=_runner,
+            name=f"cat-swr-{flight_key[:28]}",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except Exception:
+            with self._meta_lock:
+                self._revalidating_keys.discard(flight_key)
+            return False
+        return True
 
     def _maybe_prune_expired(self, *, now_dt: datetime, now_ts: float) -> None:
         with self._meta_lock:
@@ -687,13 +733,18 @@ class CategoryCatalogStore:
         *,
         live_loader: Callable[[], tuple[list[dict[str, Any]], str, str | None]],
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
         fresh_ttl: timedelta,
         max_age: timedelta,
         is_transient_error: Callable[[Exception], bool],
         cooldown_seconds: float = STALE_RETRY_COOLDOWN_SECONDS,
         now: datetime | None = None,
     ) -> tuple[TaxonomySnapshot, str, bool]:
-        """单飞确保类目树在 SQLite 中就绪；返回 ``(snapshot, cache_source, stale)``。"""
+        """单飞确保类目树在 SQLite 中就绪；返回 ``(snapshot, cache_source, stale)``。
+
+        ``allow_stale_revalidate=True`` 时若本地已有 stale 窗口内快照，立即返回该快照并
+        在后台单飞异步更新，避免阻塞单类目属性/枚举读取。
+        """
 
         plat = _text(platform).lower()
         scope = _text(scope_key) or "public"
@@ -705,8 +756,50 @@ class CategoryCatalogStore:
             existing = self.read_taxonomy_snapshot(plat, scope, loc, now=current)
             if existing is not None and existing.is_fresh(current):
                 return existing, "persistent_cache", False
-            if existing is not None and existing.can_serve_stale(current) and self._in_cooldown(flight_key):
-                return existing, "stale_cache", True
+            if existing is not None and existing.can_serve_stale(current):
+                if self._in_cooldown(flight_key):
+                    return existing, "stale_cache", True
+                if allow_stale_revalidate:
+                    def _revalidate_taxonomy() -> None:
+                        with self._flight_lock(flight_key):
+                            if self._closed:
+                                return
+                            check_now = now or _utc_now()
+                            latest = self.read_taxonomy_snapshot(plat, scope, loc, now=check_now)
+                            if latest is not None and latest.is_fresh(check_now):
+                                return
+                            try:
+                                nodes, corpus_hash, taxonomy_version = live_loader()
+                                if self._closed:
+                                    return
+                                self.save_taxonomy(
+                                    plat,
+                                    scope,
+                                    loc,
+                                    nodes,
+                                    corpus_hash=corpus_hash,
+                                    taxonomy_version=taxonomy_version,
+                                    retrieved_at=now or _utc_now(),
+                                    fresh_ttl=fresh_ttl,
+                                    max_age=max_age,
+                                    source="remote_cache",
+                                )
+                            except Exception as exc:
+                                fail_now = now or _utc_now()
+                                remaining_stale = max(0.0, (existing.stale_until - fail_now).total_seconds())
+                                self._set_cooldown(
+                                    flight_key,
+                                    min(cooldown_seconds, remaining_stale) if remaining_stale > 0 else cooldown_seconds,
+                                )
+                                logger.warning(
+                                    "后台刷新类目树失败，保留 stale 快照：%s/%s (%s)",
+                                    plat,
+                                    loc,
+                                    exc,
+                                )
+
+                    self._schedule_background_refresh(flight_key, _revalidate_taxonomy)
+                    return existing, "stale_cache", True
 
         with self._flight_lock(flight_key):
             current = now or _utc_now()
@@ -1265,18 +1358,35 @@ class CategoryCatalogStore:
                     return cached
                 self._definition_lru.pop(lru_key, None)
 
+        site_candidates = tuple(dict.fromkeys((site_key, site_key.lower(), site_key.upper())))
+        row: sqlite3.Row | None = None
         with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT platform, scope_key, site, category_id, format_version,
-                       fingerprint, definition_json, retrieved_at, expires_at, stale_until, source
-                FROM category_definitions
-                WHERE platform = ? AND scope_key = ? AND LOWER(site) = LOWER(?)
-                  AND category_id = ? AND format_version = ?
-                LIMIT 1
-                """,
-                (plat, scope, site_key, cid, fv),
-            ).fetchone()
+            for candidate_site in site_candidates:
+                row = conn.execute(
+                    """
+                    SELECT platform, scope_key, site, category_id, format_version,
+                           fingerprint, definition_json, retrieved_at, expires_at, stale_until, source
+                    FROM category_definitions
+                    WHERE platform = ? AND scope_key = ? AND site = ?
+                      AND category_id = ? AND format_version = ?
+                    LIMIT 1
+                    """,
+                    (plat, scope, candidate_site, cid, fv),
+                ).fetchone()
+                if row is not None:
+                    break
+            if row is None and site_key and site_key not in (site_key.lower(), site_key.upper()):
+                row = conn.execute(
+                    """
+                    SELECT platform, scope_key, site, category_id, format_version,
+                           fingerprint, definition_json, retrieved_at, expires_at, stale_until, source
+                    FROM category_definitions
+                    WHERE platform = ? AND scope_key = ? AND LOWER(site) = LOWER(?)
+                      AND category_id = ? AND format_version = ?
+                    LIMIT 1
+                    """,
+                    (plat, scope, site_key, cid, fv),
+                ).fetchone()
         if row is None:
             return None
         retrieved_at = _parse_utc(row["retrieved_at"])
@@ -1379,6 +1489,7 @@ class CategoryCatalogStore:
         is_transient_error: Callable[[BaseException], bool],
         unavailable_error_factory: Callable[[str], BaseException],
         force_refresh: bool = False,
+        allow_stale_revalidate: bool = False,
         fresh_ttl: timedelta = DEFINITION_CACHE_FRESH_TTL,
         max_age: timedelta = DEFINITION_CACHE_MAX_AGE,
         cooldown_seconds: float = STALE_RETRY_COOLDOWN_SECONDS,
@@ -1390,6 +1501,36 @@ class CategoryCatalogStore:
         cid = _text(category_id)
         flight_key = f"def:{plat}:{scope}:{site_key.lower()}:{cid}"
 
+        def _store_live_definition(
+            live: CategoryDefinition,
+            retrieved_at: datetime,
+        ) -> CategoryDefinition:
+            fingerprint = definition_fingerprint(live)
+            entry = CategoryDefinitionCacheEntry(
+                platform=plat,
+                credential_scope_hash=scope,
+                site=site_key,
+                category_id=cid,
+                format_version=DEFINITION_FORMAT_VERSION,
+                definition=live,
+                fingerprint=fingerprint,
+                retrieved_at=retrieved_at,
+                expires_at=retrieved_at + fresh_ttl,
+                stale_until=retrieved_at + max_age,
+                source="live",
+            )
+            try:
+                self.write_definition(entry)
+            except sqlite3.Error:
+                logger.warning("写入 SQLite 类目定义缓存失败", exc_info=True)
+            self._clear_cooldown(flight_key)
+            return live.model_copy(
+                update={
+                    "fingerprint": fingerprint,
+                    "cache": entry.cache_state(stale=False, source="live"),
+                }
+            )
+
         if not force_refresh:
             current = now or _utc_now()
             cached = self.read_definition(plat, scope, site_key, cid, now=current)
@@ -1400,13 +1541,56 @@ class CategoryCatalogStore:
                         "cache": cached.cache_state(stale=False, source="cache"),
                     }
                 )
-            if cached is not None and cached.can_serve_stale(current) and self._in_cooldown(flight_key):
-                return cached.definition.model_copy(
-                    update={
-                        "fingerprint": cached.fingerprint,
-                        "cache": cached.cache_state(stale=True, source="stale"),
-                    }
-                )
+            if cached is not None and cached.can_serve_stale(current):
+                if self._in_cooldown(flight_key):
+                    return cached.definition.model_copy(
+                        update={
+                            "fingerprint": cached.fingerprint,
+                            "cache": cached.cache_state(stale=True, source="stale"),
+                        }
+                    )
+                if allow_stale_revalidate:
+                    stale_until = cached.stale_until
+
+                    def _revalidate_definition() -> None:
+                        with self._flight_lock(flight_key):
+                            if self._closed:
+                                return
+                            check_now = now or _utc_now()
+                            latest = self.read_definition(
+                                plat, scope, site_key, cid, now=check_now
+                            )
+                            if latest is not None and latest.is_fresh(check_now):
+                                return
+                            try:
+                                live = live_loader()
+                            except Exception as exc:
+                                fail_now = now or _utc_now()
+                                remaining_stale = max(0.0, (stale_until - fail_now).total_seconds())
+                                self._set_cooldown(
+                                    flight_key,
+                                    min(cooldown_seconds, remaining_stale)
+                                    if remaining_stale > 0
+                                    else cooldown_seconds,
+                                )
+                                logger.warning(
+                                    "后台刷新类目定义失败，继续提供 stale 缓存：%s/%s (%s)",
+                                    plat,
+                                    cid,
+                                    exc,
+                                )
+                                return
+                            if self._closed:
+                                return
+                            _store_live_definition(live, now or _utc_now())
+
+                    self._schedule_background_refresh(flight_key, _revalidate_definition)
+                    return cached.definition.model_copy(
+                        update={
+                            "fingerprint": cached.fingerprint,
+                            "cache": cached.cache_state(stale=True, source="stale"),
+                        }
+                    )
 
         with self._flight_lock(flight_key):
             current = now or _utc_now()
@@ -1464,32 +1648,7 @@ class CategoryCatalogStore:
                     raise unavailable_error_factory(f"类目属性定义暂时不可用：{exc}") from exc
                 raise
 
-            retrieved_at = current
-            fingerprint = definition_fingerprint(live)
-            entry = CategoryDefinitionCacheEntry(
-                platform=plat,
-                credential_scope_hash=scope,
-                site=site_key,
-                category_id=cid,
-                format_version=DEFINITION_FORMAT_VERSION,
-                definition=live,
-                fingerprint=fingerprint,
-                retrieved_at=retrieved_at,
-                expires_at=retrieved_at + fresh_ttl,
-                stale_until=retrieved_at + max_age,
-                source="live",
-            )
-            try:
-                self.write_definition(entry)
-            except sqlite3.Error:
-                logger.warning("写入 SQLite 类目定义缓存失败", exc_info=True)
-            self._clear_cooldown(flight_key)
-            return live.model_copy(
-                update={
-                    "fingerprint": fingerprint,
-                    "cache": entry.cache_state(stale=False, source="live"),
-                }
-            )
+            return _store_live_definition(live, current)
 
     def clear_definitions(
         self,

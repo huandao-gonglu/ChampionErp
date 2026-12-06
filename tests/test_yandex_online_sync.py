@@ -1122,10 +1122,17 @@ def test_publish_terminal_schedules_targeted_ingest_without_mixing_publish_statu
         assert any(row.remote_id == "sku-new" for row in service.store.listings("yandex", "1:2"))
         assert service.list("yandex", list_only=True)["latest_sync"]["id"] == base_job["id"]
 
-        # 3. 确认在线列表不再混入发布任务状态（发布状态统一留在任务队列）。
+        # 3. 确认在线列表不再混入发布任务状态（发布状态统一留在任务队列），且新发商品带 local_publish 时间排在最前。
         listed = service.list("yandex", catalog="current", list_only=True)
         assert "publish_items" not in listed
         assert listed["summary"]["total"] == 3  # 仅计真实 online_listings（sku-0, sku-1, sku-new）
+        assert listed["items"][0]["remote_id"] == "sku-new"
+        assert listed["items"][0]["published_at_source"] == "local_publish"
+        assert listed["items"][0]["published_at"]
+
+        # 重复调用同一 job_state 保持定向入库幂等，不因波动时间戳触发冲突。
+        persist_publish_bus_terminal_results(job_state, context=app)
+        assert "terminal_persistence_error" not in job_state
 
         # 4. 店铺正忙（存在排队同步）时，发布终态落库触发自动入库遇到冲突应优雅跳过，不阻断落库。
         busy_sync = service.sync("yandex", uuid4().hex, catalog="current")["job"]
