@@ -168,9 +168,12 @@ class SkuGroupPublishingAdapter:
                         self._issue("PRICING_STALE", "pricing", message, self._pricing_next_action(message))
                         for message in sku_quote_errors(fact, row, context.draft, t_key, product=context.product)
                     ]
+                    has_missing_bundle_child = False
                     if is_bundle_sku(fact):
                         b_basis = build_bundle_basis(context.product, fact, compact=False)
-                        bad_ids = [*(b_basis.get("missing_component_ids") or []), *(b_basis.get("inactive_component_ids") or [])]
+                        missing_ids = b_basis.get("missing_component_ids") or []
+                        bad_ids = [*missing_ids, *(b_basis.get("inactive_component_ids") or [])]
+                        has_missing_bundle_child = bool(missing_ids)
                         if bad_ids:
                             own_errors.append(self._issue(
                                 "BUNDLE_COMPONENT_INACTIVE",
@@ -242,6 +245,9 @@ class SkuGroupPublishingAdapter:
                         errors.extend(own_errors, sku_id=sku_id)
                         continue
                     members.append(SkuGroupingMember.from_projection(projected))
+                    if has_missing_bundle_child:
+                        errors.extend(own_errors, sku_id=sku_id)
+                        continue
                     check = self.item_adapter.validate_draft(projected, config)
                     errors.extend(check.get("errors", []), sku_id=sku_id)
                     errors.extend(own_errors, sku_id=sku_id)

@@ -3,6 +3,7 @@ const CHINA_PAVILION_URL = "https://www.ozon.ru/highlight/tovary-iz-kitaya-93513
 
 const els = {
   badge: document.getElementById("status-badge"),
+  extVersion: document.getElementById("ext-version"),
   toggleZh: document.getElementById("toggle-zh"),
   toggleCny: document.getElementById("toggle-cny"),
   zhSub: document.getElementById("zh-sub"),
@@ -407,5 +408,11 @@ els.togglePanelBtn.addEventListener("click", async () => {
 els.openOzonChina.addEventListener("click", () => {
   chrome.tabs.create({ url: CHINA_PAVILION_URL });
 });
+
+const extVersion = String(chrome.runtime.getManifest?.()?.version || "").trim();
+if (els.extVersion && extVersion) {
+  els.extVersion.textContent = `v${extVersion}`;
+  els.extVersion.style.display = "inline-block";
+}
 
 load(false);

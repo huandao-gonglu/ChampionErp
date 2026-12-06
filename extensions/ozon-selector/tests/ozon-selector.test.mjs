@@ -225,7 +225,9 @@ test("解析 Ozon 详情页 widgetStates（兼容中文 CNY 详情与 textRs 规
   });
   assert.ok(detail);
   assert.equal(detail.title, "剪刀 25.5 厘米, 1 个");
-  assert.equal(detail.price, 13.27);
+  assert.equal(detail.price, 14.15, "同时存在普通价与 Ozon 卡价时主显普通价");
+  assert.equal(detail.regularPrice, 14.15);
+  assert.equal(detail.cardPrice, 13.27);
   assert.equal(detail.originalPrice, 16.56);
   assert.equal(detail.currency, "CNY");
   assert.equal(detail.brand, "HomeFlex");
@@ -245,7 +247,9 @@ test("解析 Ozon 详情页 widgetStates（兼容中文 CNY 详情与 textRs 规
   });
   assert.equal(fav.sku, "4994551244");
   assert.equal(fav.url, "https://www.ozon.ru/product/nozhnitsy-4994551244/");
-  assert.equal(fav.price, 13.27);
+  assert.equal(fav.price, 14.15);
+  assert.equal(fav.regularPrice, 14.15);
+  assert.equal(fav.cardPrice, 13.27);
   assert.equal(fav.currency, "CNY");
   assert.equal(fav.note, "重点关注");
   assert.equal(fav.savedAt, 1700000000000);
@@ -319,6 +323,28 @@ test("筛选引擎：直接按页面币种过滤价格，不再做自定义汇�
     { favoriteSkus: new Set(["4994551244"]) }
   );
   assert.equal(failFavorited.matched, false);
+
+  // 送达天数支持 ≦ (lte) 与 ≧ (gte) 运算符
+  assert.equal(Filters.normalizeDeliveryDaysOp("lte"), "lte");
+  assert.equal(Filters.normalizeDeliveryDaysOp("≦"), "lte");
+  assert.equal(Filters.normalizeDeliveryDaysOp("gte"), "gte");
+  assert.equal(Filters.normalizeDeliveryDaysOp("≧"), "gte");
+  assert.equal(Filters.normalizeDeliveryDaysOp(">="), "gte");
+  assert.equal(Filters.normalizeDeliveryDaysOp("invalid"), "lte");
+  assert.equal(Filters.hasActiveFilters({ deliveryDaysOp: "gte", maxDeliveryDays: "" }), false);
+
+  assert.equal(Filters.evaluateProduct(product, { deliveryDaysOp: "lte", maxDeliveryDays: "7" }).matched, true);
+  assert.equal(Filters.evaluateProduct(product, { deliveryDaysOp: "lte", maxDeliveryDays: "6" }).matched, false);
+  assert.equal(Filters.evaluateProduct(product, { deliveryDaysOp: "gte", maxDeliveryDays: "7" }).matched, true);
+  assert.equal(Filters.evaluateProduct(product, { deliveryDaysOp: "gte", maxDeliveryDays: "10" }).matched, false);
+  assert.equal(
+    Filters.evaluateProduct({ ...product, deliveryDays: 18 }, { deliveryDaysOp: "gte", maxDeliveryDays: "12" }).matched,
+    true
+  );
+  assert.equal(
+    Filters.evaluateProduct({ ...product, deliveryDays: null }, { deliveryDaysOp: "gte", maxDeliveryDays: "12" }).matched,
+    false
+  );
 });
 
 test("构造与回读 Ozon 原生 URL 筛选/排序参数与真实中国商品馆入口（保留左侧栏参数并防止隐藏塌缩）", () => {
@@ -528,4 +554,234 @@ test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态�
     rankedInputs.map((x) => x.id),
     ["main-tile", "header"]
   );
+});
+
+test("Ozon 单价/优惠噪声过滤、数字解析与 webPrice 区块普通价/卡价分离", () => {
+  // 跳过每 100 克/每件单价（截图真实格式：15,76 ¥/100 克、18,90 ¥/100 克）
+  const teaVariants = Parser.parsePricesFromText(
+    "150 15,76\u2009¥/100 克 240 18,90\u2009¥/100 克 245 14,96\u2009¥/100 克 23,64\u2009¥"
+  );
+  assert.equal(teaVariants.price, 23.64);
+  assert.equal(teaVariants.currency, "CNY");
+  assert.deepEqual(teaVariants.matches.map((m) => m.value), [23.64]);
+
+  assert.equal(Parser.parsePricesFromText("120 ₽/шт 450 ₽/кг 120 ₽ за 100 г 每100克 15,76 ¥").price, null);
+  assert.equal(Parser.parsePricesFromText("−200 ₽ 优惠券 10 ¥ 满 100 ¥ 减 10 ¥ Скидка 300 ₽ 89,50 ¥").price, 89.5);
+
+  // parseNumber 不拼接后续数字，并兼容欧式千位点 + 逗号小数
+  assert.equal(Parser.parseNumber("13,27 ¥ за 1 шт"), 13.27);
+  assert.equal(Parser.parseNumber("1.608,17 ¥"), 1608.17);
+  assert.equal(Parser.parseNumber("1,608.17"), 1608.17);
+  assert.equal(Parser.parseNumber("0,350 кг"), 0.35);
+  assert.equal(Parser.parseNumber("3,219"), 3219);
+
+  // DOM webPrice 区块：同时含卡价 + 普通价 + 划线原价 + 单价
+  const dual = Parser.parseWebPriceBlock(
+    "13,27 ¥ с Ozon Картой 14,15 ¥ без Ozon Карты 16,56 ¥ 9,43 ¥/100 г",
+    [16.56]
+  );
+  assert.equal(dual.price, 14.15);
+  assert.equal(dual.regularPrice, 14.15);
+  assert.equal(dual.cardPrice, 13.27);
+  assert.equal(dual.originalPrice, 16.56);
+  assert.equal(dual.currency, "CNY");
+
+  // 仅单一普通价 + 每 100 克单价（对应截图 6580721028）
+  const single = Parser.parseWebPriceBlock("23,64 ¥ 15,76 ¥/100 克", []);
+  assert.equal(single.price, 23.64);
+  assert.equal(single.regularPrice, 23.64);
+  assert.equal(single.cardPrice, null);
+  assert.equal(single.originalPrice, null);
+
+  // 仅 Ozon 卡价时回退展示卡价
+  const cardOnly = Parser.parseWebPriceBlock("19,90 ¥ 使用 Ozon 卡", []);
+  assert.equal(cardOnly.price, 19.9);
+  assert.equal(cardOnly.regularPrice, null);
+  assert.equal(cardOnly.cardPrice, 19.9);
+});
+
+test("Ozon 详情页严格 widget 隔离、无评论识别、懒加载分片保留与规格重量提取", () => {
+  const dec6 = new Date(2026, 11, 6);
+
+  // 1. 首屏包：辅助 webPricePerUnit 排在前面、marketing 含 "明天/express"、店铺评分 4.6、评论画廊与 "没有评论"
+  const initialDetail = Parser.parseDetailWidgetStates(
+    {
+      "webProductHeading-1": JSON.stringify({ title: "散叶茶 红 150 克 1个" }),
+      "webPricePerUnit-1": JSON.stringify({ price: "15,76 ¥/100 克" }),
+      "webPriceHistory-1": JSON.stringify({ price: "18,90 ¥" }),
+      "webPrice-1": JSON.stringify({ cardPrice: "21,50 ¥", price: "23,64 ¥", originalPrice: "37,50 ¥" }),
+      "webSingleProductScore-1": JSON.stringify({ text: "没有评论" }),
+      "webSellerScore-1": JSON.stringify({ totalScore: 4.8, reviewsCount: 17 }),
+      "webMarketingBanner-1": JSON.stringify({ text: "明日恢复原价", icon: "ic_m_express" }),
+      "webStickyProducts-1": JSON.stringify({ text: "明天达 Ozon 仓库 4.8 ★ 17 评价" }),
+      "webReviewGallery-1": JSON.stringify({ images: [{ src: "https://ir.ozone.ru/s3/multimedia-1/wc500/review999.jpg" }] }),
+      "webGallery-1": JSON.stringify({
+        images: [
+          { src: "https://ir.ozone.ru/s3/multimedia-1/wc500/main1.jpg" },
+          { src: "https://ir.ozone.ru/s3/multimedia-1/wc500/vid.jpg", isVideo: true },
+        ],
+      }),
+      "webShortCharacteristics-1": JSON.stringify({
+        characteristics: [{ name: "类型", value: "散叶茶" }],
+      }),
+      "webAspects-1": JSON.stringify({
+        aspects: [
+          {
+            description: "商品重量，克",
+            variants: [
+              { active: true, data: { title: "150" } },
+              { active: false, data: { title: "245" } },
+            ],
+          },
+        ],
+      }),
+    },
+    { sku: "6580721028", url: "https://www.ozon.ru/product/chay-6580721028/", nowDate: dec6 }
+  );
+  assert.ok(initialDetail);
+  assert.equal(initialDetail.price, 23.64);
+  assert.equal(initialDetail.regularPrice, 23.64);
+  assert.equal(initialDetail.cardPrice, 21.5);
+  assert.equal(initialDetail.originalPrice, 37.5);
+  assert.equal(initialDetail.noReviews, true);
+  assert.equal(initialDetail.reviewsCount, 0);
+  assert.equal(initialDetail.rating, null);
+  assert.equal(initialDetail.origin, "unknown", "不应被 marketing / webSticky 的明天/express 误判为俄区本土");
+  assert.equal(initialDetail.deliveryDays, null);
+  assert.equal(initialDetail.weight_kg, "0.15", "应从选中规格提取重量");
+  assert.deepEqual(initialDetail.images, ["https://ir.ozone.ru/s3/multimedia-1/wc1000/main1.jpg"]);
+
+  // 2. 懒加载分片（无 title/price/images）：不得被 return null 丢弃，且能识别 rich text 卖家与跨境配送
+  const lazyChunk = Parser.parseDetailWidgetStates(
+    {
+      "webCurrentSeller-2": JSON.stringify({
+        title: "商店",
+        cells: [{ link: "/seller/pianan-12345/", title: { textRs: [{ type: "text", content: "pianan" }] } }],
+      }),
+      "webDelivery-2": JSON.stringify({
+        icon: "ic_m_express",
+        text: "从12月30日开始 | 跨境配送条件 | 商品支持 7-14 天退货",
+      }),
+      "webCharacteristics-2": JSON.stringify({
+        characteristics: [{ name: "Вес", value: "250 г" }, { name: "Длина", value: "180 мм" }],
+      }),
+    },
+    { sku: "6580721028", nowDate: dec6 }
+  );
+  assert.ok(lazyChunk);
+  assert.equal(lazyChunk.currency, "", "无价格分片不得默认写入 RUB");
+  assert.equal(lazyChunk.sellerName, "pianan");
+  assert.equal(lazyChunk.origin, "china_global");
+  assert.equal(lazyChunk.deliveryDays, 24);
+  assert.equal(lazyChunk.weight_kg, "0.25");
+  assert.equal(lazyChunk.dimensions.length_cm, "18");
+
+  const merged = Parser.mergeProductData(initialDetail, lazyChunk);
+  assert.equal(merged.currency, "CNY");
+  assert.equal(merged.price, 23.64);
+  assert.equal(merged.cardPrice, 21.5);
+  assert.equal(merged.sellerName, "pianan");
+  assert.equal(merged.origin, "china_global");
+  assert.equal(merged.deliveryDays, 24);
+  assert.equal(merged.weight_kg, "0.25", "完整参数表重量覆盖规格重量");
+  assert.equal(merged.noReviews, true);
+  assert.equal(merged.rating, null);
+  assert.equal(merged.reviewsCount, 0);
+});
+
+test("西里尔词边界、发货地抗污染、API 路由校验与跨币种合并安全", () => {
+  const dec6 = new Date(2026, 11, 6);
+
+  // 西里尔单位与评分/广告边界（修复 JS \\b 不支持西里尔字母缺陷）
+  assert.equal(Parser.parseWeightToKg("Вес", "25 г"), "0.025");
+  assert.equal(Parser.parseWeightToKg("Вес", "2 кг"), "2");
+  assert.equal(Parser.parseDimensionToCm("Длина", "250 мм"), "25");
+  assert.equal(Parser.parseDimensionToCm("Длина", "2 м"), "200");
+  assert.equal(Parser.parseRating("Вес 4.2 г"), null);
+  assert.equal(Parser.parseRating("Длина 4.2 м"), null);
+
+  // 发货日期锚点优先于零散相对词与退货天数，并跳过俄文非月份词
+  assert.equal(Parser.parseDeliveryDays("从12月30日起发货 | 明日恢复原价", dec6), 24);
+  assert.equal(Parser.parseDeliveryDays("商品支持 7-14 天退货 从12月30日起发货", dec6), 24);
+  assert.equal(Parser.parseDeliveryDays("商品支持 7-14 天退货", dec6), null);
+  assert.equal(Parser.parseDeliveryDays("15 шт, 18 декабря", new Date(2026, 11, 5)), 13);
+
+  // 列表项标题含 "Чай из Китая" 不得污染本土仓发货地，俄文 "Реклама" 正常识别为广告
+  const localTea = Parser.parseTileItem(
+    {
+      action: { link: "/product/chay-iz-kitaya-99887766/" },
+      mainState: [
+        { type: "priceV2", priceV2: { price: [{ text: "450 ₽" }] } },
+        { type: "textAtom", id: "name", textAtom: { text: "Чай из Китая Bone China 150 г" } },
+      ],
+      bottomButtons: [{ text: "Завтра, склад Ozon" }],
+      badges: [{ text: "Реклама" }],
+    },
+    { nowDate: dec6 }
+  );
+  assert.equal(localTea.origin, "local_ru");
+  assert.equal(localTea.deliveryDays, 1);
+  assert.equal(localTea.isAd, true);
+
+  // API URL 所属详情 SKU 提取与非商品弹窗隔离
+  assert.deepEqual(
+    Parser.extractDetailRouteFromApiUrl(
+      "https://www.ozon.ru/api/entrypoint-api.bx/page/json/v2?url=%2Fproduct%2Fchay-6580721028%2F%3Flayout_container%3DpdpPage2column"
+    ),
+    { isDetail: true, sku: "6580721028", innerPath: "/product/chay-6580721028/" }
+  );
+  assert.equal(
+    Parser.extractDetailRouteFromApiUrl(
+      "https://www.ozon.ru/api/entrypoint-api.bx/page/json/v2?url=%2Fmodal%2FselectLanguageCurrency%2F"
+    ).isDetail,
+    false
+  );
+  assert.equal(
+    Parser.extractDetailRouteFromApiUrl(
+      "https://www.ozon.ru/api/entrypoint-api.bx/page/json/v2?url=%2Fsearch%2F%3Ftext%3Dtea"
+    ).isDetail,
+    false
+  );
+
+  // 跨币种合并不残留旧 originalPrice，显式跨境覆盖误判本土且不继承旧 1 天时效
+  const mergedCross = Parser.mergeProductData(
+    {
+      sku: "1",
+      source: "dom_detail",
+      price: 1000,
+      originalPrice: 1500,
+      currency: "RUB",
+      origin: "local_ru",
+      originLabel: "俄区本土",
+      originReason: "预计 1 天(本土)",
+      deliveryDays: 1,
+    },
+    {
+      sku: "1",
+      source: "detail_api",
+      price: 80,
+      regularPrice: 80,
+      cardPrice: null,
+      originalPrice: null,
+      currency: "CNY",
+      origin: "china_global",
+      originLabel: "中国馆/海外",
+      originReason: "海外发货",
+      deliveryDays: null,
+    }
+  );
+  assert.equal(mergedCross.currency, "CNY");
+  assert.equal(mergedCross.price, 80);
+  assert.equal(mergedCross.originalPrice, null);
+  assert.equal(mergedCross.origin, "china_global");
+  assert.equal(mergedCross.deliveryDays, null);
+
+  // 同为 dom_detail 刷新时新价格覆盖旧价格
+  const refreshedDom = Parser.mergeProductData(
+    { sku: "2", source: "dom_detail", price: 23.64, regularPrice: 23.64, currency: "CNY", origin: "unknown" },
+    { sku: "2", source: "dom_detail", price: 36.65, regularPrice: 36.65, currency: "CNY", origin: "china_global", originLabel: "中国馆/海外", originReason: "海外发货", deliveryDays: 24 }
+  );
+  assert.equal(refreshedDom.price, 36.65);
+  assert.equal(refreshedDom.origin, "china_global");
+  assert.equal(refreshedDom.deliveryDays, 24);
 });

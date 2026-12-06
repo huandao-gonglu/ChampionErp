@@ -26,6 +26,7 @@
     "из\u2013за рубежа",
     "доставка из-за рубежа",
     "доставка из\u2011за рубежа",
+    "зарубежн",
     "из китая",
     "доставка из китая",
     "товары из китая",
@@ -36,24 +37,70 @@
     "паспортные данные",
     "доставка из гонконга",
     "доставка из турции",
-    "china",
+    "доставка из беларуси",
+    "доставка из казахстана",
+    "доставка из армении",
+    "доставка из кореи",
+    "доставка из японии",
+    "доставка из оаэ",
+    "from china",
+    "shipped from china",
     "中国商品",
     "从中国",
     "中国发货",
     "来自中国",
     "海外发货",
+    "海外直邮",
+    "海外仓",
+    "国外发货",
+    "从国外",
+    "境外",
+    "国际配送",
     "跨境配送",
     "跨境",
     "关税",
+    "清关",
+    "海关",
+    "护照信息",
     "中国香港",
     "吉林省",
+    "黑龙江省",
+    "辽宁省",
     "广东省",
     "浙江省",
     "福建省",
     "江苏省",
     "山东省",
+    "河北省",
+    "河南省",
+    "湖北省",
+    "湖南省",
+    "四川省",
+    "安徽省",
+    "江西省",
+    "云南省",
+    "广西",
+    "贵州省",
+    "山西省",
+    "陕西省",
+    "海南省",
+    "上海市",
+    "北京市",
+    "天津市",
+    "重庆市",
     "义乌",
     "深圳",
+    "广州市",
+    "东莞市",
+    "杭州市",
+    "宁波市",
+    "厦门市",
+    "泉州市",
+    "苏州市",
+    "青岛市",
+    "绥芬河",
+    "满洲里",
+    "珲春",
   ];
 
   const LOCAL_MARKERS = [
@@ -61,8 +108,9 @@
     "завтра",
     "послезавтра",
     "за час",
-    "express",
-    "экспресс",
+    "ozon express",
+    "экспресс-доставка",
+    "экспресс доставка",
     "ozon fresh",
     "со склада ozon",
     "склад ozon",
@@ -72,12 +120,57 @@
     "明日",
     "后天",
     "次日达",
+    "极速达",
+    "小时达",
     "ozon 仓库",
     "ozon仓库",
   ];
 
   const SKU_PATH_RE = /\/product\/(?:[^/?#]*-)?(\d{4,})(?:\/|$)/i;
-  const PRICE_UNIT_SKIP_RE = /^\s*(?:v\b|伏|w\b|瓦|kw\b|a\b|ma\b|mah\b|hz\b|ghz\b|mhz\b|cm\b|mm\b|m\b|km\b|kg\b|g\b|mg\b|ml\b|l\b|gb\b|tb\b|mb\b|см|мм|м\b|кг|г\b|мл|л\b|вт|ч\b|厘米|毫米|米|千克|公斤|克|毫升|升|英寸|寸|件|个|只|片|支|颗|节|%|¥|￥|₽|\$|€)/i;
+  // JS 正则 \b 不支持西里尔字母，统一使用显式前后字母排除避免 г/кг/мм/м/реклама 等静默失效
+  const PRICE_UNIT_SKIP_RE = /^\s*(?:(?:v|w|kw|a|ma|mah|hz|ghz|mhz|cm|mm|m|km|kg|g|mg|ml|l|gb|tb|mb)(?![a-z])|(?:см|мм|м|кг|г|мг|мл|л|вт|ч|шт)(?![а-яё])|伏|瓦|厘米|毫米|米|千克|公斤|克|毫升|升|英寸|寸|件|个|只|片|支|颗|节|袋|包|盒|瓶|卷|%|¥|￥|₽|\$|€)/i;
+  const UNIT_PRICE_TAIL_RE = /^\s*(?:\/\s*(?:\d+(?:[.,]\d+)?\s*)?(?:(?:g|kg|mg|ml|l|m|cm|mm|pc|pcs|ea)(?![a-z])|(?:г|кг|мг|мл|л|м|см|мм|шт|уп|пак|пар|рул|лист|капс|табл|мес)(?![а-яё])|克|千克|公斤|毫克|毫升|升|米|厘米|毫米|个|件|只|片|支|颗|袋|包|盒|瓶|卷|双|对|张|粒|抽|月)|(?:за|per)\s+\d*(?:[.,]\d+)?\s*(?:(?:g|kg|ml|l|pc|pcs)(?![a-z])|(?:г|кг|мл|л|шт|уп|мес)(?![а-яё]))|每\s*\d*(?:[.,]\d+)?\s*(?:克|千克|公斤|毫升|升|个|件|袋|包|盒|瓶|月))/i;
+  const UNIT_PRICE_HEAD_RE = /(?:每\s*\d*(?:[.,]\d+)?\s*(?:克|千克|公斤|毫升|升|个|件|袋|包|盒|瓶|月)\s*)$/;
+  const AD_TEXT_RE = /(?:^|[^а-яёa-z0-9])(?:реклама|продвижение)(?=$|[^а-яёa-z0-9])/i;
+  const KG_UNIT_RE = /(?:^|[^a-zа-яё])(?:kg(?![a-z])|кг(?![а-яё]))|千克|公斤/i;
+  const G_UNIT_RE = /(?:^|[^a-zа-яё])(?:g(?![a-z])|г(?![а-яё]))|克/i;
+  const MM_UNIT_RE = /(?:^|[^a-zа-яё])(?:mm(?![a-z])|мм(?![а-яё]))|毫米/i;
+  const M_UNIT_RE = /(?:^|[^a-zа-яё])(?:m(?![a-z])|м(?![а-яё]))/i;
+  const NO_REVIEWS_RE = /(?:нет\s+отзыв(?:ов|а)?|без\s+отзыв(?:ов)?|ещ[её]\s+нет\s+отзыв(?:ов)?|没有评论|暂无评论|没有评价|暂无评价|no\s+reviews|(?:^|[^\d])0\s*(?:条)?\s*(?:отзыв(?:ов)?|оцен(?:ок|ки)|reviews?|评价|评论))/i;
+  const SELLER_LABEL_STOP_RE = /^(?:магазин|продавец|о\s+магазине|перейти|подписаться|подписчик[а-яё]*|заказ[а-яё]*|чат|написать|商店|店铺|卖家|商家|关于商店|转到|关注|订阅|订阅者|订单|聊.*|联系.*|\d+(?:[.,]\d+)?\s*[kк万]?|\d+(?:[.,]\d+)?\s*(?:订阅者|подписчик[а-яё]*|заказ[а-яё]*|订单))$/i;
+  const TECHNICAL_JSON_KEYS = new Set([
+    "image",
+    "images",
+    "link",
+    "url",
+    "src",
+    "deeplink",
+    "trackingInfo",
+    "cellTrackingInfo",
+    "analytics",
+    "metrika",
+    "testInfo",
+    "icon",
+    "icons",
+    "theme",
+    "color",
+    "backgroundColor",
+    "textColor",
+    "style",
+    "textStyle",
+    "align",
+    "behavior",
+    "id",
+    "key",
+    "type",
+    "token",
+    "action",
+  ]);
+  const TECHNICAL_TOKEN_RE = /^(?:ic|img|icon|badge|bg|ctrl|ds|o3)_[a-z0-9_]+$/i;
+  const RELATIVE_TODAY_RE = /(?:(?:^|[^а-яё])сегодня(?![а-яё])|за\s*(?:1\s*)?час(?![а-яё])|今天|今日)/i;
+  const RELATIVE_DAY_AFTER_RE = /(?:(?:^|[^а-яё])послезавтра(?![а-яё])|后天)/i;
+  const RELATIVE_TOMORROW_RE = /(?:(?:^|[^а-яё])завтра(?![а-яё])|明天|明日|次日达)/i;
+  const DELIVERY_TEXT_FILTER_RE = /(доставк|рубеж|кита|завтра|сегодня|послезавтра|пошлин|тамож|янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек|\d+\s*дн|今天|明天|后天|月\d{1,2}日|发货|送达|跨境|国外|海外|清关|海关|中国)/i;
 
   function cleanSpaces(text) {
     return String(text || "").replace(/[\u00a0\u2007\u2008\u2009\u200a\u202f\s]+/g, " ").trim();
@@ -124,22 +217,98 @@
     return clean.includes("ozone.ru") || clean.includes("ozon.ru") || /\.(jpg|jpeg|png|webp)(\?|$)/i.test(clean);
   }
 
+  function extractDetailRouteFromApiUrl(rawUrl, meta = {}) {
+    const candidates = [];
+    const raw = String(rawUrl || "").trim();
+    if (raw) {
+      try {
+        const parsed = new URL(raw, "https://www.ozon.ru");
+        const inner = parsed.searchParams.get("url");
+        if (inner) {
+          candidates.push(inner);
+        } else if (
+          !parsed.pathname.includes("entrypoint-api.bx") &&
+          !parsed.pathname.includes("composer-api.bx")
+        ) {
+          candidates.push(parsed.pathname + parsed.search);
+        }
+      } catch {
+        const qMatch = raw.match(/[?&]url=([^&#]+)/i);
+        if (qMatch) {
+          try {
+            candidates.push(decodeURIComponent(qMatch[1]));
+          } catch {
+            candidates.push(qMatch[1]);
+          }
+        } else {
+          candidates.push(raw);
+        }
+      }
+    }
+
+    const pageInfoUrl = meta?.pageInfo?.url || meta?.pageInfo?.canonicalUrl || "";
+    const seoUrl = meta?.seo?.link || meta?.seo?.canonical || "";
+    if (pageInfoUrl) candidates.push(String(pageInfoUrl));
+    if (seoUrl) candidates.push(String(seoUrl));
+
+    for (const candidate of candidates) {
+      let pathname = "";
+      try {
+        pathname = new URL(candidate, "https://www.ozon.ru").pathname;
+      } catch {
+        pathname = String(candidate || "").split("?")[0].split("#")[0];
+      }
+      if (/^\/product\//i.test(pathname)) {
+        const sku = extractSkuFromUrl(pathname);
+        if (sku) return { isDetail: true, sku, innerPath: pathname };
+      } else if (pathname && raw) {
+        return { isDetail: false, sku: "", innerPath: pathname };
+      }
+    }
+    return { isDetail: false, sku: "", innerPath: "" };
+  }
+
   function parseNumber(raw) {
     if (typeof raw === "number" && Number.isFinite(raw)) return raw;
     const text = cleanSpaces(raw);
     if (!text) return null;
-    const compact = text.replace(/[^\d.,]/g, "");
+    // 只取首个合法数字片段，避免把 "13,27 ¥ за 1 шт" 拼成 13271
+    const tokenMatch = text.match(/\d{1,3}(?:[\s.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?/);
+    if (!tokenMatch) return null;
+    const compact = tokenMatch[0].replace(/\s+/g, "");
     if (!compact) return null;
     let normalized = compact;
-    if (compact.includes(",") && !compact.includes(".")) {
-      const parts = compact.split(",");
-      if (parts.length === 2 && parts[1].length <= 2) {
-        normalized = `${parts[0]}.${parts[1]}`;
+    if (compact.includes(",") && compact.includes(".")) {
+      const lastComma = compact.lastIndexOf(",");
+      const lastDot = compact.lastIndexOf(".");
+      if (lastComma > lastDot) {
+        // 欧式千位点 + 逗号小数，如 "1.608,17"
+        normalized = compact.replace(/\./g, "").replace(",", ".");
       } else {
+        // 英式千位逗号 + 点小数，如 "1,608.17"
         normalized = compact.replace(/,/g, "");
       }
-    } else if (compact.includes(",") && compact.includes(".")) {
-      normalized = compact.replace(/,/g, "");
+    } else if (compact.includes(",")) {
+      const parts = compact.split(",");
+      if (parts.length === 2) {
+        if (parts[1].length <= 2 || parts[0] === "0") {
+          normalized = `${parts[0]}.${parts[1]}`;
+        } else if (parts[1].length === 3 && parts[0].length <= 3) {
+          normalized = `${parts[0]}${parts[1]}`;
+        } else {
+          normalized = `${parts[0]}.${parts[1]}`;
+        }
+      } else if (parts.slice(1).every((p) => p.length === 3)) {
+        normalized = parts.join("");
+      } else {
+        const dec = parts.pop();
+        normalized = `${parts.join("")}.${dec}`;
+      }
+    } else if (compact.includes(".")) {
+      const parts = compact.split(".");
+      if (parts.length > 2 && parts.slice(1).every((p) => p.length === 3)) {
+        normalized = parts.join("");
+      }
     }
     const num = Number(normalized);
     return Number.isFinite(num) ? num : null;
@@ -199,13 +368,19 @@
     return cleanSpaces(text)
       // 中文分期如 "2 和 0,08 ¥"、"3 和 0,08 ¥"
       .replace(/\d+\s*和\s*\d[\d\s]*(?:[.,]\d{1,2})?\s*(?:¥|￥|₽|\$|€|CNY|RUB)/gi, " ")
-      // 俄文分期如 "4 × 320 ₽"
+      // 俄文/中文分期如 "4 × 320 ₽"、"2 × 12,50 ¥"
       .replace(/\d+\s*[×xх]\s*\d[\d\s]*(?:[.,]\d{1,2})?\s*(?:¥|￥|₽|\$|€|CNY|RUB)/gi, " ")
       // 积分/活动标签如 "可抵扣最高 1000₽"、"购买1 ₽"、"Товары за 1₽"
       .replace(/可抵扣最高\s*\d[\d\s.,]*\s*(?:¥|￥|₽|CNY|RUB)?/gi, " ")
       .replace(/购买\s*1\s*(?:¥|￥|₽)/gi, " ")
       .replace(/товары\s+за\s+1\s*₽/gi, " ")
-      .replace(/от\s+\d[\d\s.,]*\s*(?:₽|¥|руб\.?)\s*(?:в\s*месяц|\/мес)/gi, " ");
+      .replace(/(?:^|[^а-яё])от\s+\d[\d\s.,]*\s*(?:₽|¥|руб\.?)\s*(?:в\s*месяц|\/мес)/gi, " ")
+      // 负号立减金额如 "−200 ₽"、"-15,00 ¥"
+      .replace(/(?:^|\s)[−–-]\s*\d[\d\s]*(?:[.,]\d{1,2})?\s*(?:¥|￥|₽|руб\.?|\$|€|CNY|RUB|USD|EUR|KZT|BYN|₸)/gi, " ")
+      // 满减/优惠券/返现/运费/关税等非售价金额
+      .replace(/满\s*\d[\d\s.,]*\s*(?:¥|￥|₽|CNY|RUB)?\s*减\s*\d[\d\s.,]*\s*(?:¥|￥|₽|CNY|RUB)?/gi, " ")
+      .replace(/(?:优惠券|立减|再减|返现|抵扣|关税|运费|配送费)\s*\d[\d\s]*(?:[.,]\d{1,2})?\s*(?:¥|￥|₽|CNY|RUB|\$|€)/gi, " ")
+      .replace(/(?:скидк[аи]|выгод[аы]|кешбэк|кэшбэк|купон|промокод|пошлин[а-яё]*|балл[а-яё]*\s+за\s+отзыв)\s*(?:до\s+|от\s+|на\s+)?\d[\d\s]*(?:[.,]\d{1,2})?\s*(?:¥|￥|₽|руб\.?|\$|€|CNY|RUB)/gi, " ");
   }
 
   function parsePricesFromText(text) {
@@ -214,6 +389,12 @@
     const regex = /(?:(¥|￥|\$|€)\s*(\d{1,3}(?:[\s,]\d{3})+|\d+)(?:[.,](\d{1,2}))?)|(?:(\d{1,3}(?:\s\d{3})+|\d{1,3}(?:,\d{3})+|\d+)(?:[.,](\d{1,2}))?\s*(¥|￥|₽|руб\.?|CNY|RUB|USD|EUR|KZT|BYN|\$|€|₸))/gi;
     let match;
     while ((match = regex.exec(clean)) !== null) {
+      const head = clean.slice(Math.max(0, match.index - 20), match.index);
+      const tail = clean.slice(regex.lastIndex);
+      // 跳过每 100 克/每件/每月等单价（如 "18,90 ¥/100 克"、"120 ₽/шт"）
+      if (UNIT_PRICE_TAIL_RE.test(tail) || UNIT_PRICE_HEAD_RE.test(head)) {
+        continue;
+      }
       const symbol = match[1] || match[6] || "";
       const rawInt = (match[2] || match[4] || "").replace(/[\s,]+/g, "");
       const rawDec = match[3] || match[5] || "";
@@ -237,6 +418,20 @@
       currency: primaryCurrency,
       matches,
     };
+  }
+
+  function parseSinglePrice(raw) {
+    const text = extractRichText(raw);
+    if (!text) return { value: null, currency: "" };
+    const parsed = parsePricesFromText(text);
+    if (parsed.price !== null) {
+      return { value: parsed.price, currency: parsed.currency };
+    }
+    if (detectCurrencyFromText(text) || /\/\s*(?:\d+\s*)?(?:г|кг|мл|л|шт|g|kg|ml|l|克|千克|公斤|毫升|升|个|件)/i.test(text)) {
+      return { value: null, currency: detectCurrencyFromText(text) };
+    }
+    const num = parseNumber(text);
+    return { value: num !== null && num > 0 ? num : null, currency: "" };
   }
 
   function parseRubPricesFromText(text) {
@@ -319,49 +514,32 @@
     return null;
   }
 
-  function parseDeliveryDays(text, nowDate = new Date()) {
-    // 排除免息分期文案如 "0%至140天"
-    const lower = cleanSpaces(text)
+  function stripDeliveryNoise(text) {
+    return cleanSpaces(text)
+      // 排除免息分期文案如 "0%至140天"
       .replace(/\d+%\s*至\s*\d+\s*天/gi, " ")
-      .toLowerCase();
-    if (!lower) return null;
+      // 排除退换货/质保/保质期天数（避免把 "7-14 天退货" 当成 11 天送达）
+      .replace(/(?:退货|换货|退换|保修|质保|保质期|有效期|无理由|售后)\s*(?:期限|期)?\s*(?:为|支持|可达|最多|约)?\s*\d+(?:\s*[-–—~至]\s*\d+)?\s*(?:天|日|个月|年)/gi, " ")
+      .replace(/\d+(?:\s*[-–—~至]\s*\d+)?\s*(?:天|日)\s*(?:内)?\s*(?:可|无理由|免费)?\s*(?:退货|换货|退换|保修|质保|保质期|售后)/gi, " ")
+      .replace(/(?:возврат|обмен|гаранти[яи]|срок\s+годности|хранения)\s*(?:до\s+|в\s+течение\s+)?\d+(?:\s*[-–—~]\s*\d+)?\s*(?:дн(?:я|ей)?|день|сут(?:ок)?|мес|год|лет)/gi, " ")
+      .replace(/\d+(?:\s*[-–—~]\s*\d+)?\s*(?:дн(?:я|ей)?|день)\s*(?:на\s+)?(?:возврат|обмен)/gi, " ")
+      // 排除促销/调价类相对日期文案（避免把 "明日恢复原价" 当成 1 天送达）
+      .replace(/(?:今日|今天|明天|明日|后天)\s*(?:特价|优惠|秒杀|折扣|恢复|涨价|结束|截止|限定|下单|付款|发券|新款|上新)/gi, " ")
+      .replace(/(?:скидк[аи]|акци[яи]|распродаж[аи])\s+(?:сегодня|завтра|послезавтра)/gi, " ")
+      .replace(/(?:сегодня|завтра|послезавтра)\s+(?:скидк[аи]|акци[яи]|дороже|закончится)/gi, " ");
+  }
 
-    if (
-      lower.includes("сегодня") ||
-      lower.includes("за час") ||
-      lower.includes("за 1 час") ||
-      lower.includes("今天") ||
-      lower.includes("今日")
-    ) {
-      return 0;
-    }
-    if (lower.includes("послезавтра") || lower.includes("后天")) return 2;
-    if (lower.includes("завтра") || lower.includes("明天") || lower.includes("明日")) return 1;
-
-    const rangeMatch = lower.match(/(\d{1,2})\s*[-–—~至]\s*(\d{1,2})\s*(?:дн|дня|дней|день|天)/i);
-    if (rangeMatch) {
-      return Math.round((Number(rangeMatch[1]) + Number(rangeMatch[2])) / 2);
-    }
-
-    const explicitRu = lower.match(/(?:через|за|до|от)\s*(\d{1,2})\s*(?:дн|дня|дней|день)/i);
-    if (explicitRu) {
-      return Number(explicitRu[1]);
-    }
-    const explicitCn = lower.match(/(?:约|预计|最快|需)\s*(\d{1,2})\s*天/);
-    if (explicitCn) {
-      return Number(explicitCn[1]);
-    }
-
-    // 中文汉字月份日期：最早十二月12日 / 十二月25日
-    const cnMonthMatch = lower.match(/(十二|十一|十|一|二|三|四|五|六|七|八|九)\s*月\s*(\d{1,2})\s*日/);
+  function matchCalendarDateDiff(segment, nowDate) {
+    // 中文汉字月份日期：十二月12日 / 十二月25日
+    const cnMonthMatch = segment.match(/(十二|十一|十|一|二|三|四|五|六|七|八|九)\s*月\s*(\d{1,2})\s*日/);
     if (cnMonthMatch) {
       const monthIndex = CN_MONTH_MAP[cnMonthMatch[1]];
       const diff = computeDiffDaysFromMonthDay(monthIndex, Number(cnMonthMatch[2]), nowDate);
       if (diff !== null) return diff;
     }
 
-    // 中文数字月份日期：12月12日开始发货 / 从12月12日开始
-    const numMonthMatch = lower.match(/(?:^|[^\d])(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+    // 中文数字月份日期：12月12日 / 12月30日
+    const numMonthMatch = segment.match(/(?:^|[^\d])(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
     if (numMonthMatch) {
       const monthNum = Number(numMonthMatch[1]);
       if (monthNum >= 1 && monthNum <= 12) {
@@ -370,9 +548,10 @@
       }
     }
 
-    // 俄文月份日期：18 декабря / 10 января
-    const dateMatch = lower.match(/(\d{1,2})\s+([а-яё]{3,9})/i);
-    if (dateMatch) {
+    // 俄文月份日期：18 декабря / 10 января（循环跳过 "15 шт" / "250 руб" 等非月份词）
+    const dateRe = /(?:^|[^\d])(\d{1,2})\s+([а-яё]{3,9})/gi;
+    let dateMatch;
+    while ((dateMatch = dateRe.exec(segment)) !== null) {
       const day = Number(dateMatch[1]);
       const monthToken = dateMatch[2];
       let monthIndex = null;
@@ -388,6 +567,66 @@
       }
     }
     return null;
+  }
+
+  function parseDeliveryDays(text, nowDate = new Date()) {
+    const lower = stripDeliveryNoise(text).toLowerCase();
+    if (!lower) return null;
+
+    // 1. 最高优先级：带明确发货/送达锚点的具体日期（如 "从12月30日起发货"、"从12月30日开始"、"最早十二月12日"、"доставка 20 декабря"）
+    const anchoredPatterns = [
+      /(?:从|最早|预计|将于|自|доставк[аи]\s*(?:с\s*)?|доставим\s*(?:с\s*)?|получени[ея]\s*(?:с\s*)?|(?:^|[^а-яё])с)\s*(?:(?:十二|十一|十|一|二|三|四|五|六|七|八|九|\d{1,2})\s*月\s*\d{1,2}\s*日|\d{1,2}\s+[а-яё]{3,9})/gi,
+      /(?:(?:十二|十一|十|一|二|三|四|五|六|七|八|九|\d{1,2})\s*月\s*\d{1,2}\s*日)\s*(?:起|开始|前|后)?\s*(?:发货|送达|配送|取货|自提|可取|开始)/gi,
+    ];
+    for (const pattern of anchoredPatterns) {
+      let hit;
+      while ((hit = pattern.exec(lower)) !== null) {
+        const diff = matchCalendarDateDiff(hit[0], nowDate);
+        if (diff !== null) return diff;
+      }
+    }
+
+    // 2. 相对日期词（使用西里尔安全边界，避免子串误判）
+    if (RELATIVE_TODAY_RE.test(lower)) return 0;
+    if (RELATIVE_DAY_AFTER_RE.test(lower)) return 2;
+    if (RELATIVE_TOMORROW_RE.test(lower)) return 1;
+
+    // 3. 未带前缀锚点的明确日历日期
+    const plainDateDiff = matchCalendarDateDiff(lower, nowDate);
+    if (plainDateDiff !== null) return plainDateDiff;
+
+    // 4. 明确天数区间/时长
+    const rangeMatch = lower.match(/(\d{1,2})\s*[-–—~至]\s*(\d{1,2})\s*(?:дн(?:я|ей)?(?![а-яё])|день(?![а-яё])|天)/i);
+    if (rangeMatch) {
+      return Math.round((Number(rangeMatch[1]) + Number(rangeMatch[2])) / 2);
+    }
+
+    const explicitRu = lower.match(/(?:^|[^а-яё])(?:через|за|до|от)\s*(\d{1,2})\s*(?:дн(?:я|ей)?(?![а-яё])|день(?![а-яё]))/i);
+    if (explicitRu) {
+      return Number(explicitRu[1]);
+    }
+    const explicitCn = lower.match(/(?:约|预计|最快|需)\s*(\d{1,2})\s*天/);
+    if (explicitCn) {
+      return Number(explicitCn[1]);
+    }
+
+    return null;
+  }
+
+  function hasLocalDeliveryMarker(lowerText) {
+    const cleaned = stripDeliveryNoise(lowerText).toLowerCase();
+    for (const marker of LOCAL_MARKERS) {
+      if (marker === "сегодня") {
+        if (/(?:^|[^а-яё])сегодня(?![а-яё])/i.test(cleaned)) return true;
+      } else if (marker === "завтра") {
+        if (/(?:^|[^а-яё])завтра(?![а-яё])/i.test(cleaned)) return true;
+      } else if (marker === "послезавтра") {
+        if (/(?:^|[^а-яё])послезавтра(?![а-яё])/i.test(cleaned)) return true;
+      } else if (cleaned.includes(marker)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function classifyOrigin(rawText, options = {}) {
@@ -409,11 +648,16 @@
       if (lower.includes(marker)) {
         const isChina =
           marker.includes("кита") ||
-          marker === "china" ||
+          marker.includes("china") ||
           marker.includes("中国") ||
           marker.includes("省") ||
+          marker.includes("市") ||
+          marker === "广西" ||
           marker === "义乌" ||
-          marker === "深圳";
+          marker === "深圳" ||
+          marker === "绥芬河" ||
+          marker === "满洲里" ||
+          marker === "珲春";
         return {
           origin: "china_global",
           originLabel: "中国馆/海外",
@@ -423,7 +667,7 @@
       }
     }
 
-    const hasLocalMarker = LOCAL_MARKERS.some((marker) => lower.includes(marker));
+    const hasLocalMarker = hasLocalDeliveryMarker(lower);
     if (hasLocalMarker && (deliveryDays === null || deliveryDays <= 6)) {
       return {
         origin: "local_ru",
@@ -500,7 +744,9 @@
     if (depth > 8 || node == null) return bucket;
     if (typeof node === "string") {
       const cleaned = cleanSpaces(node);
-      if (cleaned) bucket.push(cleaned);
+      if (cleaned && !TECHNICAL_TOKEN_RE.test(cleaned) && !/^https?:\/\//i.test(cleaned)) {
+        bucket.push(cleaned);
+      }
       return bucket;
     }
     if (Array.isArray(node)) {
@@ -509,11 +755,69 @@
     }
     if (typeof node === "object") {
       for (const [k, v] of Object.entries(node)) {
-        if (k === "image" || k === "link" || k === "url" || k === "src" || k === "trackingInfo") continue;
+        if (TECHNICAL_JSON_KEYS.has(k)) continue;
         collectStrings(v, bucket, depth + 1);
       }
     }
     return bucket;
+  }
+
+  function isLikelySellerName(raw) {
+    const text = cleanSpaces(raw);
+    if (!text || text.length < 2 || text.length > 80) return false;
+    if (SELLER_LABEL_STOP_RE.test(text)) return false;
+    if (/^(?:https?:\/\/|\/)/i.test(text)) return false;
+    if (/^\d+(?:[.,]\d+)?\s*[★⭐]?$/.test(text)) return false;
+    return true;
+  }
+
+  function extractSellerNameFromState(state) {
+    if (!state || typeof state !== "object") return "";
+    const directCandidates = [
+      state.name,
+      state.sellerName,
+      state.sellerTitle,
+      state.seller?.name,
+      state.seller?.title,
+      state.sellerInfo?.name,
+      state.sellerInfo?.title,
+      state.data?.name,
+      state.data?.title,
+      state.header?.title,
+      state.header?.name,
+      state.link?.title,
+      state.link?.text,
+      state.title,
+    ];
+    for (const candidate of directCandidates) {
+      const text = extractRichText(candidate);
+      if (isLikelySellerName(text)) return text;
+    }
+    const queue = [state];
+    const visited = new Set();
+    let steps = 0;
+    while (queue.length > 0 && steps < 80) {
+      const cur = queue.shift();
+      steps += 1;
+      if (!cur || typeof cur !== "object" || visited.has(cur)) continue;
+      visited.add(cur);
+      if (Array.isArray(cur)) {
+        for (const item of cur) queue.push(item);
+        continue;
+      }
+      const linkStr = String(cur.link || cur.href || cur.url || cur.action?.link || "");
+      if (/\/seller\//i.test(linkStr)) {
+        for (const f of [cur.name, cur.title, cur.text, cur.textRs, cur.label]) {
+          const text = extractRichText(f);
+          if (isLikelySellerName(text)) return text;
+        }
+      }
+      for (const [k, v] of Object.entries(cur)) {
+        if (k === "trackingInfo" || k === "image" || k === "icon") continue;
+        if (v && typeof v === "object") queue.push(v);
+      }
+    }
+    return "";
   }
 
   function extractImagesFromObject(node, bucket = [], depth = 0) {
@@ -630,23 +934,10 @@
       }
     }
 
-    const trackingProduct = rawItem?.cellTrackingInfo?.product || rawItem?.trackingInfo?.product;
-    if (trackingProduct && typeof trackingProduct === "object") {
-      if (!title && trackingProduct.title) title = cleanSpaces(trackingProduct.title);
-      if (price === null && trackingProduct.finalPrice) {
-        price = parseNumber(trackingProduct.finalPrice);
-        if (!currency) currency = "RUB";
-      }
-      if (originalPrice === null && trackingProduct.price && currency === "RUB") {
-        originalPrice = parseNumber(trackingProduct.price);
-      }
-      if (rating === null && trackingProduct.rating) rating = parseNumber(trackingProduct.rating);
-      if (reviewsCount === null && trackingProduct.reviewsCount !== undefined) {
-        reviewsCount = parseNumber(trackingProduct.reviewsCount);
-      }
-    }
-
-    const allTexts = collectStrings({
+    const deliveryAtoms = mainState.filter(
+      (atom) => atom && typeof atom === "object" && atom.id !== "name" && atom.type !== "textAtom" && atom.type !== "textDS"
+    );
+    const originTexts = collectStrings({
       rightState: rawItem.rightState,
       bottomButtons: rawItem.bottomButtons,
       multiButton: rawItem.multiButton,
@@ -654,17 +945,36 @@
       labels: rawItem.labels,
       delivery: rawItem.delivery,
       badges: rawItem.badges,
-      mainState: rawItem.mainState,
+      deliveryAtoms,
     });
+    const originText = originTexts.join(" | ");
+    const allTexts = [...originTexts, ...collectStrings(mainState)];
     const combinedText = allTexts.join(" | ");
 
-    if (!isAd && /\bреклама\b|\bпродвижение\b/i.test(combinedText)) {
+    const trackingProduct = rawItem?.cellTrackingInfo?.product || rawItem?.trackingInfo?.product;
+    if (trackingProduct && typeof trackingProduct === "object") {
+      if (!title && trackingProduct.title) title = cleanSpaces(trackingProduct.title);
+      if (price === null && trackingProduct.finalPrice) {
+        price = parseNumber(trackingProduct.finalPrice);
+        if (!currency) currency = detectCurrencyFromText(combinedText) || options.pageCurrency || "RUB";
+      }
+      if (originalPrice === null && trackingProduct.price) {
+        const trackingOrig = parseNumber(trackingProduct.price);
+        if (trackingOrig !== null && price !== null && trackingOrig > price) {
+          originalPrice = trackingOrig;
+        }
+      }
+      if (rating === null && trackingProduct.rating) rating = parseNumber(trackingProduct.rating);
+      if (reviewsCount === null && trackingProduct.reviewsCount !== undefined) {
+        reviewsCount = parseNumber(trackingProduct.reviewsCount);
+      }
+    }
+
+    if (!isAd && AD_TEXT_RE.test(combinedText)) {
       isAd = true;
     }
 
-    const deliveryCandidates = allTexts.filter((t) =>
-      /(доставк|рубеж|кита|завтра|сегодня|послезавтра|пошлин|тамож|янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек|\d+\s*дн|今天|明天|后天|月\d{1,2}日|发货|跨境|中国)/i.test(t)
-    );
+    const deliveryCandidates = originTexts.filter((t) => DELIVERY_TEXT_FILTER_RE.test(t));
     deliveryText = deliveryCandidates.slice(0, 3).join(" · ");
 
     if (price === null) {
@@ -676,13 +986,13 @@
       }
     }
     if (!currency) {
-      currency = detectCurrencyFromText(combinedText) || "RUB";
+      currency = detectCurrencyFromText(combinedText) || options.pageCurrency || "RUB";
     }
     if (rating === null) rating = parseRating(combinedText);
     if (reviewsCount === null) reviewsCount = parseReviewsCount(combinedText);
 
     const images = extractImagesFromObject(rawItem.tileImage || rawItem.images || rawItem.image || []);
-    const originInfo = classifyOrigin(combinedText, {
+    const originInfo = classifyOrigin(originText, {
       isGlobal,
       pageIsGlobal: options.pageIsGlobal,
       nowDate: options.nowDate,
@@ -754,21 +1064,10 @@
     const text = cleanSpaces(rawVal).toLowerCase();
     const num = parseNumber(text);
     if (num === null || num <= 0) return "";
-    if (
-      lowerName.includes("кг") ||
-      lowerName.includes("千克") ||
-      lowerName.includes("公斤") ||
-      /\bкг\b|\bkg\b|千克|公斤/i.test(text)
-    ) {
+    if (KG_UNIT_RE.test(lowerName) || KG_UNIT_RE.test(text)) {
       return String(Number(num.toFixed(4)));
     }
-    if (
-      lowerName.includes(", г") ||
-      lowerName.includes(" в г") ||
-      lowerName.includes("克") ||
-      /\bг\b|\bg\b|克/i.test(text) ||
-      num > 30
-    ) {
+    if (G_UNIT_RE.test(lowerName) || G_UNIT_RE.test(text) || num > 30) {
       return String(Number((num / 1000).toFixed(4)));
     }
     return String(Number(num.toFixed(4)));
@@ -779,10 +1078,15 @@
     const text = cleanSpaces(rawVal).toLowerCase();
     const num = parseNumber(text);
     if (num === null || num <= 0) return "";
-    if (lowerName.includes("мм") || lowerName.includes("毫米") || /\bмм\b|\bmm\b|毫米/i.test(text)) {
+    if (MM_UNIT_RE.test(lowerName) || MM_UNIT_RE.test(text)) {
       return String(Number((num / 10).toFixed(2)));
     }
-    if (lowerName.includes(", м") || lowerName.includes("，米") || (lowerName.includes("米") && !lowerName.includes("厘米") && !lowerName.includes("毫米")) || /\bм\b(?!м)/i.test(text)) {
+    if (
+      M_UNIT_RE.test(lowerName) ||
+      M_UNIT_RE.test(text) ||
+      (lowerName.includes("米") && !lowerName.includes("厘米") && !lowerName.includes("毫米")) ||
+      (text.includes("米") && !text.includes("厘米") && !text.includes("毫米"))
+    ) {
       return String(Number((num * 100).toFixed(2)));
     }
     return String(Number(num.toFixed(2)));
@@ -793,7 +1097,7 @@
     const match = text.match(/(\d+(?:[.,]\d+)?)\s*[xх×*]\s*(\d+(?:[.,]\d+)?)\s*[xх×*]\s*(\d+(?:[.,]\d+)?)/i);
     if (!match) return null;
     const lowerName = String(name).toLowerCase();
-    const isMm = lowerName.includes("мм") || lowerName.includes("毫米") || /\bмм\b|\bmm\b|毫米/i.test(text);
+    const isMm = MM_UNIT_RE.test(lowerName) || MM_UNIT_RE.test(text);
     const scale = isMm ? 0.1 : 1;
     const vals = [match[1], match[2], match[3]].map((v) => parseNumber(v));
     if (vals.some((v) => v === null || v <= 0)) return null;
@@ -804,6 +1108,42 @@
     };
   }
 
+  function applyAttributeToDetail(detail, name, val, { recordAttribute = true, allowOverwrite = false } = {}) {
+    if (!name || !val) return;
+    if (recordAttribute) {
+      detail.attributes[name] = val;
+    }
+    const lowerName = name.toLowerCase();
+    if ((!detail.brand || allowOverwrite) && (lowerName === "бренд" || lowerName === "brand" || lowerName === "品牌")) {
+      detail.brand = val;
+    }
+    if ((!detail.model || allowOverwrite) && (lowerName === "модель" || lowerName.includes("артикул") || lowerName === "model" || lowerName === "型号")) {
+      detail.model = val;
+    }
+    if ((!detail.material || allowOverwrite) && (lowerName.includes("материал") || lowerName.includes("材质") || lowerName.includes("材料"))) {
+      detail.material = val;
+    }
+    if ((!detail.weight_kg || allowOverwrite) && (lowerName.includes("вес") || lowerName.includes("weight") || lowerName.includes("重量") || lowerName.includes("毛重") || lowerName.includes("净重"))) {
+      const parsedKg = parseWeightToKg(name, val);
+      if (parsedKg) detail.weight_kg = parsedKg;
+    }
+    if (lowerName.includes("длина") || lowerName.includes("长度")) {
+      const cm = parseDimensionToCm(name, val);
+      if (cm && (!detail.dimensions.length_cm || allowOverwrite)) detail.dimensions.length_cm = cm;
+    } else if (lowerName.includes("ширина") || lowerName.includes("宽度")) {
+      const cm = parseDimensionToCm(name, val);
+      if (cm && (!detail.dimensions.width_cm || allowOverwrite)) detail.dimensions.width_cm = cm;
+    } else if (lowerName.includes("высота") || lowerName.includes("толщина") || lowerName.includes("高度") || lowerName.includes("厚度")) {
+      const cm = parseDimensionToCm(name, val);
+      if (cm && (!detail.dimensions.height_cm || allowOverwrite)) detail.dimensions.height_cm = cm;
+    } else if (lowerName.includes("размер") || lowerName.includes("габарит") || lowerName.includes("尺寸")) {
+      const triplet = parseDimensionTriplet(val, name);
+      if (triplet && (!detail.dimensions.length_cm || allowOverwrite)) {
+        detail.dimensions = { ...triplet, ...detail.dimensions };
+      }
+    }
+  }
+
   function parseDetailWidgetStates(widgetStates, options = {}) {
     if (!widgetStates || typeof widgetStates !== "object") return null;
     const detail = {
@@ -811,12 +1151,15 @@
       url: options.url ? canonicalProductUrl(options.url, options.origin || "https://www.ozon.ru") : "",
       title: "",
       price: null,
+      regularPrice: null,
+      cardPrice: null,
       originalPrice: null,
       priceRub: null,
       originalPriceRub: null,
       currency: "",
       rating: null,
       reviewsCount: null,
+      noReviews: false,
       brand: "",
       model: "",
       material: "",
@@ -836,44 +1179,65 @@
 
     const originTextParts = [];
     let isGlobal = false;
+    let hasPrimaryPrice = false;
+    let primaryPriceAvailable = false;
+    const aspectCandidates = [];
 
     for (const [key, rawValue] of Object.entries(widgetStates)) {
       const lowerKey = key.toLowerCase();
       const state = safeJsonParse(rawValue);
       if (!state || typeof state !== "object") continue;
 
-      if (lowerKey.includes("webproductheading") || lowerKey.includes("productheading")) {
-        const heading = cleanSpaces(state.title || state.text || "");
+      if (/^(?:web)?productheading(?:-|$)/i.test(lowerKey)) {
+        const heading = cleanSpaces(extractRichText(state.title || state.text || ""));
         if (heading) detail.title = heading;
       }
 
-      if (lowerKey.includes("webgallery") || lowerKey.includes("gallery")) {
-        const imgs = extractImagesFromObject(state.images || state.covers || state.items || state);
+      if (
+        /^web(?:product)?gallery(?:-|$)/i.test(lowerKey) &&
+        !lowerKey.includes("review") &&
+        !lowerKey.includes("ugc") &&
+        !lowerKey.includes("comment") &&
+        !lowerKey.includes("seller")
+      ) {
+        const rawImgs = Array.isArray(state.images)
+          ? state.images.filter((item) => !item || typeof item !== "object" || !item.isVideo)
+          : state.covers || state.items || state;
+        const imgs = extractImagesFromObject(rawImgs);
         for (const img of imgs) {
           if (!detail.images.includes(img)) detail.images.push(img);
         }
       }
 
-      if (lowerKey.includes("webprice") && !lowerKey.includes("perstars") && !lowerKey.includes("decreased")) {
-        const cardRaw = state.cardPrice || "";
-        const regRaw = state.price || "";
-        const origRaw = state.originalPrice || "";
+      // 严格匹配主 webPrice 组件，排除 webPricePerUnit / webPricePerStars / webPriceHistory 等辅助 widget
+      if (/^webprice(?:-|$)/i.test(lowerKey)) {
+        const cardParsed = parseSinglePrice(state.cardPrice || state.ozonCardPrice || "");
+        const regParsed = parseSinglePrice(state.price || "");
+        const origParsed = parseSinglePrice(state.originalPrice || "");
         const detected =
-          detectCurrencyFromText(cardRaw) ||
-          detectCurrencyFromText(regRaw) ||
-          detectCurrencyFromText(origRaw) ||
-          detectCurrencyFromText(state.disclaimerPriceHeader || "");
-        if (detected) detail.currency = detected;
-        const cardPrice = parseNumber(cardRaw);
-        const regularPrice = parseNumber(regRaw);
-        const origPrice = parseNumber(origRaw);
-        const chosen = cardPrice || regularPrice;
-        if (chosen && detail.price === null) detail.price = chosen;
-        const maxOrig = Math.max(regularPrice || 0, origPrice || 0);
-        if (maxOrig > (detail.price || 0)) detail.originalPrice = maxOrig;
+          regParsed.currency ||
+          cardParsed.currency ||
+          origParsed.currency ||
+          detectCurrencyFromText(state.disclaimerPriceHeader || "") ||
+          normalizeCurrencyCode(state.currency || "");
+        const cardPrice = cardParsed.value;
+        const regularPrice = regParsed.value;
+        const origPrice = origParsed.value;
+        const available = state.isAvailable !== false;
+        const chosen = regularPrice ?? cardPrice ?? null;
+        if (chosen !== null && (!hasPrimaryPrice || (available && !primaryPriceAvailable))) {
+          hasPrimaryPrice = true;
+          primaryPriceAvailable = available;
+          detail.regularPrice = regularPrice;
+          detail.cardPrice = cardPrice;
+          detail.price = chosen;
+          if (detected) detail.currency = detected;
+          detail.originalPrice = origPrice !== null && origPrice > chosen ? origPrice : null;
+        }
       }
 
-      if (lowerKey.includes("webcharacteristics") || lowerKey.includes("characteristics")) {
+      if (/^web(?:short)?characteristics(?:-|$)/i.test(lowerKey)) {
+        const isFullCharacteristics = /^webcharacteristics(?:-|$)/i.test(lowerKey);
         const blocks = Array.isArray(state.characteristics)
           ? state.characteristics
           : Array.isArray(state.groups)
@@ -893,36 +1257,10 @@
             val = extractRichText(row.value || row.text || "");
           }
           if (!name || !val) return;
-          detail.attributes[name] = val;
-
-          const lowerName = name.toLowerCase();
-          if (!detail.brand && (lowerName === "бренд" || lowerName === "brand" || lowerName === "品牌")) {
-            detail.brand = val;
-          }
-          if (!detail.model && (lowerName === "модель" || lowerName.includes("артикул") || lowerName === "model" || lowerName === "型号")) {
-            detail.model = val;
-          }
-          if (!detail.material && (lowerName.includes("материал") || lowerName.includes("材质") || lowerName.includes("材料"))) {
-            detail.material = val;
-          }
-          if (!detail.weight_kg && (lowerName.includes("вес") || lowerName.includes("weight") || lowerName.includes("重量") || lowerName.includes("毛重") || lowerName.includes("净重"))) {
-            detail.weight_kg = parseWeightToKg(name, val);
-          }
-          if (lowerName.includes("длина") || lowerName.includes("长度")) {
-            const cm = parseDimensionToCm(name, val);
-            if (cm) detail.dimensions.length_cm = cm;
-          } else if (lowerName.includes("ширина") || lowerName.includes("宽度")) {
-            const cm = parseDimensionToCm(name, val);
-            if (cm) detail.dimensions.width_cm = cm;
-          } else if (lowerName.includes("высота") || lowerName.includes("толщина") || lowerName.includes("高度") || lowerName.includes("厚度")) {
-            const cm = parseDimensionToCm(name, val);
-            if (cm && !detail.dimensions.height_cm) detail.dimensions.height_cm = cm;
-          } else if (lowerName.includes("размер") || lowerName.includes("габарит") || lowerName.includes("尺寸")) {
-            const triplet = parseDimensionTriplet(val, name);
-            if (triplet && !detail.dimensions.length_cm) {
-              detail.dimensions = { ...triplet, ...detail.dimensions };
-            }
-          }
+          applyAttributeToDetail(detail, name, val, {
+            recordAttribute: true,
+            allowOverwrite: isFullCharacteristics,
+          });
         };
 
         for (const block of blocks) {
@@ -941,17 +1279,32 @@
         }
       }
 
-      if (lowerKey.includes("webcurrentseller") || lowerKey.includes("seller")) {
-        const name = cleanSpaces(
-          state.name ||
-          state.seller?.name ||
-          (typeof state.title === "string" ? state.title : "")
-        );
-        if (name && !detail.sellerName) detail.sellerName = name;
-        originTextParts.push(...collectStrings(state));
+      // 规格选择器（如 "商品重量，克: 150"），仅在参数表未提供重量/尺寸时作补充
+      if (/^webaspects(?:-|$)/i.test(lowerKey) && Array.isArray(state.aspects)) {
+        for (const aspect of state.aspects) {
+          if (!aspect || typeof aspect !== "object") continue;
+          const aspectName = extractRichText(aspect.description || aspect.title || aspect.name || "");
+          const variants = Array.isArray(aspect.variants) ? aspect.variants : [];
+          const activeVariant = variants.find((v) => v && typeof v === "object" && (v.active || v.isActive || v.selected));
+          if (!aspectName || !activeVariant) continue;
+          const activeVal = extractRichText(
+            activeVariant.data?.searchableText ||
+            activeVariant.data?.title ||
+            activeVariant.data?.text ||
+            activeVariant.title ||
+            activeVariant.text ||
+            ""
+          );
+          if (activeVal) aspectCandidates.push([aspectName, activeVal]);
+        }
       }
 
-      if (lowerKey.includes("webotheroffers") || lowerKey.includes("bestseller") || lowerKey.includes("othersellers")) {
+      if (/^webcurrentseller(?:-|$)/i.test(lowerKey)) {
+        const name = extractSellerNameFromState(state);
+        if (name && !detail.sellerName) detail.sellerName = name;
+      }
+
+      if (/^web(?:otheroffers|othersellers|cheapestoffer)(?:-|$)/i.test(lowerKey)) {
         const text = collectStrings(state).join(" ");
         const sellerCountMatch = text.match(/(\d+)\s*(?:продав|предложен|маг|个其他卖家|个卖家|家商店)/i);
         if (sellerCountMatch) {
@@ -961,48 +1314,110 @@
         }
       }
 
-      if (lowerKey.includes("review") || lowerKey.includes("score")) {
-        const score = parseNumber(state.totalScore || state.score || state.rating);
-        if (score && score >= 1 && score <= 5 && detail.rating === null) detail.rating = score;
-        const count = parseNumber(state.reviewsCount || state.totalCount || state.count);
-        if (count !== null && detail.reviewsCount === null) detail.reviewsCount = Math.round(count);
+      // 仅匹配当前商品评分 widget，排除店铺评分/单条评论/推荐商品/晒图
+      if (
+        /^web(?:singleproductscore|reviewproductscore|productscore|reviewstotalscore|reviewscore)(?:-|$)/i.test(lowerKey) &&
+        !lowerKey.includes("seller") &&
+        !lowerKey.includes("question")
+      ) {
+        const scoreText = collectStrings(state).join(" ");
+        const rawCount = state.reviewsCount ?? state.totalCount ?? state.count;
+        const parsedCount = rawCount !== undefined && rawCount !== null ? parseNumber(rawCount) : parseReviewsCount(scoreText);
+        if (NO_REVIEWS_RE.test(scoreText) || parsedCount === 0) {
+          detail.noReviews = true;
+          detail.reviewsCount = 0;
+          detail.rating = null;
+        } else {
+          const rawScore = state.totalScore ?? state.score ?? state.rating;
+          const parsedScore = rawScore !== undefined && rawScore !== null ? parseNumber(rawScore) : parseRating(scoreText);
+          if (parsedScore && parsedScore >= 1 && parsedScore <= 5 && detail.rating === null) {
+            detail.rating = parsedScore;
+          }
+          if (parsedCount !== null && detail.reviewsCount === null) {
+            detail.reviewsCount = Math.round(parsedCount);
+          }
+          if (detail.reviewsCount > 0 || detail.rating !== null) {
+            detail.noReviews = false;
+          }
+        }
       }
 
+      // 仅从配送/加购/清关/跨境 widget 提取发货地与时效，排除 marketing 与其他卖家货架
       if (
-        lowerKey.includes("delivery") ||
-        lowerKey.includes("webaddtocart") ||
-        lowerKey.includes("websticky") ||
-        lowerKey.includes("marketing") ||
-        lowerKey.includes("customs")
+        /^webdelivery(?:-|$)/i.test(lowerKey) ||
+        /^webaddtocart(?:-|$)/i.test(lowerKey) ||
+        /^webcustoms(?:-|$)/i.test(lowerKey) ||
+        /^webcrossborder(?:-|$)/i.test(lowerKey) ||
+        /^delivery(?:-|$)/i.test(lowerKey)
       ) {
-        if (state.isGlobal || state.isCrossborder) isGlobal = true;
+        if (
+          state.isGlobal ||
+          state.isCrossborder ||
+          /global|crossborder/i.test(String(state.deliverySchema || ""))
+        ) {
+          isGlobal = true;
+        }
         originTextParts.push(...collectStrings(state));
       }
     }
 
-    if (!detail.currency) detail.currency = "RUB";
+    for (const [aspectName, aspectVal] of aspectCandidates) {
+      applyAttributeToDetail(detail, aspectName, aspectVal, {
+        recordAttribute: false,
+        allowOverwrite: false,
+      });
+    }
+
+    if (detail.price !== null && !detail.currency) {
+      detail.currency = options.pageCurrency || "RUB";
+    }
     detail.priceRub = detail.currency === "RUB" ? detail.price : null;
     detail.originalPriceRub = detail.currency === "RUB" ? detail.originalPrice : null;
 
     const joinedOrigin = originTextParts.join(" | ");
-    const originInfo = classifyOrigin(joinedOrigin, {
-      isGlobal,
-      pageIsGlobal: options.pageIsGlobal,
-      nowDate: options.nowDate,
-    });
-    detail.origin = originInfo.origin;
-    detail.originLabel = originInfo.originLabel;
-    detail.originReason = originInfo.originReason;
-    detail.deliveryDays = originInfo.deliveryDays;
-    detail.deliveryText = originTextParts
-      .filter((t) => /(доставк|рубеж|кита|завтра|сегодня|послезавтра|пошлин|тамож|янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек|\d+\s*дн|今天|明天|后天|月\d{1,2}日|发货|跨境|中国)/i.test(t))
-      .slice(0, 3)
-      .join(" · ");
+    if (isGlobal || joinedOrigin) {
+      const originInfo = classifyOrigin(joinedOrigin, {
+        isGlobal,
+        pageIsGlobal: options.pageIsGlobal,
+        nowDate: options.nowDate,
+      });
+      detail.origin = originInfo.origin;
+      detail.originLabel = originInfo.originLabel;
+      detail.originReason = originInfo.originReason;
+      detail.deliveryDays = originInfo.deliveryDays;
+      detail.deliveryText = originTextParts
+        .filter((t) => DELIVERY_TEXT_FILTER_RE.test(t))
+        .slice(0, 3)
+        .join(" · ");
+    }
 
-    if (!detail.title && detail.images.length === 0 && detail.price === null) {
+    const hasMeaningfulData =
+      Boolean(detail.title) ||
+      detail.images.length > 0 ||
+      detail.price !== null ||
+      detail.regularPrice !== null ||
+      detail.cardPrice !== null ||
+      Object.keys(detail.attributes).length > 0 ||
+      Boolean(detail.weight_kg) ||
+      Object.keys(detail.dimensions).length > 0 ||
+      Boolean(detail.sellerName) ||
+      detail.otherSellersCount !== null ||
+      detail.origin !== "unknown" ||
+      detail.deliveryDays !== null ||
+      Boolean(detail.deliveryText) ||
+      detail.rating !== null ||
+      detail.reviewsCount !== null ||
+      detail.noReviews;
+
+    if (!hasMeaningfulData) {
       return null;
     }
     return detail;
+  }
+
+  function isExplicitOverseasReason(reason) {
+    const text = String(reason || "");
+    return text === "Ozon 跨境标记" || text === "中国发货" || text === "海外发货";
   }
 
   function mergeProductData(base, incoming) {
@@ -1018,23 +1433,84 @@
       const upgraded = upgradeImageUrl(img);
       if (upgraded && !mergedImages.includes(upgraded)) mergedImages.push(upgraded);
     }
+
+    const incomingIsApi = incoming.source === "detail_api" || incoming.source === "api";
+    const baseIsApi = base.source === "detail_api" || base.source === "api";
+    const incomingHasOrigin = Boolean(incoming.origin && incoming.origin !== "unknown");
+    const baseHasOrigin = Boolean(base.origin && base.origin !== "unknown");
+    const incomingExplicitGlobal = incoming.origin === "china_global" && isExplicitOverseasReason(incoming.originReason);
+    const baseExplicitGlobal = base.origin === "china_global" && isExplicitOverseasReason(base.originReason);
+
     const useIncomingOrigin =
-      incoming.origin &&
-      incoming.origin !== "unknown" &&
-      (base.origin === "unknown" || incoming.source === "detail_api" || incoming.source === "api");
+      incomingHasOrigin &&
+      (
+        !baseHasOrigin ||
+        (incomingExplicitGlobal && !baseExplicitGlobal) ||
+        ((incomingIsApi || incoming.source === base.source) && !(baseExplicitGlobal && !incomingExplicitGlobal))
+      );
+
+    const chosenOrigin = useIncomingOrigin ? incoming.origin : (base.origin || incoming.origin || "unknown");
+    const chosenOriginLabel = useIncomingOrigin ? incoming.originLabel : (base.originLabel || incoming.originLabel || "未明确");
+    const chosenOriginReason = useIncomingOrigin ? incoming.originReason : (base.originReason || incoming.originReason || "");
+    const sameOriginBucket = incoming.origin === base.origin || !baseHasOrigin || !incomingHasOrigin;
+    const chosenDeliveryDays = useIncomingOrigin
+      ? (incoming.deliveryDays ?? (sameOriginBucket ? base.deliveryDays : null) ?? null)
+      : (base.deliveryDays ?? (sameOriginBucket ? incoming.deliveryDays : null) ?? null);
+    const chosenDeliveryText = useIncomingOrigin
+      ? (incoming.deliveryText || (sameOriginBucket ? base.deliveryText : "") || "")
+      : (base.deliveryText || (sameOriginBucket ? incoming.deliveryText : "") || "");
 
     const hasIncomingPrice = incoming.price !== null && incoming.price !== undefined;
+    const hasBasePrice = base.price !== null && base.price !== undefined;
+    const sameCurrency = !base.currency || !incoming.currency || base.currency === incoming.currency;
     const price = hasIncomingPrice ? incoming.price : (base.price ?? base.priceRub ?? null);
-    const originalPrice = hasIncomingPrice
-      ? (incoming.originalPrice ?? base.originalPrice ?? null)
-      : (base.originalPrice ?? base.originalPriceRub ?? null);
     const currency = hasIncomingPrice
       ? (incoming.currency || base.currency || "RUB")
       : (base.currency || incoming.currency || "RUB");
+    const regularPrice = hasIncomingPrice
+      ? (incoming.regularPrice ?? (sameCurrency && incoming.price === base.price ? base.regularPrice : null) ?? null)
+      : (base.regularPrice ?? null);
+    const cardPrice = hasIncomingPrice
+      ? (incoming.cardPrice ?? (sameCurrency && incoming.price === base.price ? base.cardPrice : null) ?? null)
+      : (base.cardPrice ?? null);
+    const rawOriginalPrice = hasIncomingPrice
+      ? (incoming.originalPrice ?? (sameCurrency && hasBasePrice && incoming.price === base.price ? base.originalPrice : null) ?? null)
+      : (base.originalPrice ?? base.originalPriceRub ?? null);
+    const originalPrice =
+      rawOriginalPrice !== null && rawOriginalPrice !== undefined && price !== null && rawOriginalPrice > price
+        ? rawOriginalPrice
+        : null;
+
+    let rating = incoming.rating ?? base.rating ?? null;
+    let reviewsCount = incoming.reviewsCount ?? base.reviewsCount ?? null;
+    let noReviews = false;
+    const incomingSaysNoReviews = Boolean(incoming.noReviews) && incoming.rating === null && (incoming.reviewsCount === 0 || incoming.reviewsCount === null);
+    const baseSaysNoReviews = Boolean(base.noReviews) && base.rating === null && (base.reviewsCount === 0 || base.reviewsCount === null);
+    if (incomingSaysNoReviews && !(baseIsApi && !incomingIsApi && (base.reviewsCount || 0) > 0)) {
+      rating = null;
+      reviewsCount = 0;
+      noReviews = true;
+    } else if (baseSaysNoReviews && incoming.rating === null && incoming.reviewsCount === null) {
+      rating = null;
+      reviewsCount = 0;
+      noReviews = true;
+    } else if (baseSaysNoReviews && baseIsApi && !incomingIsApi) {
+      rating = null;
+      reviewsCount = 0;
+      noReviews = true;
+    }
+
+    const mergedSource =
+      incoming.source === "detail_api" || base.source === "detail_api"
+        ? "detail_api"
+        : incoming.source === "api" || base.source === "api"
+          ? "api"
+          : (incoming.source || base.source || "");
 
     return {
       ...base,
       ...incoming,
+      source: mergedSource,
       sku: incoming.sku || base.sku || "",
       url: incoming.url || base.url || "",
       title:
@@ -1042,17 +1518,20 @@
           ? incoming.title
           : base.title || incoming.title || "",
       price,
+      regularPrice,
+      cardPrice,
       originalPrice,
       priceRub: currency === "RUB" ? price : null,
       originalPriceRub: currency === "RUB" ? originalPrice : null,
       currency,
-      rating: incoming.rating ?? base.rating ?? null,
-      reviewsCount: incoming.reviewsCount ?? base.reviewsCount ?? null,
-      origin: useIncomingOrigin ? incoming.origin : (base.origin || incoming.origin || "unknown"),
-      originLabel: useIncomingOrigin ? incoming.originLabel : (base.originLabel || incoming.originLabel || "未明确"),
-      originReason: useIncomingOrigin ? incoming.originReason : (base.originReason || incoming.originReason || ""),
-      deliveryDays: incoming.deliveryDays ?? base.deliveryDays ?? null,
-      deliveryText: incoming.deliveryText || base.deliveryText || "",
+      rating,
+      reviewsCount,
+      noReviews,
+      origin: chosenOrigin,
+      originLabel: chosenOriginLabel,
+      originReason: chosenOriginReason,
+      deliveryDays: chosenDeliveryDays,
+      deliveryText: chosenDeliveryText,
       isAd: Boolean(base.isAd || incoming.isAd),
       images: mergedImages,
       mainImage: mergedImages[0] || incoming.mainImage || base.mainImage || "",
@@ -1137,13 +1616,15 @@
     const currency = parsedPrices.currency || options.pageCurrency || "RUB";
     const rating = parseRating(fullText);
     const reviewsCount = parseReviewsCount(fullText);
-    const originInfo = classifyOrigin(fullText, {
+    // 剥离标题后再判定发货地，避免标题中的 "Чай из Китая" 等误判本土仓商品
+    const originText = title ? cleanSpaces(fullText.replace(title, " ")) : fullText;
+    const originInfo = classifyOrigin(originText, {
       pageIsGlobal: options.pageIsGlobal,
       nowDate: options.nowDate,
     });
     const isAd =
       /[?&](?:advert|adv_|from_ad)=/i.test(primaryHref) ||
-      /\bреклама\b|\bпродвижение\b/i.test(fullText) ||
+      AD_TEXT_RE.test(fullText) ||
       /^广告(?:\s|$)/.test(fullText);
 
     return {
@@ -1255,6 +1736,8 @@
     }
 
     const effectivePrice = product?.price ?? product?.priceRub ?? existing?.price ?? null;
+    const effectiveRegular = product?.regularPrice ?? existing?.regularPrice ?? null;
+    const effectiveCard = product?.cardPrice ?? existing?.cardPrice ?? null;
     const effectiveOrig = product?.originalPrice ?? product?.originalPriceRub ?? existing?.originalPrice ?? null;
     const matchedOffers = Array.isArray(existing?.matchedOffers) ? existing.matchedOffers : [];
     const now = Date.now();
@@ -1264,6 +1747,8 @@
       url: canonicalProductUrl(product?.url || existing?.url || (sku ? `https://www.ozon.ru/product/${sku}/` : "")),
       title: cleanSpaces(product?.title || existing?.title || (sku ? `Ozon 商品 ${sku}` : "Ozon 商品")),
       price: effectivePrice,
+      regularPrice: effectiveRegular,
+      cardPrice: effectiveCard,
       originalPrice: effectiveOrig && effectivePrice && effectiveOrig > effectivePrice ? effectiveOrig : null,
       currency: String(product?.currency || existing?.currency || "RUB").toUpperCase(),
       rating: product?.rating ?? existing?.rating ?? null,
@@ -1290,9 +1775,63 @@
     };
   }
 
+  function parseWebPriceBlock(text, strikethroughPrices = []) {
+    const clean = cleanSpaces(text);
+    if (!clean) {
+      return { price: null, regularPrice: null, cardPrice: null, originalPrice: null, currency: "" };
+    }
+    const strikeSet = new Set(
+      (Array.isArray(strikethroughPrices) ? strikethroughPrices : [])
+        .map((n) => Number(n))
+        .filter((n) => Number.isFinite(n) && n > 0)
+        .map((n) => n.toFixed(2))
+    );
+    const parsed = parsePricesFromText(clean);
+    if (!parsed.matches.length) {
+      return { price: null, regularPrice: null, cardPrice: null, originalPrice: null, currency: "" };
+    }
+    const currency = parsed.currency;
+    const sameCurr = parsed.matches.filter((m) => m.currency === currency).map((m) => m.value);
+    const active = [];
+    const struck = [];
+    for (const val of sameCurr) {
+      if (strikeSet.has(val.toFixed(2))) {
+        struck.push(val);
+      } else if (!active.some((a) => Math.abs(a - val) < 0.005)) {
+        active.push(val);
+      }
+    }
+    const mentionsOzonCard = /(?:ozon\s*(?:картой|карты|карта|bank|банк|卡)|с\s+картой|без\s+карты)/i.test(clean);
+    let regularPrice = null;
+    let cardPrice = null;
+    if (mentionsOzonCard && active.length >= 2) {
+      const pair = active.slice(0, 2);
+      cardPrice = Math.min(pair[0], pair[1]);
+      regularPrice = Math.max(pair[0], pair[1]);
+    } else if (mentionsOzonCard && active.length === 1 && /(?:с\s+ozon\s+картой|с\s+картой|使用\s*ozon\s*卡)/i.test(clean) && !/(?:без\s+ozon\s+карты|无\s*ozon\s*卡)/i.test(clean)) {
+      cardPrice = active[0];
+    } else if (active.length >= 1) {
+      regularPrice = active[0];
+    } else if (sameCurr.length >= 1) {
+      regularPrice = sameCurr[0];
+    }
+    const price = regularPrice ?? cardPrice ?? null;
+    const origCandidates = [
+      ...struck,
+      ...active.slice(mentionsOzonCard ? 2 : 1),
+    ].filter((v) => price !== null && v > price);
+    const originalPrice = origCandidates.length ? Math.max(...origCandidates) : null;
+    return { price, regularPrice, cardPrice, originalPrice, currency };
+  }
+
+  function hasNoReviewsText(text) {
+    return NO_REVIEWS_RE.test(cleanSpaces(text));
+  }
+
   const api = {
     cleanSpaces,
     extractSkuFromUrl,
+    extractDetailRouteFromApiUrl,
     canonicalProductUrl,
     upgradeImageUrl,
     isValidProductImage,
@@ -1302,9 +1841,17 @@
     currencySymbol,
     formatPrice,
     parsePricesFromText,
+    parseSinglePrice,
+    parseWebPriceBlock,
     parseRubPricesFromText,
     parseReviewsCount,
     parseRating,
+    hasNoReviewsText,
+    isLikelySellerName,
+    parseWeightToKg,
+    parseDimensionToCm,
+    parseDimensionTriplet,
+    applyAttributeToDetail,
     parseDeliveryDays,
     classifyOrigin,
     parseTileItem,

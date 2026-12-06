@@ -11,7 +11,12 @@
   const DISPLAY_GUARD_KEY = "championOzonDisplayAutoApplied";
   const FAVORITES_STORAGE_KEY = "gongluOzonFavorites";
   const MESSAGE_TYPE = "CHAMPION_OZON_API_DATA";
+  const URL_CHANGE_TYPE = "CHAMPION_OZON_URL_CHANGE";
+  const HOOK_READY_TYPE = "CHAMPION_OZON_HOOK_READY";
+  const MAX_DETAIL_CACHE = 24;
   const LOGO_URL = chrome.runtime.getURL("icons/icon48.png");
+  const EXTENSION_VERSION = String(chrome.runtime.getManifest?.()?.version || "").trim();
+  const VERSION_LABEL = EXTENSION_VERSION ? `v${EXTENSION_VERSION}` : "";
 
   const state = {
     connectionMode: "desktop",
@@ -39,9 +44,14 @@
     ozonCurrency: "",
     displaySwitching: false,
     apiProductsBySku: new Map(),
+    detailProductsBySku: new Map(),
+    seenApiSeqs: new Set(),
     cardRecords: new Map(), // sku -> { el, product, matched, reasons }
     selectedSkus: new Set(), // 仅用户手动勾选（用于批量收藏）
     detailProduct: null,
+    initialDocumentSku: Parser.extractSkuFromUrl(window.location.href),
+    initialSsrIngested: false,
+    currentDetailSku: /^\/product\/.+/i.test(window.location.pathname) ? Parser.extractSkuFromUrl(window.location.href) : "",
     currentUrl: window.location.href,
     scanTimer: null,
     toastTimer: null,
@@ -65,7 +75,9 @@
 
   function detectDomCurrency() {
     const scope =
-      document.querySelector('[data-widget="tileGridDesktop"], [data-widget="skuShelfGoods"], [data-widget="webPrice"]') ||
+      document.querySelector('[data-widget="webPrice"]') ||
+      document.querySelector('[data-widget="tileGridDesktop"]') ||
+      document.querySelector('[data-widget="skuShelfGoods"]') ||
       document.querySelector("main");
     const sample = Parser.cleanSpaces((scope?.innerText || "").slice(0, 6000));
     const parsed = Parser.parsePricesFromText(sample);
@@ -179,6 +191,7 @@
         delete cleanSaved.maxPrice;
         delete cleanSaved.hideImported;
         cleanSaved.displayMode = Filters.normalizeDisplayMode(cleanSaved.displayMode);
+        cleanSaved.deliveryDaysOp = Filters.normalizeDeliveryDaysOp(cleanSaved.deliveryDaysOp);
         state.filters = { ...Filters.DEFAULT_FILTERS, ...cleanSaved };
       }
       if (typeof stored[COLLAPSED_STORAGE_KEY] === "boolean") {
@@ -202,6 +215,7 @@
       delete toSave.minPrice;
       delete toSave.maxPrice;
       toSave.displayMode = Filters.normalizeDisplayMode(toSave.displayMode);
+      toSave.deliveryDaysOp = Filters.normalizeDeliveryDaysOp(toSave.deliveryDaysOp);
       await chrome.storage.local.set({ [FILTER_STORAGE_KEY]: toSave });
     } catch {}
   }
@@ -391,49 +405,143 @@
     renderPanelHeaderAndStats();
   }
 
-  function ingestWidgetStates(widgetStates, sourceUrl = "") {
+  function setCachedDetailProduct(sku, detail) {
+    const key = String(sku || "").trim();
+    if (!key || !detail) return;
+    if (state.detailProductsBySku.has(key)) {
+      state.detailProductsBySku.delete(key);
+    }
+    state.detailProductsBySku.set(key, detail);
+    while (state.detailProductsBySku.size > MAX_DETAIL_CACHE) {
+      const oldestKey = state.detailProductsBySku.keys().next().value;
+      state.detailProductsBySku.delete(oldestKey);
+    }
+  }
+
+  function ingestWidgetStates(widgetStates, sourceUrl = "", meta = {}) {
     if (!widgetStates || typeof widgetStates !== "object") return;
     const pageIsGlobal = Filters.isGlobalContextUrl(window.location.href);
+    const pageCurrency = state.ozonCurrency || detectDomCurrency() || "RUB";
     const catalogItems = Parser.parseCatalogWidgetStates(widgetStates, {
       origin: window.location.origin,
       pageIsGlobal,
+      pageCurrency,
     });
     for (const [sku, item] of catalogItems.entries()) {
       const prev = state.apiProductsBySku.get(sku);
       state.apiProductsBySku.set(sku, prev ? Parser.mergeProductData(prev, item) : item);
     }
 
-    if (isProductDetailPage()) {
-      const sku = Parser.extractSkuFromUrl(window.location.href);
+    // 严格校验 API 响应对应的商品 SKU，防止弹窗/推荐/旧规格延迟响应串入当前详情
+    const route = Parser.extractDetailRouteFromApiUrl(sourceUrl, meta);
+    if (route.isDetail && route.sku) {
+      const targetSku = route.sku;
+      const targetUrl = route.innerPath
+        ? `${window.location.origin}${route.innerPath}`
+        : `${window.location.origin}/product/${targetSku}/`;
       const detail = Parser.parseDetailWidgetStates(widgetStates, {
-        sku,
-        url: window.location.href,
+        sku: targetSku,
+        url: targetUrl,
         origin: window.location.origin,
-        pageIsGlobal,
+        pageIsGlobal: Filters.isGlobalContextUrl(meta?.pageUrl || window.location.href),
+        pageCurrency,
       });
       if (detail) {
-        const existing = state.detailProduct && state.detailProduct.sku === sku ? state.detailProduct : null;
-        state.detailProduct = Parser.mergeProductData(existing, detail);
-        renderDetailSection();
+        const existing = state.detailProductsBySku.get(targetSku) || null;
+        const merged = Parser.mergeProductData(existing, detail);
+        setCachedDetailProduct(targetSku, merged);
+        if (isProductDetailPage() && Parser.extractSkuFromUrl(window.location.href) === targetSku) {
+          const currentBase = state.detailProduct && state.detailProduct.sku === targetSku ? state.detailProduct : null;
+          state.detailProduct = currentBase && currentBase.source === "dom_detail"
+            ? Parser.mergeProductData(currentBase, merged)
+            : merged;
+          renderDetailSection();
+        }
       }
     }
     syncDisplaySwitchesUi();
-    if (catalogItems.size > 0 || sourceUrl) {
+    if (catalogItems.size > 0 || (route.isDetail && route.sku)) {
       scheduleScan();
     }
+  }
+
+  function handleUrlChange() {
+    const nextUrl = window.location.href;
+    if (nextUrl === state.currentUrl) return;
+    const prevWasDetail = isProductDetailPage(state.currentUrl);
+    const nextIsDetail = isProductDetailPage(nextUrl);
+    const prevSku = state.currentDetailSku;
+    const nextSku = nextIsDetail ? Parser.extractSkuFromUrl(nextUrl) : "";
+    state.currentUrl = nextUrl;
+    state.currentDetailSku = nextSku;
+
+    if (prevWasDetail && nextIsDetail && prevSku && prevSku === nextSku) {
+      // 同 SKU 仅 query/hash 变化（如滚动锚点、参数微调），保留已解析详情不误清
+      return;
+    }
+
+    if (nextIsDetail) {
+      // SPA 切规格/切详情禁止重读初始 SSR <script id="state-...">（该标签保留首次打开页面的旧 SKU 数据）
+      state.detailProduct = nextSku ? (state.detailProductsBySku.get(nextSku) || null) : null;
+      state.detailSearchSku = "";
+      state.detailSearchDraft = "";
+      state.detailShowFavorites = false;
+      state.selectedSkus.clear();
+      state.cardRecords.clear();
+      renderPanelMode();
+      renderDetailSection();
+      scheduleScan();
+      return;
+    }
+
+    state.detailProduct = null;
+    state.detailSearchSku = "";
+    state.detailSearchDraft = "";
+    state.detailShowFavorites = false;
+    state.selectedSkus.clear();
+    state.cardRecords.clear();
+    syncNativeFiltersFromCurrentUrl();
+    syncInputsFromState();
+    scheduleScan();
   }
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== window.location.origin) return;
     const msg = event.data;
-    if (!msg || msg.type !== MESSAGE_TYPE || !msg.payload) return;
-    ingestWidgetStates(msg.payload.widgetStates, msg.url);
+    if (!msg) return;
+    if (msg.type === URL_CHANGE_TYPE) {
+      handleUrlChange();
+      return;
+    }
+    if (msg.type !== MESSAGE_TYPE || !msg.payload) return;
+    if (typeof msg.seq === "number") {
+      if (state.seenApiSeqs.has(msg.seq)) return;
+      state.seenApiSeqs.add(msg.seq);
+      if (state.seenApiSeqs.size > 200) {
+        const first = state.seenApiSeqs.values().next().value;
+        state.seenApiSeqs.delete(first);
+      }
+    }
+    ingestWidgetStates(msg.payload.widgetStates, msg.url, {
+      seo: msg.payload.seo,
+      pageInfo: msg.payload.pageInfo,
+      pageUrl: msg.pageUrl || "",
+    });
   });
 
+  try {
+    window.postMessage({ type: HOOK_READY_TYPE }, window.location.origin);
+  } catch {}
+
   function ingestInitialSsrStates() {
+    if (state.initialSsrIngested) return;
+    state.initialSsrIngested = true;
     const ssrStates = Parser.extractSsrWidgetStates(document);
     if (Object.keys(ssrStates).length > 0) {
-      ingestWidgetStates(ssrStates, window.location.href);
+      const initialUrl = state.initialDocumentSku
+        ? `${window.location.origin}/product/${state.initialDocumentSku}/`
+        : window.location.href;
+      ingestWidgetStates(ssrStates, initialUrl, { pageUrl: window.location.href });
     }
   }
 
@@ -509,41 +617,193 @@
     return Boolean(getFavoriteRecord(productOrSku));
   }
 
+  function extractStrikethroughPricesFromElement(root) {
+    const out = [];
+    if (!root) return out;
+    const nodes = root.querySelectorAll("s, del, span, div");
+    for (const el of nodes) {
+      if (el.children.length > 0 && el.tagName !== "S" && el.tagName !== "DEL") continue;
+      const text = Parser.cleanSpaces(el.textContent || "");
+      if (!text || text.length > 36) continue;
+      let struck = el.tagName === "S" || el.tagName === "DEL";
+      if (!struck) {
+        try {
+          const style = window.getComputedStyle(el);
+          const dec = style.textDecorationLine || style.textDecoration || "";
+          struck = dec.includes("line-through");
+        } catch {}
+      }
+      if (!struck) continue;
+      const parsed = Parser.parsePricesFromText(text);
+      for (const m of parsed.matches) out.push(m.value);
+    }
+    return out;
+  }
+
+  function extractSellerNameFromDom() {
+    const sellerEl = document.querySelector('[data-widget="webCurrentSeller"]');
+    if (!sellerEl) return "";
+    const links = sellerEl.querySelectorAll('a[href*="/seller/"]');
+    for (const a of links) {
+      const titleAttr = Parser.cleanSpaces(a.getAttribute("title") || "");
+      if (Parser.isLikelySellerName(titleAttr)) return titleAttr;
+      const text = Parser.cleanSpaces(a.textContent || "");
+      if (Parser.isLikelySellerName(text)) return text;
+    }
+    const lines = String(sellerEl.innerText || "")
+      .split(/\n+/)
+      .map((s) => Parser.cleanSpaces(s))
+      .filter(Boolean);
+    for (const line of lines) {
+      if (Parser.isLikelySellerName(line)) return line;
+    }
+    return "";
+  }
+
+  function extractCharacteristicsFromDom(detail) {
+    const containers = [
+      { el: document.querySelector('[data-widget="webShortCharacteristics"]'), allowOverwrite: false },
+      { el: document.querySelector('[data-widget="webCharacteristics"]'), allowOverwrite: true },
+    ];
+    for (const { el, allowOverwrite } of containers) {
+      if (!el) continue;
+      for (const dl of el.querySelectorAll("dl")) {
+        const dt = dl.querySelector("dt");
+        const dd = dl.querySelector("dd");
+        if (!dt || !dd) continue;
+        const name = Parser.cleanSpaces(dt.textContent || "");
+        const val = Parser.cleanSpaces(dd.textContent || "");
+        if (name && val) {
+          Parser.applyAttributeToDetail(detail, name, val, {
+            recordAttribute: true,
+            allowOverwrite,
+          });
+        }
+      }
+    }
+    // 规格选择器（如 "商品重量，克: 150"）仅在参数表未提供重量/尺寸时作补充
+    if (!detail.weight_kg || !detail.dimensions.length_cm) {
+      const aspectsEl = document.querySelector('[data-widget="webAspects"]');
+      if (aspectsEl) {
+        for (const group of aspectsEl.querySelectorAll(":scope > div > div, :scope > div")) {
+          const labelMatch = Parser.cleanSpaces(group.textContent || "").match(/^([^:：\n]{2,32})[:：]/);
+          if (!labelMatch) continue;
+          const label = labelMatch[1];
+          if (!/(?:вес|weight|重量|净重|毛重|размер|габарит|尺寸|длина|长度|ширина|宽度|высота|高度)/i.test(label)) {
+            continue;
+          }
+          const activeEl = group.querySelector('[aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [aria-current="true"], [data-active="true"], [data-selected="true"]');
+          if (!activeEl) continue;
+          const valLines = String(activeEl.innerText || "")
+            .split(/\n+/)
+            .map((s) => Parser.cleanSpaces(s))
+            .filter((s) => s && !/[¥￥₽$€]/.test(s) && !/优势|скидк|выгод/i.test(s));
+          if (valLines.length > 0) {
+            Parser.applyAttributeToDetail(detail, label, valLines[0], {
+              recordAttribute: false,
+              allowOverwrite: false,
+            });
+          }
+        }
+      }
+    }
+  }
+
   function buildDetailProductFromDomFallback() {
     const sku = Parser.extractSkuFromUrl(window.location.href);
-    const h1 = document.querySelector("h1");
+    const h1 = document.querySelector('[data-widget="webProductHeading"] h1, h1');
     const title = Parser.cleanSpaces(
       h1 ? h1.textContent : document.title.replace(/\s*(?:——|—|-)\s*(?:купить|在OZON).*$/i, "")
     );
-    const mainEl = document.querySelector("main") || document.body;
-    const text = Parser.cleanSpaces(mainEl ? mainEl.innerText.slice(0, 6000) : "");
-    const parsedPrices = Parser.parsePricesFromText(text);
-    const currency = parsedPrices.currency || getActiveCurrency();
+    // 价格严格限定在 webPrice 容器，禁止扫整页 main（防止误抓 15,76 ¥/100 克 单价、优惠券或推荐商品）
+    const priceEl = document.querySelector('[data-widget="webPrice"]');
+    const priceParsed = priceEl
+      ? Parser.parseWebPriceBlock(priceEl.innerText || "", extractStrikethroughPricesFromElement(priceEl))
+      : { price: null, regularPrice: null, cardPrice: null, originalPrice: null, currency: "" };
+    const currency = priceParsed.currency || (priceParsed.price !== null ? getActiveCurrency() : "");
+
+    // 图片严格限定在主图画廊容器，避免混入推荐商品和店铺头像
     const imgs = [];
-    for (const img of document.querySelectorAll('img[src*="ozone.ru"], img[src*="ozon.ru"]')) {
-      const rect = img.getBoundingClientRect();
-      if (rect.width < 120 || rect.height < 120) continue;
-      const upgraded = Parser.upgradeImageUrl(img.getAttribute("src") || "");
-      if (upgraded && Parser.isValidProductImage(upgraded) && !imgs.includes(upgraded)) {
-        imgs.push(upgraded);
+    const galleryEl = document.querySelector('[data-widget="webGallery"], [data-widget="webProductGallery"]');
+    if (galleryEl) {
+      for (const img of galleryEl.querySelectorAll('img[src*="ozone.ru"], img[src*="ozon.ru"], img[data-src*="ozone.ru"], img[data-src*="ozon.ru"]')) {
+        const src = img.getAttribute("src") || img.getAttribute("data-src") || "";
+        const upgraded = Parser.upgradeImageUrl(src);
+        if (upgraded && Parser.isValidProductImage(upgraded) && !imgs.includes(upgraded)) {
+          imgs.push(upgraded);
+        }
+        if (imgs.length >= 20) break;
       }
-      if (imgs.length >= 12) break;
     }
-    const originInfo = Parser.classifyOrigin(text, {
-      pageIsGlobal: Filters.isGlobalContextUrl(window.location.href),
-    });
-    const otherSellersMatch = text.match(/(\d+)\s*(?:продав|предложен|个其他卖家|个卖家|家商店)/i);
-    return {
+
+    // 发货地/时效严格限定在配送、加购与清关容器，避免被营销横幅或推荐商品 "明天达" 污染
+    const deliverySelectors = [
+      '[data-widget="webDelivery"]',
+      '[data-widget="webAddToCart"]',
+      '[data-widget="webCustoms"]',
+      '[data-widget="webCrossborder"]',
+    ];
+    const deliveryParts = [];
+    for (const sel of deliverySelectors) {
+      for (const node of document.querySelectorAll(sel)) {
+        const t = Parser.cleanSpaces(node.innerText || "");
+        if (t) deliveryParts.push(t);
+      }
+    }
+    const deliveryScopeText = deliveryParts.join(" | ");
+    const originInfo = deliveryScopeText
+      ? Parser.classifyOrigin(deliveryScopeText, {
+          pageIsGlobal: Filters.isGlobalContextUrl(window.location.href),
+        })
+      : { origin: "unknown", originLabel: "未明确", originReason: "", deliveryDays: null };
+
+    // 评分/评论严格限定在当前商品评分 widget，识别 "没有评论 / Нет отзывов" 防止误抓推荐商品评分
+    const scoreEl = document.querySelector(
+      '[data-widget="webSingleProductScore"], [data-widget="webReviewProductScore"], [data-widget="webProductScore"]'
+    );
+    let rating = null;
+    let reviewsCount = null;
+    let noReviews = false;
+    if (scoreEl) {
+      const scoreText = Parser.cleanSpaces(scoreEl.innerText || "");
+      if (Parser.hasNoReviewsText(scoreText)) {
+        noReviews = true;
+        reviewsCount = 0;
+        rating = null;
+      } else {
+        rating = Parser.parseRating(scoreText);
+        reviewsCount = Parser.parseReviewsCount(scoreText);
+      }
+    }
+
+    const sellerName = extractSellerNameFromDom();
+    const otherOffersEl = document.querySelector(
+      '[data-widget="webOtherOffers"], [data-widget="webOtherSellers"], [data-widget="webCheapestOffer"]'
+    );
+    const otherOffersText = otherOffersEl ? Parser.cleanSpaces(otherOffersEl.innerText || "") : "";
+    const otherSellersMatch = otherOffersText.match(/(\d+)\s*(?:продав|предложен|маг|个其他卖家|个卖家|家商店)/i);
+
+    const detail = {
       sku,
       url: Parser.canonicalProductUrl(window.location.href),
       title: title || `Ozon 商品 ${sku}`,
-      price: parsedPrices.price,
-      originalPrice: parsedPrices.originalPrice,
-      priceRub: currency === "RUB" ? parsedPrices.price : null,
-      originalPriceRub: currency === "RUB" ? parsedPrices.originalPrice : null,
+      price: priceParsed.price,
+      regularPrice: priceParsed.regularPrice,
+      cardPrice: priceParsed.cardPrice,
+      originalPrice: priceParsed.originalPrice,
+      priceRub: currency === "RUB" ? priceParsed.price : null,
+      originalPriceRub: currency === "RUB" ? priceParsed.originalPrice : null,
       currency,
-      rating: Parser.parseRating(text),
-      reviewsCount: Parser.parseReviewsCount(text),
+      rating,
+      reviewsCount,
+      noReviews,
+      brand: "",
+      model: "",
+      material: "",
+      weight_kg: "",
+      dimensions: {},
+      attributes: {},
+      sellerName,
       origin: originInfo.origin,
       originLabel: originInfo.originLabel,
       originReason: originInfo.originReason,
@@ -554,18 +814,22 @@
       otherSellersCount: otherSellersMatch ? Number(otherSellersMatch[1]) : null,
       source: "dom_detail",
     };
+    extractCharacteristicsFromDom(detail);
+    return detail;
   }
 
   function buildOzonSearchRef(product, searchType, searchQuery = "") {
     if (!product) return null;
     const sku = String(product.sku || Parser.extractSkuFromUrl(product.url || "") || "").trim();
-    const price = product.price ?? product.priceRub ?? null;
+    const price = product.regularPrice ?? product.price ?? product.cardPrice ?? product.priceRub ?? null;
     const currency = String(product.currency || getActiveCurrency() || "RUB").toUpperCase();
     return {
       sku,
       url: Parser.canonicalProductUrl(product.url || (sku ? `https://www.ozon.ru/product/${sku}/` : "")),
       title: Parser.cleanSpaces(product.title || (sku ? `Ozon 商品 ${sku}` : "")),
       price,
+      regularPrice: product.regularPrice ?? null,
+      cardPrice: product.cardPrice ?? null,
       currency,
       priceLabel: Parser.formatPrice(price, currency),
       mainImage: Parser.upgradeImageUrl(product.mainImage || (product.images && product.images[0]) || ""),
@@ -990,8 +1254,15 @@
   function scanPage() {
     if (isProductDetailPage()) {
       const domDetail = buildDetailProductFromDomFallback();
-      if (state.detailProduct && state.detailProduct.sku === domDetail.sku) {
-        state.detailProduct = Parser.mergeProductData(domDetail, state.detailProduct);
+      const apiCached = domDetail.sku ? (state.detailProductsBySku.get(domDetail.sku) || null) : null;
+      if (apiCached) {
+        // API 数据为主，DOM 负责补齐懒加载后渲染出的卖家/跨境配送/参数/重量等缺失项
+        state.detailProduct = Parser.mergeProductData(domDetail, apiCached);
+      } else if (state.detailProduct && state.detailProduct.sku === domDetail.sku) {
+        // 同为 DOM 兜底时，用最新 DOM 刷新旧 DOM，防止早期半渲染结果锁死
+        state.detailProduct = state.detailProduct.source === "detail_api"
+          ? Parser.mergeProductData(domDetail, state.detailProduct)
+          : Parser.mergeProductData(state.detailProduct, domDetail);
       } else {
         state.detailProduct = domDetail;
       }
@@ -1215,6 +1486,24 @@
           border-radius: var(--ce-radius-control);
           font-size: 11px;
           color: var(--ce-text-secondary);
+        }
+        .ce-status-right {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          flex: 0 0 auto;
+        }
+        .ce-ver-badge {
+          font-size: 10px;
+          font-weight: 600;
+          line-height: 1.4;
+          padding: 0 5px;
+          border-radius: var(--ce-radius-badge);
+          background: var(--ce-surface-page);
+          border: 1px solid var(--ce-border);
+          color: var(--ce-text-muted);
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
         }
         .ce-ozon-bar {
           display: flex;
@@ -1566,7 +1855,7 @@
         .ce-toast.error { background: #be123c; }
       </style>
 
-      <button type="button" id="ce-fab" class="ce-fab">
+      <button type="button" id="ce-fab" class="ce-fab" title="${escapeHtml(VERSION_LABEL ? `gongluErp 选品 ${VERSION_LABEL}` : "gongluErp 选品")}">
         <img src="${LOGO_URL}" alt="" style="width:16px;height:16px;border-radius:4px;" />
         <span class="ce-fab-dot"></span>
         <span>gongluErp 选品</span>
@@ -1575,7 +1864,7 @@
       <div id="ce-panel" class="ce-panel">
         <!-- 吸顶标题栏 -->
         <div class="ce-head">
-          <div class="ce-title">
+          <div class="ce-title" title="${escapeHtml(VERSION_LABEL ? `gongluErp · Ozon 选品 ${VERSION_LABEL}` : "gongluErp · Ozon 选品")}">
             <span class="ce-logo-box"><img src="${LOGO_URL}" alt="" /></span>
             <span id="ce-dot" class="ce-dot"></span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">gongluErp · Ozon 选品</span>
@@ -1589,8 +1878,11 @@
         <!-- 固定顶部摘要区 -->
         <div class="ce-top-fixed">
           <div class="ce-status-bar">
-            <span id="ce-erp-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">连接 gongluErp 中...</span>
-            <button type="button" id="ce-quick-pair" class="ce-btn primary" style="display:none;flex:0 0 auto;padding:2px 8px;font-size:10.5px;">一键配对</button>
+            <span id="ce-erp-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">连接 gongluErp 中...</span>
+            <span class="ce-status-right">
+              <button type="button" id="ce-quick-pair" class="ce-btn primary" style="display:none;flex:0 0 auto;padding:2px 8px;font-size:10.5px;">一键配对</button>
+              ${VERSION_LABEL ? `<span id="ce-ext-version" class="ce-ver-badge" title="当前插件版本">${escapeHtml(VERSION_LABEL)}</span>` : ""}
+            </span>
           </div>
 
           <div class="ce-ozon-bar">
@@ -1708,8 +2000,14 @@
                 </div>
 
                 <div class="ce-row">
-                  <input id="ce-min-rating" class="ce-input" type="number" min="1" max="5" step="0.1" placeholder="评分 ≥ 如4.8" />
-                  <input id="ce-max-days" class="ce-input" type="number" min="0" step="1" placeholder="送达 ≤ 天" />
+                  <input id="ce-min-rating" class="ce-input" style="flex:0.88;min-width:0;" type="number" min="1" max="5" step="0.1" placeholder="评分 ≥ 如4.8" />
+                  <div style="flex:1.12;display:flex;gap:3px;align-items:center;min-width:0;">
+                    <select id="ce-days-op" class="ce-select compact" style="padding:5px 4px;font-size:11.5px;font-weight:600;text-align:center;" title="送达天数运算符：≦ 不超过 / ≧ 不少于">
+                      <option value="lte">≦</option>
+                      <option value="gte">≧</option>
+                    </select>
+                    <input id="ce-max-days" class="ce-input" style="flex:1;min-width:0;" type="number" min="0" step="1" placeholder="送达 ≦ 天" />
+                  </div>
                 </div>
 
                 <div class="ce-row">
@@ -2074,16 +2372,48 @@
       state.detailSearchDraft = Parser.build1688TitleQuery(p.title);
     }
 
-    const priceDisplay = Parser.formatPrice(p.price ?? p.priceRub, p.currency || getActiveCurrency()) || "未知";
+    const activeCurrency = p.currency || getActiveCurrency();
+    const regularNum = p.regularPrice !== null && p.regularPrice !== undefined ? Number(p.regularPrice) : null;
+    const cardNum = p.cardPrice !== null && p.cardPrice !== undefined ? Number(p.cardPrice) : null;
+    const primaryNum = regularNum ?? p.price ?? cardNum ?? p.priceRub ?? null;
+    const priceDisplay = Parser.formatPrice(primaryNum, activeCurrency) || "未知";
+    const hasDistinctCardAndRegular =
+      regularNum !== null &&
+      cardNum !== null &&
+      Number.isFinite(regularNum) &&
+      Number.isFinite(cardNum) &&
+      Math.abs(regularNum - cardNum) >= 0.005;
+    let priceLabelSuffix = "";
+    let priceSubHtml = "";
+    if (hasDistinctCardAndRegular) {
+      priceLabelSuffix = " · 普通价";
+      priceSubHtml = `<div style="font-size:10px;color:var(--ce-text-muted);margin-top:1px;font-weight:500;">Ozon卡价 ${escapeHtml(Parser.formatPrice(cardNum, activeCurrency))}</div>`;
+    } else if (regularNum === null && cardNum !== null && Number.isFinite(cardNum)) {
+      priceLabelSuffix = " · Ozon卡";
+      priceSubHtml = `<div style="font-size:10px;color:var(--ce-text-muted);margin-top:1px;font-weight:500;">仅识别到 Ozon 卡价</div>`;
+    } else if (p.originalPrice && primaryNum && p.originalPrice > primaryNum) {
+      priceSubHtml = `<div style="font-size:10px;color:var(--ce-text-muted);margin-top:1px;font-weight:500;">原价 <s>${escapeHtml(Parser.formatPrice(p.originalPrice, activeCurrency))}</s></div>`;
+    }
+    const deliveryDaysLabel =
+      p.deliveryDays !== null && p.deliveryDays !== undefined
+        ? (p.deliveryDays === 0 ? "今日达" : p.deliveryDays === 1 ? "明日达" : `约${p.deliveryDays}天`)
+        : "";
+    const ratingDisplay =
+      p.noReviews || p.reviewsCount === 0
+        ? "暂无评价"
+        : `${p.rating ?? "-"} ★ · ${p.reviewsCount ?? "-"} 评`;
     const favRecord = getFavoriteRecord(sku);
     const favorited = Boolean(favRecord);
     const dimParts = [p.dimensions?.length_cm, p.dimensions?.width_cm, p.dimensions?.height_cm].filter(Boolean);
     const dimText = dimParts.length === 3 ? `${dimParts.join("×")} cm` : "未识别";
     const weightText = p.weight_kg ? `${p.weight_kg} kg` : "未识别";
     const sellerText =
-      p.otherSellersCount !== null && p.otherSellersCount !== undefined
-        ? `${p.otherSellersCount} 个其他卖家`
-        : p.sellerName || "未识别";
+      p.sellerName && p.otherSellersCount !== null && p.otherSellersCount !== undefined
+        ? `${p.sellerName} (+${p.otherSellersCount} 跟卖)`
+        : p.sellerName ||
+          (p.otherSellersCount !== null && p.otherSellersCount !== undefined
+            ? `${p.otherSellersCount} 个其他卖家`
+            : "未识别");
     const offers = Array.isArray(favRecord?.matchedOffers) ? favRecord.matchedOffers : [];
     const offersHtml = offers.length
       ? `<div class="ce-group">
@@ -2099,9 +2429,9 @@
     sec.innerHTML = `
       <div style="font-weight:700;font-size:12px;line-height:1.4;color:var(--ce-text-primary);">${escapeHtml(p.title)}</div>
       <div class="ce-detail-meta">
-        <div class="ce-detail-kv"><span>当前售价 (${escapeHtml(p.currency || getActiveCurrency())})</span><b style="color:var(--ce-primary-700);">${escapeHtml(priceDisplay)}</b></div>
-        <div class="ce-detail-kv"><span>发货地 / 时效</span><b>${escapeHtml(p.originLabel)}${p.deliveryDays !== null && p.deliveryDays !== undefined ? ` · 约${p.deliveryDays}天` : ""}</b></div>
-        <div class="ce-detail-kv"><span>评分 / 评论</span><b>${p.rating ?? "-"} ★ · ${p.reviewsCount ?? "-"} 评</b></div>
+        <div class="ce-detail-kv"><span>当前售价 (${escapeHtml(activeCurrency)})${priceLabelSuffix}</span><b style="color:var(--ce-primary-700);">${escapeHtml(priceDisplay)}</b>${priceSubHtml}</div>
+        <div class="ce-detail-kv" title="${escapeHtml(p.originReason || p.deliveryText || "")}"><span>发货地 / 时效</span><b>${escapeHtml(p.originLabel)}${deliveryDaysLabel ? ` · ${deliveryDaysLabel}` : ""}</b></div>
+        <div class="ce-detail-kv"><span>评分 / 评论</span><b>${escapeHtml(ratingDisplay)}</b></div>
         <div class="ce-detail-kv"><span>卖家 / 跟卖</span><b>${escapeHtml(sellerText)}</b></div>
         <div class="ce-detail-kv"><span>预估重量 / 尺寸</span><b>${escapeHtml(weightText)} · ${escapeHtml(dimText)}</b></div>
         <div class="ce-detail-kv"><span>已识别图片 / 参数</span><b>${(p.images || []).length} 张 · ${Object.keys(p.attributes || {}).length} 项</b></div>
@@ -2226,10 +2556,14 @@
 
     const conflictEl = shadowRoot.getElementById("ce-filter-conflict");
     if (conflictEl) {
-      const maxDays = Filters.toOptionalNumber(state.filters.maxDeliveryDays);
-      if (state.filters.origin === "china_global" && maxDays !== null && maxDays <= 11) {
+      const targetDays = Filters.toOptionalNumber(state.filters.maxDeliveryDays);
+      const daysOp = Filters.normalizeDeliveryDaysOp(state.filters.deliveryDaysOp);
+      if (state.filters.origin === "china_global" && daysOp === "lte" && targetDays !== null && targetDays <= 11) {
         conflictEl.style.display = "block";
-        conflictEl.textContent = `提示：中国馆/海外发货通常需 12–25 天，当前「送达 ≤ ${maxDays} 天」可能会过滤掉全部跨境商品，建议清空或放宽。`;
+        conflictEl.textContent = `提示：中国馆/海外发货通常需 12–25 天，当前「送达 ≦ ${targetDays} 天」可能会过滤掉全部跨境商品，建议切为 ≧ 或放宽。`;
+      } else if (state.filters.origin === "local_ru" && daysOp === "gte" && targetDays !== null && targetDays >= 7) {
+        conflictEl.style.display = "block";
+        conflictEl.textContent = `提示：俄区本土发货通常为 0–6 天，当前「送达 ≧ ${targetDays} 天」可能会过滤掉全部本土商品，建议切为 ≦ 或清空。`;
       } else {
         conflictEl.style.display = "none";
       }
@@ -2261,8 +2595,14 @@
     bindVal("ce-max-price", n.maxPrice);
     bindVal("ce-native-sorting", n.sorting);
     bindVal("ce-native-delivery", n.delivery);
+    const daysOp = Filters.normalizeDeliveryDaysOp(f.deliveryDaysOp);
     bindVal("ce-min-rating", f.minRating);
+    bindVal("ce-days-op", daysOp);
     bindVal("ce-max-days", f.maxDeliveryDays);
+    const daysInput = shadowRoot.getElementById("ce-max-days");
+    if (daysInput) {
+      daysInput.placeholder = daysOp === "gte" ? "送达 ≧ 天" : "送达 ≦ 天";
+    }
     bindVal("ce-min-reviews", f.minReviews);
     bindVal("ce-max-reviews", f.maxReviews);
     bindVal("ce-inc-kw", f.includeKeywords);
@@ -2283,6 +2623,7 @@
   function updateFilter(patch) {
     state.filters = { ...state.filters, ...patch };
     state.filters.displayMode = Filters.normalizeDisplayMode(state.filters.displayMode);
+    state.filters.deliveryDaysOp = Filters.normalizeDeliveryDaysOp(state.filters.deliveryDaysOp);
     persistFilters();
     syncInputsFromState();
     refreshAllCardBadges();
@@ -2393,6 +2734,7 @@
 
     const inputMap = [
       ["ce-min-rating", "minRating", "input"],
+      ["ce-days-op", "deliveryDaysOp", "change"],
       ["ce-max-days", "maxDeliveryDays", "input"],
       ["ce-min-reviews", "minReviews", "input"],
       ["ce-max-reviews", "maxReviews", "input"],
@@ -2514,21 +2856,8 @@
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
-    setInterval(() => {
-      if (window.location.href !== state.currentUrl) {
-        state.currentUrl = window.location.href;
-        state.detailProduct = null;
-        state.detailSearchSku = "";
-        state.detailSearchDraft = "";
-        state.detailShowFavorites = false;
-        state.selectedSkus.clear();
-        state.cardRecords.clear();
-        syncNativeFiltersFromCurrentUrl();
-        syncInputsFromState();
-        ingestInitialSsrStates();
-        scheduleScan();
-      }
-    }, 700);
+    window.addEventListener("popstate", handleUrlChange);
+    setInterval(handleUrlChange, 1000);
 
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;

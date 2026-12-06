@@ -11,6 +11,8 @@
   const FAVORITES_STORAGE_KEY = "gongluOzonFavorites";
   const DIM_IMPORTED_STORAGE_KEY = "gonglu1688DimImported";
   const LOGO_URL = chrome.runtime.getURL("icons/icon48.png");
+  const EXTENSION_VERSION = String(chrome.runtime.getManifest?.()?.version || "").trim();
+  const VERSION_LABEL = EXTENSION_VERSION ? `v${EXTENSION_VERSION}` : "";
 
   const state = {
     connectionMode: "desktop",
@@ -1071,6 +1073,24 @@
           font-size: 11px;
           color: var(--ce-text-secondary);
         }
+        .ce-status-right {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          flex: 0 0 auto;
+        }
+        .ce-ver-badge {
+          font-size: 10px;
+          font-weight: 600;
+          line-height: 1.4;
+          padding: 0 5px;
+          border-radius: 3px;
+          background: var(--ce-surface-page);
+          border: 1px solid var(--ce-border);
+          color: var(--ce-text-muted);
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+        }
         .ce-tabs {
           display: grid;
           grid-template-columns: 1fr 1fr;
@@ -1223,7 +1243,7 @@
         .ce-toast.error { background: #be123c; }
       </style>
 
-      <button type="button" id="ce1688-fab" class="ce-fab">
+      <button type="button" id="ce1688-fab" class="ce-fab" title="${escapeHtml(VERSION_LABEL ? `gongluErp 采集 ${VERSION_LABEL}` : "gongluErp 采集")}">
         <img src="${LOGO_URL}" alt="" style="width:16px;height:16px;border-radius:4px;" />
         <span class="ce-fab-dot"></span>
         <span>gongluErp 采集</span>
@@ -1231,7 +1251,7 @@
 
       <div id="ce1688-panel" class="ce-panel">
         <div class="ce-head">
-          <div class="ce-title">
+          <div class="ce-title" title="${escapeHtml(VERSION_LABEL ? `gongluErp · 1688 采集 ${VERSION_LABEL}` : "gongluErp · 1688 采集")}">
             <span class="ce-logo"><img src="${LOGO_URL}" alt="" /></span>
             <span id="ce1688-dot" class="ce-dot"></span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">gongluErp · 1688 采集</span>
@@ -1244,8 +1264,11 @@
 
         <div class="ce-top">
           <div class="ce-status">
-            <span id="ce1688-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">连接 gongluErp 中...</span>
-            <button type="button" id="ce1688-pair" class="ce-btn primary" style="display:none;padding:2px 7px;font-size:10.5px;">一键配对</button>
+            <span id="ce1688-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">连接 gongluErp 中...</span>
+            <span class="ce-status-right">
+              <button type="button" id="ce1688-pair" class="ce-btn primary" style="display:none;padding:2px 7px;font-size:10.5px;">一键配对</button>
+              ${VERSION_LABEL ? `<span id="ce1688-ext-version" class="ce-ver-badge" title="当前插件版本">${escapeHtml(VERSION_LABEL)}</span>` : ""}
+            </span>
           </div>
           <div class="ce-tabs">
             <button type="button" id="ce1688-tab-current" class="active">当前页采集</button>

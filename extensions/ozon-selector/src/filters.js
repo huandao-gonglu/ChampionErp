@@ -37,6 +37,7 @@
     minReviews: "",
     maxReviews: "",
     maxDeliveryDays: "",
+    deliveryDaysOp: "lte", // lte (≦) | gte (≧)
     includeKeywords: "",
     excludeKeywords: "",
     hideAds: false,
@@ -61,6 +62,14 @@
   function normalizeDisplayMode(mode) {
     if (mode === "placeholder" || mode === "hide") return "placeholder";
     return "dim";
+  }
+
+  function normalizeDeliveryDaysOp(op) {
+    const clean = String(op || "").trim().toLowerCase();
+    if (clean === "gte" || clean === ">=" || clean === "≥" || clean === "≧") {
+      return "gte";
+    }
+    return "lte";
   }
 
   function splitKeywords(raw) {
@@ -120,11 +129,16 @@
       }
     }
 
-    // 5. 预计送达天数上限
-    const maxDays = toOptionalNumber(f.maxDeliveryDays);
-    if (maxDays !== null) {
-      if (product.deliveryDays === null || product.deliveryDays === undefined || product.deliveryDays > maxDays) {
-        reasons.push(`送达超过 ${maxDays} 天`);
+    // 5. 预计送达天数（支持 ≦ / ≧ 运算符）
+    const targetDays = toOptionalNumber(f.maxDeliveryDays);
+    const daysOp = normalizeDeliveryDaysOp(f.deliveryDaysOp);
+    if (targetDays !== null) {
+      if (product.deliveryDays === null || product.deliveryDays === undefined) {
+        reasons.push("缺少送达天数");
+      } else if (daysOp === "gte" && product.deliveryDays < targetDays) {
+        reasons.push(`送达少于 ${targetDays} 天`);
+      } else if (daysOp === "lte" && product.deliveryDays > targetDays) {
+        reasons.push(`送达超过 ${targetDays} 天`);
       }
     }
 
@@ -381,6 +395,7 @@
     CHINA_CATEGORY_PRESETS,
     toOptionalNumber,
     normalizeDisplayMode,
+    normalizeDeliveryDaysOp,
     splitKeywords,
     evaluateProduct,
     hasActiveFilters,

@@ -305,3 +305,646 @@ def test_merge_collected_skus_keeps_and_recomputes_bundle():
     assert bundle["cost_cny"] == "28"
     assert bundle["supplier_stock"] == "2"
     assert bundle["package_dimensions"]["weight_kg"] == "1.2"
+
+
+def _make_bundle_quote(
+    product: dict,
+    bundle_fact: dict,
+    *,
+    platform: str,
+    site: str,
+    category_id: str,
+    currency: str,
+    currency_fingerprint: str,
+    amount: str,
+    extra_basis: dict | None = None,
+    sites_to_sell: list[dict] | None = None,
+) -> dict:
+    from decimal import Decimal
+    from erp_web.services.pricing_service import pricing_calculation_fingerprint
+
+    dims = bundle_fact["package_dimensions"]
+    fee_amount = str(Decimal(str(amount)) * Decimal("0.1"))
+    basis = {
+        "listing_currency": currency,
+        "currency_fingerprint": currency_fingerprint,
+        "cost_cny": bundle_fact["cost_cny"],
+        "length_cm": dims["length_cm"],
+        "width_cm": dims["width_cm"],
+        "height_cm": dims["height_cm"],
+        "weight_kg": dims["weight_kg"],
+        "battery": bool(bundle_fact.get("battery")),
+        "liquid": bool(bundle_fact.get("liquid")),
+        "domestic_freight_cny": 0,
+        "packaging_cost_cny": 0,
+        "other_cost_cny": 0,
+        "return_rate_percent": 0,
+        "return_handling_cost_cny": 0,
+        "return_disposition": "discard",
+        "commission_percent": "10",
+        "commission_evidence": {
+            "source": "platform_api",
+            "purpose": "prelisting",
+            "endpoint": f"/mock/{platform}/prelisting",
+            "category_id": category_id,
+            "price": {"amount": amount, "currency": currency},
+            "amount": fee_amount,
+            "currency": currency,
+            "quoted_at": "2026-12-06T00:00:00Z",
+        },
+        "bundle_basis": build_bundle_basis(product, bundle_fact, compact=True),
+        **(extra_basis or {}),
+    }
+    if sites_to_sell is not None:
+        basis["sites_to_sell"] = sites_to_sell
+    fp = pricing_calculation_fingerprint(basis)
+    quote: dict = {
+        "ok": True,
+        "listing_currency": currency,
+        "currency_fingerprint": currency_fingerprint,
+        "applied_price": {"amount": amount, "currency": currency},
+        "calculation_basis": basis,
+        "calculation_fingerprint": fp,
+    }
+    if sites_to_sell is not None:
+        quote["sites_to_sell"] = sites_to_sell
+        quote["destination_results"] = [
+            {
+                "site_id": item["site_id"],
+                "logistic_type": item["logistic_type"],
+                "pricing_model": item.get("pricing_model", "net_proceeds"),
+                "net_proceeds": (
+                    dict(item["net_proceeds"])
+                    if isinstance(item["net_proceeds"], dict)
+                    else {"amount": str(item["net_proceeds"]), "currency": currency}
+                ),
+                "calculation_fingerprint": fp,
+            }
+            for item in sites_to_sell
+        ]
+    return {
+        "applied": True,
+        "targets": {f"{platform}:{site}".lower(): quote},
+    }
+
+
+def test_bundle_only_publish_yandex_manual_and_ai_flows(tmp_path, monkeypatch):
+    """仅勾选组合 SKU（未勾选单品子 SKU 且子 SKU 缺少三边尺寸与核价）时，手动与 AI 预检、payload 构造与入队均正常通过。"""
+    from copy import deepcopy
+    from datetime import datetime, timezone
+
+    from erp_web.services.listing_currency_service import (
+        store_identity_for_platform,
+        store_listing_currency_from_auth,
+    )
+    from erp_web.runtime_units import (
+        publish_capabilities,
+        publish_context as publish_context_mod,
+        publish_workflows,
+    )
+    from erp_web.runtime_units.order_source_bindings import bindings_from_publish_job
+    from erp_web.runtime_units.publish_adapter import YandexPublishingAdapter
+    from erp_web.runtime_units.sku_publish_adapter import SkuGroupPublishingAdapter
+    from erp_web.schemas.category_definition import CategoryAttributeDefinition, CategoryDefinition
+    from erp_web.schemas.publish_capabilities import (
+        ProductPublishCapabilityRequest,
+        ProductPublishRequest,
+        ProductPublishValidateBatchRequest,
+        ProductPublishValidateRequest,
+        PublishRequestConfirmation,
+    )
+    from tests.yandex_logistics_support import PLAN, install_logistics
+
+    class _CaptureBus:
+        def __init__(self):
+            self.calls: list[dict] = []
+
+        def close(self):
+            return None
+
+        def recover_publish_job(self, **_facts):
+            return None
+
+        def enqueue(self, product, platforms, **facts):
+            job_id = f"job-{len(self.calls) + 1}"
+            self.calls.append({"job_id": job_id, "product": deepcopy(product), "platforms": list(platforms), **deepcopy(facts)})
+            return {"job_id": job_id, "status": "queued"}
+
+    definition = CategoryDefinition(
+        platform="yandex",
+        category_id="75790086",
+        required=(
+            CategoryAttributeDefinition(id="14871214", name="Название цвета", required=True, variation_role="variant"),
+        ),
+        optional=(
+            CategoryAttributeDefinition(id="14805583", name="Единиц в упаковке", variation_role="variant", value_type="decimal", default_unit="шт"),
+            CategoryAttributeDefinition(id="200", name="Объединить на одной карточке"),
+        ),
+    )
+
+    with temp_app_context(tmp_path) as app:
+        install_logistics(monkeypatch)
+        yandex_store = {
+            "api_token": "tok-yandex",
+            "campaign_id": "111",
+            "business_id": "222",
+            "placement_type": "FBS",
+            "stock_update_mode": "business",
+            "auth_status": "测试成功",
+            "listing_currency": "CNY",
+            "currency_mode": "locked",
+            "currency_status": "ready",
+            "currency_source": "manual",
+            "verified_store_identity": "yandex:222:111",
+        }
+        store_cfg = app.config.load_store_config()
+        store_cfg["yandex"] = yandex_store
+        app.config.save_store_config(store_cfg)
+        currency_state = store_listing_currency_from_auth(
+            "yandex", store_identity_for_platform("yandex", yandex_store), yandex_store
+        )
+        currency_fp = currency_state["currency_fingerprint"]
+
+        raw_skus = normalize_product_skus([
+            {
+                "id": "single-black",
+                "source_sku_id": "1001",
+                "source_offer_id": "1099521226779",
+                "source_spec_id": "spec-black",
+                "name": "黑色单支",
+                "options": {"颜色": "黑色"},
+                "cost_cny": "7.50",
+                "supplier_stock": "45",
+                "image_asset_id": "img-child-missing",
+                "package_dimensions": {"length_cm": "0.0", "width_cm": "0.0", "height_cm": "0.0", "weight_kg": "0.007"},
+                "active": True,
+                "source_snapshot": {"source_offer_id": "1099521226779", "source_spec_id": "spec-black"},
+            },
+            {
+                "id": "single-white",
+                "source_sku_id": "1002",
+                "source_offer_id": "1099521226779",
+                "source_spec_id": "spec-white",
+                "name": "白色单支",
+                "options": {"颜色": "白色"},
+                "cost_cny": "7.50",
+                "supplier_stock": "30",
+                "image_asset_id": "img-child-missing",
+                "package_dimensions": {"length_cm": "0.0", "width_cm": "0.0", "height_cm": "0.0", "weight_kg": "0.007"},
+                "active": True,
+                "source_snapshot": {"source_offer_id": "1099521226779", "source_spec_id": "spec-white"},
+            },
+            {
+                "id": "bundle-mix-2",
+                "name": "黑白 2 支装",
+                "package_dimensions": {"length_cm": "10", "width_cm": "6", "height_cm": "2.5", "weight_kg": ""},
+                "bundle_components": [
+                    {"sku_id": "single-black", "quantity": 1},
+                    {"sku_id": "single-white", "quantity": 1},
+                ],
+                "active": True,
+            },
+            {
+                "id": "bundle-mix-4",
+                "name": "黑白 4 支装",
+                "package_dimensions": {"length_cm": "12", "width_cm": "7", "height_cm": "3.5", "weight_kg": "0.05"},
+                "weight_override": True,
+                "bundle_components": [
+                    {"sku_id": "single-black", "quantity": 2},
+                    {"sku_id": "single-white", "quantity": 2},
+                ],
+                "active": True,
+            },
+        ])
+        tmp_product = {"sku_items": raw_skus}
+        b2 = next(s for s in raw_skus if s["id"] == "bundle-mix-2")
+        b4 = next(s for s in raw_skus if s["id"] == "bundle-mix-4")
+        extra_basis = {
+            "shipping_evidence": {"fulfillment_plan": deepcopy(PLAN)},
+            "shipping_selection": {},
+        }
+        product = {
+            "product_id": "prod-bundle-only-ydx",
+            "name": "电动牙刷头",
+            "brand": "OralCompat",
+            "model": "iO-Series",
+            "source": {
+                "title": "电动牙刷头",
+                "source_platform": "1688",
+                "source_url": "https://detail.1688.com/offer/1099521226779.html",
+                "currency": "CNY",
+                "skus": [
+                    {"id": "1001", "offer_id": "1099521226779", "spec_id": "spec-black", "name": "黑色单支"},
+                    {"id": "1002", "offer_id": "1099521226779", "spec_id": "spec-white", "name": "白色单支"},
+                ],
+                "image_pool": [
+                    {"id": "img-common", "url": "https://cdn.example.com/common.jpg", "origin": "source", "selected": True, "is_main": True},
+                    {"id": "img-b2", "url": "https://cdn.example.com/b2.jpg", "origin": "ai_generated", "selected": False},
+                    {"id": "img-b4", "url": "https://cdn.example.com/b4.jpg", "origin": "ai_generated", "selected": False},
+                ],
+            },
+            "sku_items": raw_skus,
+            "drafts": {
+                "yandex": {
+                    "draft_id": "draft-bundle-only-ydx",
+                    "platform": "yandex",
+                    "site": "global",
+                    "language": "ru-RU",
+                    "title": "Насадки Oral-B iO, комплекты",
+                    "description": "Комплекты сменных насадок.",
+                    "category_id": "75790086",
+                    "grouping": {"mode": "combined", "name": "Насадки Oral-B iO"},
+                    "images": [{"asset_id": "img-common", "role": "main", "order": 0}],
+                    "target_sites": [{"platform": "yandex", "site": "global", "language": "ru-RU", "category_id": "75790086"}],
+                    "sku_items": [
+                        {"sku_id": "single-black", "selected": True, "sku": "YDX-BLK", "stock": "45"},
+                        {"sku_id": "single-white", "selected": True, "sku": "YDX-WHT", "stock": "30"},
+                        {
+                            "sku_id": "bundle-mix-2",
+                            "selected": True,
+                            "sku": "YDX-B2",
+                            "stock": "30",
+                            "overrides": {"image_asset_id": "img-b2"},
+                            "attributes_by_target": {"yandex:global": {"14871214": "набор 2 шт", "14805583": {"value": "2", "unit": "шт"}}},
+                            "pricing": _make_bundle_quote(
+                                tmp_product, b2, platform="yandex", site="global", category_id="75790086",
+                                currency="CNY", currency_fingerprint=currency_fp, amount="88.5", extra_basis=extra_basis,
+                            ),
+                        },
+                        {
+                            "sku_id": "bundle-mix-4",
+                            "selected": True,
+                            "sku": "YDX-B4",
+                            "stock": "15",
+                            "overrides": {"image_asset_id": "img-b4"},
+                            "attributes_by_target": {"yandex:global": {"14871214": "набор 4 шт", "14805583": {"value": "4", "unit": "шт"}}},
+                            "pricing": _make_bundle_quote(
+                                tmp_product, b4, platform="yandex", site="global", category_id="75790086",
+                                currency="CNY", currency_fingerprint=currency_fp, amount="149.0", extra_basis=extra_basis,
+                            ),
+                        },
+                    ],
+                },
+            },
+        }
+        app.products.save_product(product)
+
+        # AI 勾选工具仅选中 2 个组合 SKU，取消全部单品 SKU。
+        sel_res, sel_err, sel_status = app.products.update_draft_sku_selection(
+            "draft-bundle-only-ydx", ["bundle-mix-2", "bundle-mix-4"]
+        )
+        assert sel_status == 200 and sel_err is None and sel_res["changed"] is True
+
+        class _FakeCatalog:
+            def attribute_definitions(self, _platform, _category_id, *, site="", timeout_seconds=None):
+                del site, timeout_seconds
+                return definition
+
+            def cached_category_ancestor_ids(self, _platform, _category_id, *, site=""):
+                del site
+                return ["75790086"]
+
+        from erp_web.runtime_units import category_catalog as category_catalog_mod
+        monkeypatch.setattr(category_catalog_mod, "get_category_catalog", lambda: _FakeCatalog())
+
+        bus = _CaptureBus()
+        monkeypatch.setattr(app, "_publishing_bus", bus, raising=False)
+        monkeypatch.setattr(publish_workflows, "get_publishing_bus", lambda: bus)
+
+        # 1) AI 单条与批量只读预检
+        val_req = ProductPublishValidateRequest(draft_id="draft-bundle-only-ydx", platform="yandex", site="global")
+        ai_val = publish_capabilities.validate_product_publish(val_req, context=app)
+        assert ai_val.passed is True, ai_val.errors
+        assert ai_val.validation_digest
+        assert [item.sku_id for item in ai_val.summary.sku_items] == ["bundle-mix-2", "bundle-mix-4"]
+
+        batch_val = publish_capabilities.validate_products_publish_batch(
+            ProductPublishValidateBatchRequest(draft_ids=["draft-bundle-only-ydx"], platform="yandex", site="global"),
+            context=app,
+        )
+        assert batch_val.passed_count == 1 and batch_val.items[0].sku_count == 2
+
+        # 2) AI 审批快照与提交入队
+        cap_scope = publish_capabilities.PublishCapabilityScope(context=app, publishing_bus=bus)
+        snapshot = publish_capabilities._publish_request_approval_snapshot(
+            ProductPublishCapabilityRequest(draft_id="draft-bundle-only-ydx", platform="yandex", site="global"),
+            cap_scope,
+        )
+        assert snapshot.canonical_payload["validation_digest"] == ai_val.validation_digest
+        assert len(snapshot.canonical_payload["sku_items"]) == 2
+
+        ai_pub = publish_capabilities.request_product_publish(
+            ProductPublishRequest(
+                draft_id="draft-bundle-only-ydx",
+                platform="yandex",
+                site="global",
+                idempotency_key="ai:bundle-only-1",
+                confirmation=PublishRequestConfirmation(
+                    conversation_id="conv-1",
+                    tool_call_id="call-1",
+                    validation_digest=ai_val.validation_digest,
+                    confirmed_at=datetime.now(timezone.utc),
+                ),
+            ),
+            publishing_bus=bus,
+            context=app,
+        )
+        assert ai_pub.status == "queued"
+
+        # 3) 手动页面预检与手动入队
+        manual_res, manual_status = publish_workflows.precheck_publish_payload(
+            {"draft_id": "draft-bundle-only-ydx", "platform": "yandex", "site": "global"}
+        )
+        assert manual_status == 200
+        assert manual_res["platforms"]["yandex"]["ok"] is True, manual_res["platforms"]["yandex"]["errors"]
+        assert manual_res["status"] == "ready"
+        assert manual_res["validation_digest"] == ai_val.validation_digest
+        assert [item["sku_id"] for item in manual_res["payload"]["items"]] == ["bundle-mix-2", "bundle-mix-4"]
+
+        b2_offer = manual_res["payload"]["items"][0]["payload"]["catalog"]["offer"]
+        b4_offer = manual_res["payload"]["items"][1]["payload"]["catalog"]["offer"]
+        assert b2_offer["pictures"][0] == "https://cdn.example.com/b2.jpg"
+        assert b2_offer["weightDimensions"]["weight"] == pytest.approx(0.014)
+        assert b4_offer["pictures"][0] == "https://cdn.example.com/b4.jpg"
+        assert b4_offer["weightDimensions"]["weight"] == pytest.approx(0.05)  # 保留 weight_override
+
+        enq_res, enq_status = publish_workflows.enqueue_publish_job({
+            "draft_id": "draft-bundle-only-ydx",
+            "platform": "yandex",
+            "site": "global",
+            "confirm": True,
+            "validation_digest": manual_res["validation_digest"],
+        })
+        assert enq_status == 200 and enq_res["ok"] is True
+
+        # 4) 冻结任务快照仍保留未勾选子 SKU，发布后可正确冻结 1688 组合子件采购身份
+        enqueued = bus.calls[-1]
+        job_state = {
+            "job_id": enqueued["job_id"],
+            "product": enqueued["product"],
+            "approved_publications": enqueued["approved_publications"],
+            "platforms": {
+                "yandex": {
+                    "draft_id": "draft-bundle-only-ydx",
+                    "result": {
+                        "sku_results": [
+                            {"sku_id": "bundle-mix-2", "sku": "YDX-B2", "offer_id": "YDX-B2", "status": "published"},
+                        ],
+                    },
+                },
+            },
+        }
+        bindings = bindings_from_publish_job(job_state)
+        assert len(bindings) == 1
+        assert bindings[0].seller_sku == "YDX-B2"
+        assert bindings[0].source.purchase_block_reason == ""
+        assert [(c.source.source_spec_id, c.quantity) for c in bindings[0].bundle_components] == [
+            ("spec-black", 1),
+            ("spec-white", 1),
+        ]
+
+        # 5) 叶子适配器 required_attributes_missing 与无 validation_session 的校验同样支持组合 SKU
+        ctx = publish_context_mod.prepare_publish_context(enqueued["product"], "yandex")
+        group_adapter = SkuGroupPublishingAdapter(YandexPublishingAdapter())
+        assert group_adapter.required_attributes_missing(ctx, app.config.load_store_config()) == []
+
+
+def test_bundle_only_publish_ozon_and_mercadolibre_and_bad_component_guards(tmp_path):
+    """Ozon 与 MercadoLibre CBT 仅选组合 SKU 均可通过真实预检与 payload 构造；停用/缺失子件仍报 BUNDLE_COMPONENT_INACTIVE。"""
+    from erp_web.services.listing_currency_service import (
+        store_identity_for_platform,
+        store_listing_currency_from_auth,
+    )
+    from erp_web.runtime_units.publish_adapter import (
+        MercadoLibrePublishingAdapter,
+        OzonPublishingAdapter,
+    )
+    from erp_web.runtime_units.publish_context import PreparedPublishContext
+    from erp_web.runtime_units.sku_publish_adapter import SkuGroupPublishingAdapter
+    from erp_web.schemas.category_definition import CategoryAttributeDefinition, CategoryDefinition
+
+    with temp_app_context(tmp_path) as app:
+        ozon_store = {
+            "client_id": "12345",
+            "api_key": "oz-key",
+            "auth_status": "测试成功",
+            "listing_currency": "CNY",
+            "currency_mode": "locked",
+            "currency_status": "ready",
+            "currency_source": "manual",
+            "verified_store_identity": "ozon:12345",
+        }
+        ml_store = {
+            "site_id": "CBT",
+            "account_site_id": "CBT",
+            "user_id": "999",
+            "access_token": "ml-tok",
+            "refresh_token": "ml-ref",
+            "client_id": "ml-app",
+            "client_secret": "ml-sec",
+            "auth_status": "测试成功",
+            "listing_model": "user_products",
+            "user_product_seller": True,
+            "listing_currency": "USD",
+            "currency_mode": "locked",
+            "currency_status": "ready",
+            "currency_source": "manual",
+            "verified_store_identity": "mercadolibre:999",
+            "marketplace_bindings": [
+                {"site_id": "MLM", "logistic_type": "remote", "seller_id": "888", "pricing_model": "net_proceeds", "user_products": True},
+            ],
+        }
+        store_cfg = app.config.load_store_config()
+        store_cfg["ozon"] = ozon_store
+        store_cfg["mercadolibre"] = ml_store
+        app.config.save_store_config(store_cfg)
+
+        ozon_fp = store_listing_currency_from_auth(
+            "ozon", store_identity_for_platform("ozon", ozon_store), ozon_store
+        )["currency_fingerprint"]
+        ml_fp = store_listing_currency_from_auth(
+            "mercadolibre", store_identity_for_platform("mercadolibre", ml_store), ml_store
+        )["currency_fingerprint"]
+
+        skus = normalize_product_skus([
+            {
+                "id": "child-a",
+                "name": "单品 A",
+                "cost_cny": "10",
+                "supplier_stock": "20",
+                "package_dimensions": {"length_cm": "0.0", "width_cm": "0.0", "height_cm": "0.0", "weight_kg": "0.1"},
+                "active": True,
+            },
+            {
+                "id": "child-b",
+                "name": "单品 B",
+                "cost_cny": "15",
+                "supplier_stock": "12",
+                "package_dimensions": {"length_cm": "0.0", "width_cm": "0.0", "height_cm": "0.0", "weight_kg": "0.2"},
+                "active": True,
+            },
+            {
+                "id": "bundle-ab",
+                "name": "A+B 套装",
+                "package_dimensions": {"length_cm": "15", "width_cm": "10", "height_cm": "5", "weight_kg": ""},
+                "bundle_components": [{"sku_id": "child-a", "quantity": 1}, {"sku_id": "child-b", "quantity": 1}],
+                "active": True,
+            },
+        ])
+        bundle_fact = skus[2]
+
+        # Ozon：草稿 sku_items 甚至完全不含单品子 SKU 行，仅保留组合 SKU
+        ozon_product = {
+            "product_id": "prod-oz-bundle",
+            "name": "A+B Set",
+            "brand": "BrandX",
+            "model": "ModelX",
+            "source": {
+                "title": "A+B Set",
+                "image_pool": [{"id": "img-1", "url": "https://cdn.example.com/oz.jpg", "origin": "source", "selected": True, "is_main": True}],
+            },
+            "sku_items": skus,
+            "drafts": {
+                "ozon": {
+                    "draft_id": "draft-oz-bundle",
+                    "platform": "ozon",
+                    "site": "global",
+                    "title": "Набор A+B",
+                    "description": "Описание набора A+B",
+                    "category_id": "91565",
+                    "description_category_id": "17028922",
+                    "grouping": {"mode": "separate", "name": "Набор A+B"},
+                    "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+                    "target_sites": [{"platform": "ozon", "site": "global", "category_id": "91565", "description_category_id": "17028922"}],
+                    "sku_items": [
+                        {
+                            "sku_id": "bundle-ab",
+                            "selected": True,
+                            "sku": "OZ-BUNDLE-1",
+                            "stock": "10",
+                            "pricing": _make_bundle_quote(
+                                {"sku_items": skus}, bundle_fact, platform="ozon", site="global", category_id="91565",
+                                currency="CNY", currency_fingerprint=ozon_fp, amount="99",
+                                extra_basis={"shipping_evidence": {"source": "ogl_tariff"}, "electronic_service": True},
+                            ),
+                        },
+                    ],
+                },
+            },
+        }
+        oz_def = CategoryDefinition(
+            platform="ozon",
+            category_id="91565",
+            required=(),
+            optional=(CategoryAttributeDefinition(id="4191", name="Аннотация"),),
+        )
+        oz_adapter = SkuGroupPublishingAdapter(OzonPublishingAdapter())
+        oz_ctx = PreparedPublishContext(
+            product=ozon_product,
+            draft=ozon_product["drafts"]["ozon"],
+            target=ozon_product["drafts"]["ozon"]["target_sites"][0],
+            category_definition=oz_def,
+            platform="ozon",
+        )
+        assert oz_adapter.required_attributes_missing(oz_ctx, store_cfg) == []
+        oz_check = oz_adapter.validate_draft(oz_ctx, store_cfg)
+        assert oz_check["ok"] is True, oz_check["errors"]
+        oz_payload = oz_adapter.build_payload(oz_ctx, store_cfg)
+        assert [item["sku_id"] for item in oz_payload["items"]] == ["bundle-ab"]
+        assert oz_payload["items"][0]["payload"]["items"][0]["weight"] == 300
+
+        # Ozon：停用子 SKU 仍报 BUNDLE_COMPONENT_INACTIVE，不崩溃为 SKU_PUBLISH_INVALID
+        inactive_skus = [
+            {**skus[0], "active": False},
+            skus[1],
+            skus[2],
+        ]
+        inactive_product = {**ozon_product, "sku_items": inactive_skus}
+        inactive_ctx = oz_ctx.with_product(inactive_product)
+        inactive_check = oz_adapter.validate_draft(inactive_ctx, store_cfg)
+        assert inactive_check["ok"] is False
+        assert any(err["code"] == "BUNDLE_COMPONENT_INACTIVE" for err in inactive_check["errors"])
+        assert not any(err["code"] == "SKU_PUBLISH_INVALID" for err in inactive_check["errors"])
+
+        # Ozon：未规范化脏数据缺失子 SKU 时也稳定报 BUNDLE_COMPONENT_INACTIVE
+        missing_child_product = {**ozon_product, "sku_items": [skus[1], skus[2]]}
+        missing_ctx = oz_ctx.with_product(missing_child_product)
+        missing_check = oz_adapter.validate_draft(missing_ctx, store_cfg)
+        assert missing_check["ok"] is False
+        assert any(err["code"] == "BUNDLE_COMPONENT_INACTIVE" for err in missing_check["errors"])
+        assert not any(err["code"] == "SKU_PUBLISH_INVALID" for err in missing_check["errors"])
+
+        # MercadoLibre CBT：仅选组合 SKU
+        sites_to_sell = [
+            {"site_id": "MLM", "logistic_type": "remote", "pricing_model": "net_proceeds", "net_proceeds": "18.5"},
+        ]
+        ml_product = {
+            "product_id": "prod-ml-bundle",
+            "name": "Set A+B",
+            "brand": "BrandX",
+            "model": "ModelX",
+            "source": {
+                "title": "Set A+B",
+                "image_pool": [{"id": "img-ml", "url": "https://cdn.example.com/ml.jpg", "origin": "source", "selected": True, "is_main": True}],
+            },
+            "sku_items": skus,
+            "drafts": {
+                "mercadolibre": {
+                    "draft_id": "draft-ml-bundle",
+                    "platform": "mercadolibre",
+                    "site": "CBT",
+                    "language": "es-MX",
+                    "title": "Set A y B 2 piezas",
+                    "global_title": "Set A y B 2 piezas",
+                    "description": "Incluye pieza A y pieza B.",
+                    "category_id": "CBT1234",
+                    "grouping": {"mode": "separate", "name": "Set A y B"},
+                    "images": [{"asset_id": "img-ml", "role": "main", "order": 0}],
+                    "sites_to_sell": sites_to_sell,
+                    "sale_terms": [
+                        {"id": "WARRANTY_TYPE", "value_id": "6150835", "value_name": "Sin garantía"},
+                    ],
+                    "target_sites": [
+                        {"platform": "mercadolibre", "site": "CBT", "language": "es-MX", "category_id": "CBT1234", "sites_to_sell": sites_to_sell},
+                    ],
+                    "sku_items": [
+                        {"sku_id": "child-a", "selected": False, "sku": "ML-A", "stock": "20"},
+                        {"sku_id": "child-b", "selected": False, "sku": "ML-B", "stock": "12"},
+                        {
+                            "sku_id": "bundle-ab",
+                            "selected": True,
+                            "sku": "ML-BUNDLE-1",
+                            "stock": "10",
+                            "pricing": _make_bundle_quote(
+                                {"sku_items": skus}, bundle_fact, platform="mercadolibre", site="CBT", category_id="CBT1234",
+                                currency="USD", currency_fingerprint=ml_fp, amount="18.5",
+                                extra_basis={"destination_pricing_modes": [{"site_id": "MLM", "logistic_type": "remote", "pricing_model": "net_proceeds"}]},
+                                sites_to_sell=sites_to_sell,
+                            ),
+                        },
+                    ],
+                },
+            },
+        }
+        ml_def = CategoryDefinition(
+            platform="mercadolibre",
+            category_id="CBT1234",
+            required=(
+                CategoryAttributeDefinition(id="BRAND", name="Marca", required=True),
+                CategoryAttributeDefinition(id="MODEL", name="Modelo", required=True),
+            ),
+            optional=(),
+        )
+        ml_adapter = SkuGroupPublishingAdapter(MercadoLibrePublishingAdapter())
+        ml_ctx = PreparedPublishContext(
+            product=ml_product,
+            draft=ml_product["drafts"]["mercadolibre"],
+            target=ml_product["drafts"]["mercadolibre"]["target_sites"][0],
+            category_definition=ml_def,
+            platform="mercadolibre",
+        )
+        assert ml_adapter.required_attributes_missing(ml_ctx, store_cfg) == []
+        ml_check = ml_adapter.validate_draft(ml_ctx, store_cfg)
+        assert ml_check["ok"] is True, ml_check["errors"]
+        ml_payload = ml_adapter.build_payload(ml_ctx, store_cfg)
+        assert [item["sku_id"] for item in ml_payload["items"]] == ["bundle-ab"]

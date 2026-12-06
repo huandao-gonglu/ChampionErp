@@ -11,6 +11,7 @@ from erp_web.schemas.sku_custom_attributes import custom_attribute_entries, cust
 from erp_web.schemas.category_grouping import (
     apply_listing_grouping_attributes, is_listing_grouping_attribute, listing_group_name,
 )
+from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
 from erp_web.product_model.sku_model import PACKAGE_FIELDS, record, selected_skus, sku_fingerprint, text
 from erp_web.product_model.sku_image_model import sku_image_asset
 from erp_web.services.pricing_service import has_official_commission
@@ -110,13 +111,10 @@ def sku_quote_errors(
             return {(text(item.get("site_id")).upper(), text(item.get("logistic_type")).lower()) for item in items if isinstance(item, dict)} if isinstance(items, list) else set()
         if destinations(target.get("sites_to_sell")) != destinations(quote.get("sites_to_sell")):
             return ["销售国家或物流方式已变化，请重新核价并应用此 SKU 的售价"]
-    if product is not None:
-        from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
-
-        if is_bundle_sku(fact):
-            expected_bundle = build_bundle_basis(product, fact, compact=True)
-            if basis.get("bundle_basis") != expected_bundle:
-                return ["组合 SKU 构成或子件成本/重量已变化，请重新核价并应用此 SKU 的售价"]
+    if product is not None and is_bundle_sku(fact):
+        expected_bundle = build_bundle_basis(product, fact, compact=True)
+        if basis.get("bundle_basis") != expected_bundle:
+            return ["组合 SKU 构成或子件成本/重量已变化，请重新核价并应用此 SKU 的售价"]
     changed = [field for field, value in expected.items() if not same_number(value, basis.get(field))]
     if changed:
         return ["采购成本、包装资料或费用已变化，请重新核价：" + "、".join(changed)]
@@ -164,10 +162,29 @@ def sku_context(context: PreparedPublishContext, fact: dict[str, Any], row: dict
         for key, value in record(context.product.get("source")).items()
         if key not in {"skus", "variants"}
     }
+    projected_fact = dict(fact)
+    projected_sku_items = [projected_fact]
+    if is_bundle_sku(projected_fact):
+        # 叶子适配器会再次执行 normalize_product_fields；保留被引用的子 SKU 主档事实，
+        # 同时 single_draft.sku_items 仍只保留当前组合 SKU，确保未勾选子 SKU 时也可独立预检与发布。
+        bundle_id = text(projected_fact.get("id"))
+        component_ids = {
+            text(comp.get("sku_id"))
+            for comp in projected_fact.get("bundle_components") or []
+            if isinstance(comp, dict) and text(comp.get("sku_id")) and text(comp.get("sku_id")) != bundle_id
+        }
+        seen_ids = {bundle_id}
+        for item in context.product.get("sku_items") or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = text(item.get("id"))
+            if item_id in component_ids and item_id not in seen_ids:
+                projected_sku_items.append(dict(item))
+                seen_ids.add(item_id)
     product = {
         **context.product,
         "source": source_view,
-        "sku_items": [dict(fact)],
+        "sku_items": projected_sku_items,
         "drafts": {context.platform: single_draft},
     }
     draft = single_draft
@@ -235,9 +252,14 @@ class SkuGroupingMember:
 
     @classmethod
     def from_projection(cls, context: PreparedPublishContext) -> "SkuGroupingMember":
-        fact = context.product["sku_items"][0]
+        draft_row = context.draft["sku_items"][0]
+        sku_id = text(draft_row.get("sku_id"))
+        fact = next(
+            (item for item in context.product["sku_items"] if text(item.get("id")) == sku_id),
+            context.product["sku_items"][0],
+        )
         return cls(
-            identity=PublishIssueSku(sku_id=fact["id"], sku=context.draft["sku_items"][0]["sku"], name=text(fact.get("name"))),
+            identity=PublishIssueSku(sku_id=fact["id"], sku=draft_row["sku"], name=text(fact.get("name"))),
             attributes=deepcopy(record(context.draft.get("attributes"))),
             custom_attributes=deepcopy(context.draft.get("sku_custom_attributes") or []),
         )
