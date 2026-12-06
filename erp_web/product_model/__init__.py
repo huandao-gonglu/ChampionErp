@@ -40,6 +40,7 @@ from .image_pool_model import (
     normalize_platforms,
 )
 from .merge_model import (
+    apply_copy_payload_to_draft,
     merge_source_partial_result,
     mercadolibre_sales_condition_basis,
     mercadolibre_sales_operation_keys,
@@ -74,6 +75,7 @@ __all__ = [
     "SOURCE_IMAGE_ORIGINS",
     "apply_category_target_updates",
     "apply_category_selection",
+    "apply_copy_payload_to_draft",
     "build_forbidden_categories_map",
     "canonicalize_mercadolibre_siteless_user_product_id",
     "compute_draft_progress",

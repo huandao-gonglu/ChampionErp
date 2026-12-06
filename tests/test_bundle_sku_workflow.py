@@ -948,3 +948,288 @@ def test_bundle_only_publish_ozon_and_mercadolibre_and_bad_component_guards(tmp_
         assert ml_check["ok"] is True, ml_check["errors"]
         ml_payload = ml_adapter.build_payload(ml_ctx, store_cfg)
         assert [item["sku_id"] for item in ml_payload["items"]] == ["bundle-ab"]
+
+
+def test_yandex_ozon_per_sku_titles_freeze_group_name_and_exclude_copy_warnings(tmp_path, monkeypatch):
+    """Yandex/Ozon 逐 SKU 标题生效且合卡组名保持公共一致，copy_warnings 永不进入发布报文。"""
+    from copy import deepcopy
+
+    from erp_web.services.listing_currency_service import (
+        store_identity_for_platform,
+        store_listing_currency_from_auth,
+    )
+    from erp_web.runtime_units.publish_adapter import (
+        OzonPublishingAdapter,
+        YandexPublishingAdapter,
+    )
+    from erp_web.runtime_units.publish_context import PreparedPublishContext
+    from erp_web.runtime_units.sku_publish_adapter import SkuGroupPublishingAdapter
+    from erp_web.schemas.category_definition import CategoryAttributeDefinition, CategoryDefinition
+    from tests.yandex_logistics_support import PLAN, install_logistics
+
+    with temp_app_context(tmp_path) as app:
+        install_logistics(monkeypatch)
+        yandex_store = {
+            "api_token": "ydx-tok",
+            "campaign_id": "111",
+            "business_id": "222",
+            "placement_type": "FBS",
+            "stock_update_mode": "business",
+            "auth_status": "测试成功",
+            "listing_currency": "CNY",
+            "currency_mode": "locked",
+            "currency_status": "ready",
+            "currency_source": "manual",
+            "verified_store_identity": "yandex:222:111",
+        }
+        ozon_store = {
+            "client_id": "12345",
+            "api_key": "ozon-key",
+            "auth_status": "测试成功",
+            "listing_currency": "CNY",
+            "currency_mode": "locked",
+            "currency_status": "ready",
+            "currency_source": "manual",
+            "verified_store_identity": "ozon:12345",
+        }
+        store_cfg = app.config.load_store_config()
+        store_cfg["yandex"] = yandex_store
+        store_cfg["ozon"] = ozon_store
+        app.config.save_store_config(store_cfg)
+
+        ydx_fp = store_listing_currency_from_auth(
+            "yandex", store_identity_for_platform("yandex", yandex_store), yandex_store
+        )["currency_fingerprint"]
+        oz_fp = store_listing_currency_from_auth(
+            "ozon", store_identity_for_platform("ozon", ozon_store), ozon_store
+        )["currency_fingerprint"]
+
+        skus = normalize_product_skus([
+            {
+                "id": "s-25",
+                "name": "2.5L",
+                "cost_cny": "20",
+                "supplier_stock": "50",
+                "package_dimensions": {"length_cm": "15", "width_cm": "10", "height_cm": "10", "weight_kg": "0.2"},
+                "active": True,
+            },
+            {
+                "id": "b-2",
+                "name": "2.5L×2",
+                "package_dimensions": {"length_cm": "20", "width_cm": "15", "height_cm": "10", "weight_kg": ""},
+                "bundle_components": [{"sku_id": "s-25", "quantity": 2}],
+                "active": True,
+            },
+            {
+                "id": "b-3",
+                "name": "2.5L×3",
+                "package_dimensions": {"length_cm": "25", "width_cm": "15", "height_cm": "10", "weight_kg": ""},
+                "bundle_components": [{"sku_id": "s-25", "quantity": 3}],
+                "active": True,
+            },
+        ])
+        b2, b3 = skus[1], skus[2]
+        tmp_prod = {"sku_items": skus}
+
+        # 1. Yandex 合卡（grouping.name 故意留空，兜底使用公共 draft.title）
+        ydx_common_title = "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л"
+        ydx_title_b2 = "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л, 2 шт."
+        ydx_title_b3 = "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л, 3 шт."
+        ydx_extra = {"shipping_evidence": {"fulfillment_plan": deepcopy(PLAN)}, "shipping_selection": {}}
+        ydx_product = {
+            "product_id": "prod-sku-title-ydx",
+            "name": "储粮桶",
+            "brand": "HomeStore",
+            "model": "GrainBox",
+            "source": {
+                "title": "储粮桶",
+                "image_pool": [{"id": "img-1", "url": "https://cdn.example.com/1.jpg", "origin": "source", "selected": True, "is_main": True}],
+            },
+            "sku_items": skus,
+            "drafts": {
+                "yandex": {
+                    "draft_id": "draft-sku-title-ydx",
+                    "platform": "yandex",
+                    "site": "global",
+                    "language": "ru-RU",
+                    "title": ydx_common_title,
+                    "description": "Пластиковые контейнеры для сыпучих продуктов.",
+                    "copy_warnings": ["内部运营告警：请核对量杯配件"],
+                    "category_id": "75790086",
+                    "grouping": {"mode": "combined", "name": ""},
+                    "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+                    "target_sites": [{"platform": "yandex", "site": "global", "language": "ru-RU", "category_id": "75790086"}],
+                    "sku_items": [
+                        {
+                            "sku_id": "b-2",
+                            "selected": True,
+                            "sku": "YDX-G2",
+                            "title": ydx_title_b2,
+                            "stock": "20",
+                            "attributes_by_target": {"yandex:global": {"14805583": {"value": "2", "unit": "шт"}}},
+                            "pricing": _make_bundle_quote(
+                                tmp_prod, b2, platform="yandex", site="global", category_id="75790086",
+                                currency="CNY", currency_fingerprint=ydx_fp, amount="99", extra_basis=ydx_extra,
+                            ),
+                        },
+                        {
+                            "sku_id": "b-3",
+                            "selected": True,
+                            "sku": "YDX-G3",
+                            "title": ydx_title_b3,
+                            "stock": "15",
+                            "attributes_by_target": {"yandex:global": {"14805583": {"value": "3", "unit": "шт"}}},
+                            "pricing": _make_bundle_quote(
+                                tmp_prod, b3, platform="yandex", site="global", category_id="75790086",
+                                currency="CNY", currency_fingerprint=ydx_fp, amount="139", extra_basis=ydx_extra,
+                            ),
+                        },
+                    ],
+                },
+            },
+        }
+        ydx_def = CategoryDefinition(
+            platform="yandex",
+            category_id="75790086",
+            required=(),
+            optional=(
+                CategoryAttributeDefinition(id="200", name="Объединить на одной карточке"),
+                CategoryAttributeDefinition(id="14805583", name="Единиц в упаковке", variation_role="variant", value_type="decimal", default_unit="шт"),
+            ),
+        )
+        ydx_adapter = SkuGroupPublishingAdapter(YandexPublishingAdapter())
+        ydx_ctx = PreparedPublishContext(
+            product=ydx_product,
+            draft=ydx_product["drafts"]["yandex"],
+            target=ydx_product["drafts"]["yandex"]["target_sites"][0],
+            category_definition=ydx_def,
+            platform="yandex",
+        )
+        ydx_check = ydx_adapter.validate_draft(ydx_ctx, store_cfg)
+        assert ydx_check["ok"] is True, ydx_check["errors"]
+        ydx_payload = ydx_adapter.build_payload(ydx_ctx, store_cfg)
+        ydx_offers = [item["payload"]["catalog"]["offer"] for item in ydx_payload["items"]]
+        assert [offer["name"] for offer in ydx_offers] == [ydx_title_b2, ydx_title_b3]
+        for offer in ydx_offers:
+            group_params = [p for p in offer["parameterValues"] if p["parameterId"] == 200]
+            assert group_params == [{"parameterId": 200, "value": ydx_common_title}]
+        assert "内部运营告警" not in str(ydx_payload)
+
+        # Yandex 单 SKU 标题超 120 字时预检拦截并定位到对应 sku_id
+        ydx_overlong = deepcopy(ydx_product)
+        ydx_overlong["drafts"]["yandex"]["sku_items"][1]["title"] = "я" * 121
+        ydx_overlong_ctx = PreparedPublishContext(
+            product=ydx_overlong,
+            draft=ydx_overlong["drafts"]["yandex"],
+            target=ydx_overlong["drafts"]["yandex"]["target_sites"][0],
+            category_definition=ydx_def,
+            platform="yandex",
+        )
+        overlong_check = ydx_adapter.validate_draft(ydx_overlong_ctx, store_cfg)
+        assert overlong_check["ok"] is False
+        title_errs = [e for e in overlong_check["errors"] if e["code"] == "TITLE_TOO_LONG"]
+        assert len(title_errs) == 1
+        assert title_errs[0]["affected_sku_ids"] == ["b-3"]
+
+        # 2. Ozon 合卡（grouping.name 留空；关键验证：单 SKU 标题不会污染合卡属性导致拆卡）
+        oz_common_title = "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л"
+        oz_title_b2 = "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л, 2 шт."
+        oz_title_b3 = "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л, 3 шт."
+        oz_product = {
+            "product_id": "prod-sku-title-oz",
+            "name": "储粮桶",
+            "brand": "HomeStore",
+            "model": "GrainBox",
+            "source": {
+                "title": "储粮桶",
+                "image_pool": [{"id": "img-1", "url": "https://cdn.example.com/1.jpg", "origin": "source", "selected": True, "is_main": True}],
+            },
+            "sku_items": skus,
+            "drafts": {
+                "ozon": {
+                    "draft_id": "draft-sku-title-oz",
+                    "platform": "ozon",
+                    "site": "global",
+                    "language": "ru-RU",
+                    "title": oz_common_title,
+                    "description": "Пластиковые контейнеры для сыпучих продуктов.",
+                    "copy_warnings": ["内部运营告警：请核对盖子颜色"],
+                    "category_id": "91565",
+                    "description_category_id": "17028922",
+                    "grouping": {"mode": "combined", "name": ""},
+                    "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+                    "target_sites": [{"platform": "ozon", "site": "global", "category_id": "91565", "description_category_id": "17028922"}],
+                    "sku_items": [
+                        {
+                            "sku_id": "b-2",
+                            "selected": True,
+                            "sku": "OZ-G2",
+                            "title": oz_title_b2,
+                            "stock": "20",
+                            "attributes_by_target": {"ozon:global": {"4383": "2"}},
+                            "pricing": _make_bundle_quote(
+                                tmp_prod, b2, platform="ozon", site="global", category_id="91565",
+                                currency="CNY", currency_fingerprint=oz_fp, amount="99",
+                                extra_basis={"shipping_evidence": {"source": "ogl_tariff"}, "electronic_service": True},
+                            ),
+                        },
+                        {
+                            "sku_id": "b-3",
+                            "selected": True,
+                            "sku": "OZ-G3",
+                            "title": oz_title_b3,
+                            "stock": "15",
+                            "attributes_by_target": {"ozon:global": {"4383": "3"}},
+                            "pricing": _make_bundle_quote(
+                                tmp_prod, b3, platform="ozon", site="global", category_id="91565",
+                                currency="CNY", currency_fingerprint=oz_fp, amount="139",
+                                extra_basis={"shipping_evidence": {"source": "ogl_tariff"}, "electronic_service": True},
+                            ),
+                        },
+                    ],
+                },
+            },
+        }
+        oz_def = CategoryDefinition(
+            platform="ozon",
+            category_id="91565",
+            required=(),
+            optional=(
+                CategoryAttributeDefinition(id="9048", name="Объединить на одной карточке", variation_role="parent"),
+                CategoryAttributeDefinition(id="4383", name="Количество в упаковке", variation_role="variant"),
+                CategoryAttributeDefinition(id="4191", name="Аннотация"),
+            ),
+        )
+        oz_adapter = SkuGroupPublishingAdapter(OzonPublishingAdapter())
+        oz_ctx = PreparedPublishContext(
+            product=oz_product,
+            draft=oz_product["drafts"]["ozon"],
+            target=oz_product["drafts"]["ozon"]["target_sites"][0],
+            category_definition=oz_def,
+            platform="ozon",
+        )
+        oz_check = oz_adapter.validate_draft(oz_ctx, store_cfg)
+        assert oz_check["ok"] is True, oz_check["errors"]
+        oz_payload = oz_adapter.build_payload(oz_ctx, store_cfg)
+        oz_items = [item["payload"]["items"][0] for item in oz_payload["items"]]
+        assert [item["name"] for item in oz_items] == [oz_title_b2, oz_title_b3]
+        for oz_item in oz_items:
+            group_attrs = [a for a in oz_item["attributes"] if a["id"] == 9048]
+            assert group_attrs == [{"complex_id": 0, "id": 9048, "values": [{"value": oz_common_title}]}]
+        assert "内部运营告警" not in str(oz_payload)
+
+        # Ozon 单 SKU 标题超 120 字时预检拦截
+        oz_overlong = deepcopy(oz_product)
+        oz_overlong["drafts"]["ozon"]["sku_items"][0]["title"] = "я" * 121
+        oz_overlong_ctx = PreparedPublishContext(
+            product=oz_overlong,
+            draft=oz_overlong["drafts"]["ozon"],
+            target=oz_overlong["drafts"]["ozon"]["target_sites"][0],
+            category_definition=oz_def,
+            platform="ozon",
+        )
+        oz_overlong_check = oz_adapter.validate_draft(oz_overlong_ctx, store_cfg)
+        assert oz_overlong_check["ok"] is False
+        oz_title_errs = [e for e in oz_overlong_check["errors"] if e["code"] == "TITLE_TOO_LONG"]
+        assert len(oz_title_errs) == 1
+        assert oz_title_errs[0]["affected_sku_ids"] == ["b-2"]

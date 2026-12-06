@@ -127,6 +127,19 @@ class CategoryCatalog:
             api_token=api_token,
         )
 
+    def cached_attribute_labels(
+        self,
+        platform: str,
+        category_id: str,
+        *,
+        site: str = "",
+    ) -> dict[str, str]:
+        """从平台本地类目定义缓存读取属性 ID → 名称映射；不触发远端请求。"""
+        provider = self._providers.get(str(platform or "").strip().lower())
+        if provider is None:
+            return {}
+        return provider.cached_attribute_labels(category_id, site=site)
+
     def attribute_definitions(
         self,
         platform: str,

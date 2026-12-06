@@ -51,6 +51,37 @@ def build_plan_for_platform(product: dict[str, Any], platform: str) -> dict[str,
     return apply_product_drafts_to_plan(product, plan)
 
 
+def _cached_draft_attribute_labels(product: dict[str, Any], platform: str) -> dict[str, str]:
+    """从本地类目定义缓存读取草稿目标类目的属性名映射；不发起任何网络请求。"""
+    target = str(platform or "").strip().lower()
+    drafts = product.get("drafts") if isinstance(product.get("drafts"), dict) else {}
+    draft = drafts.get(target) if isinstance(drafts.get(target), dict) else {}
+    if not draft:
+        return {}
+    category_id = ""
+    site = ""
+    for item in draft.get("target_sites") if isinstance(draft.get("target_sites"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("platform") or "").strip().lower() == target and str(item.get("category_id") or "").strip():
+            category_id = str(item.get("category_id") or "").strip()
+            site = str(item.get("site") or "").strip()
+            break
+    if not category_id:
+        category_id = str(draft.get("category_id") or "").strip()
+        site = str(draft.get("site") or "").strip()
+    if not category_id:
+        return {}
+    try:
+        return get_context().category_catalog.cached_attribute_labels(
+            target,
+            category_id,
+            site=site,
+        )
+    except Exception:
+        return {}
+
+
 def build_copy_preview(product: dict[str, Any], platform: str, app_cfg: dict[str, Any]) -> dict[str, Any]:
     plan = apply_product_drafts_to_plan(product, build_plan_for_platform(product, platform))
     warning = ""
@@ -64,6 +95,7 @@ def build_copy_preview(product: dict[str, Any], platform: str, app_cfg: dict[str
             target_market=key,
             language=str(listing.get("language") or ""),
             mode="preview",
+            attribute_labels=_cached_draft_attribute_labels(product, key),
         )
         warning = str(result.get("error") or "")
         if result.get("ok") and isinstance(result.get("copy"), dict):
@@ -87,13 +119,15 @@ def generate_ai_copy_bundle(
     app_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     source_key = platform_to_preset_key(source_platform)
+    resolved_market = target_market or source_key
     result = copy_service.generate_copy(
         str(app_dir or get_context().paths.app_dir),
         product,
         app_cfg,
-        target_market=(target_market or source_key),
+        target_market=resolved_market,
         language=language,
         mode=mode,
+        attribute_labels=_cached_draft_attribute_labels(product, resolved_market),
     )
     result["source_platform"] = source_key
     return result
@@ -226,6 +260,14 @@ def batch_generate_copy_for_products(
             }
             saved = save_copy_result(product, result.get("target_market") or item_platform, copy_payload)
             draft = ((saved.get("drafts") or {}).get(item_platform) or {}) if isinstance(saved.get("drafts"), dict) else {}
+            copy_warnings = list(draft.get("copy_warnings") or [])
+            sku_title_count = sum(
+                1
+                for item_row in draft.get("sku_items") or []
+                if isinstance(item_row, dict)
+                and item_row.get("selected")
+                and str(item_row.get("title") or "").strip()
+            )
             row.update(
                 {
                     "ok": True,
@@ -233,9 +275,11 @@ def batch_generate_copy_for_products(
                     "draft_id": str(saved.get("current_draft_id") or draft.get("draft_id") or row["draft_id"]),
                     "status": draft.get("status") or "copy_ready",
                     "title": draft.get("title") or "",
+                    "sku_title_count": sku_title_count,
                     "description_length": len(str(draft.get("description") or "")),
                     "updated_at": str(draft.get("updated_at") or "").strip(),
-                    "warning": "",
+                    "copy_warnings": copy_warnings,
+                    "warning": "；".join(copy_warnings),
                 }
             )
             if include_products:

@@ -1192,6 +1192,7 @@ export interface BackendPlatformDraft {
   attributes?: Record<string, unknown>
   pricing?: Record<string, unknown>
   search_terms?: Array<string>
+  copy_warnings?: Array<string>
   language?: string
   validation_errors?: Array<unknown>
   images?: Array<BackendDraftImageRef>

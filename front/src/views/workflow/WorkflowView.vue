@@ -13,7 +13,6 @@ import {
   PhCheck,
   PhCheckCircle,
   PhCopy,
-  PhFloppyDisk,
   PhImage,
   PhWarningCircle,
   PhX,
@@ -37,6 +36,8 @@ import OrderCenterPanel from '@/components/domain/OrderCenterPanel.vue'
 import OnlineProductsPanel from '@/components/domain/OnlineProductsPanel.vue'
 import AlibabaDirectPurchaseView from '@/views/workflow/AlibabaDirectPurchaseView.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
+import PageSaveButton from '@/components/layout/PageSaveButton.vue'
+import type { PageSaveAction } from '@/composables/usePageSaveAction'
 import PricingPanel from '@/components/domain/PricingPanel.vue'
 import ProductImageEditorPanel from '@/components/domain/ProductImageEditorPanel.vue'
 import ProductEditorPanel from '@/components/domain/ProductEditorPanel.vue'
@@ -103,6 +104,7 @@ const {
   aiConfig,
   modelsReading,
   modelsSaving,
+  storeSaving,
   storeConfig,
   storeAuthSummary,
   mercadolibreAuthChecklist,
@@ -132,6 +134,7 @@ const productEditorTab = ref<'basic' | 'skus' | 'attributes' | 'images'>('basic'
 const productAttributesValid = ref(true)
 const productEditorSnapshot = ref('')
 const productEditorNotice = ref('')
+const draftSaveNotice = ref('')
 const draftWorkspaceOpen = ref(false)
 let listScrollBeforeEditor = 0
 let listScrollBeforeDraft = 0
@@ -354,6 +357,41 @@ const draftSaveBlockedReason = computed(() => {
   if (draftWorkspaceTab.value === 'pricing') return '暂无未保存修改；修改核价参数后可保存草稿，或点击「应用售价」写入报价。'
   return '当前草稿暂无未保存修改。'
 })
+watch(productEditorDirty, (dirty) => {
+  if (dirty) productEditorNotice.value = ''
+})
+watch(draftContentDirty, (dirty) => {
+  if (dirty) draftSaveNotice.value = ''
+})
+watch(() => currentDraft.value.draftId, () => {
+  draftSaveNotice.value = ''
+})
+watch(draftWorkspaceOpen, (open) => {
+  if (!open) draftSaveNotice.value = ''
+})
+async function saveDraftChanges() {
+  draftSaveNotice.value = ''
+  const ok = await imageSaveState.save()
+  if (ok) draftSaveNotice.value = '草稿已保存'
+}
+const productPageSaveAction = computed<PageSaveAction>(() => ({
+  label: productSaving.value ? '保存中…' : '保存商品',
+  disabled: loading.value || productSaving.value || !productAttributesValid.value || !productEditorDirty.value,
+  busy: productSaving.value,
+  title: productSaving.value ? '正在保存商品资料' : productSaveBlockedReason.value || undefined,
+  feedback: productEditorError.value || productEditorNotice.value || undefined,
+  feedbackTone: productEditorError.value ? 'error' : productEditorNotice.value ? 'success' : undefined,
+  onClick: () => { void saveProductFacts() },
+}))
+const draftPageSaveAction = computed<PageSaveAction>(() => ({
+  label: draftSaving.value ? '保存中…' : '保存草稿',
+  disabled: loading.value || draftSaving.value || imageWorkbenchBusy.value || !currentDraft.value.draftId || !draftContentDirty.value,
+  busy: draftSaving.value,
+  title: draftSaving.value ? '正在保存草稿' : draftSaveBlockedReason.value || undefined,
+  feedback: draftWorkspaceError.value || draftSaveNotice.value || undefined,
+  feedbackTone: draftWorkspaceError.value ? 'error' : draftSaveNotice.value ? 'success' : undefined,
+  onClick: () => { void saveDraftChanges() },
+}))
 type PackageDimensionField = 'lengthCm' | 'widthCm' | 'heightCm' | 'weightKg'
 
 function syncPricingPackageDimension(field: PackageDimensionField, value: string) {
@@ -929,6 +967,7 @@ watch(
                 :ai-config="aiConfig"
                 :models-reading="modelsReading"
                 :models-saving="modelsSaving"
+                :store-saving="storeSaving"
                 :store-config="storeConfig"
                 :store-auth-summary="storeAuthSummary"
                 :platform-options="platformOptions"
@@ -936,6 +975,7 @@ watch(
                 :last-result="lastAuthResult"
                 :auth-link="authLink"
                 :loading="loading"
+                :error="navError"
                 @save-ai="store.saveAiSettings"
                 @test-ai="store.testAiSettings"
                 @test-api="store.testPlatformApiConfig"
@@ -949,6 +989,7 @@ watch(
                 @real-ml-test="store.runMercadoLibreAuthTest"
                 @exchange-ml-code="store.exchangeMlCode"
                 @clear-auth="store.clearPlatformAuth"
+                @clear-error="activityStore.clearError()"
               />
             </div>
           </div>
@@ -1013,16 +1054,7 @@ watch(
                 </div>
 
                 <div class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    data-testid="page-save-button"
-                    class="btn btn-primary page-save-btn"
-                    :disabled="loading || productSaving || !productAttributesValid || !productEditorDirty"
-                    :title="productSaveBlockedReason"
-                    @click="saveProductFacts"
-                  >
-                    <PhFloppyDisk :size="15" aria-hidden="true" />{{ productSaving ? '保存中…' : '保存商品' }}
-                  </button>
+                  <PageSaveButton :action="productPageSaveAction" show-feedback />
                 </div>
               </div>
 
@@ -1157,16 +1189,7 @@ watch(
                 </button>
               </template>
               <template #actions>
-                <button
-                  type="button"
-                  data-testid="page-save-button"
-                  class="btn btn-primary page-save-btn"
-                  :disabled="loading || draftSaving || imageWorkbenchBusy || !currentDraft.draftId || !draftContentDirty"
-                  :title="draftSaveBlockedReason"
-                  @click="() => void imageSaveState.save()"
-                >
-                  <PhFloppyDisk :size="15" aria-hidden="true" />{{ draftSaving ? '保存中…' : '保存草稿' }}
-                </button>
+                <PageSaveButton :action="draftPageSaveAction" show-feedback />
               </template>
 
               <template #text>

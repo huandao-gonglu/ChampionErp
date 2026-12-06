@@ -9,7 +9,17 @@ const { panelExpression } = require('./verification/login-panel.cjs')
 const CANVAS_IDLE_MS = 5 * 60 * 1000
 const RECOVER_PROBE_COOLDOWN_MS = 2500
 const RECOVER_PROBE_TIMEOUT_MS = 15000
+const STALLED_BLANK_GRACE_MS = 2500
 const GOOGLE_AUTH_COOKIE_NAMES = new Set(['SID', 'SAPISID', '__Secure-1PSID', '__Secure-3PSID', 'HSID', 'SSID'])
+// 已有账号重新登录时 Google 常复用旧 SID，仅刷新 SIDCC/SIDTS/OSID/LSID 等会话轮换 Cookie。
+const GOOGLE_SESSION_SIGNAL_COOKIE_NAMES = new Set([
+  ...GOOGLE_AUTH_COOKIE_NAMES,
+  'SIDCC', '__Secure-1PSIDCC', '__Secure-3PSIDCC',
+  '__Secure-1PSIDTS', '__Secure-3PSIDTS',
+  'APISID', '__Secure-1PAPISID', '__Secure-3PAPISID',
+  'OSID', '__Secure-OSID',
+  'LSID', '__Host-1PLSID', '__Host-3PLSID',
+])
 const PROFILE_PATTERN = /^[A-Za-z0-9._-]{1,80}$/
 const GOOGLE_REGIONAL_TLDS = new Set([
   'com.hk', 'com.tw', 'com.sg', 'com.au', 'com.br', 'com.mx', 'com.ar', 'com.my', 'com.ph', 'com.vn', 'com.tr', 'com.ua',
@@ -35,6 +45,23 @@ function isGoogleAuthHost(hostname) {
   if (host === 'accounts.google.com' || host === 'accounts.youtube.com' || host === 'gds.google.com' || host === 'consent.google.com') return true
   const match = host.match(/^(?:accounts|consent)\.google\.([a-z]{2}(?:\.[a-z]{2})?|[a-z]{3}\.[a-z]{2})$/)
   return Boolean(match && GOOGLE_REGIONAL_TLDS.has(match[1]))
+}
+
+function isRecoverableGoogleHost(hostname) {
+  const host = String(hostname || '').toLowerCase()
+  return isGoogleAuthHost(host) || host === 'myaccount.google.com' || host === 'www.google.com' || host === 'google.com'
+}
+
+function isGooglePostLoginRedirectPath(parsed) {
+  if (!parsed) return false
+  const host = String(parsed.hostname || '').toLowerCase()
+  const pathname = String(parsed.pathname || '')
+  if (host === 'myaccount.google.com' || host === 'www.google.com' || host === 'google.com') return true
+  if (host === 'accounts.youtube.com') return true
+  if (isGoogleAuthHost(host)) {
+    return /^\/(?:CheckCookie|SetSID|accounts\/SetSID|accounts\/SetOSID|RotateCookiesPage|MergeSession|InteractiveLogin)\b/i.test(pathname)
+  }
+  return false
 }
 
 function safeUrl(address) {
@@ -164,7 +191,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       const cookies = await store.cookies.get({ domain: 'google.com' })
       if (!Array.isArray(cookies)) return null
       const pairs = cookies
-        .filter(cookie => GOOGLE_AUTH_COOKIE_NAMES.has(cookie.name) && Boolean(cookie.value))
+        .filter(cookie => GOOGLE_SESSION_SIGNAL_COOKIE_NAMES.has(cookie.name) && Boolean(cookie.value))
         .map(cookie => `${cookie.domain || ''}|${cookie.name}=${cookie.value}`)
         .sort()
       if (!pairs.length) return ''
@@ -389,7 +416,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       }
       if (page.kind === 'gemini' && contents === page.contents) {
         const parsed = safeUrl(targetUrl)
-        if (parsed && isGoogleAuthHost(parsed.hostname)) detachDebugger(page)
+        if (parsed && isRecoverableGoogleHost(parsed.hostname)) detachDebugger(page)
       }
     }
     let visitedLogin = false
@@ -399,10 +426,41 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         visitedLogin = true
         page.visitedLogin = true
       }
-      if (page.kind === 'gemini' && contents === page.contents && parsed && isGoogleAuthHost(parsed.hostname)) {
-        detachDebugger(page)
+      if (page.kind === 'gemini' && contents === page.contents) {
+        page.lastNavigationAt = Date.now()
+        page.lastFinishLoadAt = 0
+        page.lastStalledProbeUrl = ''
+        if (parsed && isRecoverableGoogleHost(parsed.hostname)) detachDebugger(page)
+        if (page.windowReason === 'LOGIN' || (parsed && isRecoverableGoogleHost(parsed.hostname))) {
+          log(`gemini did-navigate: ${safeOriginPath(address)}`)
+        }
       }
     })
+    if (page.kind === 'gemini' && contents === page.contents) {
+      contents.on('did-navigate-in-page', (_event, address, isMainFrame) => {
+        if (isMainFrame === false) return
+        const now = Date.now()
+        page.lastNavigationAt = now
+        page.lastFinishLoadAt = now
+        page.lastStalledProbeUrl = ''
+        if (page.windowReason === 'LOGIN') {
+          log(`gemini did-navigate-in-page: ${safeOriginPath(address)}`)
+        }
+      })
+      contents.on('did-finish-load', () => {
+        page.lastFinishLoadAt = Date.now()
+      })
+      contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (isMainFrame === false) return
+        if (errorCode === -3 && page.programmaticNavigation) return
+        page.loginNavigationInterrupted = true
+        log(`gemini did-fail-load (${errorCode} ${errorDescription || 'unknown'}): ${safeOriginPath(validatedURL)}`)
+      })
+      contents.on('render-process-gone', (_event, details) => {
+        page.loginNavigationInterrupted = true
+        log(`gemini render-process-gone: ${details?.reason || 'unknown'}`)
+      })
+    }
     contents.on('will-navigate', check)
     contents.on('will-redirect', event => {
       if (event.isMainFrame) check(event)
@@ -434,14 +492,17 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     let domReady
     const interactive = new Promise(resolve => { domReady = resolve })
     contents.once('dom-ready', domReady)
+    let loadPromise
     try {
       // 人工验证出现时，页面内的资源仍可能在等待，业务层继续检查原文档。
-      await Promise.race([interactive, contents.loadURL(url)])
+      loadPromise = Promise.resolve(contents.loadURL(url))
+      await Promise.race([interactive, loadPromise])
     } catch (error) {
       const redirected = (error.code === 'ERR_ABORTED' || error.errno === -3) &&
-        pages.has(page.id) && (contents.isLoadingMainFrame() || allowedNavigation(page.kind, contents.getURL()))
+        pages.has(page.id) && (contents.isLoadingMainFrame?.() || allowedNavigation(page.kind, contents.getURL()))
       if (!redirected) throw error
     } finally {
+      loadPromise?.catch(() => {})
       page.programmaticNavigation = false
       contents.removeListener('dom-ready', domReady)
     }
@@ -543,6 +604,8 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         windowReason: '',
         id: randomUUID(), contents, store, view,
         events: [], popups: new Set(), loginCookieBaseline, lastRecoverProbeAt: 0,
+        openedAt: Date.now(), lastNavigationAt: Date.now(), lastFinishLoadAt: 0,
+        lastStalledProbeUrl: '', lastBlankCheckFinishAt: 0,
       }
       pages.set(page.id, page)
     } finally {
@@ -629,7 +692,13 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
           win.hide()
         }
       })
-      win.on('closed', () => { page.window = null; close(page) })
+      win.on('closed', () => {
+        if (page.kind === 'gemini' && !page.closing && page.windowReason === 'LOGIN') {
+          log(`gemini login window closed at: ${safeOriginPath(page.contents.getURL())}`)
+        }
+        page.window = null
+        close(page)
+      })
       page.contents.on('did-navigate', (_event, url) => {
         const parsed = safeUrl(url)
         if (!win.isDestroyed() && parsed) win.setTitle(page.windowLabel + ' · ' + parsed.origin)
@@ -671,18 +740,67 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     return null
   }
 
+  async function isBlankDocument(contents) {
+    if (typeof contents?.executeJavaScript !== 'function') return false
+    try {
+      return await contents.executeJavaScript(`(() => {
+        if (document.readyState !== 'complete') return false;
+        if ((document.body?.innerText || '').trim()) return false;
+        return ![...document.querySelectorAll('input:not([type="hidden"]),button,[role="button"],a[href],iframe,canvas,svg')].some(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.width >= 16 && rect.height >= 16;
+        });
+      })()`) === true
+    } catch {
+      return false
+    }
+  }
+
   async function recoverLogin(page, expression, call) {
-    const currentParsed = safeUrl(page.contents.getURL())
+    const currentUrl = page.contents.getURL() || ''
+    const currentParsed = safeUrl(currentUrl)
     const currentHost = currentParsed?.hostname?.toLowerCase() || ''
-    const onRecoverableHost = isGoogleAuthHost(currentHost) || currentHost === 'myaccount.google.com'
+    const onBlankUrl = !currentUrl || currentUrl === 'about:blank'
+    const onRecoverableHost = isRecoverableGoogleHost(currentHost) || onBlankUrl
     if (page.recoveringLogin || !onRecoverableHost) return false
     const interrupted = Boolean(page.loginNavigationInterrupted)
-    let cookiesChanged = false
+    let triggerReason = interrupted ? 'interrupted' : ''
+    let currentSig = null
+    let blankCheckFinishAt = 0
     if (!interrupted && Date.now() - (page.lastRecoverProbeAt || 0) >= RECOVER_PROBE_COOLDOWN_MS) {
-      const sig = await googleAuthCookieSignature(page.store)
-      cookiesChanged = Boolean(sig) && page.loginCookieBaseline !== null && page.loginCookieBaseline !== undefined && sig !== page.loginCookieBaseline
+      currentSig = await googleAuthCookieSignature(page.store)
+      const cookiesChanged = Boolean(currentSig) &&
+        page.loginCookieBaseline !== null &&
+        page.loginCookieBaseline !== undefined &&
+        currentSig !== page.loginCookieBaseline
+      if (cookiesChanged) {
+        triggerReason = 'cookies'
+      } else if (!page.contents.isLoadingMainFrame?.()) {
+        const now = Date.now()
+        const authCookiesPresent = await hasGoogleAuthCookies(page.store) === true
+        if (authCookiesPresent) {
+          const settledSince = page.lastNavigationAt || page.openedAt || 0
+          const stalledRedirect = (onBlankUrl || isGooglePostLoginRedirectPath(currentParsed)) &&
+            page.lastStalledProbeUrl !== currentUrl &&
+            now - settledSince >= STALLED_BLANK_GRACE_MS
+          if (stalledRedirect) {
+            triggerReason = 'stalled'
+          } else if (
+            isGoogleAuthHost(currentHost) &&
+            page.lastFinishLoadAt > 0 &&
+            page.lastBlankCheckFinishAt !== page.lastFinishLoadAt &&
+            now - page.lastFinishLoadAt >= STALLED_BLANK_GRACE_MS
+          ) {
+            blankCheckFinishAt = page.lastFinishLoadAt
+            page.lastBlankCheckFinishAt = blankCheckFinishAt
+            if (await isBlankDocument(page.contents)) {
+              triggerReason = 'blank'
+            }
+          }
+        }
+      }
     }
-    if (!interrupted && !cookiesChanged) return false
+    if (!triggerReason || page.recoveringLogin || !pages.has(page.id) || page.contents.isDestroyed()) return false
     page.loginNavigationInterrupted = false
     page.recoveringLogin = true
     page.lastRecoverProbeAt = Date.now()
@@ -713,11 +831,23 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         evaluateProbeSignedIn(probe, expression, deadline),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), RECOVER_PROBE_TIMEOUT_MS) }),
       ])
-      if (!state?.signedIn || !call.active() || account() !== page.owner || !pages.has(page.id)) return false
-      log(`gemini recover_login succeeded (${interrupted ? 'interrupted' : 'cookies'})`)
+      if (!state?.signedIn || !call.active() || account() !== page.owner || !pages.has(page.id)) {
+        if (state && !state.signedIn) {
+          if (triggerReason === 'cookies' && currentSig !== null) page.loginCookieBaseline = currentSig
+          if (triggerReason === 'stalled') page.lastStalledProbeUrl = currentUrl
+        } else if (!state && blankCheckFinishAt) {
+          // 探测超时时允许冷却后重试空白页核验。
+          page.lastBlankCheckFinishAt = 0
+        }
+        return false
+      }
+      log(`gemini recover_login succeeded (${triggerReason}, from ${safeOriginPath(currentUrl)})`)
+      page.lastStalledProbeUrl = ''
+      page.lastBlankCheckFinishAt = 0
       await navigate(page, page.url)
       return true
     } catch {
+      if (blankCheckFinishAt) page.lastBlankCheckFinishAt = 0
       return false
     } finally {
       clearTimeout(timer)
@@ -818,19 +948,28 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     if (page.kind === 'gemini' && data.method === 'Runtime.evaluate' && !data.session_id && !data.collect_events) {
       const currentUrl = page.contents.getURL() || ''
       const currentParsed = safeUrl(currentUrl)
-      if (currentParsed && isGoogleAuthHost(currentParsed.hostname)) {
-        // 登录页期间不挂载 CDP 调试器也不反复向 Google 登录页注入脚本，避免干扰密码提交与跳转。
-        detachDebugger(page)
+      const currentHost = currentParsed?.hostname?.toLowerCase() || ''
+      const onGoogleAuth = Boolean(currentParsed && isGoogleAuthHost(currentHost))
+      const onGoogleNonGemini = Boolean(currentParsed && isRecoverableGoogleHost(currentHost) && !onGoogleAuth)
+      const onBlankUrl = !currentUrl || currentUrl === 'about:blank'
+      if (onGoogleAuth || onGoogleNonGemini || onBlankUrl) {
         const expr = String(data.params?.expression || '')
-        if (expr.trim() === 'location.href') {
-          return { result: { result: { value: currentUrl } }, events: [] }
-        }
-        if (expr.includes('SignOutOptions') && expr.includes('loginRequired')) {
-          return { result: { result: { value: { signedIn: false, loginRequired: true, email: '', name: '' } } }, events: [] }
-        }
-        if (typeof page.contents.executeJavaScript === 'function') {
-          const value = await page.contents.executeJavaScript(expr)
-          return { result: { result: { value } }, events: [] }
+        if (onGoogleAuth || onGoogleNonGemini) {
+          // 登录页及 Google 过渡页期间不挂载 CDP 调试器也不反复注入脚本，避免干扰提交与跳转。
+          detachDebugger(page)
+          if (expr.trim() === 'location.href') {
+            return { result: { result: { value: currentUrl } }, events: [] }
+          }
+          if (expr.includes('SignOutOptions') && expr.includes('loginRequired')) {
+            return { result: { result: { value: { signedIn: false, loginRequired: onGoogleAuth, email: '', name: '' } } }, events: [] }
+          }
+          if (typeof page.contents.executeJavaScript === 'function') {
+            const value = await page.contents.executeJavaScript(expr)
+            return { result: { result: { value } }, events: [] }
+          }
+        } else if (expr.includes('SignOutOptions') && expr.includes('loginRequired')) {
+          detachDebugger(page)
+          return { result: { result: { value: { signedIn: false, loginRequired: false, email: '', name: '' } } }, events: [] }
         }
       }
     }

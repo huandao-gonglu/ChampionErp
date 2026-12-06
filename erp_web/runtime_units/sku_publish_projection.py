@@ -205,6 +205,13 @@ def sku_context(context: PreparedPublishContext, fact: dict[str, Any], row: dict
     draft.update({"pricing": pricing,
                   "sku_custom_attributes": deepcopy(record(row.get("custom_attributes_by_target")).get(key, [])),
                   "attributes": attrs, "validation_errors": reviews})
+    if context.platform in {"yandex", "ozon"}:
+        sku_title = text(row.get("title"))
+        if sku_title:
+            # 替换单 SKU 标题前先显式冻结公共组名，防止 Ozon/Yandex 二次解析合卡属性时退回单 SKU 标题导致拆卡。
+            if grouping.get("mode") == "combined" and grouping.get("name"):
+                draft["grouping"] = {**record(draft.get("grouping")), "name": grouping["name"]}
+            draft["title"] = sku_title
     def _mercado_destinations(items: Any) -> set[tuple[str, str]]:
         return {
             (text(item.get("site_id")).upper(), text(item.get("logistic_type")).lower())

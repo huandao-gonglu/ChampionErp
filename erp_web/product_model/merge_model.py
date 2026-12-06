@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
+from datetime import datetime, timezone
 from typing import Any
 
 from erp_web.marketplace_registry import marketplace_site
@@ -732,6 +733,10 @@ def _merge_platform_draft(
         current.get("search_terms")
         or current.get("searchTerms")
     )
+    current["copy_warnings"] = normalize_list(
+        current.get("copy_warnings")
+        or current.get("copyWarnings")
+    )
     current["validation_errors"] = normalize_validation_errors(
         current.get("validation_errors")
         if isinstance(current.get("validation_errors"), list)
@@ -1104,3 +1109,41 @@ def normalize_product_model(product: dict[str, Any] | None) -> dict[str, Any]:
         normalized["source"]["collect_diagnostics"] = _merge_collect_diagnostics(default_collect_diagnostics(), normalized["source"].get("collect_diagnostics"))
 
     return _canonical_product_output(normalized)
+
+
+def apply_copy_payload_to_draft(
+    draft: dict[str, Any],
+    target_market: str,
+    copy: dict[str, Any],
+    *,
+    generated_at: str = "",
+    operation_key: str = "",
+) -> None:
+    """将本地化文案结果、运营告警与 Yandex/Ozon 逐 SKU 标题应用到草稿。"""
+    target_key = str(target_market or draft.get("platform") or "").strip().lower()
+    draft.update(
+        {
+            "title": str(copy.get("title") or "").strip(),
+            "description": str(copy.get("description") or "").strip(),
+            "search_terms": normalize_list(copy.get("search_keywords")),
+            "copy_warnings": normalize_list(copy.get("warnings")),
+            "language": str(copy.get("language") or draft.get("language") or "").strip(),
+            "copy_source": "ai",
+            "copy_generated_at": generated_at or datetime.now(timezone.utc).isoformat(),
+            **({"copy_operation_key": operation_key} if operation_key else {}),
+        }
+    )
+    if "global_title" in copy:
+        draft["global_title"] = str(copy.get("global_title") or "").strip()
+    if target_key in {"yandex", "ozon"} and isinstance(draft.get("sku_items"), list):
+        raw_sku_titles = copy.get("sku_titles") if isinstance(copy.get("sku_titles"), dict) else {}
+        sku_titles = {
+            str(key or "").strip(): str(value or "").strip()
+            for key, value in raw_sku_titles.items()
+            if str(key or "").strip() and str(value or "").strip()
+        }
+        for row in draft["sku_items"]:
+            if not isinstance(row, dict) or not row.get("selected"):
+                continue
+            sku_id = str(row.get("sku_id") or "").strip()
+            row["title"] = sku_titles.get(sku_id, "")

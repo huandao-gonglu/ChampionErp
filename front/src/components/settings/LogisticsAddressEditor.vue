@@ -5,7 +5,7 @@ import { usePageSaveAction, type PageSaveAction } from '@/composables/usePageSav
 import { parseLogisticsAddress } from '@/api/logistics'
 import type { LogisticsAddressInput, LogisticsSettings } from '@/api/logistics'
 import type { PurchaseAddressFields } from '@/api/alibabaSelfPurchase'
-const props = defineProps<{ initial: LogisticsAddressInput; settings: LogisticsSettings; busy: boolean }>()
+const props = defineProps<{ initial: LogisticsAddressInput; settings: LogisticsSettings; busy: boolean; error?: string }>()
 const emit = defineEmits<{ save: [LogisticsAddressInput]; cancel: [] }>()
 const formId = useId()
 const formEl = ref<HTMLFormElement | null>(null)
@@ -16,6 +16,10 @@ let disposed = false
 const saveAction = computed<PageSaveAction>(() => ({
   label: props.busy ? '保存中…' : '保存地址',
   disabled: props.busy || parsing.value,
+  busy: props.busy,
+  title: props.busy ? '正在保存收货地址' : parsing.value ? '正在解析地址' : undefined,
+  feedback: props.error || undefined,
+  feedbackTone: props.error ? 'error' : undefined,
   form: formId,
   submitForm: () => formEl.value?.requestSubmit(),
 }))

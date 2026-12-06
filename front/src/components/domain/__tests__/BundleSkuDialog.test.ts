@@ -60,7 +60,10 @@ describe('BundleSkuDialog', () => {
       expect(body.text()).toContain('含电池')
       expect(body.text()).toContain('含液体')
 
-      await body.findAll('button').find(b => b.text() === '按已选子件生成名称')!.trigger('click')
+      // 未手动修改前，勾选子件与调整数量会自动派生默认组合名
+      const nameInput = body.get('input[type="text"]')
+      expect((nameInput.element as HTMLInputElement).value).toBe('红色 + 蓝色×2')
+
       await submitBtn().trigger('click')
       await flushPromises()
 
@@ -68,6 +71,7 @@ describe('BundleSkuDialog', () => {
       expect(emitted).toHaveLength(1)
       expect(emitted![0]![0]).toMatchObject({
         sku_id: '',
+        name: '红色 + 蓝色×2',
         bundle_components: [
           { sku_id: 'a', quantity: 1 },
           { sku_id: 'b', quantity: 2 },
@@ -76,6 +80,68 @@ describe('BundleSkuDialog', () => {
         active: true,
         selected: true,
       })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('手动改名后停止随数量联动，点击「重置为自动名称」恢复自动派生与联动', async () => {
+    const wrapper = mount(BundleSkuDialog, {
+      attachTo: document.body,
+      props: { open: true, skus },
+    })
+    try {
+      const body = new DOMWrapper(document.body)
+      const nameInput = () => body.get('input[type="text"]')
+      const resetBtn = () => body.findAll('button').find(b => b.text() === '重置为自动名称')!
+
+      await body.get('[aria-label="选择子 SKU 红色"]').setValue(true)
+      await body.get('[aria-label="红色 数量"]').setValue('3')
+      expect((nameInput().element as HTMLInputElement).value).toBe('红色×3')
+      expect(resetBtn().attributes('disabled')).toBeDefined()
+
+      await body.get('[aria-label="选择子 SKU 蓝色"]').setValue(true)
+      await body.get('[aria-label="蓝色 数量"]').setValue('3')
+      expect((nameInput().element as HTMLInputElement).value).toBe('红色×3 + 蓝色×3')
+
+      // 手动修改为内部简称后，调整数量不再覆盖
+      await nameInput().setValue('红蓝特惠简称')
+      expect(resetBtn().attributes('disabled')).toBeUndefined()
+      await body.get('[aria-label="蓝色 数量"]').setValue('4')
+      expect((nameInput().element as HTMLInputElement).value).toBe('红蓝特惠简称')
+
+      // 点击重置后恢复最新自动派生名，并重新开启联动
+      await resetBtn().trigger('click')
+      expect((nameInput().element as HTMLInputElement).value).toBe('红色×3 + 蓝色×4')
+      await body.get('[aria-label="蓝色 数量"]').setValue('5')
+      expect((nameInput().element as HTMLInputElement).value).toBe('红色×3 + 蓝色×5')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('编辑已有自定义名称的组合 SKU 时保留原名称，可一键重置为自动名称', async () => {
+    const editing = makeSku({
+      id: 'bundle-typo',
+      name: '误敲名称',
+      bundle_components: [
+        { sku_id: 'a', quantity: 2 },
+        { sku_id: 'b', quantity: 2 },
+      ],
+    })
+    const wrapper = mount(BundleSkuDialog, {
+      attachTo: document.body,
+      props: { open: true, skus: [...skus, editing], editingSku: editing },
+    })
+    try {
+      const body = new DOMWrapper(document.body)
+      const nameInput = body.get('input[type="text"]')
+      expect((nameInput.element as HTMLInputElement).value).toBe('误敲名称')
+
+      const resetBtn = body.findAll('button').find(b => b.text() === '重置为自动名称')!
+      expect(resetBtn.attributes('disabled')).toBeUndefined()
+      await resetBtn.trigger('click')
+      expect((nameInput.element as HTMLInputElement).value).toBe('红色×2 + 蓝色×2')
     } finally {
       wrapper.unmount()
     }

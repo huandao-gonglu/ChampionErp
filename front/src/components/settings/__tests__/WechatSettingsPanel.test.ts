@@ -38,6 +38,9 @@ describe('微信连接', () => {
     await wrapper.get('[data-testid="wechat-forwarding"]').trigger('submit'); await flushPromises()
     expect(saveWechatForwardTypes).toHaveBeenCalledWith(['reply', 'approval', 'error', 'command'])
     expect(wrapper.get('[data-testid="wechat-save-forwarding"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('转发设置已保存')
+    await wrapper.get('[data-testid="wechat-forward-progress"]').setValue(true)
+    expect(wrapper.text()).not.toContain('转发设置已保存')
   })
 
   it('状态轮询不覆盖尚未保存的勾选，保存失败保留选择', async () => {

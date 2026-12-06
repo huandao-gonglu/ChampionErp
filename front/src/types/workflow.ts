@@ -428,6 +428,7 @@ export interface DraftSku extends UnknownRecord {
   sku_id: string
   selected: boolean
   sku: string
+  title?: string
   stock: string
   overrides: UnknownRecord
   attributes_by_target: Record<string, Record<string, CategoryAttributeValue>>
@@ -449,6 +450,7 @@ export interface MarketplaceDraft {
   globalTitle: string
   title: string
   description: string
+  copyWarnings?: string[]
   categoryId: string
   descriptionCategoryId: string
   categoryPath: string

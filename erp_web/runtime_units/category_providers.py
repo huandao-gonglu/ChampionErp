@@ -109,6 +109,27 @@ def _catalog_store():
     return get_context().category_catalog_store
 
 
+def _cached_definition_labels(
+    platform: str,
+    scope_key: str,
+    site: str,
+    category_id: str,
+) -> dict[str, str]:
+    cid = str(category_id or "").strip()
+    if not cid:
+        return {}
+    entry = _catalog_store().read_definition(platform, scope_key, site, cid)
+    if entry is None:
+        return {}
+    labels: dict[str, str] = {}
+    for attr in (*entry.definition.required, *entry.definition.optional):
+        attr_id = str(attr.id or "").strip()
+        attr_name = str(attr.name or "").strip()
+        if attr_id and attr_name:
+            labels[attr_id] = attr_name
+    return labels
+
+
 def _is_cacheable_ml_http(method: str, url: str) -> bool:
     path = urllib.parse.urlsplit(url).path
     if method == "GET":
@@ -424,6 +445,23 @@ class MercadoLibreCategoryProvider(CategoryProvider):
             fresh_ttl=DEFINITION_CACHE_FRESH_TTL,
             max_age=DEFINITION_CACHE_MAX_AGE,
         )
+
+    def cached_attribute_labels(
+        self,
+        category_id: str,
+        *,
+        site: str = "",
+    ) -> dict[str, str]:
+        cid = str(category_id or "").strip()
+        if not cid:
+            return {}
+        try:
+            resolved_site = self.resolve_site(site)
+            is_cbt = resolved_site == "CBT" or cid.upper().startswith("CBT")
+            scope_key = self._access_token_and_scope()[1] if is_cbt else "public"
+            return _cached_definition_labels(self.platform, scope_key, resolved_site, cid)
+        except Exception:
+            return {}
 
     def attribute_values(
         self,
@@ -747,6 +785,23 @@ class OzonCategoryProvider(CategoryProvider):
             max_age=DEFINITION_CACHE_MAX_AGE,
         )
 
+    def cached_attribute_labels(
+        self,
+        category_id: str,
+        *,
+        site: str = "",
+    ) -> dict[str, str]:
+        del site
+        try:
+            return _cached_definition_labels(
+                self.platform,
+                ozon_credential_scope_hash(),
+                "global",
+                category_id,
+            )
+        except Exception:
+            return {}
+
     def attribute_values(
         self,
         category_id: str,
@@ -1020,6 +1075,23 @@ class YandexCategoryProvider(CategoryProvider):
             fresh_ttl=timedelta(seconds=self.definition_fresh_ttl_seconds),
             max_age=DEFINITION_CACHE_MAX_AGE,
         )
+
+    def cached_attribute_labels(
+        self,
+        category_id: str,
+        *,
+        site: str = "",
+    ) -> dict[str, str]:
+        del site
+        try:
+            return _cached_definition_labels(
+                self.platform,
+                yandex_credential_scope_hash(),
+                "global",
+                category_id,
+            )
+        except Exception:
+            return {}
 
     def attribute_values(
         self,

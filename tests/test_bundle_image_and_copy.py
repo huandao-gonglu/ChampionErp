@@ -248,6 +248,10 @@ def test_copy_product_summary_includes_bundle_items_and_selection_mix():
     assert '"is_bundle": true' in mixed
     assert '"total_units": 2' in mixed
     assert '"红杯"' in mixed and '"蓝杯"' in mixed
+    # 组合 SKU 的内部备注名与手动组合 options 不透传给文案模型
+    assert '"红蓝对杯"' not in mixed
+    assert '"2只装"' not in mixed
 
     only = copy_service.product_summary(product, target_market="ozon")
     assert '"SKU selection mix": "bundle_only"' in only
+    assert '"红蓝对杯"' not in only

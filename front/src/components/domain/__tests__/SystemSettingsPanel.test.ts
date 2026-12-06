@@ -8,7 +8,7 @@ import { useAccountStore } from '@/stores/account'
 import SystemSettingsPanel from '../SystemSettingsPanel.vue'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 import { fetchSystemSettings, saveSystemSettings } from '@/api/systemSettings'
-import { fetchUserAgents } from '@/api/userAgents'
+import { fetchUserAgents, saveUserAgents } from '@/api/userAgents'
 vi.mock('@/api/userAgents', () => ({ fetchUserAgents: vi.fn(), saveUserAgents: vi.fn() }))
 import { fetchYandexWarehouses } from '@/api/yandexWarehouses'
 import { fetchForbiddenCategories } from '@/api/forbiddenCategories'
@@ -32,6 +32,7 @@ beforeEach(() => {
   app.applyTheme()
   vi.clearAllMocks()
   vi.mocked(fetchUserAgents).mockResolvedValue({ content: '<!-- 交流偏好 -->', revision: 'a'.repeat(64) })
+  vi.mocked(saveUserAgents).mockImplementation(async (content) => ({ content, revision: 'b'.repeat(64) }))
   vi.mocked(fetchForbiddenCategories).mockResolvedValue({ platform: 'yandex', filename: '', imported_at: '', categories: [] })
   const watermark = { text: '', image_data_url: '', opacity: 25, size_percent: 30, density: 5, color: '#737373' }
   vi.mocked(fetchSystemSettings).mockResolvedValue({ orders_auto_sync_interval_hours: 5, watermark, wechat_forward_types: [] })
@@ -296,5 +297,26 @@ describe('系统设置入口与同步间隔', () => {
     expect(header().get('[data-testid="page-save-feedback"]').attributes('role')).toBe('alert')
     expect(header().get('[data-testid="page-save-feedback"]').text()).toBe('万邦 API Key 和 Secret 须填写完整')
     expect(saveBtn().attributes('disabled')).toBeUndefined()
+  })
+
+  it('自定义指令子面板通过吸顶保存按钮提交后在顶栏展示已保存反馈与悬停说明', async () => {
+    const route = reactive({ query: { settings_section: 'user_agents' } })
+    const wrapper = mount(SystemSettingsPanel, {
+      attachTo: document.body,
+      global: { ...global, provide: { [routeLocationKey as symbol]: route } },
+    })
+    await flushPromises()
+    const header = () => wrapper.get('header.page-header-sticky')
+    const saveBtn = () => header().get('button.page-save-btn')
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+    expect(saveBtn().attributes('title')).toBe('当前没有未保存的修改')
+
+    await wrapper.get('#user-agents-content').setValue('# 自定义规则\n简洁回复')
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+    await saveBtn().trigger('click')
+    await flushPromises()
+    expect(saveUserAgents).toHaveBeenCalledWith('# 自定义规则\n简洁回复', 'a'.repeat(64))
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+    expect(header().get('[data-testid="page-save-feedback"]').text()).toContain('已保存')
   })
 })

@@ -246,4 +246,74 @@ describe('DraftEditorPanel', () => {
       expect.objectContaining({ platform: 'mercadolibre', site: 'CBT', language: 'es', sitesToSell: [] }),
     ])
   })
+
+  it('展示运营文案告警黄条并支持一键清除', async () => {
+    const currentDraft = draft()
+    currentDraft.copyWarnings = ['源标题与包装清单数量不一致，请核对实物。']
+    const wrapper = mount(DraftEditorPanel, {
+      props: { draft: currentDraft, productContext, platformOptions, storeConfig, loading: false, embedded: true },
+    })
+
+    const alert = wrapper.get('[data-testid="draft-copy-warnings"]')
+    expect(alert.text()).toContain('仅内部运营可见，不会发布到平台')
+    expect(alert.text()).toContain('源标题与包装清单数量不一致，请核对实物。')
+
+    await alert.get('button').trigger('click')
+    expect(currentDraft.copyWarnings).toEqual([])
+    expect(wrapper.find('[data-testid="draft-copy-warnings"]').exists()).toBe(false)
+  })
+
+  it('Yandex/Ozon 多 SKU 展示逐 SKU 独立标题编辑与重置，Mercado Libre 不展示', async () => {
+    const ruOptions: MarketplaceOption[] = [
+      ...platformOptions,
+      { key: 'yandex', label: 'Yandex', titleLimit: 120, sites: [{ key: 'global', code: 'global', label: '俄罗斯', language: 'ru-RU' }] },
+    ]
+    const ruContext: DraftProductContext = {
+      ...productContext,
+      skuItems: [
+        { id: 's25', source_sku_id: '1', name: '2.5L', options: {}, cost_cny: '20', supplier_stock: '10', image_asset_id: '', barcode: '', package_dimensions: {}, active: true, source_snapshot: {} },
+        { id: 'b2', source_sku_id: '', name: '2.5L×2', options: {}, cost_cny: '40', supplier_stock: '5', image_asset_id: '', barcode: '', package_dimensions: {}, active: true, source_snapshot: {}, bundle_components: [{ sku_id: 's25', quantity: 2 }] },
+        { id: 'b3', source_sku_id: '', name: '误敲备注', options: {}, cost_cny: '60', supplier_stock: '3', image_asset_id: '', barcode: '', package_dimensions: {}, active: true, source_snapshot: {}, bundle_components: [{ sku_id: 's25', quantity: 3 }] },
+      ],
+    }
+    const ydxDraft: DraftDetail = {
+      ...draft(),
+      platform: 'yandex',
+      platforms: ['yandex'],
+      site: 'global',
+      language: 'ru-RU',
+      title: 'Набор контейнеров для сыпучих продуктов, пластиковые',
+      targetSites: [{ platform: 'yandex', site: 'global', language: 'ru-RU', listingCurrency: 'CNY' }],
+      skuItems: [
+        { sku_id: 'b2', selected: true, sku: 'B2', title: 'Набор контейнеров, 2,5 л, 2 шт.', stock: '5', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} },
+        { sku_id: 'b3', selected: true, sku: 'B3', title: 'Набор контейнеров, 2,5 л, 3 шт.', stock: '3', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} },
+      ],
+    }
+
+    const wrapper = mount(DraftEditorPanel, {
+      props: { draft: ydxDraft, productContext: ruContext, platformOptions: ruOptions, storeConfig, loading: false, embedded: true },
+    })
+
+    const section = wrapper.get('[data-testid="draft-sku-titles"]')
+    expect(section.text()).toContain('2.5L×2')
+    expect(section.text()).toContain('2.5L×3')
+    expect(section.text()).toContain('内部备注：误敲备注')
+
+    const b3Row = section.get('[data-sku-title-id="b3"]')
+    await b3Row.get('button').trigger('click')
+    expect(ydxDraft.skuItems[1]!.title).toBe('')
+
+    // Mercado Libre 多 SKU 不显示逐 SKU 独立标题区
+    const mlDraft: DraftDetail = {
+      ...draft(),
+      skuItems: [
+        { sku_id: 'b2', selected: true, sku: 'B2', title: '', stock: '5', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} },
+        { sku_id: 'b3', selected: true, sku: 'B3', title: '', stock: '3', overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} },
+      ],
+    }
+    const mlWrapper = mount(DraftEditorPanel, {
+      props: { draft: mlDraft, productContext: ruContext, platformOptions: ruOptions, storeConfig, loading: false, embedded: true },
+    })
+    expect(mlWrapper.find('[data-testid="draft-sku-titles"]').exists()).toBe(false)
+  })
 })

@@ -1125,6 +1125,32 @@ describe('workflow store live API flow', () => {
     expect(JSON.stringify({ aiConfig: store.aiConfig, appConfig: store.appConfig })).not.toContain('sk-transient-api-key')
   })
 
+  it('保存功能绑定时以服务端裁剪后的 ai_use_case_bindings 为准，并返回成功/失败结果', async () => {
+    vi.mocked(workflowApi.saveAiConfig).mockResolvedValueOnce({
+      raw: {
+        ai_use_case_bindings: {
+          'global.chat': { model_id: 'valid_model', timeout_override_seconds: '' },
+        },
+      },
+    })
+    const store = useWorkflowStore()
+    const ok = await store.saveAiSettings({
+      ai_use_case_bindings: {
+        'global.chat': { model_id: 'valid_model', timeout_override_seconds: '' },
+        'image.translate': { model_id: 'incompatible_model', timeout_override_seconds: '' },
+      },
+    })
+    expect(ok).toBe(true)
+    expect(store.aiConfig.ai_use_case_bindings).toEqual({
+      'global.chat': { model_id: 'valid_model', timeout_override_seconds: '' },
+    })
+
+    vi.mocked(workflowApi.saveAiConfig).mockRejectedValueOnce(new Error('绑定保存被拒绝'))
+    const failed = await store.saveAiSettings({ ai_use_case_bindings: {} })
+    expect(failed).toBe(false)
+    expect(store.error).toBe('绑定保存被拒绝')
+  })
+
   it('keeps submitted store credentials out of global state', async () => {
     vi.mocked(workflowApi.saveStoreSettings).mockResolvedValue({
       storeConfig: {

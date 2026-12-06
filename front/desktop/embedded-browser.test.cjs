@@ -541,3 +541,117 @@ test('旧分区承接不覆盖并发新增账号，邮箱去重时在用旧分�
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(clearedPartitions.includes(acctAKey), true)
 })
+
+test('已有 Google 账号重新登录仅刷新 SIDCC 时也能自动探测并跳回 Canvas 页', async () => {
+  const { createHash } = require('node:crypto')
+  const { call, views, partitionCookies } = fixture()
+  const partition = 'persist:erp-browser-' + createHash('sha256').update(JSON.stringify(['erp/first', 'gemini', 'acct_relogin'])).digest('hex')
+  const baseCookies = [
+    { name: 'SID', value: 'old-sid', domain: '.google.com' },
+    { name: 'SAPISID', value: 'old-sapisid', domain: '.google.com' },
+    { name: '__Secure-1PSID', value: 'old-1psid', domain: '.google.com' },
+    { name: '__Secure-3PSID', value: 'old-3psid', domain: '.google.com' },
+    { name: 'HSID', value: 'old-hsid', domain: '.google.com' },
+    { name: 'SSID', value: 'old-ssid', domain: '.google.com' },
+    { name: 'SIDCC', value: 'old-sidcc', domain: '.google.com' },
+  ]
+  partitionCookies.set(partition, baseCookies)
+  const loginUrl = 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fshare%2Fowned'
+  const page = await call('open', { ...canvas, profile: 'acct_relogin', initial_url: loginUrl, show: true })
+  assert.equal(await call('recover_login', { page, expression: 'auth-check' }), false)
+
+  // 中途写 Cookie 但尚未完成登录时，同步基线，避免在未变 Cookie 时重复探测。
+  partitionCookies.set(partition, [
+    ...baseCookies.slice(0, -1),
+    { name: 'SIDCC', value: 'mid-sidcc', domain: '.google.com' },
+  ])
+  const firstProbe = call('recover_login', { page, expression: 'auth-check' })
+  await new Promise(resolve => setImmediate(resolve))
+  views[1].webContents.executeJavaScript = async () => ({ signedIn: false, loginRequired: true })
+  assert.equal(await firstProbe, false)
+  assert.equal(views[0].webContents.getURL(), loginUrl)
+
+  // 完成重新登录仅刷新 SIDCC / __Secure-1PSIDCC（旧 SID 等 6 个 Cookie 不变），应触发探测并跳转回 Canvas 页。
+  partitionCookies.set(partition, [
+    ...baseCookies.slice(0, -1),
+    { name: 'SIDCC', value: 'fresh-sidcc', domain: '.google.com' },
+    { name: '__Secure-1PSIDCC', value: 'fresh-1psidcc', domain: '.google.com' },
+  ])
+  // 跳过冷却时间以验证新 Cookie 立刻生效。
+  const realNow = Date.now
+  Date.now = () => realNow() + 5000
+  try {
+    const recovering = call('recover_login', { page, expression: 'auth-check' })
+    await new Promise(resolve => setImmediate(resolve))
+    views[2].webContents.executeJavaScript = async () => ({ signedIn: true, loginRequired: false })
+    assert.equal(await recovering, true)
+    assert.equal(views[0].webContents.getURL(), canvas.url)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('Google 登录后停留在 myaccount/空白页或渲染中断时，不挂 CDP 并自动恢复跳回 Canvas 页', async () => {
+  const { createHash } = require('node:crypto')
+  const { call, views, partitionCookies } = fixture()
+  const partition = 'persist:erp-browser-' + createHash('sha256').update(JSON.stringify(['erp/first', 'gemini', 'acct_blank'])).digest('hex')
+  partitionCookies.set(partition, [{ name: 'SID', value: 'existing-sid', domain: '.google.com' }])
+  const loginUrl = 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fgemini.google.com%2Fshare%2Fowned'
+  const page = await call('open', { ...canvas, profile: 'acct_blank', initial_url: loginUrl, show: true })
+
+  let attached = false
+  views[0].webContents.debugger = Object.assign(new EventEmitter(), {
+    isAttached: () => attached,
+    attach() { attached = true },
+    detach() { attached = false },
+    async sendCommand() { throw new Error('不应在 Google 过渡页或空白页挂载 CDP') },
+  })
+
+  // 1. 落在 myaccount.google.com 时不挂 CDP，且滞留后可自动恢复跳回 Canvas 页。
+  views[0].webContents.url = 'https://myaccount.google.com/'
+  views[0].webContents.emit('did-navigate', {}, 'https://myaccount.google.com/')
+  const myAccountReply = await call('command', {
+    page,
+    method: 'Runtime.evaluate',
+    params: { expression: 'SignOutOptions loginRequired' },
+  })
+  assert.equal(attached, false)
+  assert.deepEqual(myAccountReply.result.result.value, { signedIn: false, loginRequired: false, email: '', name: '' })
+
+  const realNow = Date.now
+  Date.now = () => realNow() + 5000
+  try {
+    const recoveredMyAccount = call('recover_login', { page, expression: 'auth-check' })
+    await new Promise(resolve => setImmediate(resolve))
+    views[1].webContents.executeJavaScript = async () => ({ signedIn: true, loginRequired: false })
+    assert.equal(await recoveredMyAccount, true)
+    assert.equal(views[0].webContents.getURL(), canvas.url)
+  } finally {
+    Date.now = realNow
+  }
+
+  // 2. 落在空白 accounts.google.com 页面（Cookie 未变化）完成加载并滞留后，自动检测空文档并恢复跳转。
+  views[0].webContents.url = 'https://accounts.google.com/v3/signin/confirmidentifier'
+  views[0].webContents.emit('did-navigate', {}, views[0].webContents.url)
+  views[0].webContents.emit('did-finish-load')
+  views[0].webContents.executeJavaScript = async () => true
+  Date.now = () => realNow() + 15000
+  try {
+    const recoveredBlank = call('recover_login', { page, expression: 'auth-check' })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    views[2].webContents.executeJavaScript = async () => ({ signedIn: true, loginRequired: false })
+    assert.equal(await recoveredBlank, true)
+    assert.equal(views[0].webContents.getURL(), canvas.url)
+  } finally {
+    Date.now = realNow
+  }
+
+  // 3. 渲染进程异常退出（render-process-gone）导致白屏时，触发中断恢复跳回 Canvas 页。
+  views[0].webContents.url = 'https://accounts.google.com/v3/signin/challenge/pwd'
+  views[0].webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+  const recoveredCrash = call('recover_login', { page, expression: 'auth-check' })
+  views[3].webContents.executeJavaScript = async () => ({ signedIn: true, loginRequired: false })
+  assert.equal(await recoveredCrash, true)
+  assert.equal(views[0].webContents.getURL(), canvas.url)
+})

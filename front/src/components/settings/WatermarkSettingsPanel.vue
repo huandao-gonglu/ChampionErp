@@ -9,7 +9,9 @@ const formId = useId()
 const formEl = ref<HTMLFormElement | null>(null)
 const settings = ref<BackendWatermarkSettings | null>(null)
 const savedSnapshot = ref('')
-const busy = ref(false)
+const saving = ref(false)
+const uploading = ref(false)
+const busy = computed(() => saving.value || uploading.value)
 const loading = ref(true)
 const error = ref('')
 const notice = ref('')
@@ -22,8 +24,12 @@ const dirty = computed(() => Boolean(settings.value) && JSON.stringify(settings.
 const saveAction = computed<PageSaveAction | null>(() => (
   settings.value
     ? {
-        label: busy.value ? '保存中…' : '保存水印设置',
+        label: saving.value ? '保存中…' : '保存水印设置',
         disabled: busy.value || loading.value || !dirty.value,
+        busy: saving.value,
+        title: saving.value ? '正在保存水印设置' : !dirty.value && !busy.value && !loading.value ? '当前没有未保存的修改' : undefined,
+        feedback: error.value || notice.value || undefined,
+        feedbackTone: error.value ? 'error' : notice.value ? 'success' : undefined,
         form: formId,
         submitForm: () => formEl.value?.requestSubmit(),
       }
@@ -77,7 +83,7 @@ async function load() {
 }
 async function save() {
   if (busy.value || !settings.value || !dirty.value) return
-  busy.value = true; error.value = ''; notice.value = ''
+  saving.value = true; error.value = ''; notice.value = ''
   try {
     const result = await saveSystemSettings({ watermark: { ...settings.value } })
     if (!disposed) {
@@ -86,7 +92,7 @@ async function save() {
       notice.value = '水印设置已保存'
     }
   } catch (exc) { if (!disposed) error.value = exc instanceof Error ? exc.message : '操作失败' }
-  finally { if (!disposed) busy.value = false }
+  finally { if (!disposed) saving.value = false }
 }
 function dataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -100,13 +106,13 @@ async function upload(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file || !settings.value) return
-  busy.value = true; error.value = ''
+  uploading.value = true; error.value = ''
   try {
     if (file.size > 2 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('文件格式或大小不符合要求')
     const value = await dataUrl(file)
     if (!disposed) settings.value.image_data_url = value
   } catch (exc) { if (!disposed) error.value = exc instanceof Error ? exc.message : '操作失败' }
-  finally { input.value = ''; if (!disposed) busy.value = false }
+  finally { input.value = ''; if (!disposed) uploading.value = false }
 }
 onMounted(load)
 onBeforeUnmount(() => { disposed = true; previewVersion++; clearTimeout(timer); controller?.abort() })

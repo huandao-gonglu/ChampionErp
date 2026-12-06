@@ -73,7 +73,11 @@ function mergeAiConfigWithSubmitted(publicConfig: UnknownRecord, submittedConfig
         return publicSafeAiModel(mergedModel)
       })
   }
-  if (isRecord(safeSubmittedConfig.ai_use_case_bindings)) merged.ai_use_case_bindings = safeSubmittedConfig.ai_use_case_bindings
+  if (isRecord(safePublicConfig.ai_use_case_bindings)) {
+    merged.ai_use_case_bindings = safePublicConfig.ai_use_case_bindings
+  } else if (isRecord(safeSubmittedConfig.ai_use_case_bindings)) {
+    merged.ai_use_case_bindings = safeSubmittedConfig.ai_use_case_bindings
+  }
   return sanitizePublicAppConfig(merged)
 }
 
@@ -90,6 +94,7 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
 
   const modelsReading = ref(false)
   const modelsSaving = ref(false)
+  const storeSaving = ref(false)
   let modelRead: Promise<void> | undefined
   let modelsLoadedAt = 0
 
@@ -111,7 +116,7 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
     return modelRead
   }
 
-  async function saveAiSettings(config: UnknownRecord) {
+  async function saveAiSettings(config: UnknownRecord): Promise<boolean> {
     modelsSaving.value = true
     activity.loading = true
     activity.setError('')
@@ -121,8 +126,10 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
       appConfig.value = mergeAiConfigWithSubmitted({ ...appConfig.value, ...result.raw }, config)
       useWorkflowCollectionStore().fillFormFromState(appConfig.value)
       activity.addLog('平台授权设置已保存。')
+      return true
     } catch (exc) {
       activity.setError(exc instanceof Error ? exc.message : '保存平台授权设置失败')
+      return false
     } finally {
       modelsSaving.value = false
       activity.loading = false
@@ -219,7 +226,8 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
     }
   }
 
-  async function saveStoreConfig(config: UnknownRecord) {
+  async function saveStoreConfig(config: UnknownRecord): Promise<boolean> {
+    storeSaving.value = true
     activity.loading = true
     activity.setError('')
     try {
@@ -228,11 +236,14 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
       storeAuthSummary.value = saved.storeAuthSummary
       mercadolibreAuthChecklist.value = await fetchMercadoLibreAuthChecklist()
       activity.addLog('平台授权配置已保存。')
+      return true
       // 保存凭据本身不伪造成功态；可信授权与发布币种状态只能通过
       // “测试授权并读取发布货币”的在线测试结果写入。
     } catch (exc) {
       activity.setError(exc instanceof Error ? exc.message : '保存平台授权失败')
+      return false
     } finally {
+      storeSaving.value = false
       activity.loading = false
     }
   }
@@ -392,6 +403,7 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
     authLink,
     modelsReading,
     modelsSaving,
+    storeSaving,
     loadAiConfig,
     saveAiSettings,
     testAiSettings,

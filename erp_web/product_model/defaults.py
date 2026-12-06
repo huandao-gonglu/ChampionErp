@@ -104,6 +104,7 @@ def default_draft(platform: str) -> dict[str, Any]:
         "title": "",
         "description": "",
         "search_terms": [],
+        "copy_warnings": [],
         "language": site["language"],
         "country": "",
         "site": site["code"],

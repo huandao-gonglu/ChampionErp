@@ -1004,4 +1004,92 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
     expect(pageHeader().find('button.page-save-btn').exists()).toBe(false)
     expect(wrapper.find('order-integration-settings-stub').exists()).toBe(false)
   })
+
+  it('功能绑定、AI 模型和店铺授权保存时在吸顶顶栏展示保存中、已保存与后端错误，且键顺序不变时不误判脏态', async () => {
+    const config = {
+      ...qwenConfig,
+      ai_use_cases: [
+        { id: 'global.chat', label: '全局对话', required_capabilities: ['chat'] },
+        { id: 'copy.generate', label: '文案生成', required_capabilities: ['chat'] },
+      ],
+      ai_models: [
+        { id: 'model_a', name: '模型 A', connection_type: 'api', provider_id: 'openai', model: 'gpt-4o', capabilities: ['chat'], api_key_configured: true },
+        { id: 'model_b', name: '模型 B', connection_type: 'api', provider_id: 'openai', model: 'gpt-4o-mini', capabilities: ['chat'], api_key_configured: true },
+      ],
+      ai_use_case_bindings: {
+        'global.chat': { model_id: 'model_a', timeout_override_seconds: '' },
+        'copy.generate': { model_id: 'model_b', timeout_override_seconds: '' },
+      },
+    }
+    const wrapper = mountPanel(config)
+    const pageHeader = () => wrapper.get('header.page-header-sticky')
+    const bindingsBtn = () => pageHeader().get('[data-testid="save-ai-bindings"]')
+
+    await wrapper.get('[data-testid="auth-settings-tab-ai_bindings"]').trigger('click')
+    expect(bindingsBtn().attributes('disabled')).toBeDefined()
+    expect(bindingsBtn().attributes('title')).toBe('当前没有未保存的修改')
+
+    // 清空再恢复同一项绑定不应因为对象键顺序改变误判为未保存修改
+    await wrapper.get('[data-testid="binding-model-global.chat"]').setValue('')
+    expect(bindingsBtn().attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="binding-model-global.chat"]').setValue('model_a')
+    expect(bindingsBtn().attributes('disabled')).toBeDefined()
+
+    // 正常保存功能绑定：保存中显示 spinner + aria-busy，完成后顶栏明确展示「功能绑定已保存」
+    await wrapper.get('[data-testid="binding-model-global.chat"]').setValue('model_b')
+    expect(bindingsBtn().attributes('disabled')).toBeUndefined()
+    await bindingsBtn().trigger('click')
+    expect(wrapper.emitted('saveAi')!.at(-1)![0]).toEqual({
+      ai_use_case_bindings: {
+        'copy.generate': { model_id: 'model_b', timeout_override_seconds: '' },
+        'global.chat': { model_id: 'model_b', timeout_override_seconds: '' },
+      },
+    })
+    await wrapper.setProps({ modelsSaving: true })
+    expect(bindingsBtn().text()).toBe('保存中…')
+    expect(bindingsBtn().attributes('aria-busy')).toBe('true')
+
+    const nextAiConfig = {
+      ...config,
+      ai_use_case_bindings: {
+        'global.chat': { model_id: 'model_b', timeout_override_seconds: '' },
+        'copy.generate': { model_id: 'model_b', timeout_override_seconds: '' },
+      },
+    }
+    await wrapper.setProps({ aiConfig: nextAiConfig, appConfig: nextAiConfig, modelsSaving: false })
+    expect(bindingsBtn().text()).toBe('保存功能绑定')
+    expect(bindingsBtn().attributes('disabled')).toBeDefined()
+    expect(bindingsBtn().attributes('aria-busy')).toBeUndefined()
+    expect(pageHeader().get('[data-testid="page-save-feedback"]').attributes('role')).toBe('status')
+    expect(pageHeader().get('[data-testid="page-save-feedback"]').text()).toBe('功能绑定已保存')
+
+    // 再次编辑后自动清除“已保存”反馈；若后端返回错误，顶栏与内容区同步展示错误
+    await wrapper.get('[data-testid="binding-model-global.chat"]').setValue('model_a')
+    expect(pageHeader().find('[data-testid="page-save-feedback"]').exists()).toBe(false)
+    await bindingsBtn().trigger('click')
+    await wrapper.setProps({ modelsSaving: true })
+    await wrapper.setProps({ modelsSaving: false, error: '设置已由其他操作更新，请刷新后重试。' })
+    expect(pageHeader().get('[data-testid="page-save-feedback"]').attributes('role')).toBe('alert')
+    expect(pageHeader().get('[data-testid="page-save-feedback"]').text()).toBe('设置已由其他操作更新，请刷新后重试。')
+    expect(wrapper.get('[data-testid="ai-bindings-section"]').text()).toContain('设置已由其他操作更新，请刷新后重试。')
+
+    // 切换到店铺授权：独立 storeSaving 状态与保存成功反馈
+    await wrapper.setProps({ error: '' })
+    await wrapper.get('[data-testid="auth-settings-tab-stores"]').trigger('click')
+    const storeBtn = () => pageHeader().get('button.page-save-btn')
+    expect(storeBtn().attributes('disabled')).toBeDefined()
+    await wrapper.get('input[placeholder="App ID"]').setValue('ml-app-1')
+    expect(storeBtn().attributes('disabled')).toBeUndefined()
+    await storeBtn().trigger('click')
+    await wrapper.setProps({ storeSaving: true })
+    expect(storeBtn().text()).toBe('保存中…')
+    expect(storeBtn().attributes('aria-busy')).toBe('true')
+    await wrapper.setProps({
+      storeConfig: { mercadolibre: { app_id: 'ml-app-1', redirect_uri: 'https://example.com/callback' } },
+      storeSaving: false,
+    })
+    expect(storeBtn().text()).toBe('保存当前平台授权')
+    expect(storeBtn().attributes('disabled')).toBeDefined()
+    expect(pageHeader().get('[data-testid="page-save-feedback"]').text()).toBe('平台授权已保存')
+  })
 })

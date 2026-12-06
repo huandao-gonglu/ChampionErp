@@ -48,6 +48,7 @@ const emit = defineEmits<{
 }>()
 
 const name = ref('')
+const isManualName = ref(false)
 const quantities = ref<Record<string, number>>({})
 const weightOverride = ref(false)
 const customWeight = ref('')
@@ -72,16 +73,34 @@ const imageMap = computed(() => {
   return map
 })
 
+function formatBundleName(items: Array<{ sku: ProductSku; quantity: number }>): string {
+  if (!items.length) return ''
+  if (items.length === 1) {
+    const only = items[0]!
+    return `${only.sku.name || only.sku.id}×${only.quantity}`
+  }
+  return items
+    .map(({ sku, quantity }) => (quantity > 1 ? `${sku.name || sku.id}×${quantity}` : sku.name || sku.id))
+    .join(' + ')
+}
+
 function resetForm() {
   localError.value = ''
   const target = props.editingSku
   if (target) {
-    name.value = target.name || ''
     const next: Record<string, number> = {}
     for (const comp of target.bundle_components || []) {
       if (comp.sku_id && comp.quantity > 0) next[comp.sku_id] = comp.quantity
     }
     quantities.value = next
+    const existingName = (target.name || '').trim()
+    const autoName = formatBundleName(
+      atomicSkus.value
+        .filter(sku => (next[sku.id] || 0) > 0)
+        .map(sku => ({ sku, quantity: next[sku.id] || 1 })),
+    )
+    name.value = existingName || autoName
+    isManualName.value = Boolean(existingName) && existingName !== autoName
     weightOverride.value = target.weight_override === true
     customWeight.value = target.weight_override ? String(target.package_dimensions?.weight_kg || '') : ''
     lengthCm.value = String(target.package_dimensions?.length_cm || '')
@@ -92,6 +111,7 @@ function resetForm() {
     selected.value = props.editingSelected
   } else {
     name.value = ''
+    isManualName.value = false
     quantities.value = {}
     weightOverride.value = false
     customWeight.value = ''
@@ -199,17 +219,24 @@ const derivedStock = computed(() => {
 const derivedBattery = computed(() => selectedComponents.value.some(item => item.sku.battery === true))
 const derivedLiquid = computed(() => selectedComponents.value.some(item => item.sku.liquid === true))
 
-function fillSuggestedName() {
-  if (!selectedComponents.value.length) return
-  if (selectedComponents.value.length === 1) {
-    const only = selectedComponents.value[0]!
-    name.value = `${only.sku.name || only.sku.id}（${only.quantity}件装）`
-    return
+const suggestedName = computed(() => formatBundleName(selectedComponents.value))
+
+watch(suggestedName, (next) => {
+  if (!isManualName.value) {
+    name.value = next
   }
-  const joined = selectedComponents.value
-    .map(({ sku, quantity }) => (quantity > 1 ? `${sku.name || sku.id}×${quantity}` : sku.name || sku.id))
-    .join(' + ')
-  name.value = `${joined}（${totalUnits.value}件套）`
+})
+
+function onNameInput(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  name.value = value
+  isManualName.value = value.trim() !== suggestedName.value
+}
+
+function resetToSuggestedName() {
+  if (!suggestedName.value) return
+  isManualName.value = false
+  name.value = suggestedName.value
 }
 
 function parseOptionalPositive(raw: string, label: string): number | undefined {
@@ -300,19 +327,23 @@ function handleSubmit() {
           <button
             type="button"
             class="text-xs text-primary-600 hover:underline disabled:opacity-40 dark:text-primary-400"
-            :disabled="saving || !selectedComponents.length"
-            @click="fillSuggestedName"
+            :disabled="saving || !suggestedName || (!isManualName && name.trim() === suggestedName)"
+            @click="resetToSuggestedName"
           >
-            按已选子件生成名称
+            重置为自动名称
           </button>
         </div>
         <input
-          v-model="name"
+          :value="name"
           type="text"
           class="input mt-1"
-          placeholder="例如：红 + 蓝（2件套）或 黑色（2件装）"
+          placeholder="勾选子件后自动生成，例如：2.5L×3 + 1.75L×3"
           :disabled="saving"
+          @input="onNameInput"
         />
+        <p class="mt-1 text-[11px] text-accent-500">
+          仅用于 ERP 内部辨认，不会作为买家可见规格发给平台；真实构成以所选子件与数量为准。
+        </p>
       </div>
 
       <div>

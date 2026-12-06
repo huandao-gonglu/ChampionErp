@@ -56,5 +56,9 @@ describe('OrderIntegrationSettings', () => {
     await flushPromises()
     expect(orderCommand).toHaveBeenCalledWith('configure', { public_url: 'https://next.example.com' })
     expect(wrapper.get('button[class*="btn-primary"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('接入地址已保存')
+
+    await wrapper.get('input[type="url"]').setValue('https://third.example.com')
+    expect(wrapper.text()).not.toContain('接入地址已保存')
   })
 })

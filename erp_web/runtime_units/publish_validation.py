@@ -790,11 +790,14 @@ def validate_prepared_yandex_draft(
     if auth_status == "测试成功" and not str(store.get("business_id") or "").strip():
         errors.append(precheck_item("AUTH_DETAIL_MISSING", "auth", "Yandex business_id 尚未通过在线授权校验派生", "error", "前往授权页重新测试授权"))
     title = str(draft.get("title") or "").strip()
+    title_limit = platform_title_limit("yandex")
     description = str(draft.get("description") or "").strip()
     category_id = str(draft.get("category_id") or store.get("category_id") or "").strip()
     sku = str(draft.get("sku") or "").strip()
     if not title:
         errors.append(precheck_item("TITLE_MISSING", "title", "缺少标题", "error", "前往商品编辑页补齐标题"))
+    elif len(title) > title_limit:
+        errors.append(precheck_item("TITLE_TOO_LONG", "title", f"标题长度超过 {title_limit} 字符限制", "error", "压缩 Yandex 公共标题或该 SKU 独立标题长度"))
     if not description:
         errors.append(precheck_item("DESCRIPTION_MISSING", "description", "缺少描述", "error", "前往商品编辑页补齐描述"))
     if not category_id:
@@ -911,8 +914,12 @@ def validate_ozon_draft(
     auth_status, auth_next = _masked_auth_status("ozon", config)
     if auth_status in {"未配置", "测试失败", "Token 过期", "权限不足", "被限流"}:
         errors.append(precheck_item("AUTH_NOT_CONFIGURED", "auth", f"Ozon 授权状态：{auth_status}", "error", auth_next or "前往授权页测试授权"))
-    if not str(draft.get("title") or "").strip():
+    title = str(draft.get("title") or "").strip()
+    title_limit = platform_title_limit("ozon")
+    if not title:
         errors.append(precheck_item("TITLE_MISSING", "title", "缺少标题", "error", "前往商品编辑页补齐标题"))
+    elif len(title) > title_limit:
+        errors.append(precheck_item("TITLE_TOO_LONG", "title", f"标题长度超过 {title_limit} 字符限制", "error", "压缩 Ozon 公共标题或该 SKU 独立标题长度"))
     if not str(draft.get("description") or "").strip():
         errors.append(precheck_item("DESCRIPTION_MISSING", "description", "缺少描述", "error", "前往商品编辑页补齐描述"))
     type_id, description_category_id = ozon_category_pair(product)

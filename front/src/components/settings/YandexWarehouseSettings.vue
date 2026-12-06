@@ -9,7 +9,8 @@ const formId = useId()
 const formEl = ref<HTMLFormElement | null>(null)
 const settings = ref<YandexWarehouseSettings | null>(null)
 const bindings = ref<YandexWarehouseBinding[]>([])
-const busy = ref(false), error = ref(''), notice = ref(''), editing = ref(false)
+const loading = ref(false), saving = ref(false), error = ref(''), notice = ref(''), editing = ref(false)
+const busy = computed(() => loading.value || saving.value)
 let disposed = false
 const warehouses = computed(() => {
   const list = (settings.value?.warehouses || []).map(w => ({ ...w, available: true }))
@@ -25,8 +26,18 @@ const canSave = computed(() => editing.value && bindings.value.every(b => !b.ena
 const saveAction = computed<PageSaveAction | null>(() => (
   settings.value && (warehouses.value.length || editing.value)
     ? {
-        label: busy.value ? '保存中…' : '保存发布仓库配置',
+        label: saving.value ? '保存中…' : '保存发布仓库配置',
         disabled: busy.value || !canSave.value,
+        busy: saving.value,
+        title: saving.value
+          ? '正在保存发布仓库配置'
+          : !editing.value && !busy.value
+            ? '当前没有未保存的修改'
+            : !canSave.value && !busy.value
+              ? '请为所有启用的仓库选择可用运输模式'
+              : undefined,
+        feedback: error.value || notice.value || undefined,
+        feedbackTone: error.value ? 'error' : notice.value ? 'success' : undefined,
         form: formId,
         submitForm: () => formEl.value?.requestSubmit(),
       }
@@ -36,25 +47,27 @@ const { hasHost } = usePageSaveAction(saveAction)
 function removeBinding(warehouseId: number) {
   bindings.value = bindings.value.filter(b => b.warehouse_id !== warehouseId)
   editing.value = true
+  notice.value = ''
 }
 async function load(refresh = false) {
-  busy.value = true; error.value = ''; notice.value = ''
+  loading.value = true; error.value = ''; notice.value = ''
   try {
     const data = await fetchYandexWarehouses(refresh)
     if (disposed) return
     settings.value = data; bindings.value = structuredClone(data.bindings); editing.value = false
   } catch (exc) { if (!disposed) error.value = exc instanceof Error ? exc.message : '发布仓库读取失败' }
-  finally { if (!disposed) busy.value = false }
+  finally { if (!disposed) loading.value = false }
 }
 function changeCarrier(warehouseId: number, value: string) {
   const other = bindings.value.filter(b => b.warehouse_id !== warehouseId)
   bindings.value = value ? [...other, { warehouse_id: warehouseId, carrier: value as Carrier, shipping_mode: '', enabled: true }] : other
   editing.value = true
+  notice.value = ''
 }
 function binding(warehouseId: number) { return bindings.value.find(b => b.warehouse_id === warehouseId) }
 async function save() {
   if (!settings.value || busy.value || !canSave.value) return
-  busy.value = true; error.value = ''; notice.value = ''
+  saving.value = true; error.value = ''; notice.value = ''
   try {
     const data = await saveYandexWarehouses({ business_id: settings.value.account.business_id, campaign_id: settings.value.account.campaign_id,
       revision: settings.value.revision, bindings: bindings.value })
@@ -62,7 +75,7 @@ async function save() {
     settings.value = data; bindings.value = structuredClone(data.bindings); editing.value = false
     notice.value = '仓库运输模式已保存，请重新核价后发布。'
   } catch (exc) { if (!disposed) error.value = exc instanceof Error ? exc.message : '发布仓库保存失败' }
-  finally { if (!disposed) busy.value = false }
+  finally { if (!disposed) saving.value = false }
 }
 onMounted(() => load())
 onBeforeUnmount(() => { disposed = true })
@@ -90,9 +103,9 @@ onBeforeUnmount(() => { disposed = true })
           <p v-if="!warehouse.available" class="text-sm text-amber-700 dark:text-amber-300">远端仓库未返回或已不可用，当前不参与核价。请重新同步，或解除关联后保存。</p>
           <label v-if="warehouse.available" class="block text-sm">物流商<select :value="binding(warehouse.id)?.carrier || ''" :aria-label="`${warehouse.name} 物流商`" class="input mt-1 w-full" @change="changeCarrier(warehouse.id, ($event.target as HTMLSelectElement).value)"><option value="">请选择物流商</option><option v-for="carrier in settings.carriers" :key="carrier.value" :value="carrier.value">{{ carrier.label }}</option></select></label>
           <template v-for="item in bindings.filter(b => b.warehouse_id === warehouse.id)" :key="item.warehouse_id">
-            <label class="block text-sm"><input v-model="item.enabled" type="checkbox" @change="editing = true" /> 参与自动核价</label>
+            <label class="block text-sm"><input v-model="item.enabled" type="checkbox" @change="editing = true; notice = ''" /> 参与自动核价</label>
             <label class="block text-sm">运输模式
-              <select v-model="item.shipping_mode" :aria-label="`${warehouse.name} 运输模式`" :disabled="!warehouse.available" class="input mt-1 w-full" @change="editing = true">
+              <select v-model="item.shipping_mode" :aria-label="`${warehouse.name} 运输模式`" :disabled="!warehouse.available" class="input mt-1 w-full" @change="editing = true; notice = ''">
                 <option value="">请选择运输模式</option>
                 <option v-if="missingMode(item)" :value="item.shipping_mode" disabled>{{ item.shipping_mode }}（当前运费表不可用）</option>
                 <option v-for="mode in settings.modes.filter(m => m.carrier === item.carrier)" :key="mode.value" :value="mode.value">{{ mode.value }} · {{ mode.transport }}</option>

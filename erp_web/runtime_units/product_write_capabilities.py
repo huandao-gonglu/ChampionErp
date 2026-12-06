@@ -325,6 +325,11 @@ def _ai_draft_read_view(value: Any) -> DraftReadView:
         publish_status=_bounded_text(draft.get("publish_status"), max_length=80),
         title=_bounded_text(draft.get("title")),
         description=_bounded_text(draft.get("description"), max_length=8_000),
+        copy_warnings=tuple(
+            _bounded_text(item, max_length=500)
+            for item in (draft.get("copy_warnings") if isinstance(draft.get("copy_warnings"), list) else [])[:10]
+            if _text(item)
+        ),
         language=_bounded_text(draft.get("language"), max_length=40),
         category_id=_bounded_text(draft.get("category_id"), max_length=160),
         description_category_id=_bounded_text(
@@ -348,6 +353,7 @@ def _ai_draft_read_view(value: Any) -> DraftReadView:
                     "sku_id",
                     "selected",
                     "sku",
+                    "title",
                     "stock",
                     "overrides",
                     "attributes_by_target",

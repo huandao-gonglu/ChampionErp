@@ -15,6 +15,7 @@ export function createEmptyDraft(language = '', site = ''): MarketplaceDraft {
     globalTitle: '',
     title: '',
     description: '',
+    copyWarnings: [],
     categoryId: '',
     descriptionCategoryId: '',
     categoryPath: '',

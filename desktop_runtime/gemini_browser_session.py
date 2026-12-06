@@ -137,7 +137,7 @@ def _wait_auth_state(
             if wait_for_login:
                 raise CanvasPreparationTimeout("等待 Google 登录超时，本次尚未发送修图请求；登录后可重新执行。")
             raise RuntimeError("Gemini 页面未能完成加载，请检查网络和代理；本次尚未发送修图请求。")
-        if wait_for_login and state == "login_required":
+        if wait_for_login and state in {"login_required", "loading"}:
             request('recover_login', page=cdp.id, expression=_AUTH_SCRIPT)
         time.sleep(0.5)
 

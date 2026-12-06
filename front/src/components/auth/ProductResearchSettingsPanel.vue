@@ -11,15 +11,16 @@ const props = withDefaults(defineProps<{ embedded?: boolean; active?: boolean }>
 })
 const settings = ref<ProductResearchConfig | null>(null)
 const savedSnapshot = ref('')
-const busy = ref(false)
+const operation = ref<'save' | 'test' | null>(null)
+const busy = computed(() => operation.value !== null)
 const message = ref('')
 const error = ref('')
 const provider = computed(() => settings.value?.searchProviders.find(item => item.providerStrategy === 'sorftime'))
 const supportedMarkets = computed(() => settings.value?.targetMarkets.filter(item => item.platform === 'amazon' && item.site === 'amazon.com') || [])
 const dirty = computed(() => Boolean(settings.value) && JSON.stringify(settings.value) !== savedSnapshot.value)
 async function save() {
-  if (!settings.value || !dirty.value) return
-  busy.value = true
+  if (!settings.value || busy.value || !dirty.value) return
+  operation.value = 'save'
   error.value = ''
   message.value = ''
   try {
@@ -27,17 +28,25 @@ async function save() {
     savedSnapshot.value = JSON.stringify(settings.value)
     message.value = '选品设置已保存'
   } catch (exc) { error.value = exc instanceof Error ? exc.message : '保存失败' }
-  finally { busy.value = false }
+  finally { operation.value = null }
 }
 const saveAction = computed<PageSaveAction | null>(() => (
   props.active && provider.value
-    ? { label: busy.value ? '保存中…' : '保存设置', disabled: busy.value || !dirty.value, onClick: save }
+    ? {
+        label: operation.value === 'save' ? '保存中…' : '保存设置',
+        disabled: busy.value || !dirty.value,
+        busy: operation.value === 'save',
+        title: operation.value === 'save' ? '正在保存选品设置' : !dirty.value && !busy.value ? '当前没有未保存的修改' : undefined,
+        feedback: error.value || message.value || undefined,
+        feedbackTone: error.value ? 'error' : message.value ? 'success' : undefined,
+        onClick: save,
+      }
     : null
 ))
 const { hasHost } = usePageSaveAction(saveAction)
 async function test() {
-  if (!provider.value) return
-  busy.value = true
+  if (!provider.value || busy.value) return
+  operation.value = 'test'
   error.value = ''
   message.value = ''
   try {
@@ -46,11 +55,12 @@ async function test() {
     const receipts = result.sample.quota_receipts as { request_left?: number; request_consumed?: number }[] | undefined
     message.value = `连接成功，剩余额度 ${receipts?.[0]?.request_left ?? '未知'}，本次消耗 ${receipts?.[0]?.request_consumed ?? '未知'}`
   } catch (exc) { error.value = exc instanceof Error ? exc.message : '验证失败' }
-  finally { busy.value = false }
+  finally { operation.value = null }
 }
 function bindMarket(marketId: string, enabled: boolean) {
   const market = settings.value?.targetMarkets.find(item => item.id === marketId)
   if (!market || !provider.value) return
+  message.value = ''
   const binding = market.searchMethods.find(item => item.methodId === provider.value?.id)
   if (binding) binding.enabled = enabled
   else market.searchMethods.push({ methodId: provider.value.id, enabled, prompt: '', configJson: {}, raw: {} })
@@ -79,10 +89,10 @@ onMounted(async () => {
     <p v-if="message" role="status" class="text-sm text-success-700">{{ message }}</p>
     <p v-if="error" role="alert" class="text-sm text-danger-700">{{ error }}</p>
     <template v-if="provider">
-      <label class="flex items-center gap-2 text-sm"><input v-model="provider.enabled" type="checkbox" :disabled="busy" />启用 Sorftime</label>
+      <label class="flex items-center gap-2 text-sm"><input v-model="provider.enabled" type="checkbox" :disabled="busy" @change="message = ''" />启用 Sorftime</label>
       <label class="block max-w-xl">
         <span class="mb-2 block text-sm font-semibold">开放 API Account-SK</span>
-        <input v-model="provider.configJson.api_key" type="password" autocomplete="new-password" class="input" :disabled="busy" />
+        <input v-model="provider.configJson.api_key" type="password" autocomplete="new-password" class="input" :disabled="busy" @input="message = ''" />
       </label>
       <div class="space-y-2">
         <p class="text-sm font-semibold">关联市场</p>

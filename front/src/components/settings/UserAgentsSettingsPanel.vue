@@ -20,6 +20,16 @@ const saveAction = computed<PageSaveAction | null>(() => (
     ? {
         label: saving.value ? '保存中…' : '保存自定义指令',
         disabled: saving.value || loading.value || !valid.value || content.value === savedContent.value,
+        busy: saving.value,
+        title: saving.value
+          ? '正在保存自定义指令'
+          : !valid.value
+            ? '内容超过 32 KiB 上限，请精简后再保存'
+            : content.value === savedContent.value && !loading.value
+              ? '当前没有未保存的修改'
+              : undefined,
+        feedback: error.value || notice.value || undefined,
+        feedbackTone: error.value ? 'error' : notice.value ? 'success' : undefined,
         form: formId,
         submitForm: () => formEl.value?.requestSubmit(),
       }

@@ -27,6 +27,7 @@ from erp_web.stores.product_mutation import product_mutation, product_resource_l
 from erp_web.marketplace_registry import marketplace_site
 from erp_web.product_model import (
     PLATFORMS,
+    apply_copy_payload_to_draft,
     apply_created_image_refs_to_draft,
     build_forbidden_categories_map,
     compute_draft_progress,
@@ -2610,18 +2611,7 @@ class ProductStore:
         )
         if draft_id and not draft:
             raise ValueError("当前草稿已不存在，本次文案未保存。")
-        draft.update(
-            {
-                "title": copy.get("title", ""),
-                "description": copy.get("description", ""),
-                "search_terms": normalize_list(copy.get("search_keywords")),
-                "language": str(copy.get("language") or draft.get("language") or ""),
-                "copy_source": "ai",
-                "copy_generated_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
-        if "global_title" in copy:
-            draft["global_title"] = str(copy.get("global_title") or "").strip()
+        apply_copy_payload_to_draft(draft, target_key, copy)
         draft.setdefault("platform", target_key)
         draft.setdefault("platforms", [target_key])
         product_for_status = dict(product)

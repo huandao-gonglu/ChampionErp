@@ -50,7 +50,7 @@ onBeforeUnmount(() => { disposed = true })
           <p v-if="!a.rules.length" class="mt-2 text-sm text-accent-500">尚未配置支持的物流商。</p>
         </article>
       </div>
-      <LogisticsAddressEditor v-if="editing" :key="editing.id || 'new'" :initial="editing" :settings="settings" :busy="busy" @save="save" @cancel="editing = null" />
+      <LogisticsAddressEditor v-if="editing" :key="editing.id || 'new'" :initial="editing" :settings="settings" :busy="busy" :error="error" @save="save" @cancel="editing = null" />
     </template>
   </section>
 </template>

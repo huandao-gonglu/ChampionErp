@@ -87,7 +87,7 @@ watch(() => [props.draft.draftId, props.draft.skuItems, props.skus.map(row => [r
       }
       const supplierStock = String(sku.supplier_stock ?? '').trim()
       if (!row) {
-        props.draft.skuItems.push({ sku_id: sku.id, selected: true, sku: '', stock: supplierStock, overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} })
+        props.draft.skuItems.push({ sku_id: sku.id, selected: true, sku: '', title: '', stock: supplierStock, overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} })
       } else if (!String(row.stock ?? '').trim()) {
         row.stock = supplierStock
       }

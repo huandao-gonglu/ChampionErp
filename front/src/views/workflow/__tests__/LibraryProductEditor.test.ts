@@ -20,7 +20,7 @@ const rows = ['first', 'second'].map(id => normalizeProductIndexItem({ product_i
 function response(productId: string) {
   return { ok: true, product: { ...createEmptyProduct(), productId, name: productId }, productsIndex: rows, imagePool: [] }
 }
-async function setup(tab: 'library' | 'drafts' = 'library') {
+async function setup(tab: 'library' | 'drafts' | 'auth' = 'library') {
   vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
     matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
     addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
@@ -38,7 +38,7 @@ async function setup(tab: 'library' | 'drafts' = 'library') {
     attachTo: document.body,
     global: {
       plugins: [pinia, router],
-      stubs: { LibraryPanel: false, DraftWorkspacePanel: false, WorkspaceTable: false },
+      stubs: { LibraryPanel: false, DraftWorkspacePanel: false, WorkspaceTable: false, PageSaveButton: false },
     },
   })
   await flushPromises()
@@ -200,13 +200,41 @@ it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上�
     await flushPromises()
     expect(saveBtn().attributes('disabled')).toBeDefined()
 
-    // 修改草稿文本后，在图片/预检等任意页签均启用「保存草稿」
+    // 修改草稿文本后，在图片/预检等任意页签均启用「保存草稿」，点击后显示保存中并在顶栏展示「草稿已保存」
     draftEnv.store.currentDraft.title = '新标题'
     await flushPromises()
     await switchTab('编辑图片')
     expect(saveBtn().text()).toBe('保存草稿')
     expect(saveBtn().attributes('disabled')).toBeUndefined()
+
+    let resolveDraftSave!: (ok: boolean) => void
+    vi.spyOn(draftEnv.store, 'saveCurrentDraft').mockImplementationOnce(() => new Promise(resolve => { resolveDraftSave = resolve }))
+    await saveBtn().trigger('click')
+    await flushPromises()
+    expect(saveBtn().text()).toBe('保存中…')
+    expect(saveBtn().attributes('aria-busy')).toBe('true')
+    draftEnv.store.currentDraft = { ...structuredClone(JSON.parse(JSON.stringify(draftEnv.store.currentDraft))), updatedAt: 'v-saved' }
+    resolveDraftSave(true)
+    await flushPromises()
+    expect(saveBtn().text()).toBe('保存草稿')
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+    expect(draftWorkspace.get('[data-testid="page-save-feedback"]').text()).toBe('草稿已保存')
+
+    draftEnv.store.currentDraft.title = '再改一次'
+    await flushPromises()
+    expect(draftWorkspace.find('[data-testid="page-save-feedback"]').exists()).toBe(false)
   } finally { draftEnv.wrapper.unmount() }
+})
+
+it('授权配置页透传全局错误与 storeSaving，避免保存功能绑定或授权失败时静默无提示', async () => {
+  const { wrapper } = await setup('auth')
+  const activity = useWorkflowActivityStore()
+  try {
+    activity.setError('保存功能绑定失败：桌面未连接')
+    await flushPromises()
+    const authStub = wrapper.get('auth-settings-panel-stub')
+    expect(authStub.attributes('error')).toBe('保存功能绑定失败：桌面未连接')
+  } finally { wrapper.unmount() }
 })
 
 it('核价错误仅在核价页展示，不串扰其他草稿页签、商品编辑或列表页；草稿保存错误在全部页签可见且可关闭', async () => {

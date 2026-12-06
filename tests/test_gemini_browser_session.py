@@ -152,3 +152,10 @@ def test_close_on_exit_closes_page_instead_of_releasing_to_idle_pool(monkeypatch
         page.close_on_exit = True
     assert [name for name, _ in bridge] == ["open", "close"]
     assert bridge[1][1]["page"] == "same-page"
+
+
+def test_wait_for_login_triggers_recover_login_while_loading_blank_or_myaccount_page(monkeypatch, bridge, tmp_path):
+    monkeypatch.setattr(session, "_auth_state", Mock(side_effect=["loading", "signed_in"]))
+    with session.connect_gemini_page(tmp_path, MODEL, force_login=True):
+        pass
+    assert [name for name, _ in bridge] == ["open", "recover_login", "hide", "release_canvas"]

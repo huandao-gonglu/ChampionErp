@@ -97,6 +97,16 @@ class CategoryProvider(ABC):
             return ()
         return self.cached_category_ancestor_map(site=site, api_token=api_token).get(cid, ())
 
+    def cached_attribute_labels(
+        self,
+        category_id: str,
+        *,
+        site: str = "",
+    ) -> dict[str, str]:
+        """从本地类目定义缓存读取属性 ID → 属性名映射；不发起远端请求。"""
+        del category_id, site
+        return {}
+
 
 @runtime_checkable
 class CategorySearchProvider(Protocol):

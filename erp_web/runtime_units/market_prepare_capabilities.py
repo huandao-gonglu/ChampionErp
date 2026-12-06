@@ -9,7 +9,11 @@ from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from erp_web.context import get_context
-from erp_web.product_model import normalize_draft_image_refs, normalize_list
+from erp_web.product_model import (
+    apply_copy_payload_to_draft,
+    normalize_draft_image_refs,
+    normalize_list,
+)
 from erp_web.runtime_units.category_capabilities import CategoryMatcher
 from erp_web.runtime_units.collect_helpers import claim_products_to_platforms
 from erp_web.runtime_units.copy_generation import generate_ai_copy_bundle
@@ -232,19 +236,17 @@ def _prepare_copy(
             "文案生成结果缺少完整标题或描述。",
         )
     updated = deepcopy(draft)
-    updated.update(
+    apply_copy_payload_to_draft(
+        updated,
+        platform,
         {
+            **copy_payload,
             "title": title,
             "description": description,
-            "search_terms": normalize_list(copy_payload.get("search_keywords")),
             "language": text(response.get("language")) or text(target.get("language")),
-            "copy_source": "ai",
-            "copy_generated_at": datetime.now(timezone.utc).isoformat(),
-            **({"copy_operation_key": operation_key} if operation_key else {}),
-        }
+        },
+        operation_key=operation_key,
     )
-    if "global_title" in copy_payload:
-        updated["global_title"] = text(copy_payload.get("global_title"))
     updated = invalidate_target_publish_preparation(
         product_store=product_store,
         product=product,

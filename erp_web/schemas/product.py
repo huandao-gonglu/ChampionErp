@@ -141,6 +141,7 @@ class PlatformDraft(TypedDict, total=False):
     attributes: dict[str, Any]
     pricing: dict[str, Any]
     search_terms: list[str]
+    copy_warnings: list[str]
     language: str
     validation_errors: list[Any]
     images: list[DraftImageRef]

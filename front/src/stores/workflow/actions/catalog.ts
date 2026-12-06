@@ -1000,7 +1000,9 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
       }
       applyMutationIndexes(result)
       currentStage.value = 2
-      addLog(`${activeMarketplace.value} 文案已生成。${result.warning ? `提示：${result.warning}` : ''}`)
+      const copyWarnings = result.draft?.copyWarnings || []
+      const warningText = result.warning || (copyWarnings.length ? `含 ${copyWarnings.length} 条数据核对提醒，请在文案区查看` : '')
+      addLog(`${activeMarketplace.value} 文案已生成。${warningText ? `提示：${warningText}` : ''}`)
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : '生成文案失败')
     } finally {

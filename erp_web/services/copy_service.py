@@ -7,6 +7,7 @@ import json
 
 from pydantic_ai import PromptedOutput
 
+from erp_web.schemas.category_grouping import is_listing_grouping_attribute
 from erp_web.schemas.copy import (
     LocalizedCopyOutput,
     MercadoLibreCbtLocalizedCopyOutput,
@@ -29,6 +30,7 @@ from .ai_tool_registry import AiToolSet
 COPY_TOOLSET = AiToolSet.bind("copy.generate.internal", [], {})
 COPY_SCHEMA_RETRIES = 2
 COPY_TIMEOUT_SECONDS = 240
+PER_SKU_TITLE_PLATFORMS = frozenset({"yandex", "ozon"})
 
 
 def service_status() -> dict[str, str]:
@@ -75,7 +77,10 @@ def _resolve_copy_draft(product: dict[str, Any], target_market: str = "") -> dic
     return None
 
 
-def _summary_sku_items(product: dict[str, Any], target_market: str = "") -> list[dict[str, Any]]:
+def _summary_sku_pairs(
+    product: dict[str, Any],
+    target_market: str = "",
+) -> tuple[dict[str, Any] | None, list[tuple[dict[str, Any], dict[str, Any] | None]]]:
     active_skus = [
         sku
         for sku in product.get("sku_items", [])
@@ -83,48 +88,219 @@ def _summary_sku_items(product: dict[str, Any], target_market: str = "") -> list
     ]
     draft = _resolve_copy_draft(product, target_market)
     if not draft:
-        return active_skus
+        return None, [(sku, None) for sku in active_skus]
     draft_skus = draft.get("sku_items")
     if not isinstance(draft_skus, list) or not draft_skus:
-        return active_skus
-    selected_ids = {
-        str(row.get("sku_id") or "").strip()
+        return draft, [(sku, None) for sku in active_skus]
+    selected_rows = {
+        str(row.get("sku_id") or "").strip(): row
         for row in draft_skus
-        if isinstance(row, dict) and row.get("selected")
+        if isinstance(row, dict) and row.get("selected") and str(row.get("sku_id") or "").strip()
     }
-    return [
-        sku
+    return draft, [
+        (sku, selected_rows[str(sku.get("id") or "").strip()])
         for sku in active_skus
-        if str(sku.get("id") or "").strip() in selected_ids
+        if str(sku.get("id") or "").strip() in selected_rows
     ]
 
 
-def product_summary(product: dict[str, Any], *, target_market: str = "") -> str:
+def _selected_sku_ids(product: dict[str, Any], target_market: str = "") -> tuple[str, ...]:
+    _draft, pairs = _summary_sku_pairs(product, target_market)
+    ids: list[str] = []
+    for sku, _row in pairs:
+        sku_id = str(sku.get("id") or "").strip()
+        if sku_id and sku_id not in ids:
+            ids.append(sku_id)
+    return tuple(ids)
+
+
+def _requires_sku_titles(product: dict[str, Any], target_market: str = "") -> bool:
+    target = str(target_market or "").strip().lower()
+    if target not in PER_SKU_TITLE_PLATFORMS:
+        return False
+    return len(_selected_sku_ids(product, target)) >= 2
+
+
+def _format_attribute_value(value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        if isinstance(value.get("values"), list):
+            parts = [
+                text
+                for item in value["values"]
+                if (text := _format_attribute_value(item))
+            ]
+            return ", ".join(dict.fromkeys(parts))
+        raw_val = _format_attribute_value(value.get("value"))
+        unit = str(value.get("unit") or "").strip()
+        if raw_val and unit:
+            return f"{raw_val} {unit}"
+        return raw_val
+    if isinstance(value, list):
+        parts = [text for item in value if (text := _format_attribute_value(item))]
+        return ", ".join(dict.fromkeys(parts))
+    return str(value).strip()
+
+
+def _format_platform_attributes(
+    raw_attrs: Any,
+    *,
+    platform: str,
+    attribute_labels: dict[str, str] | None = None,
+) -> dict[str, str]:
+    if not isinstance(raw_attrs, dict):
+        return {}
+    labels = attribute_labels or {}
+    formatted: dict[str, str] = {}
+    for raw_key, raw_val in raw_attrs.items():
+        attr_id = str(raw_key or "").strip()
+        if not attr_id:
+            continue
+        label = str(labels.get(attr_id) or "").strip()
+        if is_listing_grouping_attribute(platform, {"id": attr_id, "name": label or attr_id}):
+            continue
+        text = _format_attribute_value(raw_val)
+        if not text:
+            continue
+        key = label or attr_id
+        formatted[key] = text
+    return formatted
+
+
+def _target_key_matches(key: str, target_market: str) -> bool:
+    normalized = str(key or "").strip().lower()
+    market = str(target_market or "").strip().lower()
+    if not normalized:
+        return False
+    if not market:
+        return True
+    return normalized == market or normalized.startswith(f"{market}:")
+
+
+def _sku_platform_attributes(
+    draft_row: dict[str, Any] | None,
+    target_market: str,
+    *,
+    attribute_labels: dict[str, str] | None = None,
+) -> dict[str, str]:
+    if not isinstance(draft_row, dict):
+        return {}
+    platform = str(target_market or "").strip().lower()
+    merged: dict[str, str] = {}
+    attrs_by_target = draft_row.get("attributes_by_target")
+    if isinstance(attrs_by_target, dict):
+        for t_key, attrs in attrs_by_target.items():
+            if not _target_key_matches(t_key, platform):
+                continue
+            merged.update(
+                _format_platform_attributes(
+                    attrs,
+                    platform=platform,
+                    attribute_labels=attribute_labels,
+                )
+            )
+    custom_by_target = draft_row.get("custom_attributes_by_target")
+    if isinstance(custom_by_target, dict):
+        for t_key, entries in custom_by_target.items():
+            if not _target_key_matches(t_key, platform) or not isinstance(entries, list):
+                continue
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                val = _format_attribute_value(item.get("value"))
+                if name and val:
+                    merged[name] = val
+    return merged
+
+
+def _draft_common_platform_attributes(
+    draft: dict[str, Any] | None,
+    target_market: str,
+    *,
+    attribute_labels: dict[str, str] | None = None,
+) -> dict[str, str]:
+    if not isinstance(draft, dict):
+        return {}
+    platform = str(target_market or draft.get("platform") or "").strip().lower()
+    raw_attrs: dict[str, Any] = {}
+    if isinstance(draft.get("attributes"), dict):
+        raw_attrs.update(draft["attributes"])
+    target_sites = draft.get("target_sites")
+    if isinstance(target_sites, list):
+        for target in target_sites:
+            if not isinstance(target, dict):
+                continue
+            if platform and str(target.get("platform") or "").strip().lower() != platform:
+                continue
+            if isinstance(target.get("attributes"), dict):
+                raw_attrs.update(target["attributes"])
+    return _format_platform_attributes(
+        raw_attrs,
+        platform=platform,
+        attribute_labels=attribute_labels,
+    )
+
+
+def product_summary(
+    product: dict[str, Any],
+    *,
+    target_market: str = "",
+    attribute_labels: dict[str, str] | None = None,
+) -> str:
     from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
 
     source = product.get("source") if isinstance(product.get("source"), dict) else {}
-    summary_skus = _summary_sku_items(product, target_market)
+    draft, summary_pairs = _summary_sku_pairs(product, target_market)
     sku_entries: list[dict[str, Any]] = []
     bundle_count = 0
-    for sku in summary_skus:
-        entry: dict[str, Any] = {"name": sku.get("name", ""), "options": sku.get("options") or {}}
+    for sku, draft_row in summary_pairs:
+        sku_id = str(sku.get("id") or "").strip()
+        platform_attrs = _sku_platform_attributes(
+            draft_row,
+            target_market,
+            attribute_labels=attribute_labels,
+        )
         if is_bundle_sku(sku):
+            # 内部备注 ≠ 买家事实：组合 SKU 禁止将人工手填的 sku.name 喂给文案模型，
+            # 真实构成唯一以 bundle_items、total_units 与平台差异属性为准。
             bundle_count += 1
             basis = build_bundle_basis(product, sku)
-            entry["is_bundle"] = True
-            entry["total_units"] = basis["total_units"]
-            entry["bundle_items"] = [
-                {
-                    "name": comp["name"] or comp["sku_id"],
-                    **({"options": comp["options"]} if comp.get("options") else {}),
-                    "quantity": comp["quantity"],
-                }
-                for comp in basis.get("components") or []
-            ]
+            entry: dict[str, Any] = {
+                **({"sku_id": sku_id} if sku_id else {}),
+                "is_bundle": True,
+                "total_units": basis["total_units"],
+                "bundle_items": [
+                    {
+                        "name": comp["name"] or comp["sku_id"],
+                        **({"options": comp["options"]} if comp.get("options") else {}),
+                        "quantity": comp["quantity"],
+                    }
+                    for comp in basis.get("components") or []
+                ],
+                **({"platform_attributes": platform_attrs} if platform_attrs else {}),
+            }
+        else:
+            entry = {
+                **({"sku_id": sku_id} if sku_id else {}),
+                "name": sku.get("name", ""),
+                "options": sku.get("options") or {},
+                **({"platform_attributes": platform_attrs} if platform_attrs else {}),
+            }
         sku_entries.append(entry)
     selection_mix = ""
     if bundle_count > 0:
-        selection_mix = "bundle_only" if bundle_count == len(summary_skus) else "mixed_single_and_bundle"
+        selection_mix = "bundle_only" if bundle_count == len(summary_pairs) else "mixed_single_and_bundle"
+    draft_platform_attrs = _draft_common_platform_attributes(
+        draft,
+        target_market,
+        attribute_labels=attribute_labels,
+    )
     fields = {
         "Title": product.get("name") or source.get("title"),
         "Brand": product.get("brand") or source.get("brand"),
@@ -136,6 +312,7 @@ def product_summary(product: dict[str, Any], *, target_market: str = "") -> str:
         "Colors": ", ".join(normalize_copy_list(product.get("colors"))),
         "Product attributes": product.get("attributes") or {},
         "Source attributes": source.get("attributes") or {},
+        "Draft platform attributes": draft_platform_attrs,
         "SKU selection mix": selection_mix,
         "SKU options": sku_entries,
         "Package includes": "; ".join(normalize_copy_list(product.get("package_includes"), 8)),
@@ -190,6 +367,8 @@ def build_copy_prompt_from_config(
     target_market: str,
     language: str,
     mode: str,
+    *,
+    attribute_labels: dict[str, str] | None = None,
 ) -> dict[str, str]:
     title_limit = platform_title_limit(target_market)
     market_label = _market_label(target_market)
@@ -214,7 +393,11 @@ def build_copy_prompt_from_config(
             "market_label": market_label,
             "mode": mode,
             "title_limit": title_limit,
-            "product_summary": product_summary(product, target_market=target_market),
+            "product_summary": product_summary(
+                product,
+                target_market=target_market,
+                attribute_labels=attribute_labels,
+            ),
         },
     )
     return {
@@ -223,19 +406,54 @@ def build_copy_prompt_from_config(
     }
 
 
+def _normalize_sku_titles(
+    raw_items: Any,
+    *,
+    allowed_sku_ids: tuple[str, ...] = (),
+) -> dict[str, str]:
+    allowed = set(allowed_sku_ids)
+    normalized: dict[str, str] = {}
+    if isinstance(raw_items, dict):
+        items = [{"sku_id": key, "title": value} for key, value in raw_items.items()]
+    elif isinstance(raw_items, list):
+        items = raw_items
+    else:
+        items = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        sku_id = str(item.get("sku_id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not sku_id or not title:
+            continue
+        if allowed and sku_id not in allowed:
+            continue
+        if sku_id not in normalized:
+            normalized[sku_id] = title
+    return normalized
+
+
 def _normalized_generated_copy(
     parsed: LocalizedCopyOutput,
+    *,
+    allowed_sku_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     values = parsed.model_dump(mode="json")
     title = str(values.get("title") or "").strip()
-    result = {
+    result: dict[str, Any] = {
         "title": title,
         "description": str(values.get("description") or "").strip(),
         "alt_titles": normalize_copy_list(values.get("alt_titles"), 3),
         "search_keywords": normalize_copy_list(values.get("search_keywords"), 20),
+        "warnings": normalize_copy_list(values.get("warnings"), 10),
     }
     if isinstance(parsed, MercadoLibreCbtLocalizedCopyOutput):
         result["global_title"] = parsed.global_title
+    if "sku_titles" in values:
+        result["sku_titles"] = _normalize_sku_titles(
+            values.get("sku_titles"),
+            allowed_sku_ids=allowed_sku_ids,
+        )
     return result
 
 
@@ -246,13 +464,25 @@ def generate_copy(
     target_market: str = "mercadolibre",
     language: str = "",
     mode: str = "rewrite",
+    *,
+    attribute_labels: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     target = str(target_market or "mercadolibre").strip().lower()
     language = language or _default_language(target)
     require_global_title = _requires_cbt_global_title(product, target)
+    selected_ids = _selected_sku_ids(product, target)
+    include_sku_titles = _requires_sku_titles(product, target)
     model = {}
     try:
-        prompt_pair = build_copy_prompt_from_config(app_dir, app_config, product, target, language, mode)
+        prompt_pair = build_copy_prompt_from_config(
+            app_dir,
+            app_config,
+            product,
+            target,
+            language,
+            mode,
+            attribute_labels=attribute_labels,
+        )
         binding = create_pydantic_model_binding_for_use_case(
             app_dir, app_config, "copy.generate",
             timeout_seconds=COPY_TIMEOUT_SECONDS,
@@ -264,6 +494,7 @@ def generate_copy(
         output_type = localized_copy_output_type(
             platform_title_limit(target),
             require_global_title=require_global_title,
+            include_sku_titles=include_sku_titles,
         )
         factory = AiAgentFactory(
             app_dir=app_dir,
@@ -292,7 +523,7 @@ def generate_copy(
                 "platform": target,
             },
         )
-        result = _normalized_generated_copy(outcome.output)
+        result = _normalized_generated_copy(outcome.output, allowed_sku_ids=selected_ids)
     except Exception as exc:
         from .ai_agent_factory import AiAgentExecutionError
         from .ai_model_errors import direct_model_error_payload

@@ -677,7 +677,7 @@ def test_product_summary_and_copy_prompt_exclude_unselected_and_inactive_draft_s
     }
 
     summary = json.loads(copy_service.product_summary(product, target_market="ozon"))
-    assert summary["SKU options"] == [{"name": "樱花粉 500ml", "options": {"颜色": "樱花粉"}}]
+    assert summary["SKU options"] == [{"sku_id": "s1", "name": "樱花粉 500ml", "options": {"颜色": "樱花粉"}}]
 
     prompt = copy_service.build_copy_prompt_from_config(
         str(app_dir),
@@ -695,3 +695,339 @@ def test_product_summary_and_copy_prompt_exclude_unselected_and_inactive_draft_s
     product["drafts"]["ozon"]["sku_items"][0]["selected"] = False
     empty_summary = json.loads(copy_service.product_summary(product, target_market="ozon"))
     assert "SKU options" not in empty_summary
+
+
+def test_bundle_summary_isolates_manual_name_and_includes_platform_attributes(
+    app_dir: Path,
+) -> None:
+    product = {
+        "name": "厨房防潮储粮桶",
+        "materials": ["PP"],
+        "sku_items": [
+            {"id": "s25", "name": "2.5L", "options": {"容量": "2.5L"}, "active": True},
+            {"id": "s175", "name": "1.75L", "options": {"容量": "1.75L"}, "active": True},
+            {
+                "id": "b-bad-name",
+                "name": "3.5L*3+1.75*3",
+                "options": {"备注": "误填3.5L"},
+                "active": True,
+                "bundle_components": [
+                    {"sku_id": "s25", "quantity": 3},
+                    {"sku_id": "s175", "quantity": 3},
+                ],
+            },
+        ],
+        "drafts": {
+            "yandex": {
+                "draft_id": "d-ydx-1",
+                "platform": "yandex",
+                "attributes": {
+                    "200": "旧合卡组名不应透传",
+                    "14805580": {"values": [{"dictionary_value_id": "1", "value": "с крышкой"}]},
+                },
+                "sku_items": [
+                    {
+                        "sku_id": "b-bad-name",
+                        "selected": True,
+                        "attributes_by_target": {
+                            "yandex:global": {
+                                "200": "旧合卡组名",
+                                "14805583": {"value": "6", "unit": "шт"},
+                                "14871214": {"values": [{"dictionary_value_id": "2", "value": "прозрачный"}]},
+                            }
+                        },
+                    }
+                ],
+            }
+        },
+    }
+    labels = {
+        "200": "Название группы",
+        "14805580": "Особенности",
+        "14805583": "Количество в упаковке",
+        "14871214": "Цвет",
+    }
+    summary_text = copy_service.product_summary(
+        product,
+        target_market="yandex",
+        attribute_labels=labels,
+    )
+    assert "3.5L*3+1.75*3" not in summary_text
+    assert "误填3.5L" not in summary_text
+    assert "旧合卡组名" not in summary_text
+    parsed = json.loads(summary_text)
+    assert parsed["Draft platform attributes"] == {"Особенности": "с крышкой"}
+    assert parsed["SKU options"] == [
+        {
+            "sku_id": "b-bad-name",
+            "is_bundle": True,
+            "total_units": 6,
+            "bundle_items": [
+                {"name": "2.5L", "options": {"容量": "2.5L"}, "quantity": 3},
+                {"name": "1.75L", "options": {"容量": "1.75L"}, "quantity": 3},
+            ],
+            "platform_attributes": {
+                "Количество в упаковке": "6 шт",
+                "Цвет": "прозрачный",
+            },
+        }
+    ]
+
+    prompt = copy_service.build_copy_prompt_from_config(
+        str(app_dir),
+        {},
+        product,
+        "yandex",
+        "ru-RU",
+        "rewrite",
+        attribute_labels=labels,
+    )
+    assert "3.5L*3+1.75*3" not in prompt["user"]
+
+
+def test_copy_generation_persists_warnings_and_yandex_per_sku_titles(
+    app_dir: Path,
+    monkeypatch,
+) -> None:
+    from erp_web.facades.copy_facade import generate_copy_payload
+    from erp_web.runtime_units.copy_generation import batch_generate_copy_for_products
+    from erp_web.runtime_units.product_write_capabilities import _ai_draft_read_view
+
+    context = get_context()
+    saved = context.products.save_product(
+        {
+            "product_id": "prod-grain-1",
+            "name": "防潮储粮桶",
+            "materials": ["PP"],
+            "sku_items": [
+                {"id": "s25", "name": "2.5L", "options": {"容量": "2.5L"}, "active": True},
+                {"id": "s175", "name": "1.75L", "options": {"容量": "1.75L"}, "active": True},
+                {
+                    "id": "b2",
+                    "name": "2.5L+1.75L",
+                    "active": True,
+                    "bundle_components": [{"sku_id": "s25", "quantity": 1}, {"sku_id": "s175", "quantity": 1}],
+                },
+                {
+                    "id": "b6",
+                    "name": "3.5L*3+1.75*3",
+                    "active": True,
+                    "bundle_components": [{"sku_id": "s25", "quantity": 3}, {"sku_id": "s175", "quantity": 3}],
+                },
+            ],
+            "drafts": {
+                "yandex": {
+                    "draft_id": "draft-grain-ydx",
+                    "platform": "yandex",
+                    "site": "global",
+                    "language": "ru-RU",
+                    "sku_items": [
+                        {"sku_id": "s25", "selected": False, "sku": "S25"},
+                        {"sku_id": "s175", "selected": False, "sku": "S175"},
+                        {"sku_id": "b2", "selected": True, "sku": "B2"},
+                        {"sku_id": "b6", "selected": True, "sku": "B6"},
+                    ],
+                },
+                "mercadolibre": {
+                    "draft_id": "draft-grain-ml",
+                    "platform": "mercadolibre",
+                    "site": "CBT",
+                    "language": "es-MX",
+                    "sku_items": [
+                        {"sku_id": "b2", "selected": True, "sku": "MLB2"},
+                        {"sku_id": "b6", "selected": True, "sku": "MLB6"},
+                    ],
+                },
+            },
+        }
+    )
+
+    seen_ydx = _patch_structured_copy(
+        monkeypatch,
+        {
+            "title": "Набор контейнеров для сыпучих продуктов и круп, пластиковые, 1,75 л и 2,5 л",
+            "description": "Контейнеры для сыпучих продуктов из пищевого полипропилена (PP).",
+            "warnings": ["源标题提到带量杯，但包装清单未列出量杯，请运营核对实物。"],
+            "sku_titles": [
+                {
+                    "sku_id": "b2",
+                    "title": "Набор контейнеров для сыпучих продуктов и круп, пластиковые, 2,5 л и 1,75 л, 2 шт.",
+                },
+                {
+                    "sku_id": "b6",
+                    "title": "Набор контейнеров для сыпучих продуктов и круп, пластиковые, 2,5 л и 1,75 л, 6 шт.",
+                },
+                {
+                    "sku_id": "unknown-id",
+                    "title": "应该被忽略的未知 SKU 标题",
+                },
+            ],
+        },
+    )
+
+    resp, status = generate_copy_payload(
+        {"product_id": saved["product_id"], "draft_id": "draft-grain-ydx", "platform": "yandex"}
+    )
+    assert status == 200
+    assert resp["ok"] is True
+    assert "sku_titles" in seen_ydx["output_schema"]["properties"]
+    assert "3.5L*3+1.75*3" not in seen_ydx["messages"][0]["content"]
+
+    draft = resp["draft"]
+    assert draft["copy_warnings"] == ["源标题提到带量杯，但包装清单未列出量杯，请运营核对实物。"]
+    sku_titles_by_id = {row["sku_id"]: row.get("title", "") for row in draft["sku_items"]}
+    assert sku_titles_by_id["b2"].endswith("2 шт.")
+    assert sku_titles_by_id["b6"].endswith("6 шт.")
+    assert sku_titles_by_id["s25"] == ""
+
+    # draft_read 视图同时暴露 copy_warnings 与各 SKU 独立标题
+    read_view = _ai_draft_read_view(draft)
+    assert read_view.copy_warnings == ("源标题提到带量杯，但包装清单未列出量杯，请运营核对实物。",)
+    assert {item["sku_id"]: item["title"] for item in read_view.sku_items}["b6"].endswith("6 шт.")
+
+    # 批量文案回执同步透出 copy_warnings 与 sku_title_count
+    batch = batch_generate_copy_for_products(
+        draft_ids=["draft-grain-ydx"],
+        platform="yandex",
+        include_products=False,
+        include_index=False,
+    )
+    assert batch["ok"] is True
+    assert batch["items"][0]["sku_title_count"] == 2
+    assert batch["items"][0]["copy_warnings"] == ["源标题提到带量杯，但包装清单未列出量杯，请运营核对实物。"]
+    assert "量杯" in batch["items"][0]["warning"]
+
+    # 重新生成若不再含 sku_titles（如仅勾选单个 SKU），应清空旧 SKU 标题并清空已消除的告警
+    _patch_structured_copy(
+        monkeypatch,
+        {
+            "title": "Набор контейнеров для сыпучих продуктов, пластиковые, 2,5 л и 1,75 л, 2 шт.",
+            "description": "Комплект из 2 пластиковых контейнеров.",
+            "warnings": [],
+        },
+    )
+    for row in draft["sku_items"]:
+        if row["sku_id"] == "b6":
+            row["selected"] = False
+    context.products.save_draft_content(draft)
+    resp_single, status_single = generate_copy_payload(
+        {"product_id": saved["product_id"], "draft_id": "draft-grain-ydx", "platform": "yandex"}
+    )
+    assert status_single == 200
+    assert resp_single["draft"]["copy_warnings"] == []
+    by_id_after = {row["sku_id"]: row.get("title", "") for row in resp_single["draft"]["sku_items"]}
+    assert by_id_after["b2"] == ""
+
+    # Mercado Libre 不启用 sku_titles 字段
+    seen_ml = _patch_structured_copy(
+        monkeypatch,
+        {
+            "title": "Contenedores de granos de plástico",
+            "global_title": "Plastic grain storage containers",
+            "description": "Juego de contenedores herméticos para granos y harina.",
+        },
+    )
+    ml_resp, ml_status = generate_copy_payload(
+        {"product_id": saved["product_id"], "draft_id": "draft-grain-ml", "platform": "mercadolibre"}
+    )
+    assert ml_status == 200
+    assert "sku_titles" not in seen_ml["output_schema"]["properties"]
+    assert ml_resp["draft"]["copy_warnings"] == []
+
+
+def test_generate_copy_rejects_overlong_sku_title(
+    app_dir: Path,
+    monkeypatch,
+) -> None:
+    product = {
+        "name": "储粮桶",
+        "sku_items": [
+            {"id": "s1", "name": "1.75L", "active": True},
+            {"id": "s2", "name": "2.5L", "active": True},
+        ],
+        "drafts": {
+            "yandex": {
+                "draft_id": "d-overlong",
+                "platform": "yandex",
+                "sku_items": [
+                    {"sku_id": "s1", "selected": True},
+                    {"sku_id": "s2", "selected": True},
+                ],
+            }
+        },
+    }
+    seen = _patch_structured_copy(
+        monkeypatch,
+        {
+            "title": "Набор контейнеров для сыпучих продуктов",
+            "description": "Описание контейнеров.",
+            "sku_titles": [
+                {"sku_id": "s1", "title": "я" * 121},
+                {"sku_id": "s2", "title": "Контейнер 2,5 л"},
+            ],
+        },
+    )
+    result = copy_service.generate_copy(
+        str(app_dir),
+        product,
+        {"ai_models": []},
+        target_market="yandex",
+        language="ru-RU",
+    )
+    assert result["ok"] is False
+    assert len(seen["requests"]) == 3
+    feedback = [
+        part.content
+        for message in seen["requests"][-1]
+        for part in message.parts
+        if isinstance(part, RetryPromptPart)
+    ]
+    assert "120" in str(feedback)
+
+
+def test_copy_prompt_and_schema_require_front_loaded_bundle_unit_count(
+    app_dir: Path,
+) -> None:
+    from erp_web.schemas.copy import localized_copy_output_type
+
+    product = {
+        "name": "防潮储粮桶",
+        "sku_items": [
+            {"id": "s25", "name": "2.5L", "options": {"容量": "2.5L"}, "active": True},
+            {
+                "id": "b5",
+                "name": "2.5L*5",
+                "active": True,
+                "bundle_components": [{"sku_id": "s25", "quantity": 5}],
+            },
+        ],
+        "drafts": {
+            "yandex": {
+                "draft_id": "draft-single-bundle",
+                "platform": "yandex",
+                "sku_items": [
+                    {"sku_id": "s25", "selected": False},
+                    {"sku_id": "b5", "selected": True},
+                ],
+            }
+        },
+    }
+    prompt = copy_service.build_copy_prompt_from_config(
+        str(app_dir),
+        {},
+        product,
+        "yandex",
+        "ru-RU",
+        "rewrite",
+    )
+    assert '"SKU selection mix": "bundle_only"' in prompt["user"]
+    assert '"total_units": 5' in prompt["user"]
+    assert "套装标题件数强调与前置" in prompt["user"]
+    assert "前 50–60 字符" in prompt["user"]
+    assert "全部所选组合 SKU 的 total_units 相同" in prompt["user"]
+
+    schema = localized_copy_output_type(120, include_sku_titles=True).model_json_schema()
+    sku_title_schema = next(
+        defn for name, defn in schema.get("$defs", {}).items() if name.startswith("SkuLocalizedTitle")
+    )
+    assert "前 50–60 字符" in sku_title_schema["properties"]["title"]["description"]

@@ -5,6 +5,8 @@ import { orderPlatformNames } from '@/types/orders'
 const store = useOrderNotificationsStore()
 const publicUrl = ref('')
 const loaded = ref(false)
+const saving = ref(false)
+const notice = ref('')
 const copied = ref('')
 const publicUrlDirty = computed(() => loaded.value && publicUrl.value.trim() !== (store.integrations.public_url || '').trim())
 function date(value: string) {
@@ -28,9 +30,18 @@ function onToggle(event: Event) {
   if (details.open && !loaded.value) void load()
 }
 async function save() {
-  if (store.busy || !publicUrlDirty.value) return
-  await store.command('configure', { public_url: publicUrl.value.trim() })
-  if (!store.error) publicUrl.value = store.integrations.public_url
+  if (store.busy || saving.value || !publicUrlDirty.value) return
+  saving.value = true
+  notice.value = ''
+  try {
+    await store.command('configure', { public_url: publicUrl.value.trim() })
+    if (!store.error) {
+      publicUrl.value = store.integrations.public_url
+      notice.value = '接入地址已保存'
+    }
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 <template>
@@ -56,8 +67,17 @@ async function save() {
           class="input mt-1 w-full"
           placeholder="https://erp.example.com"
           type="url"
-        /></label><button class="btn btn-primary self-end" :disabled="store.busy || !publicUrlDirty">保存接入地址</button>
+          @input="notice = ''"
+        /></label><button
+          class="btn btn-primary self-end"
+          :disabled="store.busy || saving || !publicUrlDirty"
+          :aria-busy="saving || undefined"
+          :title="saving ? '正在保存接入地址' : !publicUrlDirty && loaded ? '当前没有未保存的修改' : undefined"
+        >
+          {{ saving ? '保存中…' : '保存接入地址' }}
+        </button>
       </form>
+      <p v-if="notice" role="status" class="mt-2 text-xs font-medium text-green-700 dark:text-green-400">{{ notice }}</p>
       <article
         v-for="integration in store.integrations.platforms"
         :key="integration.platform"

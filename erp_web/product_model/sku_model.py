@@ -9,6 +9,7 @@ import json
 import uuid
 from typing import Any
 
+from erp_web.schemas.category_grouping import listing_group_name
 from .bundle_model import normalize_bundle_components, validate_and_recompute_bundle_skus
 from .sku_image_model import ensure_source_image_asset
 from .image_pool_model import normalize_image_pool
@@ -174,6 +175,7 @@ def normalize_draft_skus(
         result.append({
             "sku_id": sku_id, "selected": raw.get("selected") is True,
             "sku": text(raw.get("sku")) or default_sku,
+            "title": text(raw.get("title")),
             "stock": text(raw.get("stock")) or text(fact.get("supplier_stock")),
             "overrides": {key: copy_fn(item_val) for key, item_val in record(raw.get("overrides")).items() if key == "image_asset_id"},
             "attributes_by_target": copy_fn(record(raw.get("attributes_by_target"))),
@@ -217,13 +219,22 @@ def single_sku_publish_draft(product: dict[str, Any], draft: dict[str, Any]) -> 
         raise ValueError("平台单规格适配器只能处理一个所选 SKU")
     fact, row = selected[0] if selected else ({}, {})
     key = f"{draft.get('platform', '')}:{draft.get('site', '')}".lower()
+    platform = str(draft.get("platform") or "").strip().lower()
     pricing = deepcopy(record(row.get("pricing")))
     quote = record(record(pricing.get("targets")).get(key))
     state = record(record(row.get("publications")).get(key))
     result = record(state.get("result"))
     applied = record(quote.get("applied_price"))
+    projected = deepcopy(draft)
+    sku_title = text(row.get("title")) if platform in {"yandex", "ozon"} else ""
+    if sku_title:
+        grouping = record(projected.get("grouping"))
+        group_name = listing_group_name(projected)
+        if grouping.get("mode", "combined") == "combined" and group_name:
+            projected["grouping"] = {**grouping, "name": group_name}
+        projected["title"] = sku_title
     return {
-        **deepcopy(draft),
+        **projected,
         "brand": text(product.get("brand") or record(product.get("source")).get("brand")),
         "model": text(product.get("model") or record(product.get("source")).get("model")),
         "sku": text(row.get("sku")),

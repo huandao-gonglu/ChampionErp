@@ -29,14 +29,14 @@ function handleClick(event: MouseEvent) {
       v-if="props.showFeedback && props.action.feedback"
       :role="props.action.feedbackTone === 'error' ? 'alert' : 'status'"
       data-testid="page-save-feedback"
-      class="inline-flex items-center gap-1 text-xs font-medium"
+      class="inline-flex max-w-md items-center gap-1 text-xs font-medium"
       :class="props.action.feedbackTone === 'error'
         ? 'text-red-600 dark:text-red-400'
         : 'text-green-700 dark:text-green-400'"
     >
-      <PhWarningCircle v-if="props.action.feedbackTone === 'error'" :size="14" aria-hidden="true" />
-      <PhCheckCircle v-else :size="14" aria-hidden="true" />
-      <span>{{ props.action.feedback }}</span>
+      <PhWarningCircle v-if="props.action.feedbackTone === 'error'" :size="14" class="shrink-0" aria-hidden="true" />
+      <PhCheckCircle v-else :size="14" class="shrink-0" aria-hidden="true" />
+      <span class="truncate" :title="props.action.feedback">{{ props.action.feedback }}</span>
     </span>
     <button
       :type="props.action.form ? 'submit' : 'button'"

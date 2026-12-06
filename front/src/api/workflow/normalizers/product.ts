@@ -87,6 +87,7 @@ export function normalizeDraftSkuRow(item: unknown): DraftSku {
   const row = asRecord(item)
   return {
     ...row,
+    title: getString(row, ['title']),
     overrides: asRecord(row.overrides),
     pricing: asRecord(row.pricing),
     publications: asRecord(row.publications),
@@ -121,6 +122,7 @@ export function normalizeDraft(value: unknown, language: string): MarketplaceDra
     globalTitle: getString(record, ['global_title']),
     title: getString(record, ['title']),
     description: getString(record, ['description']),
+    copyWarnings: wireStringList(record.copy_warnings),
     categoryId,
     descriptionCategoryId,
     categoryPath,
@@ -226,6 +228,7 @@ export function toBackendDraft(draft: MarketplaceDraft): UnknownRecord {
     global_title: draft.globalTitle,
     title: draft.title,
     description: draft.description,
+    copy_warnings: Array.isArray(draft.copyWarnings) ? draft.copyWarnings : [],
     category_id: draft.categoryId,
     description_category_id: draft.descriptionCategoryId,
     category_path: draft.categoryPath,

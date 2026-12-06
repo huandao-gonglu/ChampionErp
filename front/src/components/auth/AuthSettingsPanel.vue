@@ -53,6 +53,8 @@ const props = defineProps<{
   loading: boolean
   modelsReading?: boolean
   modelsSaving?: boolean
+  storeSaving?: boolean
+  error?: string
 }>()
 
 const emit = defineEmits<{
@@ -69,6 +71,7 @@ const emit = defineEmits<{
   realMlTest: [mode: MercadoLibreTestMode, categoryId?: string]
   exchangeMlCode: [codeOrUrl: string, params: UnknownRecord]
   clearAuth: [platform: Marketplace]
+  clearError: []
 }>()
 
 const form = reactive({
@@ -101,6 +104,8 @@ const selectedAiModelIndex = ref(0)
 const aiModels = ref<UnknownRecord[]>([])
 const aiSettingsError = ref('')
 const aiUseCaseBindings = ref<Record<string, UnknownRecord>>({})
+const pendingSave = ref<{ tab: AuthSettingsTab; successText: string } | null>(null)
+const saveFeedback = ref<{ tab: AuthSettingsTab; text: string } | null>(null)
 const canvasStatus = ref<BackendCanvasAccountStatus>({ scope: 'web_offline', desktop_online: false, accounts: [] })
 const API_CONNECTION_TYPE = 'api'
 const CLI_CONNECTION_TYPE = 'cli'
@@ -911,6 +916,7 @@ function formatBindingPayload(source: Record<string, UnknownRecord>) {
   return Object.fromEntries(
     Object.entries(source)
       .filter(([useCaseId]) => bindableUseCases.value.some((useCase) => String(useCase.id || '') === useCaseId))
+      .sort(([left], [right]) => left.localeCompare(right))
       .map(([useCaseId, binding]) => [
         useCaseId,
         {
@@ -1109,6 +1115,9 @@ function ensureBrowserProviderSelected(model?: UnknownRecord): boolean {
 
 function saveAiSettings(section: 'models' | 'bindings') {
   if (aiControlsLocked.value) return
+  saveFeedback.value = null
+  aiSettingsError.value = ''
+  emit('clearError')
   const bindings = bindingPayload()
   const savedBindings = normalizeUseCaseBindings(props.aiConfig.ai_use_case_bindings || props.appConfig.ai_use_case_bindings)
   const changedLocalBinding = Object.entries(bindings).some(([id, value]) => {
@@ -1125,7 +1134,10 @@ function saveAiSettings(section: 'models' | 'bindings') {
     const id = asRecord(binding).model_id
     return id && aiModels.value.some(row => row.id === id) && !lastIncomingAiModels.some(row => row.id === id)
   })
+  const targetTab = activeAuthSettingsTab.value
+  const successText = section === 'bindings' ? '功能绑定已保存' : 'AI 模型设置已保存'
   if (section === 'bindings' && !referencesNewModel) {
+    pendingSave.value = { tab: targetTab, successText }
     emit('saveAi', { ai_use_case_bindings: bindings })
     return
   }
@@ -1134,7 +1146,18 @@ function saveAiSettings(section: 'models' | 'bindings') {
     void launchDesktop()
     return
   }
-  if (commitCustomRequestBody() && ensureBrowserProviderSelected()) emit('saveAi', aiPayload(bindings))
+  if (commitCustomRequestBody() && ensureBrowserProviderSelected()) {
+    pendingSave.value = { tab: targetTab, successText }
+    emit('saveAi', aiPayload(bindings))
+  }
+}
+
+function saveSelectedStore() {
+  if (props.loading || isStoreSaving.value || !selectedStoreDirty.value) return
+  saveFeedback.value = null
+  emit('clearError')
+  pendingSave.value = { tab: 'stores', successText: '平台授权已保存' }
+  emit('saveStore', selectedStorePayload())
 }
 
 function modelField(field: string, fallback = ''): string {
@@ -2022,28 +2045,93 @@ const selectedStoreDirty = computed(() => {
       : JSON.stringify([form.ozonClientId, form.ozonApiKey])
   return current !== (savedStoreFormSnapshot.value[selectedStorePlatform.value] ?? '')
 })
+const isStoreSaving = computed(() => (props.storeSaving !== undefined ? props.storeSaving : props.loading))
+watch(() => Boolean(props.modelsSaving), (saving, previous) => {
+  if (previous && !saving && pendingSave.value && pendingSave.value.tab !== 'stores') {
+    const completed = pendingSave.value
+    pendingSave.value = null
+    if (!props.error && !aiSettingsError.value) {
+      saveFeedback.value = { tab: completed.tab, text: completed.successText }
+    }
+  }
+})
+watch(isStoreSaving, (saving, previous) => {
+  if (previous && !saving && pendingSave.value?.tab === 'stores') {
+    const completed = pendingSave.value
+    pendingSave.value = null
+    if (!props.error) {
+      saveFeedback.value = { tab: completed.tab, text: completed.successText }
+    }
+  }
+})
+watch(() => props.error, (value) => {
+  if (value) saveFeedback.value = null
+})
+watch(activeAuthSettingsTab, () => {
+  saveFeedback.value = null
+  aiSettingsError.value = ''
+  emit('clearError')
+})
+watch(selectedStorePlatform, () => {
+  if (saveFeedback.value?.tab === 'stores') saveFeedback.value = null
+})
+watch(aiModelsDirty, (dirty) => {
+  if (dirty && saveFeedback.value?.tab === 'ai_models') saveFeedback.value = null
+})
+watch(aiBindingsDirty, (dirty) => {
+  if (dirty && saveFeedback.value?.tab === 'ai_bindings') saveFeedback.value = null
+})
+watch(selectedStoreDirty, (dirty) => {
+  if (dirty && saveFeedback.value?.tab === 'stores') saveFeedback.value = null
+})
+
+const activeAiModelsError = computed(() => aiSettingsError.value || customRequestBodyEditor.error || (activeAuthSettingsTab.value === 'ai_models' ? (props.error || '') : ''))
+const activeAiBindingsError = computed(() => aiSettingsError.value || (activeAuthSettingsTab.value === 'ai_bindings' ? (props.error || '') : ''))
+const activeStoresError = computed(() => (activeAuthSettingsTab.value === 'stores' ? (props.error || '') : ''))
+
 const { action: childSaveAction } = providePageSaveAction()
 const pageSaveAction = computed<PageSaveAction | null>(() => {
   if (activeAuthSettingsTab.value === 'ai_models') {
+    const busy = Boolean(props.modelsSaving)
+    const feedbackError = activeAiModelsError.value
+    const feedbackSuccess = saveFeedback.value?.tab === 'ai_models' ? saveFeedback.value.text : ''
     return {
-      label: '保存 AI 设置',
+      label: busy ? '保存中…' : '保存 AI 设置',
       disabled: aiControlsLocked.value || !aiModelsDirty.value,
+      busy,
+      title: busy ? '正在保存 AI 设置' : !aiModelsDirty.value && !aiControlsLocked.value ? '当前没有未保存的修改' : undefined,
+      feedback: feedbackError || feedbackSuccess || undefined,
+      feedbackTone: feedbackError ? 'error' : feedbackSuccess ? 'success' : undefined,
       onClick: () => saveAiSettings('models'),
     }
   }
   if (activeAuthSettingsTab.value === 'ai_bindings') {
+    const busy = Boolean(props.modelsSaving)
+    const feedbackError = activeAiBindingsError.value
+    const feedbackSuccess = saveFeedback.value?.tab === 'ai_bindings' ? saveFeedback.value.text : ''
     return {
-      label: '保存功能绑定',
+      label: busy ? '保存中…' : '保存功能绑定',
       disabled: aiControlsLocked.value || !aiBindingsDirty.value,
+      busy,
+      title: busy ? '正在保存功能绑定' : !aiBindingsDirty.value && !aiControlsLocked.value ? '当前没有未保存的修改' : undefined,
+      feedback: feedbackError || feedbackSuccess || undefined,
+      feedbackTone: feedbackError ? 'error' : feedbackSuccess ? 'success' : undefined,
       testId: 'save-ai-bindings',
       onClick: () => saveAiSettings('bindings'),
     }
   }
   if (activeAuthSettingsTab.value === 'stores') {
+    const busy = isStoreSaving.value
+    const feedbackError = activeStoresError.value
+    const feedbackSuccess = saveFeedback.value?.tab === 'stores' ? saveFeedback.value.text : ''
     return {
-      label: '保存当前平台授权',
-      disabled: props.loading || !selectedStoreDirty.value,
-      onClick: () => emit('saveStore', selectedStorePayload()),
+      label: busy ? '保存中…' : '保存当前平台授权',
+      disabled: props.loading || busy || !selectedStoreDirty.value,
+      busy,
+      title: busy ? '正在保存平台授权' : !selectedStoreDirty.value && !props.loading ? '当前没有未保存的修改' : undefined,
+      feedback: feedbackError || feedbackSuccess || undefined,
+      feedbackTone: feedbackError ? 'error' : feedbackSuccess ? 'success' : undefined,
+      onClick: () => saveSelectedStore(),
     }
   }
   if (activeAuthSettingsTab.value === 'research' || activeAuthSettingsTab.value === 'crossborderbus') {
@@ -2057,7 +2145,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
   <div class="space-y-3">
     <PageHeader sticky title="授权配置" :description="activeAuthSettingsTabMeta.summary">
       <template v-if="pageSaveAction" #actions>
-        <PageSaveButton :action="pageSaveAction" />
+        <PageSaveButton :action="pageSaveAction" show-feedback />
       </template>
     </PageHeader>
     <WorkspaceDialog
@@ -2195,7 +2283,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
             <fieldset v-else-if="selectedAiModel" v-desktop="!selectedAiModelIsApi" class="ai-model-form min-w-0 space-y-3" :disabled="localModelBlocked">
               <p v-if="selectedSystemModel" class="text-sm text-accent-500 dark:text-accent-400">系统模型通过 New API 调用，使用当前账号的额度。</p>
               <p v-if="desktopShell && !localOperations && !selectedAiModelIsApi" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ desktopReason }}</p>
-              <p v-if="aiSettingsError" role="alert" class="text-sm text-rose-700 dark:text-rose-300">{{ aiSettingsError }}</p>
+              <p v-if="aiSettingsError || (activeAuthSettingsTab === 'ai_models' && props.error)" role="alert" class="text-sm text-rose-700 dark:text-rose-300">{{ aiSettingsError || props.error }}</p>
               <div class="grid gap-3 md:grid-cols-2">
                 <label class="block">
                   <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">模型 ID</span>
@@ -2407,7 +2495,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
             <h3 class="font-semibold text-accent-950 dark:text-white">功能绑定</h3>
             <p class="mt-1 text-sm text-accent-500 dark:text-accent-400">只需配置默认通用模型与图片翻译/重绘模型；文本与类目等子功能默认继承通用模型，按需在下方高级区单独覆盖。</p>
           </div>
-          <p v-if="aiSettingsError" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ aiSettingsError }}</p>
+          <p v-if="activeAiBindingsError" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ activeAiBindingsError }}</p>
           <template v-if="bindableUseCases.length">
             <!-- 主视图：仅突出 2 个核心槽位 -->
             <div v-if="primaryBindableUseCases.length" class="mt-4 grid gap-3 xl:grid-cols-2" data-testid="ai-bindings-primary">
@@ -2713,6 +2801,8 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
               </select>
             </div>
           </div>
+
+          <p v-if="activeStoresError" role="alert" class="mt-3 text-sm text-rose-700 dark:text-rose-300">{{ activeStoresError }}</p>
 
           <div class="mt-5 rounded-lg border border-accent-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900">
             <div class="flex flex-wrap items-start justify-between gap-3">

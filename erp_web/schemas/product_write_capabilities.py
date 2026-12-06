@@ -139,6 +139,7 @@ class DraftReadView(BaseModel):
     publish_status: TrimmedText = ""
     title: TrimmedText = ""
     description: TrimmedText = ""
+    copy_warnings: tuple[TrimmedText, ...] = ()
     language: TrimmedText = ""
     category_id: TrimmedText = ""
     description_category_id: TrimmedText = ""

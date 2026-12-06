@@ -23,13 +23,19 @@ const forwardingDirty = computed(() => forwardOptions.some(option => (
 const qrOpen = ref(false)
 const code = ref('')
 const busy = ref(false)
+const savingForwarding = ref(false)
 const error = ref('')
+const notice = ref('')
 const statusLabel = computed(() => statusLabels[state.value?.status || 'unbound'])
 const saveAction = computed<PageSaveAction | null>(() => (
   state.value
     ? {
-        label: busy.value ? '处理中…' : '保存转发设置',
+        label: savingForwarding.value ? '保存中…' : busy.value ? '处理中…' : '保存转发设置',
         disabled: busy.value || !forwardingDirty.value,
+        busy: savingForwarding.value,
+        title: savingForwarding.value ? '正在保存转发设置' : !forwardingDirty.value && !busy.value ? '当前没有未保存的修改' : undefined,
+        feedback: error.value || notice.value || undefined,
+        feedbackTone: error.value ? 'error' : notice.value ? 'success' : undefined,
         testId: 'wechat-save-forwarding',
         form: formId,
         submitForm: () => forwardingForm.value?.requestSubmit(),
@@ -70,22 +76,39 @@ async function load() {
     if (!disposed && !busy.value && current === revision) timer = setTimeout(load, 2000)
   }
 }
-async function perform(action: () => Promise<BackendWechatChannelStatus>) {
+async function perform(
+  action: () => Promise<BackendWechatChannelStatus>,
+  options?: { saving?: boolean; successNotice?: string },
+) {
   if (busy.value) return
   busy.value = true
+  savingForwarding.value = Boolean(options?.saving)
   revision++
   controller?.abort()
   clearTimeout(timer)
   error.value = ''
+  notice.value = ''
   try {
     const value = await action()
-    if (!disposed) { code.value = ''; apply(value) }
+    if (!disposed) {
+      code.value = ''
+      apply(value)
+      if (options?.successNotice) notice.value = options.successNotice
+    }
   } catch (exc) {
     if (!disposed) error.value = exc instanceof Error ? exc.message : '微信设置操作失败'
   } finally {
     busy.value = false
+    savingForwarding.value = false
     if (!disposed) timer = setTimeout(load, 2000)
   }
+}
+function saveForwarding() {
+  if (!forwardingDirty.value) return
+  void perform(() => saveWechatForwardTypes([...selectedForwardTypes.value]), {
+    saving: true,
+    successNotice: '转发设置已保存',
+  })
 }
 onMounted(load)
 onBeforeUnmount(() => { disposed = true; revision++; clearTimeout(timer); controller?.abort() })
@@ -117,6 +140,7 @@ const statusLabels: Record<string, string> = {
     </div>
     <p v-if="!state && !error" role="status">正在读取微信连接…</p>
     <p v-if="error || state?.error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error || state?.error }} <button type="button" class="underline" :disabled="busy" @click="load">重新读取</button></p>
+    <p v-if="notice" role="status" class="text-sm text-green-700 dark:text-green-400">{{ notice }}</p>
     <template v-if="state">
       <p role="status" class="text-sm font-medium">{{ statusLabel }}</p>
       <div class="flex flex-wrap gap-3">
@@ -127,12 +151,12 @@ const statusLabels: Record<string, string> = {
       <p class="text-sm">在微信发送 /new（或直接发 /new 加问题内容），即可新建对话并自动切换；原对话记录保留在 AI Work 中。</p>
       <p v-if="state.pending_deliveries" class="muted text-sm">{{ `待发送消息：${state.pending_deliveries}` }}</p>
       <p class="muted text-sm">沿用 ERP 当前的操作权限与审批设置。需要审批时，请在 ERP 网页确认。</p>
-      <form :id="formId" ref="forwardingForm" class="space-y-3 border-t border-accent-200 pt-4 dark:border-dark-700" data-testid="wechat-forwarding" @submit.prevent="perform(() => saveWechatForwardTypes([...selectedForwardTypes]))">
+      <form :id="formId" ref="forwardingForm" class="space-y-3 border-t border-accent-200 pt-4 dark:border-dark-700" data-testid="wechat-forwarding" @submit.prevent="saveForwarding">
         <fieldset class="space-y-3" :disabled="busy">
           <legend class="mb-2 font-semibold">转发到微信的消息</legend>
           <p class="muted text-sm">完整文字产生后发送。保存后生效，只影响消息转发，不影响 ERP 执行。</p>
           <label v-for="option in forwardOptions" :key="option.value" class="flex cursor-pointer items-start gap-3 text-sm">
-            <input v-model="selectedForwardTypes" type="checkbox" :value="option.value" :data-testid="`wechat-forward-${option.value}`" class="mt-1 h-4 w-4 accent-primary-600" />
+            <input v-model="selectedForwardTypes" type="checkbox" :value="option.value" :data-testid="`wechat-forward-${option.value}`" class="mt-1 h-4 w-4 accent-primary-600" @change="notice = ''" />
             <span><span class="block font-medium">{{ option.title }}</span><span class="muted mt-1 block">{{ option.help }}</span></span>
           </label>
         </fieldset>
