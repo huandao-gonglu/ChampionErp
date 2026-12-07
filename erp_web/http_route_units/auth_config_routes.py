@@ -39,6 +39,15 @@ def handle_ai_approval_mode_save(handler: JsonRequestHandler) -> None:
     ))
 
 
+def handle_ai_chat_preferences_save(handler: JsonRequestHandler) -> None:
+    _send(
+        handler,
+        auth_config_facade.save_global_chat_preferences_payload(
+            validate_request_payload(handler.read_body(), endpoint=handler.path)
+        ),
+    )
+
+
 def handle_ai_config_save(handler: JsonRequestHandler) -> None:
     _send(
         handler,
@@ -198,6 +207,7 @@ POST_HANDLERS: dict[str, PostHandler] = {
     "/api/system-settings/user-agents": handle_user_agents_save,
     "/api/system-settings/forbidden-categories/import": handle_forbidden_categories_import,
     "/api/ai/approval-mode": handle_ai_approval_mode_save,
+    "/api/ai/chat-preferences": handle_ai_chat_preferences_save,
     "/api/system-settings": handle_system_settings_save,
     "/api/system-settings/watermark-preview": handle_watermark_preview,
     "/api/ai-config/save": handle_ai_config_save,

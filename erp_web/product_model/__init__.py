@@ -67,6 +67,7 @@ from .draft_progress import (
 from .platform_sku import (
     draft_has_remote_listing,
 )
+from .sku_model import compact_persisted_exchange_rates
 
 __all__ = [
     "IMAGE_ORIGINS",
@@ -78,6 +79,7 @@ __all__ = [
     "apply_copy_payload_to_draft",
     "build_forbidden_categories_map",
     "canonicalize_mercadolibre_siteless_user_product_id",
+    "compact_persisted_exchange_rates",
     "compute_draft_progress",
     "default_collect_diagnostics",
     "default_draft",

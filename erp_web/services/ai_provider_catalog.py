@@ -210,6 +210,30 @@ def public_provider_catalog() -> list[dict[str, Any]]:
     return [spec.public_dict() for spec in _PROVIDER_SPECS if spec.listed]
 
 
+def provider_model_profile(
+    provider_id: str,
+    model_name: str,
+) -> ModelProfile | None:
+    """按 Provider 静态查找 Pydantic AI 原生模型档案，不创建客户端或读取密钥。"""
+
+    normalized_model = str(model_name or "").strip()
+    if not normalized_model:
+        return None
+    try:
+        spec = provider_spec(provider_id)
+    except ValueError:
+        return None
+    if spec.provider_id == PROVIDER_ID_ANTHROPIC:
+        return AnthropicProvider.model_profile(normalized_model)
+    if spec.provider_id == PROVIDER_ID_GOOGLE:
+        return GoogleProvider.model_profile(normalized_model)
+    if spec.provider_id == PROVIDER_ID_DEEPSEEK:
+        return DeepSeekProvider.model_profile(normalized_model)
+    if spec.provider_id == PROVIDER_ID_ALIBABA:
+        return AlibabaProvider.model_profile(normalized_model)
+    return OpenAIProvider.model_profile(normalized_model)
+
+
 def create_pydantic_provider(
     provider_id: str,
     *,
@@ -324,6 +348,7 @@ __all__ = [
     "custom_gateway_model_profile",
     "normalize_provider_id",
     "provider_family_for_model",
+    "provider_model_profile",
     "provider_spec",
     "provider_spec_for_model",
     "public_provider_catalog",

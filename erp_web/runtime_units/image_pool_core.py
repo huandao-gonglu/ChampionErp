@@ -260,8 +260,12 @@ def _read_image_dimensions_from_path(path: Path | None) -> tuple[int | None, int
 
 def enrich_image_pool_item_dimensions(item: dict[str, Any]) -> dict[str, Any]:
     normalized = dict(item)
-    if normalized.get("width_px") and normalized.get("height_px"):
-        normalized["size_label"] = normalized.get("size_label") or f"{normalized.get('width_px')}x{normalized.get('height_px')}"
+    existing_width = normalized.get("width_px") or normalized.get("width")
+    existing_height = normalized.get("height_px") or normalized.get("height")
+    if existing_width and existing_height:
+        normalized["width_px"] = existing_width
+        normalized["height_px"] = existing_height
+        normalized["size_label"] = normalized.get("size_label") or f"{existing_width}x{existing_height}"
         return normalized
     path = _local_path_from_image_item(normalized)
     width, height, note = _read_image_dimensions_from_path(path)

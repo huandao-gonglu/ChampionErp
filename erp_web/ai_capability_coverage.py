@@ -265,6 +265,10 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         disposition="excluded", reason="仅受信 UI 可设置工具审批偏好，模型不能自行授权。",
     ),
     AiCapabilityCoverageEntry(
+        method="POST", path="/api/ai/chat-preferences", business_domain="配置基础设施",
+        disposition="excluded", reason="仅对话界面命令行切换全局 AI 模型与思考深度偏好，不作为模型业务工具。",
+    ),
+    AiCapabilityCoverageEntry(
         method="POST",
         path="/api/collect-verification",
         business_domain="浏览器调试",
@@ -596,7 +600,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         path="/api/drafts/bundle-sku",
         business_domain="商品与草稿",
         disposition="capability",
-        capability_names=("draft_bundle_sku_save",),
+        capability_names=("draft_bundle_sku_save", "draft_bundle_sku_save_batch"),
     ),
     AiCapabilityCoverageEntry(
         method="POST",

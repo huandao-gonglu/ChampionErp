@@ -82,24 +82,38 @@ def migrate_source_facts(product: dict, drafts: list[dict]) -> tuple[dict, list[
     return result, [clean_draft_facts(draft) for draft in drafts], report
 
 
-def invalidate_source_changes(previous: dict, current: dict, draft: dict) -> dict:
+def invalidate_source_changes(
+    previous: dict,
+    current: dict,
+    draft: dict,
+    *,
+    copy_if_unchanged: bool = True,
+) -> dict:
     """来源变化停用受影响的报价和预检；历史计算依据和远端记录保持原样。"""
     before = {row["id"]: row for row in previous.get("sku_items", [])}
     after = {row["id"]: row for row in current.get("sku_items", [])}
     shared_changed = any(previous.get(key) != current.get(key) for key in ("brand", "model", "materials", "package_includes", "attributes"))
-    result = deepcopy(draft)
+    pricing_affected_ids: set[str] = set()
+    review_ids: set[str] = set()
     changed = False
-    review_ids = set()
-    for row in result.get("sku_items", []):
-        old, new = before.get(row["sku_id"], {}), after.get(row["sku_id"], {})
+    for row in draft.get("sku_items", []):
+        sku_id = row["sku_id"]
+        old, new = before.get(sku_id, {}), after.get(sku_id, {})
         pricing_changed = any(old.get(key) != new.get(key) for key in ("cost_cny", "package_dimensions", "battery", "liquid", "bundle_components"))
         # 包装尺寸/毛重属于物流核价事实（已使核价与预检失效），不影响颜色/材质/件数等类目属性，不误标全量属性待复核。
         source_changed = any(old.get(key) != new.get(key) for key in ("name", "options", "barcode", "battery", "liquid", "active", "bundle_components"))
         if pricing_changed and row.get("pricing"):
-            row["pricing"]["applied"] = False
+            pricing_affected_ids.add(sku_id)
         if (source_changed or shared_changed) and row.get("selected"):
-            review_ids.add(row["sku_id"])
+            review_ids.add(sku_id)
         changed |= row.get("selected", False) and (pricing_changed or source_changed or shared_changed)
+    if not pricing_affected_ids and not changed:
+        return deepcopy(draft) if copy_if_unchanged else draft
+    result = deepcopy(draft)
+    if pricing_affected_ids:
+        for row in result.get("sku_items", []):
+            if row["sku_id"] in pricing_affected_ids and row.get("pricing"):
+                row["pricing"]["applied"] = False
     if changed:
         for target in [result, *result.get("target_sites", [])]:
             target["last_precheck"] = {}

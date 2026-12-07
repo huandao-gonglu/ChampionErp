@@ -3,8 +3,11 @@ import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AiChatComposer from '../AiChatComposer.vue'
+import * as aiChatPreferencesApi from '@/api/aiChatPreferences'
 import { useAiChatStore } from '@/stores/aiChat'
+import { useAiChatPreferencesStore } from '@/stores/aiChatPreferences'
 import { useAiPageContextStore } from '@/stores/aiPageContext'
+import { setOperationAvailability } from '@/utils/desktop'
 
 const mountedComposers: VueWrapper[] = []
 
@@ -360,5 +363,203 @@ describe('对话图片', () => {
     expect(wrapper.emitted('send')).toHaveLength(1)
     store.startConversation()
     expect(store.images.attachments).toHaveLength(0)
+  })
+})
+
+describe('/model 与 /effort 命令行切换', () => {
+  const sampleModels: aiChatPreferencesApi.ChatModelOption[] = [
+    {
+      id: 'gpt54',
+      name: 'GPT 5.4',
+      enabled: true,
+      provider: 'OpenAI',
+      provider_id: 'openai',
+      model: 'gpt-5.4',
+      connection_type: 'api',
+      capabilities: ['chat', 'json', 'tool_calling', 'image_understanding'],
+      api_style: 'openai_responses',
+      generation_capabilities: {
+        status: 'supported',
+        reasoning: {
+          status: 'supported',
+          modes: ['disabled', 'enabled'],
+          efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          supports_budget_tokens: false,
+          thinking_always_enabled: false,
+        },
+      },
+    },
+    {
+      id: 'gpt5_always',
+      name: 'GPT 5',
+      enabled: true,
+      provider: 'OpenAI',
+      provider_id: 'openai',
+      model: 'gpt-5',
+      connection_type: 'api',
+      capabilities: ['chat', 'tool_calling'],
+      api_style: 'openai_responses',
+      generation_capabilities: {
+        status: 'supported',
+        reasoning: {
+          status: 'supported',
+          modes: ['disabled', 'enabled'],
+          efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          supports_budget_tokens: false,
+          thinking_always_enabled: true,
+        },
+      },
+    },
+    {
+      id: 'local_omlx',
+      name: '本地 oMLX',
+      enabled: true,
+      provider: 'oMLX',
+      provider_id: 'omlx',
+      model: 'qwen3-32b',
+      connection_type: 'api',
+      capabilities: ['chat', 'tool_calling'],
+      api_style: 'openai_compatible',
+      generation_capabilities: {
+        status: 'supported',
+        reasoning: {
+          status: 'supported',
+          modes: ['disabled', 'enabled'],
+          efforts: [],
+          supports_budget_tokens: false,
+          thinking_always_enabled: false,
+        },
+      },
+    },
+    {
+      id: 'image_only',
+      name: '图片模型',
+      enabled: true,
+      provider: 'OpenAI',
+      provider_id: 'openai',
+      model: 'gpt-image-1',
+      connection_type: 'api',
+      capabilities: ['image_generate', 'image_edit'],
+    },
+  ]
+
+  afterEach(() => {
+    setOperationAvailability(null)
+  })
+
+  it('选择 /model 预填前缀并打开可用对话模型列表，键盘选择并保存后清空输入', async () => {
+    vi.spyOn(aiChatPreferencesApi, 'fetchChatModelSettings').mockResolvedValue({
+      models: sampleModels,
+      bindings: { 'global.chat': { model_id: 'gpt54' } },
+    })
+    const saveSpy = vi.spyOn(aiChatPreferencesApi, 'saveChatPreferences').mockResolvedValue({
+      chat_binding: { model_id: 'gpt5_always' },
+      resolved_model: sampleModels[1]!,
+      reasoning_reset: false,
+      models: sampleModels,
+      bindings: { 'global.chat': { model_id: 'gpt5_always' } },
+    })
+    const { store, wrapper } = mountComposer()
+
+    await typeInput(wrapper, '/m')
+    expect(wrapper.find('[data-testid="ai-chat-command-model"]').exists()).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="ai-chat-command-meta-model"]').text()).toContain('GPT 5.4')
+    })
+
+    // Enter 选中 /model → 预填 `/model ` 并自动切换到模型候选面板，仅包含可用对话模型。
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Enter' })
+    expect(store.input).toBe('/model ')
+    expect(wrapper.find('[data-testid="ai-chat-command-option-gpt54"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="ai-chat-command-option-gpt5_always"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="ai-chat-command-option-__auto__"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="ai-chat-command-option-image_only"]').exists()).toBe(false)
+
+    // 下移到第二项（GPT 5）并 Enter 执行切换。
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith({ model_id: 'gpt5_always' })
+      expect(store.input).toBe('')
+    })
+    expect(store.receivedNotice).toContain('GPT 5')
+  })
+
+  it('/effort 面板按当前模型展示思考深度，强制思考模型禁用 off 且键盘自动跳过', async () => {
+    vi.spyOn(aiChatPreferencesApi, 'fetchChatModelSettings').mockResolvedValue({
+      models: sampleModels,
+      bindings: { 'global.chat': { model_id: 'gpt5_always' } },
+    })
+    const saveSpy = vi.spyOn(aiChatPreferencesApi, 'saveChatPreferences').mockResolvedValue({
+      chat_binding: { model_id: 'gpt5_always', generation: { reasoning: { mode: 'enabled', effort: 'minimal' } } },
+      resolved_model: sampleModels[1]!,
+      reasoning_reset: false,
+      models: sampleModels,
+      bindings: { 'global.chat': { model_id: 'gpt5_always', generation: { reasoning: { mode: 'enabled', effort: 'minimal' } } } },
+    })
+    const { store, wrapper } = mountComposer()
+
+    await typeInput(wrapper, '/effort ')
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="ai-chat-command-option-default"]').exists()).toBe(true)
+    })
+    expect(wrapper.get('[data-testid="ai-chat-command-option-off"]').attributes('aria-disabled')).toBe('true')
+
+    // 高亮初始在 default（0），ArrowDown 应跳过禁用的 off（1）直接到 minimal（2）。
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'ArrowDown' })
+    expect(wrapper.get('[data-testid="ai-chat-command-option-minimal"]').attributes('aria-selected')).toBe('true')
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Enter' })
+    await vi.waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith({ effort: 'minimal' })
+      expect(store.input).toBe('')
+    })
+    expect(store.receivedNotice).toContain('最小（minimal）')
+  })
+
+  it('仅支持开关的 oMLX 模型展示 default / off / on，Tab 补全参数且 Esc 关闭面板保留输入', async () => {
+    vi.spyOn(aiChatPreferencesApi, 'fetchChatModelSettings').mockResolvedValue({
+      models: sampleModels,
+      bindings: { 'global.chat': { model_id: 'local_omlx' } },
+    })
+    const { store, wrapper } = mountComposer()
+
+    await typeInput(wrapper, '/effort ')
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="ai-chat-command-option-on"]').exists()).toBe(true)
+    })
+    expect(wrapper.find('[data-testid="ai-chat-command-option-off"]').attributes('aria-disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="ai-chat-command-option-high"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'ArrowDown' })
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Tab' })
+    await vi.waitFor(() => expect(store.input).toBe('/effort off'))
+
+    await wrapper.get('[data-testid="ai-chat-input"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(false)
+    expect(store.input).toBe('/effort off')
+  })
+
+  it('当前对话模型受阻或运行中时，/model 与 /effort 仍可解锁发送与面板交互', async () => {
+    setOperationAvailability({
+      desktop_reason: '',
+      blocked_use_cases: { 'global.chat': '当前模型配置错误' },
+      desktop_use_cases: [],
+      delegated_use_cases: [],
+    })
+    vi.spyOn(aiChatPreferencesApi, 'fetchChatModelSettings').mockResolvedValue({
+      models: sampleModels,
+      bindings: { 'global.chat': { model_id: 'gpt54' } },
+    })
+    const { wrapper } = mountComposer('普通消息')
+    await wrapper.setProps({ busy: true })
+    expect(wrapper.find('[data-testid="ai-chat-send-blocked"]').exists()).toBe(true)
+
+    await typeInput(wrapper, '/model gpt54')
+    expect(wrapper.find('[data-testid="ai-chat-send-blocked"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="ai-chat-send"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="ai-chat-command-panel"]').exists()).toBe(true)
+
+    const prefs = useAiChatPreferencesStore()
+    expect(prefs.loaded).toBe(true)
   })
 })

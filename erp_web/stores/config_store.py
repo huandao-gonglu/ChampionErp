@@ -39,7 +39,7 @@ from erp_web.schemas.managed_settings import EXCHANGE_RATE_FIELDS, ManagedSettin
 from erp_web.schemas.yandex_warehouses import SaveYandexWarehouses, YandexWarehouseCatalog, account_key
 from erp_web.services.image_hosting_config import config_version, require_ready
 from erp_web.services.image_hosting_credentials import merge_profile
-from erp_web.services import ai_model_config
+from erp_web.services import ai_generation_settings, ai_model_config
 from erp_web.services.desktop_connection_service import current_desktop_connection
 from erp_web.services.operation_availability import require_model_platform
 from erp_web.services.config_service import (
@@ -53,6 +53,7 @@ from erp_web.services.mercadolibre_credential_lock import (
 from erp_web.stores.product_store import mask_secret
 
 logger = logging.getLogger(__name__)
+_UNSET = object()
 
 
 _STORE_SENSITIVE_FIELDS = {
@@ -910,6 +911,129 @@ class ConfigStore:
             config = self.load_app_config()
             self.save_app_config(config, approval_mode=mode)
             return self.ai_tool_approval_mode()
+
+    def save_global_chat_preferences(
+        self,
+        *,
+        model_id: Any = _UNSET,
+        effort: Any = _UNSET,
+    ) -> dict[str, Any]:
+        """在同一配置锁内原子切换全局 AI 对话模型或思考深度，保留其余配置。"""
+        if model_id is _UNSET and effort is _UNSET:
+            raise ValueError("请至少提供 model_id 或 effort。")
+        with self._save_lock:
+            config = self.load_app_config()
+            models = ai_model_config.normalize_ai_models(config.get("ai_models"))
+            bindings = ai_model_config.normalize_ai_use_case_bindings(
+                config.get("ai_use_case_bindings")
+            )
+            chat_binding = deepcopy(bindings.get("global.chat") or {})
+            reasoning_reset = False
+
+            if model_id is not _UNSET:
+                if not isinstance(model_id, str):
+                    raise ValueError("model_id 必须是字符串。")
+                target_id = model_id.strip()
+                if target_id:
+                    target_model = next(
+                        (row for row in models if str(row.get("id") or "") == target_id),
+                        None,
+                    )
+                    if target_model is None or not target_model.get("enabled", True):
+                        raise ValueError(f"AI 模型不存在或未启用：{target_id}")
+                    label = str(target_model.get("name") or target_id).strip()
+                    if (
+                        target_model.get("canvas_managed")
+                        or ai_model_config.model_connection_type(target_model)
+                        != ai_model_config.CONNECTION_TYPE_API
+                    ):
+                        raise ValueError(
+                            f"AI 模型「{label}」不是 API 模型，不能用于全局 AI 对话。"
+                        )
+                    required = ai_model_config.ai_use_case_required_capabilities("global.chat")
+                    missing = ai_model_config.missing_model_capabilities(target_model, required)
+                    if missing:
+                        raise ValueError(
+                            f"AI 模型「{label}」不满足能力要求，缺少："
+                            f"{ai_model_config._format_capability_names(missing)}"
+                        )
+                    chat_binding["model_id"] = target_id
+                else:
+                    chat_binding.pop("model_id", None)
+
+            candidate_bindings = dict(bindings)
+            if chat_binding:
+                candidate_bindings["global.chat"] = chat_binding
+            else:
+                candidate_bindings.pop("global.chat", None)
+            candidate_config = {**config, "ai_use_case_bindings": candidate_bindings}
+            try:
+                resolved_model = ai_model_config.resolve_ai_model(
+                    candidate_config,
+                    "global.chat",
+                )
+            except RuntimeError as exc:
+                raise ValueError(str(exc)) from None
+            if (
+                ai_model_config.model_connection_type(resolved_model)
+                != ai_model_config.CONNECTION_TYPE_API
+            ):
+                raise ValueError("全局 AI 对话需要 API 模型，请在模型设置中调整绑定。")
+
+            if effort is not _UNSET:
+                target_reasoning = ai_generation_settings.normalize_chat_effort_to_reasoning(
+                    effort
+                )
+                validated_reasoning = ai_generation_settings.validate_reasoning_for_model(
+                    resolved_model,
+                    target_reasoning,
+                )
+                generation = dict(chat_binding.get("generation") or {})
+                if validated_reasoning is None:
+                    generation.pop("reasoning", None)
+                else:
+                    generation["reasoning"] = validated_reasoning
+                if generation:
+                    chat_binding["generation"] = generation
+                else:
+                    chat_binding.pop("generation", None)
+            elif model_id is not _UNSET:
+                generation = dict(chat_binding.get("generation") or {})
+                existing_reasoning = generation.get("reasoning")
+                if isinstance(existing_reasoning, dict) and existing_reasoning:
+                    try:
+                        ai_generation_settings.validate_reasoning_for_model(
+                            resolved_model,
+                            existing_reasoning,
+                        )
+                    except ValueError:
+                        generation.pop("reasoning", None)
+                        if generation:
+                            chat_binding["generation"] = generation
+                        else:
+                            chat_binding.pop("generation", None)
+                        reasoning_reset = True
+
+            if chat_binding:
+                candidate_bindings["global.chat"] = chat_binding
+            else:
+                candidate_bindings.pop("global.chat", None)
+            merged = {**config, "ai_use_case_bindings": candidate_bindings}
+            self.save_app_config(merged)
+            saved = self.load_app_config()
+            saved_models = ai_model_config.normalize_ai_models(saved.get("ai_models"))
+            saved_bindings = ai_model_config.normalize_ai_use_case_bindings(
+                saved.get("ai_use_case_bindings")
+            )
+            saved_resolved = ai_model_config.resolve_ai_model(saved, "global.chat")
+            return {
+                "chat_binding": dict(saved_bindings.get("global.chat") or {}),
+                "resolved_model": saved_resolved,
+                "reasoning_reset": reasoning_reset,
+                "models": saved_models,
+                "bindings": saved_bindings,
+                "app_config": saved,
+            }
 
     def _merge_client_ai_config(self, current, incoming):
         if self.managed_models is not None and "ai_models" in incoming:

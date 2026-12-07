@@ -98,6 +98,22 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
   let modelRead: Promise<void> | undefined
   let modelsLoadedAt = 0
 
+  function syncAiUseCaseBindings(bindings: UnknownRecord): void {
+    if (Object.keys(aiConfig.value).length > 0) {
+      aiConfig.value = sanitizePublicAppConfig({
+        ...aiConfig.value,
+        ai_use_case_bindings: bindings,
+      })
+    }
+    if (Object.keys(appConfig.value).length > 0) {
+      appConfig.value = sanitizePublicAppConfig({
+        ...appConfig.value,
+        ai_use_case_bindings: bindings,
+      })
+    }
+    modelsLoadedAt = 0
+  }
+
   function loadAiConfig() {
     if (modelRead) return modelRead
     if (modelsLoadedAt && Date.now() - modelsLoadedAt < 60_000 && Array.isArray(aiConfig.value.ai_use_cases)) return
@@ -405,6 +421,7 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
     modelsSaving,
     storeSaving,
     loadAiConfig,
+    syncAiUseCaseBindings,
     saveAiSettings,
     testAiSettings,
     testPlatformApiConfig,

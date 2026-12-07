@@ -31,7 +31,7 @@ const groups: [Component, string[]][] = [
     'order_address_note_update', 'order_receiving_warehouse_update', 'order_fulfillment_update',
     'online_products_change', 'online_products_changes_apply', 'product_attributes_update', 'product_save', 'product_profile_patch',
     'draft_save', 'draft_sku_attributes_update', 'draft_sku_selection_update',
-    'product_sku_facts_update', 'draft_bundle_sku_save', 'draft_changes_apply', 'draft_pricing_apply', 'draft_package_estimates_apply',
+    'product_sku_facts_update', 'draft_bundle_sku_save', 'draft_bundle_sku_save_batch', 'draft_changes_apply', 'draft_pricing_apply', 'draft_package_estimates_apply',
     'copy_generate', 'copy_generate_batch',
   ]],
   [PhArrowsClockwise, [

@@ -17,6 +17,9 @@ from erp_web.runtime_units.draft_category_resolution import (
 )
 from erp_web.schemas.ai_tools import ToolApprovalSnapshot
 from erp_web.schemas.product_facts import (
+    DraftBundleSkuBatchItemResult,
+    DraftBundleSkuBatchSaveRequest,
+    DraftBundleSkuBatchSaveResult,
     DraftBundleSkuSaveRequest,
     DraftBundleSkuSaveResult,
     ProductSkuFactsUpdateRequest,
@@ -47,6 +50,10 @@ class ProductDraftWriteStore(Protocol):
     def save_product_profile(self, data: dict[str, Any]) -> dict[str, Any]: ...
 
     def save_draft_bundle_sku(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
+
+    def save_draft_bundle_skus(
         self, payload: dict[str, Any]
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
@@ -737,7 +744,7 @@ def product_sku_facts_update(request: ProductSkuFactsUpdateRequest,
 
 @ai_tool(
     name="draft_bundle_sku_save",
-    description="在当前草稿中新建或修改同商品组合 SKU（打包出售，如多件装或 2 个以上原子 SKU 混搭）。先读取商品与草稿版本，传 expected_product_updated_at、expected_draft_updated_at 与 bundle_components=[{sku_id, quantity}]（总件数 ≥ 2，不能嵌套组合）。采购成本、参考库存与带电/液体自动按子 SKU 派生，重量默认按子 SKU 求和（仅人工微调时传 weight_override=true 与 weight_kg）。已发布组合 SKU 禁止改构成；未发布改构成时若未同时传新长宽高，将自动清空旧三边尺寸待估算。保存会落回商品主档并同步勾选进当前草稿，不覆盖草稿标题、描述或其他属性。",
+    description="在当前草稿中新建或修改单个同商品组合 SKU（打包出售，如多件装或 2 个以上原子 SKU 混搭）。批量新建/修改多个组合 SKU 时必须优先使用 draft_bundle_sku_save_batch 一次提交，勿循环逐条调用。先读取商品与草稿版本，传 expected_product_updated_at、expected_draft_updated_at 与 bundle_components=[{sku_id, quantity}]（总件数 ≥ 2，不能嵌套组合）。采购成本、参考库存与带电/液体自动按子 SKU 派生，重量默认按子 SKU 求和（仅人工微调时传 weight_override=true 与 weight_kg）；默认不填 image_asset_id 以便后续按套装配图，如需直接绑定商品图片池中已有图片可显式传 image_asset_id。已发布组合 SKU 禁止改构成；未发布改构成时若未同时传新长宽高，将自动清空旧三边尺寸待估算。保存会落回商品主档并同步勾选进当前草稿，不覆盖草稿标题、描述或其他属性；新增组合 SKU 后续需按需补齐文案/属性、包装尺寸、图片与核价。",
     permission="product.write", side_effect="write", approval_required=False,
     idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual", version="1",
 )
@@ -761,12 +768,48 @@ def draft_bundle_sku_save(
     })
 
 
+@ai_tool(
+    name="draft_bundle_sku_save_batch",
+    description="在单次商品锁内批量新建或修改同一草稿的多个同商品组合 SKU（1～100 个，一次提交全部校验并原子保存，大幅减少重复读写与版本冲突；新增/修改 2 个及以上组合 SKU 时必须优先使用本工具，不要在 run_code 中循环调用 draft_bundle_sku_save）。传 draft_id、expected_product_updated_at、expected_draft_updated_at 及 items=[{name, options, bundle_components, ...}]；同批请保持 options 键结构与命名规范一致。采购成本、参考库存、重量与带电/液体派生规则、可选 image_asset_id 及已发布锁定规则与 draft_bundle_sku_save 相同；保存完成后请提醒用户新增组合 SKU 尚需补齐包装尺寸、套装主图、文案/属性及核价。",
+    permission="product.write", side_effect="write", approval_required=False,
+    idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual", version="1",
+)
+def draft_bundle_sku_save_batch(
+    request: DraftBundleSkuBatchSaveRequest,
+    scope: Annotated[ProductWriteCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> DraftBundleSkuBatchSaveResult:
+    execution.bounded_timeout_seconds()
+    result, error, _ = scope.products.save_draft_bundle_skus(
+        request.model_dump(exclude_unset=True)
+    )
+    if error is not None:
+        raise BusinessCapabilityError(
+            str(error.get("error_code") or "BUNDLE_SKU_SAVE_FAILED"),
+            str(error.get("error") or "批量保存组合 SKU 失败"),
+        )
+    return DraftBundleSkuBatchSaveResult.model_validate({
+        "product_id": result["product_id"],
+        "draft_id": result["draft_id"],
+        "product_updated_at": result["product_updated_at"],
+        "draft_updated_at": result["draft_updated_at"],
+        "saved_count": result["saved_count"],
+        "created_count": result["created_count"],
+        "updated_count": result["updated_count"],
+        "items": [
+            {key: row[key] for key in DraftBundleSkuBatchItemResult.model_fields}
+            for row in result["items"]
+        ],
+    })
+
+
 PRODUCT_WRITE_AI_CAPABILITIES = (
     product_save,
     product_delete,
     product_profile_patch,
     product_sku_facts_update,
     draft_bundle_sku_save,
+    draft_bundle_sku_save_batch,
 )
 
 DRAFT_WRITE_AI_CAPABILITIES = (
@@ -788,6 +831,7 @@ __all__ = [
     "ProductDraftWriteStore",
     "ProductWriteCapabilityScope",
     "draft_bundle_sku_save",
+    "draft_bundle_sku_save_batch",
     "draft_delete",
     "draft_read",
     "draft_save",

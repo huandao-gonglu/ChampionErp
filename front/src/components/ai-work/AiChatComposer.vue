@@ -9,6 +9,7 @@ import AiChatCommandPanel from './AiChatCommandPanel.vue'
 import AiApprovalModeSelect from './AiApprovalModeSelect.vue'
 import WorkspaceHint from '@/components/shared/WorkspaceHint.vue'
 import { useChatCommands } from '@/composables/useChatCommands'
+import { matchChatCommand, parseCommandArgumentQuery } from '@/services/chatCommands'
 import { useAiPageContextStore } from '@/stores/aiPageContext'
 
 const props = withDefaults(defineProps<{
@@ -36,7 +37,14 @@ const emit = defineEmits<{
   (event: 'stop'): void
 }>()
 
-const { commandsFor, selectCommand } = useChatCommands()
+const {
+  commandsFor,
+  argumentPanelFor,
+  selectCommand,
+  selectArgumentOption,
+  refreshPreferences,
+  preferencesLoaded,
+} = useChatCommands()
 const pageContext = useAiPageContextStore()
 const chatStore = useAiChatStore()
 const picker = ref<HTMLInputElement>()
@@ -101,7 +109,19 @@ useEventListener(window, 'blur', resetStopShortcut)
 useEventListener(document, 'visibilitychange', resetStopShortcut)
 onDeactivated(resetStopShortcut)
 
-const blockedReason = computed(() => (!chatStore.images.attachments.length && props.modelValue.trim() === '/resume') ? '' : props.sendDisabledReason || modelOperationReason('global.chat') || (chatStore.images.attachments.length ? chatStore.images.blocked : ''))
+const BUSY_VISIBLE_COMMANDS = new Set(['resume', 'model', 'effort'])
+
+const bypassBlockedCommand = computed(() => {
+  const matched = matchChatCommand(props.modelValue)
+  if (!matched) return false
+  if (matched.command.name === 'resume') return !chatStore.images.attachments.length
+  return matched.command.name === 'model' || matched.command.name === 'effort'
+})
+const blockedReason = computed(() => (
+  bypassBlockedCommand.value
+    ? ''
+    : props.sendDisabledReason || modelOperationReason('global.chat') || (chatStore.images.attachments.length ? chatStore.images.blocked : '')
+))
 const canSend = computed(() => (
   (props.modelValue.trim().length > 0 || chatStore.images.attachments.length > 0) && !chatStore.images.reading && !blockedReason.value && !props.stopping && !composing.value
 ))
@@ -112,25 +132,40 @@ const commandQuery = computed(() => {
   const query = props.modelValue.slice(1)
   return /\s/.test(query) ? null : query
 })
+/** 输入为 `/model ...` 或 `/effort ...` 时返回参数补全上下文，否则返回 null。 */
+const argumentQuery = computed(() => parseCommandArgumentQuery(props.modelValue))
+const activeArgumentPanel = computed(() => (
+  argumentQuery.value ? argumentPanelFor(argumentQuery.value.command.name, argumentQuery.value.query) : null
+))
 const matchedCommandEntries = computed(() => (
   commandQuery.value === null ? [] : commandsFor(commandQuery.value)
 ))
-/** 可执行条目在匹配列表中的下标；键盘导航只在可执行项之间移动。 */
-const enabledCommandIndexes = computed(() => matchedCommandEntries.value
-  .map((entry, index) => (entry.enabled ? index : -1))
-  .filter((index) => index >= 0))
+/** 可执行条目在当前面板列表中的下标；键盘导航只在可执行项之间移动。 */
+const enabledCommandIndexes = computed(() => {
+  if (activeArgumentPanel.value) {
+    return activeArgumentPanel.value.options
+      .map((option, index) => (option.enabled ? index : -1))
+      .filter((index) => index >= 0)
+  }
+  return matchedCommandEntries.value
+    .map((entry, index) => (entry.enabled ? index : -1))
+    .filter((index) => index >= 0)
+})
 const activeCommandIndex = ref(0)
 const commandPanelDismissed = ref(false)
-const commandPanelVisible = computed(() => (
-  commandQuery.value !== null
-  && matchedCommandEntries.value.length > 0
-  && (!chatStore.images.attachments.length || enabledCommandIndexes.value.length > 0)
-  && !commandPanelDismissed.value
-  && (!props.busy || matchedCommandEntries.value.some(entry => entry.command.name === 'resume'))
-))
+const commandPanelVisible = computed(() => {
+  if (commandPanelDismissed.value) return false
+  if (activeArgumentPanel.value) return true
+  return (
+    commandQuery.value !== null
+    && matchedCommandEntries.value.length > 0
+    && (!chatStore.images.attachments.length || enabledCommandIndexes.value.length > 0)
+    && (!props.busy || matchedCommandEntries.value.some(entry => BUSY_VISIBLE_COMMANDS.has(entry.command.name)))
+  )
+})
 
-// 查询串变化（继续输入或删除 `/`）时把高亮重置为第一个可执行项，并恢复被 Esc 关闭的面板。
-watch(commandQuery, () => {
+// 查询串或参数串变化时把高亮重置为第一个可执行项，并恢复被 Esc 关闭的面板。
+watch([commandQuery, () => argumentQuery.value ? `${argumentQuery.value.command.name}:${argumentQuery.value.query}` : null], () => {
   activeCommandIndex.value = enabledCommandIndexes.value[0] ?? 0
   commandPanelDismissed.value = false
 })
@@ -139,6 +174,25 @@ watch(enabledCommandIndexes, (indexes) => {
     activeCommandIndex.value = indexes[0]
   }
 })
+watch(
+  () => argumentQuery.value?.command.name ?? null,
+  (commandName, previousName) => {
+    if (commandName && commandName !== previousName) {
+      void refreshPreferences({ force: true, silent: preferencesLoaded.value })
+    }
+  },
+  { immediate: true },
+)
+watch(
+  () => commandPanelVisible.value && !activeArgumentPanel.value
+    && matchedCommandEntries.value.some(entry => entry.command.name === 'model' || entry.command.name === 'effort'),
+  (visible) => {
+    if (visible && !preferencesLoaded.value) {
+      void refreshPreferences({ silent: true })
+    }
+  },
+  { immediate: true },
+)
 
 function moveActiveCommand(delta: number): void {
   const indexes = enabledCommandIndexes.value
@@ -151,11 +205,26 @@ function moveActiveCommand(delta: number): void {
 }
 
 function hoverCommand(index: number): void {
+  if (activeArgumentPanel.value) {
+    const option = activeArgumentPanel.value.options[index]
+    if (option?.enabled) activeCommandIndex.value = index
+    return
+  }
   const entry = matchedCommandEntries.value[index]
   if (entry?.enabled) activeCommandIndex.value = index
 }
 
 function selectCommandByIndex(index: number, mode: 'execute' | 'complete' = 'execute'): void {
+  if (activeArgumentPanel.value) {
+    const panel = activeArgumentPanel.value
+    const option = panel.options[index]
+    if (!option?.enabled) return
+    void selectArgumentOption(option, panel.commandName, mode).then((executed) => {
+      emit('update:modelValue', chatStore.input)
+      if (!executed) inputRef.value?.focus()
+    })
+    return
+  }
   const entry = matchedCommandEntries.value[index]
   if (!entry?.enabled) return
   const executed = selectCommand(entry.command, mode)
@@ -195,12 +264,18 @@ function onKeydown(event: KeyboardEvent) {
     }
     if (event.key === 'Tab' && !event.shiftKey) {
       event.preventDefault()
-      selectCommandByIndex(activeCommandIndex.value, 'complete')
+      if (enabledCommandIndexes.value.length > 0) {
+        selectCommandByIndex(activeCommandIndex.value, 'complete')
+      }
       return
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
-      selectCommandByIndex(activeCommandIndex.value, 'execute')
+      if (enabledCommandIndexes.value.length > 0) {
+        selectCommandByIndex(activeCommandIndex.value, 'execute')
+      } else if (canSend.value) {
+        emit('send')
+      }
       return
     }
   }
@@ -224,6 +299,7 @@ function onKeydown(event: KeyboardEvent) {
       <AiChatCommandPanel
         v-if="commandPanelVisible"
         :entries="matchedCommandEntries"
+        :argument-panel="activeArgumentPanel"
         :active-index="activeCommandIndex"
         @select="selectCommandByIndex"
         @hover="hoverCommand"

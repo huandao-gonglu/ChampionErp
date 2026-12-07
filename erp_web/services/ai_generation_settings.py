@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from pydantic_ai.profiles import merge_profile
+
 from .ai_provider_catalog import (
     PROVIDER_FAMILY_ALIBABA,
     PROVIDER_FAMILY_ANTHROPIC,
@@ -13,7 +15,10 @@ from .ai_provider_catalog import (
     PROVIDER_FAMILY_GOOGLE,
     PROVIDER_FAMILY_OPENAI,
     PROVIDER_FAMILY_OMLX,
+    PROVIDER_ID_OPENAI,
+    custom_gateway_model_profile,
     provider_family_for_model,
+    provider_model_profile,
 )
 
 API_STYLE_OPENAI_COMPATIBLE = "openai_compatible"
@@ -281,6 +286,7 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": ["minimal", "low", "medium", "high", "xhigh"],
             "supports_budget_tokens": False,
+            "thinking_always_enabled": model_thinking_always_enabled(model),
             "note": "参数会按当前 API 协议转换；具体模型是否接受该强度仍由服务商校验。",
         }
         return base
@@ -290,6 +296,7 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": ["minimal", "low", "medium", "high", "xhigh"],
             "supports_budget_tokens": True,
+            "thinking_always_enabled": model_thinking_always_enabled(model),
             "note": "由 Pydantic AI 原生 Anthropic 协议转换思考开关、强度或预算（budget_tokens）。",
         }
         return base
@@ -299,6 +306,7 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": ["minimal", "low", "medium", "high", "xhigh"],
             "supports_budget_tokens": True,
+            "thinking_always_enabled": model_thinking_always_enabled(model),
             "note": "由 Pydantic AI 原生 Gemini 协议按模型转换为 thinking_level 或 thinking_budget。",
         }
         return base
@@ -308,6 +316,7 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": ["minimal", "low", "medium", "high", "xhigh"],
             "supports_budget_tokens": False,
+            "thinking_always_enabled": model_thinking_always_enabled(model),
             "note": "由 Pydantic AI 统一 Thinking 转换为 reasoning_effort；具体模型是否支持关闭思考由模型档案校验。",
         }
         return base
@@ -317,6 +326,7 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": [],
             "supports_budget_tokens": False,
+            "thinking_always_enabled": False,
             "note": "oMLX 支持通过模型聊天模板开启或关闭 Thinking。",
         }
         return base
@@ -326,6 +336,7 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": list(REASONING_EFFORTS),
             "supports_budget_tokens": False,
+            "thinking_always_enabled": False,
             "note": "Responses 使用 reasoning.effort；关闭推理转换为 effort=none。",
         }
     else:
@@ -334,9 +345,101 @@ def generation_capabilities(model: dict[str, Any]) -> dict[str, Any]:
             "modes": list(REASONING_MODES),
             "efforts": [],
             "supports_budget_tokens": True,
+            "thinking_always_enabled": False,
             "note": "Chat Completions 使用 enable_thinking 和 thinking_budget。",
         }
     return base
+
+
+def model_thinking_always_enabled(model: dict[str, Any]) -> bool:
+    """按原生模型档案与本地补齐判断模型是否强制开启 Thinking（不支持关闭）。"""
+
+    if str(model.get("connection_type") or CONNECTION_TYPE_API).strip().lower() != CONNECTION_TYPE_API:
+        return False
+    family = provider_family_for_model(model)
+    if family not in {
+        PROVIDER_FAMILY_OPENAI,
+        PROVIDER_FAMILY_DEEPSEEK,
+        PROVIDER_FAMILY_ANTHROPIC,
+        PROVIDER_FAMILY_GOOGLE,
+    }:
+        return False
+    model_name = str(model.get("model") or "").strip()
+    if not model_name:
+        return False
+    provider_id = str(model.get("provider_id") or "").strip().lower()
+    api_style = str(model.get("api_style") or API_STYLE_OPENAI_COMPATIBLE).strip().lower()
+    base_profile = provider_model_profile(provider_id, model_name)
+    if family in {PROVIDER_FAMILY_ANTHROPIC, PROVIDER_FAMILY_GOOGLE}:
+        override = pydantic_native_model_profile_payload(model.get("capability_profiles"))
+        merged = merge_profile(base_profile, override or None)
+        return bool(merged.get("thinking_always_enabled", False))
+    upstream = (
+        custom_gateway_model_profile(
+            provider_id,
+            base_url=str(model.get("base_url") or "").strip(),
+            model_name=model_name,
+        )
+        if provider_id == PROVIDER_ID_OPENAI
+        else None
+    )
+    override = (
+        pydantic_openai_responses_profile_payload(
+            family,
+            model_name,
+            capability_profiles=model.get("capability_profiles"),
+        )
+        if api_style == API_STYLE_OPENAI_RESPONSES
+        else pydantic_openai_chat_profile_payload(
+            family,
+            model_name,
+            capability_profiles=model.get("capability_profiles"),
+        )
+    )
+    merged = merge_profile(base_profile, upstream, override or None)
+    return bool(merged.get("thinking_always_enabled", False))
+
+
+def normalize_chat_effort_to_reasoning(value: Any) -> dict[str, Any] | None:
+    """将对话命令行 `/effort` 值归一为统一的 generation.reasoning 配置；default 返回 None。"""
+
+    if not isinstance(value, str):
+        raise ValueError("思考深度必须是字符串。")
+    normalized = value.strip().lower()
+    if normalized in {"", "default"}:
+        return None
+    if normalized in {"off", REASONING_MODE_DISABLED}:
+        return {"mode": REASONING_MODE_DISABLED}
+    if normalized in {"on", REASONING_MODE_ENABLED}:
+        return {"mode": REASONING_MODE_ENABLED}
+    if normalized in REASONING_EFFORTS:
+        return {"mode": REASONING_MODE_ENABLED, "effort": normalized}
+    raise ValueError(
+        "思考深度只支持 default、off、on、"
+        + "、".join(REASONING_EFFORTS)
+        + "。"
+    )
+
+
+def validate_reasoning_for_model(
+    model: dict[str, Any],
+    reasoning: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """校验 reasoning 配置与目标模型（含强制思考档案）兼容。"""
+
+    if reasoning is None:
+        return None
+    normalized = validate_generation_settings_for_model(model, {"reasoning": reasoning})
+    resolved = normalized.get("reasoning")
+    if not isinstance(resolved, dict) or not resolved:
+        return None
+    if (
+        resolved.get("mode") == REASONING_MODE_DISABLED
+        and model_thinking_always_enabled(model)
+    ):
+        label = str(model.get("name") or model.get("model") or model.get("id") or "当前模型").strip()
+        raise ValueError(f"模型「{label}」不支持关闭思考。")
+    return resolved
 
 
 def _validate_reasoning_mapping(
@@ -656,10 +759,13 @@ __all__ = [
     "apply_default_low_thinking_settings",
     "generation_capabilities",
     "has_explicit_reasoning_config",
+    "model_thinking_always_enabled",
+    "normalize_chat_effort_to_reasoning",
     "normalize_generation_settings",
     "pydantic_model_settings_payload",
     "pydantic_native_model_profile_payload",
     "pydantic_openai_chat_profile_payload",
     "pydantic_openai_responses_profile_payload",
     "validate_generation_settings_for_model",
+    "validate_reasoning_for_model",
 ]

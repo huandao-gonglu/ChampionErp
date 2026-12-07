@@ -483,14 +483,12 @@ def _canonical_pricing_mapping(
             if preserve_mapping_keys
             else _snake_pricing_key(str(key))
         )
-        result.setdefault(
-            normalized_key,
-            _canonical_pricing_mapping(
+        if normalized_key not in result:
+            result[normalized_key] = _canonical_pricing_mapping(
                 item,
                 preserve_mapping_keys=normalized_key
                 in {"targets", "exchange_rates"},
-            ),
-        )
+            )
     return result
 
 
@@ -894,14 +892,25 @@ def normalize_platform_draft(
     if platform_key not in PLATFORMS:
         raise ValueError(f"不支持的平台：{platform_key or '<empty>'}")
     if copy_inputs:
-        product = deepcopy(product_context) if isinstance(product_context, dict) else {}
-        drafts = product.get("drafts") if isinstance(product.get("drafts"), dict) else {}
-        drafts[platform_key] = deepcopy(draft) if isinstance(draft, dict) else {}
+        product = (
+            {
+                key: deepcopy(val)
+                for key, val in product_context.items()
+                if key != "drafts"
+            }
+            if isinstance(product_context, dict)
+            else {}
+        )
+        drafts = {
+            platform_key: deepcopy(draft) if isinstance(draft, dict) else {}
+        }
     else:
-        product = dict(product_context) if isinstance(product_context, dict) else {}
-        raw_drafts = product.get("drafts")
-        drafts = dict(raw_drafts) if isinstance(raw_drafts, dict) else {}
-        drafts[platform_key] = draft if isinstance(draft, dict) else {}
+        product = (
+            {key: val for key, val in product_context.items() if key != "drafts"}
+            if isinstance(product_context, dict)
+            else {}
+        )
+        drafts = {platform_key: draft if isinstance(draft, dict) else {}}
     product["drafts"] = drafts
     migrate_sku_image_addresses(product)
     return _merge_platform_draft(product, platform_key, copy_inputs=False)

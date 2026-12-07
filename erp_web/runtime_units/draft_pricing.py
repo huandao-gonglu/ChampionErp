@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 from erp_web.context import get_context
 from erp_web.product_model import mercadolibre_sales_condition_basis
-from erp_web.product_model.sku_model import selected_skus
+from erp_web.product_model.sku_model import compact_persisted_exchange_rates, selected_skus
 from erp_web.runtime_units.draft_publish_context import draft_for_publish_target
 from erp_web.runtime_units.market_capability_support import load_draft, raise_store_error
 from erp_web.runtime_units.pricing_batch import calculate_sku_prices
@@ -284,7 +284,9 @@ def _build_pricing_rows(
         pricing_rows[item["sku_id"]] = {
             "common": by_input[item["sku_id"]]["common"],
             "targets": quotes,
-            "exchange_rates": result.get("exchange_rates", {}),
+            "exchange_rates": compact_persisted_exchange_rates(
+                result.get("exchange_rates", {}), quotes
+            ),
             "updated_at": now,
             "applied": applied and not errors,
         }

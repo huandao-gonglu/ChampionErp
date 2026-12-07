@@ -269,4 +269,62 @@ def retain_sku_publications(previous: dict[str, Any], incoming: dict[str, Any]) 
     return result
 
 
-__all__ = ["default_master_sku", "single_sku_publish_draft", "retain_sku_publications", "PACKAGE_FIELDS", "positive_measurement", "SKU_FACT_FIELDS", "collected_skus", "effective_sku", "editable_selected_skus", "merge_collected_skus", "new_draft_sku_rows", "normalize_draft_skus", "normalize_product_skus", "selected_skus", "sku_fingerprint"]
+_BASE_PRICING_CURRENCIES = frozenset({"USD", "CNY", "MXN", "RUB"})
+
+
+def compact_persisted_exchange_rates(
+    exchange_rates: Any,
+    targets: Any = None,
+) -> dict[str, Any]:
+    """裁剪落库汇率快照：去除完整原始响应与未涉币种，保留核价来源、时间、覆盖与相关币种汇率。"""
+    if not isinstance(exchange_rates, dict):
+        return {}
+    currencies: set[str] = set(_BASE_PRICING_CURRENCIES)
+    if isinstance(targets, dict):
+        for quote in targets.values():
+            if not isinstance(quote, dict):
+                continue
+            for field in ("listing_currency", "currency", "settlement_currency", "target_currency"):
+                code = text(quote.get(field)).upper()
+                if code:
+                    currencies.add(code)
+            for sub in ("applied_price", "suggested_price", "minimum_price", "shipping_cost"):
+                money = quote.get(sub)
+                if isinstance(money, dict):
+                    code = text(money.get("currency")).upper()
+                    if code:
+                        currencies.add(code)
+            converted = quote.get("converted_prices")
+            if isinstance(converted, dict):
+                for cur in converted:
+                    code = text(cur).upper()
+                    if code:
+                        currencies.add(code)
+            for dest in quote.get("sites_to_sell") or ():
+                if isinstance(dest, dict):
+                    for field in ("currency", "currency_id", "listing_currency", "local_currency"):
+                        code = text(dest.get(field)).upper()
+                        if code:
+                            currencies.add(code)
+    compacted: dict[str, Any] = {}
+    for key, val in exchange_rates.items():
+        if key == "raw":
+            continue
+        if key == "rates" and isinstance(val, dict):
+            next_rates: dict[str, Any] = {}
+            for rkey, rval in val.items():
+                if rkey == "currency_usd_rates" and isinstance(rval, dict):
+                    next_rates[rkey] = {
+                        cur: rate
+                        for cur, rate in rval.items()
+                        if text(cur).upper() in currencies
+                    }
+                else:
+                    next_rates[rkey] = deepcopy(rval)
+            compacted[key] = next_rates
+        else:
+            compacted[key] = deepcopy(val)
+    return compacted
+
+
+__all__ = ["compact_persisted_exchange_rates", "default_master_sku", "single_sku_publish_draft", "retain_sku_publications", "PACKAGE_FIELDS", "positive_measurement", "SKU_FACT_FIELDS", "collected_skus", "effective_sku", "editable_selected_skus", "merge_collected_skus", "new_draft_sku_rows", "normalize_draft_skus", "normalize_product_skus", "selected_skus", "sku_fingerprint"]

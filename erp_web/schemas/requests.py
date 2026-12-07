@@ -288,6 +288,13 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         fields={"mode": FieldRule("enum", choices=frozenset({"ask", "auto", "full"}))},
         required=("mode",),
     ),
+    "/api/ai/chat-preferences": _contract(
+        fields={
+            "model_id": FieldRule("string", allow_empty=True),
+            "effort": FieldRule("string", allow_empty=True),
+        },
+        required_any=(("model_id", "effort"),),
+    ),
     "/api/ai-config/save": _EMPTY,
     "/api/ai-config/canvas/account-login": RequestContract(
         fields={
@@ -506,6 +513,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
             "weight_override": BOOLEAN,
             "package_dimensions": OBJECT,
             "barcode": FieldRule("string", allow_empty=True),
+            "image_asset_id": FieldRule("string", allow_empty=True),
             "active": BOOLEAN,
             "selected": BOOLEAN,
             "stock": FieldRule("integer", minimum=0),

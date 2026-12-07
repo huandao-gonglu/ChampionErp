@@ -23,7 +23,11 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from erp_web.stores.product_description_migration import migrate_draft_description, migrate_product_description
-from erp_web.product_model.sku_model import retain_sku_publications, sku_fingerprint
+from erp_web.product_model.sku_model import (
+    compact_persisted_exchange_rates,
+    retain_sku_publications,
+    sku_fingerprint,
+)
 from erp_web.product_model.source_facts import migrate_source_facts, invalidate_source_changes
 from erp_web.marketplace_registry import PLATFORMS, marketplace_site
 from erp_web.product_model.merge_model import (
@@ -984,11 +988,38 @@ def _publish_job_platform_summary_json(
 
 def _draft_storage_payload(draft: dict[str, Any]) -> dict[str, Any]:
     """Persist only fields not canonically represented by draft table columns."""
-    return {
+    payload = {
         key: value
         for key, value in _dict(_without_publish_logs(draft)).items()
         if key not in _DRAFT_COLUMN_FIELDS
     }
+    raw_pricing = payload.get("pricing")
+    if isinstance(raw_pricing, dict) and isinstance(raw_pricing.get("exchange_rates"), dict):
+        payload["pricing"] = {
+            **raw_pricing,
+            "exchange_rates": compact_persisted_exchange_rates(
+                raw_pricing["exchange_rates"], raw_pricing.get("targets")
+            ),
+        }
+    raw_skus = payload.get("sku_items")
+    if isinstance(raw_skus, list):
+        compacted_skus = []
+        for row in raw_skus:
+            if isinstance(row, dict):
+                sku_pricing = row.get("pricing")
+                if isinstance(sku_pricing, dict) and isinstance(sku_pricing.get("exchange_rates"), dict):
+                    row = {
+                        **row,
+                        "pricing": {
+                            **sku_pricing,
+                            "exchange_rates": compact_persisted_exchange_rates(
+                                sku_pricing["exchange_rates"], sku_pricing.get("targets")
+                            ),
+                        },
+                    }
+            compacted_skus.append(row)
+        payload["sku_items"] = compacted_skus
+    return payload
 
 
 def _load_current_draft_json(value: Any) -> dict[str, Any]:
@@ -1360,8 +1391,13 @@ class ErpDatabase:
                 (product_id,),
             ).fetchall():
                 before = json_loads(record["draft_json"], {})
-                after = invalidate_source_changes(previous, stored_product, before)
-                if after != before:
+                after = invalidate_source_changes(
+                    previous,
+                    stored_product,
+                    before,
+                    copy_if_unchanged=False,
+                )
+                if after is not before and after != before:
                     summary_json = _draft_list_summary_json(
                         after,
                         primary_platform=str(record["platform"] or ""),
@@ -1616,6 +1652,7 @@ class ErpDatabase:
                 draft,
                 platform,
                 {"product_id": row["product_id"]},
+                copy_inputs=False,
             )
             drafts[platform] = draft
         return drafts
@@ -1680,20 +1717,26 @@ class ErpDatabase:
         published: set[str] = set()
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT draft_json FROM platform_drafts WHERE product_id = ?",
+                """
+                SELECT json_extract(s.value, '$.sku_id') AS sku_id,
+                       json_extract(s.value, '$.publications') AS publications_json
+                FROM platform_drafts d,
+                     json_each(
+                         CASE WHEN json_type(d.draft_json, '$.sku_items') = 'array'
+                              THEN d.draft_json -> '$.sku_items' ELSE json('[]') END
+                     ) s
+                WHERE d.product_id = ?
+                  AND s.type = 'object'
+                  AND json_type(s.value, '$.publications') = 'object'
+                  AND json_extract(s.value, '$.publications') != '{}'
+                """,
                 (cleaned,),
             ).fetchall()
         for row in rows:
-            draft = json_loads(row["draft_json"], {})
-            if not isinstance(draft, dict):
-                continue
-            for item in _list(draft.get("sku_items")):
-                if not isinstance(item, dict):
-                    continue
-                sku_id = str(item.get("sku_id") or "").strip()
-                pubs = item.get("publications")
-                if sku_id and isinstance(pubs, dict) and any(bool(v) for v in pubs.values()):
-                    published.add(sku_id)
+            sku_id = str(row["sku_id"] or "").strip()
+            pubs = json_loads(row["publications_json"], {})
+            if sku_id and isinstance(pubs, dict) and any(bool(v) for v in pubs.values()):
+                published.add(sku_id)
         return published
 
     def draft_product_ids(self, draft_ids: Iterable[str]) -> dict[str, str]:

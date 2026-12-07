@@ -184,6 +184,51 @@ def save_ai_config_payload(body: dict[str, Any]) -> ResponseWithStatus:
     }, 200
 
 
+def save_global_chat_preferences_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services import config_queries
+
+    unknown = sorted(set(body) - {"model_id", "effort"})
+    if unknown:
+        return {
+            "ok": False,
+            "error": "对话模型设置包含未知字段：" + ", ".join(unknown),
+            "error_code": "AI_CHAT_PREFERENCE_INVALID",
+        }, 400
+    kwargs: dict[str, Any] = {}
+    if "model_id" in body and body["model_id"] is not None:
+        kwargs["model_id"] = body["model_id"]
+    if "effort" in body and body["effort"] is not None:
+        kwargs["effort"] = body["effort"]
+    if not kwargs:
+        return {
+            "ok": False,
+            "error": "请至少提供 model_id 或 effort。",
+            "error_code": "AI_CHAT_PREFERENCE_INVALID",
+        }, 400
+    app_dir = _app_dir()
+    store = get_context().config
+    try:
+        result = store.save_global_chat_preferences(**kwargs)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "error_code": "AI_CHAT_PREFERENCE_INVALID",
+        }, 400
+    config_service.save_config_snapshot(app_dir, result["app_config"])
+    return {
+        "ok": True,
+        "chat_binding": result["chat_binding"],
+        "resolved_model": config_queries.public_model_summary(result["resolved_model"]),
+        "reasoning_reset": bool(result["reasoning_reset"]),
+        "models": [
+            config_queries.public_model_summary(model)
+            for model in result["models"]
+        ],
+        "bindings": result["bindings"],
+    }, 200
+
+
 def _resolve_canvas_model_for_auth(body: dict[str, Any]) -> dict[str, Any]:
     from erp_web.services import ai_model_config
     from erp_web.services.desktop_model_config_service import prepare_local_model
@@ -590,6 +635,7 @@ __all__ = [
     "refresh_mercadolibre_token_payload",
     "run_mercadolibre_auth_test_payload",
     "save_ai_config_payload",
+    "save_global_chat_preferences_payload",
     "canvas_account_login_payload",
     "canvas_account_logout_payload",
     "canvas_account_toggle_payload",

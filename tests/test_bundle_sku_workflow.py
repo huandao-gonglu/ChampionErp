@@ -1233,3 +1233,250 @@ def test_yandex_ozon_per_sku_titles_freeze_group_name_and_exclude_copy_warnings(
         oz_title_errs = [e for e in oz_overlong_check["errors"] if e["code"] == "TITLE_TOO_LONG"]
         assert len(oz_title_errs) == 1
         assert oz_title_errs[0]["affected_sku_ids"] == ["b-2"]
+
+
+def test_save_draft_bundle_skus_batch_atomic_image_and_capability(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from pydantic_ai.tools import ToolDefinition
+
+    from erp_web.ai_capability_composition import APPLICATION_CAPABILITY_CATALOG
+    from erp_web.runtime_units.product_write_capabilities import (
+        ProductWriteCapabilityScope,
+        draft_bundle_sku_save_batch,
+    )
+    from erp_web.schemas.ai_trace import AiExecutionContext
+    from erp_web.schemas.product_facts import DraftBundleSkuBatchSaveRequest
+    from erp_web.services.ai_tool_discovery import match_tool_queries
+
+    with temp_app_context(tmp_path) as app:
+        product, draft = _seed_product(app, with_second_draft=False)
+        # 为商品添加图片池资产以验证可选 image_asset_id 绑定与校验
+        product["source"]["image_pool"] = [
+            {
+                "id": "img-red-1",
+                "url": "https://example.test/red.jpg",
+                "origin": "source",
+                "usage": "main",
+                "selected": True,
+                "is_main": True,
+                "width": 800,
+                "height": 800,
+            }
+        ]
+        product = app.products.save_product(product)
+        draft = app.db.load_draft_model(draft["draft_id"])
+
+        # 1. 非法图片资产 ID 整批拒绝，不发生部分写入
+        _, err, status = app.products.save_draft_bundle_skus({
+            "draft_id": draft["draft_id"],
+            "expected_product_updated_at": product["updated_at"],
+            "expected_draft_updated_at": draft["updated_at"],
+            "items": [
+                {
+                    "name": "红2件",
+                    "options": {"颜色": "红色", "套装": "2件"},
+                    "bundle_components": [{"sku_id": "sku-red", "quantity": 2}],
+                    "image_asset_id": "img-red-1",
+                },
+                {
+                    "name": "蓝2件",
+                    "options": {"颜色": "蓝色", "套装": "2件"},
+                    "bundle_components": [{"sku_id": "sku-blue", "quantity": 2}],
+                    "image_asset_id": "img-missing",
+                },
+            ],
+        })
+        assert status == 400 and err is not None and err["error_code"] == "BUNDLE_SKU_INVALID"
+        assert len(app.db.load_product_model(product["product_id"], include_drafts=False)["sku_items"]) == 2
+
+        # 2. 通过 AI Capability draft_bundle_sku_save_batch 一次原子新建多条组合 SKU
+        req = DraftBundleSkuBatchSaveRequest.model_validate({
+            "draft_id": draft["draft_id"],
+            "expected_product_updated_at": product["updated_at"],
+            "expected_draft_updated_at": draft["updated_at"],
+            "items": [
+                {
+                    "name": "红2件",
+                    "options": {"颜色": "红色", "套装": "2件"},
+                    "bundle_components": [{"sku_id": "sku-red", "quantity": 2}],
+                    "image_asset_id": "img-red-1",
+                },
+                {
+                    "name": "蓝2件",
+                    "options": {"颜色": "蓝色", "套装": "2件"},
+                    "bundle_components": [{"sku_id": "sku-blue", "quantity": 2}],
+                },
+                {
+                    "name": "红+蓝",
+                    "options": {"颜色": "红蓝", "套装": "2件"},
+                    "bundle_components": [
+                        {"sku_id": "sku-red", "quantity": 1},
+                        {"sku_id": "sku-blue", "quantity": 1},
+                    ],
+                },
+            ],
+        })
+        res = draft_bundle_sku_save_batch(
+            req,
+            scope=ProductWriteCapabilityScope(products=app.products),
+            execution=AiExecutionContext(
+                task_run_id="run-1",
+                attempt_id="att-1",
+                deadline_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+                budget_profile="default",
+            ),
+        )
+        assert res.saved_count == 3
+        assert res.created_count == 3
+        assert res.updated_count == 0
+        assert [item.cost_cny for item in res.items] == ["25", "30", "27.5"]
+        assert [item.weight_kg for item in res.items] == ["0.4", "0.7", "0.55"]
+
+        saved_product = app.db.load_product_model(product["product_id"], include_drafts=False)
+        by_id = {row["id"]: row for row in saved_product["sku_items"]}
+        # 显式传入 image_asset_id 时绑定；未传时默认留空，保留套装待补图流程
+        assert by_id[res.items[0].sku_id]["image_asset_id"] == "img-red-1"
+        assert by_id[res.items[1].sku_id]["image_asset_id"] == ""
+
+        # 3. 同一批次禁止重复编辑同一组合 SKU
+        _, dup_err, dup_status = app.products.save_draft_bundle_skus({
+            "draft_id": draft["draft_id"],
+            "expected_product_updated_at": res.product_updated_at,
+            "expected_draft_updated_at": res.draft_updated_at,
+            "items": [
+                {"sku_id": res.items[0].sku_id, "name": "红2件A", "bundle_components": [{"sku_id": "sku-red", "quantity": 2}]},
+                {"sku_id": res.items[0].sku_id, "name": "红2件B", "bundle_components": [{"sku_id": "sku-red", "quantity": 2}]},
+            ],
+        })
+        assert dup_status == 400 and dup_err is not None and "重复修改" in dup_err["error"]
+
+        # 4. 混合编辑与新增，并确认编辑未传 image_asset_id 时保留原图
+        mix_res, mix_err, mix_status = app.products.save_draft_bundle_skus({
+            "draft_id": draft["draft_id"],
+            "expected_product_updated_at": res.product_updated_at,
+            "expected_draft_updated_at": res.draft_updated_at,
+            "items": [
+                {
+                    "sku_id": res.items[0].sku_id,
+                    "name": "红3件",
+                    "options": {"颜色": "红色", "套装": "3件"},
+                    "bundle_components": [{"sku_id": "sku-red", "quantity": 3}],
+                },
+                {
+                    "name": "蓝3件",
+                    "options": {"颜色": "蓝色", "套装": "3件"},
+                    "bundle_components": [{"sku_id": "sku-blue", "quantity": 3}],
+                },
+            ],
+        })
+        assert mix_status == 200 and mix_err is None
+        assert mix_res["created_count"] == 1 and mix_res["updated_count"] == 1
+        reloaded = {
+            row["id"]: row
+            for row in app.db.load_product_model(product["product_id"], include_drafts=False)["sku_items"]
+        }
+        assert reloaded[res.items[0].sku_id]["image_asset_id"] == "img-red-1"
+        assert reloaded[res.items[0].sku_id]["cost_cny"] == "37.5"
+
+        # 5. 工具发现可同时检索到单条与批量组合 SKU 工具
+        tool_defs = [
+            ToolDefinition(name=name, description=str(binding.definition.description or ""))
+            for name, binding in APPLICATION_CAPABILITY_CATALOG.tools.items()
+        ]
+        matched = match_tool_queries(
+            SimpleNamespace(discovered_tool_names=()),
+            ["组合 SKU 批量添加 bundle"],
+            tool_defs,
+        )
+        assert "draft_bundle_sku_save_batch" in matched
+        assert "draft_bundle_sku_save" in matched
+
+
+def test_enrich_image_pool_skips_disk_read_when_width_height_present(monkeypatch):
+    from erp_web.runtime_units import image_pool_core
+
+    def _fail_disk_read(_path):
+        raise AssertionError("已有 width/height 时不应重复打开本地图片文件")
+
+    monkeypatch.setattr(image_pool_core, "_read_image_dimensions_from_path", _fail_disk_read)
+    item = {
+        "id": "src_1",
+        "path": "data/images/sample.jpg",
+        "width": 800,
+        "height": 800,
+        "size_label": "800x800",
+    }
+    enriched = image_pool_core.enrich_image_pool_item_dimensions(item)
+    assert enriched["width_px"] == 800
+    assert enriched["height_px"] == 800
+    assert enriched["size_label"] == "800x800"
+
+
+def test_compact_persisted_exchange_rates_and_legacy_draft_cleanup(tmp_path):
+    from erp_web.product_model.sku_model import compact_persisted_exchange_rates
+
+    bloated_rates = {
+        "ok": True,
+        "source": "https://open.er-api.com/v6/latest/USD",
+        "fetched_at": "2026-12-07T00:00:00Z",
+        "cached": False,
+        "manual_overrides": {"usd_cny_rate": 7.1},
+        "rates": {
+            "usd_cny_rate": 7.1,
+            "mxn_usd_rate": 18.2,
+            "rub_usd_rate": 85.0,
+            "rub_cny_rate": 11.97,
+            "currency_usd_rates": {
+                "USD": 1.0,
+                "CNY": 7.1,
+                "MXN": 18.2,
+                "RUB": 85.0,
+                "CLP": 940.0,
+                **{f"C{i:02d}": float(i + 1) for i in range(150)},
+            },
+        },
+        "raw": {
+            "base_code": "USD",
+            "documentation": "https://example.com/docs",
+            "rates": {f"C{i:02d}": float(i + 1) for i in range(150)},
+        },
+    }
+    targets = {
+        "mercadolibre:mlc": {
+            "listing_currency": "CLP",
+            "applied_price": {"amount": "19900", "currency": "CLP"},
+        }
+    }
+    compacted = compact_persisted_exchange_rates(bloated_rates, targets)
+    assert "raw" not in compacted
+    assert compacted["source"] == bloated_rates["source"]
+    assert compacted["fetched_at"] == bloated_rates["fetched_at"]
+    assert compacted["manual_overrides"] == {"usd_cny_rate": 7.1}
+    assert set(compacted["rates"]["currency_usd_rates"]) == {"USD", "CNY", "MXN", "RUB", "CLP"}
+
+    # 保存含旧版膨胀汇率表的草稿时，落库自动裁剪，不再写入 raw 与无关币种
+    with temp_app_context(tmp_path) as app:
+        product, draft = _seed_product(app)
+        draft["sku_items"][0]["pricing"] = {
+            "applied": True,
+            "common": {"cost_cny": "12.5"},
+            "exchange_rates": bloated_rates,
+            "targets": {
+                "yandex:global": {
+                    "platform": "yandex",
+                    "site": "global",
+                    "listing_currency": "RUB",
+                    "applied_price": {"amount": "999", "currency": "RUB"},
+                    "calculation_basis": {"mode": "test"},
+                    "calculation_fingerprint": "fp-1",
+                }
+            },
+        }
+        saved_res, err, status = app.products.save_draft_content(draft, include_product_drafts=False)
+        assert status == 200 and err is None
+        saved_rates = saved_res["draft"]["sku_items"][0]["pricing"]["exchange_rates"]
+        assert "raw" not in saved_rates
+        assert set(saved_rates["rates"]["currency_usd_rates"]) == {"USD", "CNY", "MXN", "RUB"}
+        assert saved_rates["manual_overrides"] == {"usd_cny_rate": 7.1}

@@ -12,6 +12,9 @@ import type { ChatCommandContext } from '@/services/chatCommands'
 import { GLOBAL_CHAT_CONVERSATION_PREFIX } from '@/types/aiWork'
 import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { useAiPageContextStore } from './aiPageContext'
+import { useAiChatPreferencesStore } from './aiChatPreferences'
+import { useAppStore } from './app'
+import type { ChatEffortValue } from '@/api/aiChatPreferences'
 import { projectChatMessages } from '@/utils/aiChatMessages'
 import { hasLocalOperations } from '@/utils/desktop'
 import { desktopLaunch, dismissDesktopLaunch, handoffModelOperation, launchDesktop, retryDesktopLaunch, type DesktopChatState } from '@/utils/desktopHandoff'
@@ -35,6 +38,7 @@ function isDocumentHidden(): boolean {
 export const useAiChatStore = defineStore('aiChat', () => {
   const selectionKey = businessStorageKey(AI_CHAT_SELECTION_KEY)
   const pageContext = useAiPageContextStore()
+  const chatPreferences = useAiChatPreferencesStore()
   const activeConversationId = ref<string | null>(null)
   const chat = shallowRef<Chat<UIMessage> | null>(null)
   const input = ref('')
@@ -86,6 +90,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   let directRunMessageId: string | null = null
   let eventSource: EventSource | null = null
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let eventsWanted = false
   let pausedWhileHidden = false
   let localVisibilityCleanup: (() => void) | null = null
@@ -272,7 +277,31 @@ export const useAiChatStore = defineStore('aiChat', () => {
       void resyncFromServer(conversationId, attempt, force)
     }, delayMs)
   }
-  onScopeDispose(() => disconnectEvents())
+  function clearNoticeTimer(): void {
+    if (noticeTimer) {
+      clearTimeout(noticeTimer)
+      noticeTimer = undefined
+    }
+  }
+  function notifyCommandFeedback(message: string, kind: 'success' | 'error' | 'info' = 'info'): void {
+    clearNoticeTimer()
+    receivedNotice.value = message
+    if (message) {
+      try {
+        useAppStore().pushToast(message, kind)
+      } catch {
+        // 测试或无全局 Toast 环境保留输入框上方状态提示。
+      }
+      noticeTimer = setTimeout(() => {
+        noticeTimer = undefined
+        if (receivedNotice.value === message) receivedNotice.value = ''
+      }, 5000)
+    }
+  }
+  onScopeDispose(() => {
+    clearNoticeTimer()
+    disconnectEvents()
+  })
   function connectEvents(conversationId: string, afterVersion = historyVersion.value): void {
     if (activeConversationId.value !== conversationId) return
     clearTransport()
@@ -485,6 +514,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     receivedMessages.value = []
     parallelReplies.value = []
     queueAction.value = ''
+    clearNoticeTimer()
     receivedNotice.value = ''
     targetDraftIds.value = []
     localError.value = undefined
@@ -588,6 +618,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     rememberConversation(activeConversationId.value)
     images.clear()
     input.value = ''
+    clearNoticeTimer()
+    receivedNotice.value = ''
     localError.value = undefined
     const instance = chat.value
     function restoreInput() {
@@ -620,6 +652,83 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
     return true
   }
+  async function applyModelSwitch(modelId: string): Promise<boolean> {
+    const result = await chatPreferences.switchModel(modelId)
+    notifyCommandFeedback(result.message, result.ok ? 'success' : 'error')
+    return result.ok
+  }
+  async function applyEffortSwitch(effort: ChatEffortValue): Promise<boolean> {
+    const result = await chatPreferences.switchEffort(effort)
+    notifyCommandFeedback(result.message, result.ok ? 'success' : 'error')
+    return result.ok
+  }
+  async function executeModelCommand(arg: string): Promise<boolean> {
+    const trimmed = arg.trim()
+    if (!trimmed) {
+      input.value = '/model '
+      void chatPreferences.refresh({ force: true, silent: chatPreferences.loaded })
+      return false
+    }
+    if (!chatPreferences.loaded) {
+      const ok = await chatPreferences.refresh()
+      if (!ok) {
+        notifyCommandFeedback(chatPreferences.error || '读取对话模型列表失败，请重试', 'error')
+        return false
+      }
+    }
+    const resolution = chatPreferences.resolveModelArg(trimmed)
+    if (resolution.status === 'auto') {
+      return applyModelSwitch('')
+    }
+    if (resolution.status === 'matched') {
+      return applyModelSwitch(resolution.model.id)
+    }
+    if (resolution.status === 'ambiguous') {
+      const names = resolution.matches.slice(0, 4).map(model => model.name).join('、')
+      notifyCommandFeedback(`匹配到多个模型：${names}，请输入更精确的名称或从列表中选择`, 'info')
+      return false
+    }
+    notifyCommandFeedback(`未找到可用的对话模型「${trimmed}」，请输入 /model 查看可选模型`, 'error')
+    return false
+  }
+  async function executeEffortCommand(arg: string): Promise<boolean> {
+    const trimmed = arg.trim()
+    if (!trimmed) {
+      input.value = '/effort '
+      void chatPreferences.refresh({ force: true, silent: chatPreferences.loaded })
+      return false
+    }
+    if (!chatPreferences.loaded) {
+      const ok = await chatPreferences.refresh()
+      if (!ok) {
+        notifyCommandFeedback(chatPreferences.error || '读取对话模型配置失败，请重试', 'error')
+        return false
+      }
+    }
+    const resolution = chatPreferences.resolveEffortArg(trimmed)
+    if (resolution.status === 'matched') {
+      return applyEffortSwitch(resolution.option.value)
+    }
+    if (resolution.status === 'ambiguous') {
+      const values = resolution.matches.map(option => option.value).join('、')
+      notifyCommandFeedback(`匹配到多个思考深度：${values}，请输入更精确的级别`, 'info')
+      return false
+    }
+    if (resolution.status === 'unsupported') {
+      notifyCommandFeedback(resolution.reason, 'error')
+      return false
+    }
+    const enabled = chatPreferences.effortOptions.filter(option => option.enabled)
+    if (!enabled.length) {
+      notifyCommandFeedback(chatPreferences.effortUnavailableReason || '当前模型暂不支持思考深度设置。', 'error')
+      return false
+    }
+    notifyCommandFeedback(
+      `无效的思考深度「${trimmed}」，可选：${enabled.map(option => option.value).join('、')}`,
+      'error',
+    )
+    return false
+  }
   function commandContext(): ChatCommandContext {
     return {
       isBusy: canStop.value,
@@ -629,13 +738,23 @@ export const useAiChatStore = defineStore('aiChat', () => {
       sendInNewConversation: (text: string) => submitMessage(text, { startNew: true }),
       stopStreaming,
       refreshHistory,
+      switchModel: executeModelCommand,
+      switchEffort: executeEffortCommand,
     }
   }
   function sendMessage(): void {
     if (stopping.value || forking.value) return
     const command = matchChatCommand(input.value)
     if (command && command.command.available(commandContext())) {
-      if (command.command.execute(commandContext(), command.arg)) input.value = ''
+      const submittedInput = input.value
+      const result = command.command.execute(commandContext(), command.arg)
+      if (result instanceof Promise) {
+        void result.then((consumed) => {
+          if (consumed && input.value === submittedInput) input.value = ''
+        })
+      } else if (result) {
+        input.value = ''
+      }
       return
     }
     submitMessage(input.value)
@@ -941,5 +1060,6 @@ export const useAiChatStore = defineStore('aiChat', () => {
     restoring, restoreError, restoreConversation, actOnQueue, queueAction, queueRows, parallelReplies, stopParallelReply, respondToParallelApproval,
     sendMessage, stopStreaming, respondToApproval, answerQuestion, retryDesktopLaunchForPending, cancelDesktopWait, clearError, openConversation, connectEvents, disconnectEvents,
     prepareDrafts, estimatePackageDimensions, restoreDesktopInput, refreshHistory, startManualAction, finishManualAction, forking, forkConversation,
+    applyModelSwitch, applyEffortSwitch,
     openFloating: () => { floatingOpen.value = true; if (!restoreError.value) void restoreConversation() }, closeFloating: () => { floatingOpen.value = false } }
 })
