@@ -17,7 +17,7 @@ from threading import Event, Lock
 import time
 import urllib.request
 
-from erp_shared.browser_ai import canvas_model_supports_thinking_level
+from erp_shared.browser_ai import canvas_model_supports_thinking_level, normalize_canvas_max_concurrency
 from erp_shared.image_trace import enrich_image_trace, normalize_image_aspect_ratio
 from erp_web.services.external_request_manager import managed_urlopen
 from pathlib import Path
@@ -78,12 +78,22 @@ def check_batch_connection(app_dir: Path, config: dict) -> int:
         return 3
 
     conn_id = current_desktop_connection() or delegate_connection_id() or ""
+    try:
+        configured_cap = normalize_canvas_max_concurrency(model.get("max_concurrency"))
+    except ValueError:
+        configured_cap = None
+    effective_cap = (
+        max(1, min(MAX_BATCH_IMAGE_WORKERS, configured_cap))
+        if configured_cap is not None
+        else MAX_BATCH_IMAGE_WORKERS
+    )
     cache_key = (
         str(Path(app_dir)),
         conn_id,
         str(model.get("id") or ""),
         str(model.get("canvas_url") or model.get("browser_url") or ""),
         str(model.get("browser_profile") or ""),
+        configured_cap,
         id(gemini_canvas_runtime.check_canvas_connection),
     )
 
@@ -119,7 +129,7 @@ def check_batch_connection(app_dir: Path, config: dict) -> int:
                 raw_workers = int(checked.get("max_concurrency") or 1)
             else:
                 raw_workers = int((checked or {}).get("ready_accounts") or 1) if isinstance(checked, dict) else 1
-            workers = max(1, min(MAX_BATCH_IMAGE_WORKERS, raw_workers))
+            workers = max(1, min(effective_cap, raw_workers))
             with _connection_check_lock:
                 _connection_check_cache[cache_key] = (time.monotonic() + BATCH_CONNECTION_CACHE_TTL_SECONDS, workers)
             holder["ready"] = workers

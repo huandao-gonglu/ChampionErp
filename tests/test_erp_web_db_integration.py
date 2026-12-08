@@ -379,6 +379,83 @@ class ErpWebDbIntegrationTests(unittest.TestCase):
 
         self.with_temp_app(run)
 
+    def test_duplicate_drafts_batch_clones_multiple_and_handles_missing(self) -> None:
+        def run(app_dir: Path) -> None:
+            product_a = get_context().products.save_product(
+                sample_product("Batch dup A", "https://example.com/batch-dup-a")
+            )
+            product_b = get_context().products.save_product(
+                sample_product("Batch dup B", "https://example.com/batch-dup-b")
+            )
+            draft_a_id = product_a["drafts"]["mercadolibre"]["draft_id"]
+            draft_b_id = product_b["drafts"]["mercadolibre"]["draft_id"]
+
+            # 将其中一份标记为已发布并附带 SKU 刊登记录，验证批量复制会重置副本发布态并重新生成独立 SKU 编码
+            product_a_model = get_context().db.load_product_model(product_a["product_id"])
+            product_a_model["sku_items"] = [{"id": "single", "name": "默认规格", "active": True}]
+            get_context().products.save_product(product_a_model)
+            draft_a = get_context().db.load_draft_model(draft_a_id)
+            draft_a["status"] = "published"
+            draft_a["publish_status"] = "real_publish_success"
+            draft_a["last_publish_task"] = {"job_id": "job-a", "item_id": "ML-A"}
+            draft_a["sku_items"] = [{
+                "sku_id": "single",
+                "selected": True,
+                "sku": "ML-BATCH-ORIG-SKU",
+                "overrides": {},
+                "publications": {"mercadolibre:cbt": {"status": "published"}},
+            }]
+            get_context().db.upsert_draft_model(product_a["product_id"], "mercadolibre", draft_a)
+
+            # 包含重复 ID 和缺失 ID
+            result, error, status = get_context().products.duplicate_drafts_from_index(
+                [draft_a_id, draft_b_id, draft_a_id, "draft-missing-id"]
+            )
+            self.assertEqual(status, 200)
+            self.assertIsNone(error)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["duplicated"], 2)
+            self.assertEqual(result["sourceDraftIds"], [draft_a_id, draft_b_id])
+            self.assertEqual(result["missingIds"], ["draft-missing-id"])
+            self.assertEqual(len(result["failures"]), 1)
+            self.assertEqual(result["failures"][0]["draft_id"], "draft-missing-id")
+            self.assertEqual(len(result["duplicatedDraftIds"]), 2)
+
+            copy_a_id, copy_b_id = result["duplicatedDraftIds"]
+            self.assertNotIn(copy_a_id, {draft_a_id, draft_b_id})
+            self.assertNotIn(copy_b_id, {draft_a_id, draft_b_id})
+            self.assertNotEqual(copy_a_id, copy_b_id)
+
+            copy_a = get_context().db.load_draft_model(copy_a_id)
+            copy_b = get_context().db.load_draft_model(copy_b_id)
+            self.assertEqual(copy_a["product_id"], product_a["product_id"])
+            self.assertEqual(copy_b["product_id"], product_b["product_id"])
+            self.assertEqual(copy_a["publish_status"], "")
+            self.assertEqual(copy_a["last_publish_task"], {})
+            self.assertNotEqual(copy_a["status"], "published")
+            orig_skus = {row["sku"] for row in draft_a["sku_items"]}
+            copy_skus = {row["sku"] for row in copy_a["sku_items"]}
+            self.assertTrue(copy_skus)
+            self.assertTrue(orig_skus.isdisjoint(copy_skus))
+
+            drafts_index_ids = {item["draft_id"] for item in result["draftsIndex"]}
+            self.assertTrue({draft_a_id, draft_b_id, copy_a_id, copy_b_id}.issubset(drafts_index_ids))
+
+            # 全部不存在返回 404
+            _res, all_missing_err, all_missing_status = (
+                get_context().products.duplicate_drafts_from_index(["draft-missing-1", "draft-missing-2"])
+            )
+            self.assertEqual(all_missing_status, 404)
+            self.assertFalse(all_missing_err["ok"])
+            self.assertEqual(all_missing_err["missingIds"], ["draft-missing-1", "draft-missing-2"])
+
+            # 空列表返回 400
+            _res, empty_err, empty_status = get_context().products.duplicate_drafts_from_index([])
+            self.assertEqual(empty_status, 400)
+            self.assertFalse(empty_err["ok"])
+
+        self.with_temp_app(run)
+
     def test_save_product_profile_does_not_overwrite_platform_draft(self) -> None:
         def run(app_dir: Path) -> None:
             saved = get_context().products.save_product(sample_product("Profile boundary", "https://example.com/profile-boundary"))

@@ -654,4 +654,24 @@ test('Google 登录后停留在 myaccount/空白页或渲染中断时，不挂 C
   views[3].webContents.executeJavaScript = async () => ({ signedIn: true, loginRequired: false })
   assert.equal(await recoveredCrash, true)
   assert.equal(views[0].webContents.getURL(), canvas.url)
+
+  // 4. 落在 myaccount.google.com/restrictions 限制页时，不触发 stalled 自动恢复，且支持持久化 restricted 状态。
+  views[0].webContents.url = 'https://myaccount.google.com/restrictions/280'
+  views[0].webContents.emit('did-navigate', {}, views[0].webContents.url)
+  Date.now = () => realNow() + 25000
+  try {
+    const recoveredRestricted = await call('recover_login', { page, expression: 'auth-check' })
+    assert.equal(recoveredRestricted, false)
+    assert.equal(views[0].webContents.getURL(), 'https://myaccount.google.com/restrictions/280')
+  } finally {
+    Date.now = realNow
+  }
+  const savedRestricted = await call('canvas_account_upsert', {
+    profile: 'acct_res',
+    email: 'res@gmail.com',
+    status: 'restricted',
+    last_error: '账号受 Google 限制',
+  })
+  assert.equal(savedRestricted.account.status, 'restricted')
+  assert.equal(savedRestricted.account.last_error, '账号受 Google 限制')
 })

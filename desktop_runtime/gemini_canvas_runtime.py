@@ -27,6 +27,7 @@ from erp_shared.browser_ai import (
     DEFAULT_GEMINI_CANVAS_THINKING_LEVEL,
     canvas_model_supports_thinking_level,
     is_canvas_model,
+    normalize_canvas_max_concurrency,
     normalize_canvas_thinking_level,
     normalize_canvas_url,
 )
@@ -46,10 +47,10 @@ EMPTY_IMAGE_RETRY_FINISH_REASONS = frozenset({"MAX_TOKENS", "STOP"})
 EMPTY_IMAGE_RETRY_SETTLE_SECONDS = 1.0
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PREVIEW_REVEAL_SECONDS = 15
-MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS = 30.0
+MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS = 45.0
 MULTI_ACCOUNT_WARMUP_RETRY_SETTLE_SECONDS = 1.0
 CONSENT_RECLICK_INTERVAL_SECONDS = 5.0
-_UNAVAILABLE_ACCOUNT_STATUSES = frozenset({"signed_out", "login_required"})
+_UNAVAILABLE_ACCOUNT_STATUSES = frozenset({"signed_out", "login_required", "restricted"})
 logger = logging.getLogger(__name__)
 # 单账号保守天花板（不越界探测以免触发 Google 风控），横向随已启用健康账号数自动扩容，总护栏 8 路。
 SINGLE_ACCOUNT_MAX_CONCURRENCY = 2
@@ -691,6 +692,7 @@ def _connection(
                 CanvasPreparationError,
                 gemini_browser_session.CanvasPreparationTimeout,
                 gemini_browser_session.CanvasLoginRequired,
+                gemini_browser_session.CanvasAccountRestricted,
             ):
                 _invalidate_warm_profile(profile, page_id=str(getattr(cdp, "id", "") or ""))
                 raise
@@ -786,6 +788,11 @@ def _select_candidate_profiles(model: dict[str, Any], *, claim_first: bool = Fal
                 key=lambda p: _profile_cooldown_until_unlocked(p, now),
             )
             if not cooling:
+                has_restricted = any(item.get("status") == "restricted" for item in enabled)
+                if has_restricted and all(item.get("status") == "restricted" for item in enabled):
+                    raise CanvasPreparationError("所有已启用的 Google 账号均受 Google 限制无法访问 Gemini，请先解除限制或添加其他账号。")
+                if has_restricted:
+                    raise CanvasPreparationError("所有已启用的 Google 账号均未登录、登录已过期或受 Google 限制，请前往设置处理。")
                 raise CanvasPreparationError("所有已启用的 Google 账号均未登录或登录已过期，请前往设置重新登录。")
             earliest = max(1, int(_profile_cooldown_until_unlocked(cooling[0], now) - now))
             raise RuntimeError(f"所有已启用的 Google 账号均处于限流冷却中（约 {earliest} 秒后恢复），请稍后重试或添加新的 Google 账号。")
@@ -804,7 +811,18 @@ def _select_candidate_profiles(model: dict[str, Any], *, claim_first: bool = Fal
         return ordered
 
 
-def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = False) -> dict[str, Any]:
+def _configured_max_concurrency_cap(model: dict[str, Any]) -> int:
+    try:
+        configured = normalize_canvas_max_concurrency(model.get("max_concurrency") if isinstance(model, dict) else None)
+    except ValueError:
+        configured = None
+    if configured is None:
+        return MAX_TOTAL_CONCURRENCY
+    return max(1, min(MAX_TOTAL_CONCURRENCY, configured))
+
+
+def check_canvas_connection(app_dir, model, timeout=45, *, force_login: bool = False) -> dict[str, Any]:
+    concurrency_cap = _configured_max_concurrency_cap(model)
     if is_browser_bound() and not force_login:
         accounts = list_canvas_accounts()
         if accounts:
@@ -814,9 +832,13 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
             with _locks_guard:
                 cached = _check_cache.get(cache_key)
                 if cached and cached[0] > now:
-                    return {"ready_accounts": cached[1], "max_concurrency": cached[2]}
+                    return {
+                        "ready_accounts": cached[1],
+                        "max_concurrency": max(1, min(concurrency_cap, cached[2])),
+                    }
             warmup_targets = candidates[:min(MAX_TOTAL_CONCURRENCY, len(candidates))]
             multi_target = len(warmup_targets) > 1
+            open_timeout = max(timeout, 45) if multi_target else timeout
             warmup_started = time.monotonic()
 
             def _warm_one(
@@ -838,13 +860,26 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                             conn_kwargs["preview_timeout"] = preview_timeout
                         if attempt > 1:
                             conn_kwargs["use_warm"] = False
-                        with _connection(app_dir, effective, timeout, force_login=False, **conn_kwargs):
+                        with _connection(app_dir, effective, open_timeout, force_login=False, **conn_kwargs):
                             if attempt > 1:
                                 logger.info(
                                     "Canvas 账号 %s 预热重试成功（第 %d/%d 次，总耗时 %.1fs）",
                                     profile, attempt, max_attempts, time.monotonic() - started,
                                 )
                             return profile
+                    except gemini_browser_session.CanvasAccountRestricted as exc:
+                        logger.warning(
+                            "Canvas 账号 %s 预检发现被 Google 限制（耗时 %.1fs）：%s",
+                            profile, time.monotonic() - started, exc,
+                        )
+                        _sync_account_status(
+                            profile,
+                            status="restricted",
+                            last_error=str(exc),
+                            only_if_exists=True,
+                            force=True,
+                        )
+                        raise
                     except gemini_browser_session.CanvasLoginRequired as exc:
                         logger.warning(
                             "Canvas 账号 %s 预检发现登录已过期（耗时 %.1fs）：%s",
@@ -873,17 +908,32 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                             "Canvas 账号 %s 预热失败（第 %d/%d 次，耗时 %.1fs）：%s",
                             profile, attempt, max_attempts, elapsed, exc,
                         )
+                        _sync_account_status(
+                            profile,
+                            status="signed_in",
+                            last_error=str(exc),
+                            only_if_exists=True,
+                            force=True,
+                        )
                         raise
                     except Exception as exc:
                         logger.warning(
                             "Canvas 账号 %s 预热异常（耗时 %.1fs）：%s",
                             profile, time.monotonic() - started, exc,
                         )
+                        _sync_account_status(
+                            profile,
+                            status="signed_in",
+                            last_error=str(exc),
+                            only_if_exists=True,
+                            force=True,
+                        )
                         raise
                 return None
 
             ready_profiles: list[str] = []
             login_required_profiles: list[str] = []
+            restricted_profiles: list[str] = []
             failed_profiles: list[str] = []
             last_error: Exception | None = None
             if not multi_target:
@@ -891,6 +941,9 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                     warmed = _warm_one(warmup_targets[0], allow_interactive=True)
                     if warmed:
                         ready_profiles.append(warmed)
+                except gemini_browser_session.CanvasAccountRestricted as exc:
+                    restricted_profiles.append(warmup_targets[0])
+                    last_error = exc
                 except gemini_browser_session.CanvasLoginRequired as exc:
                     login_required_profiles.append(warmup_targets[0])
                     last_error = exc
@@ -898,8 +951,8 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                     failed_profiles.append(warmup_targets[0])
                     last_error = exc
             else:
-                # 多账号并行预检禁止弹出登录窗，缩短单次冷启动预览等待并允许关闭重开重试 1 次，
-                # 避免单个账号偶发卡满 95s 拖慢整批启动或把并发腰斩。
+                # 多账号并行预检禁止弹出登录窗，放宽冷启动预览等待并允许关闭重开重试 1 次，
+                # 避免单个账号偶发卡满拖慢整批启动或把并发腰斩。
                 with ThreadPoolExecutor(max_workers=len(warmup_targets), thread_name_prefix="canvas-warmup") as pool:
                     futures = [
                         (
@@ -920,6 +973,9 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                             warmed = future.result()
                             if warmed:
                                 ready_profiles.append(warmed)
+                        except gemini_browser_session.CanvasAccountRestricted as exc:
+                            restricted_profiles.append(profile)
+                            last_error = exc
                         except gemini_browser_session.CanvasLoginRequired as exc:
                             login_required_profiles.append(profile)
                             last_error = exc
@@ -941,25 +997,27 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
                 with _locks_guard:
                     now_after = time.monotonic()
                     total_capacity = sum(max(1, _profile_concurrency_limit_unlocked(p, now_after)) for p in ready_profiles)
-                    max_concurrency = min(MAX_TOTAL_CONCURRENCY, max(1, total_capacity))
+                    uncapped_concurrency = min(MAX_TOTAL_CONCURRENCY, max(1, total_capacity))
+                    max_concurrency = max(1, min(concurrency_cap, uncapped_concurrency))
                     if not failed_profiles:
-                        expired_set = set(login_required_profiles)
-                        active_candidates = tuple(sorted(p for p in candidates if p not in expired_set))
+                        unavailable_set = set(login_required_profiles) | set(restricted_profiles)
+                        active_candidates = tuple(sorted(p for p in candidates if p not in unavailable_set))
                         result_cache_key = (str(app_dir or ""), _canvas_url(model), active_candidates)
                         _check_cache[result_cache_key] = (
                             now_after + CONNECTION_CHECK_CACHE_TTL_SECONDS,
                             effective_ready,
-                            max_concurrency,
+                            uncapped_concurrency,
                         )
-                if login_required_profiles or failed_profiles:
+                if login_required_profiles or restricted_profiles or failed_profiles:
                     logger.info(
-                        "Canvas 预检完成（耗时 %.1fs）：就绪 %d/%d（%s），并发上限 %d，过期 %s，失败 %s",
+                        "Canvas 预检完成（耗时 %.1fs）：就绪 %d/%d（%s），并发上限 %d，过期 %s，受限 %s，失败 %s",
                         time.monotonic() - warmup_started,
                         len(ready_profiles),
                         len(warmup_targets),
                         ",".join(ready_profiles),
                         max_concurrency,
                         ",".join(login_required_profiles) or "-",
+                        ",".join(restricted_profiles) or "-",
                         ",".join(failed_profiles) or "-",
                     )
                 return {"ready_accounts": effective_ready, "max_concurrency": max_concurrency}
@@ -969,7 +1027,7 @@ def check_canvas_connection(app_dir, model, timeout=30, *, force_login: bool = F
         pass
     fallback_profile = _resolve_profile(model)
     with _locks_guard:
-        fallback_concurrency = min(MAX_TOTAL_CONCURRENCY, max(1, _profile_concurrency_limit_unlocked(fallback_profile)))
+        fallback_concurrency = min(concurrency_cap, max(1, _profile_concurrency_limit_unlocked(fallback_profile)))
     return {"ready_accounts": 1, "max_concurrency": fallback_concurrency}
 
 
@@ -1003,14 +1061,31 @@ def login_canvas_account(
             "enabled": True, "status": "signed_in", "last_checked_at": _utc_now(), "last_error": "",
         })
         return {"ok": True, "account": account, "accounts": accounts}
+    except gemini_browser_session.CanvasAccountRestricted as exc:
+        _sync_account_status(target_profile, status="restricted", last_error=str(exc), only_if_exists=True, force=True)
+        return {
+            "ok": False,
+            "restricted": True,
+            "error": str(exc),
+            "accounts": list_canvas_accounts(),
+        }
     except gemini_browser_session.CanvasLoginRequired as exc:
-        _sync_account_status(target_profile, status="login_required", last_error=str(exc), only_if_exists=True)
+        _sync_account_status(target_profile, status="login_required", last_error=str(exc), only_if_exists=True, force=True)
         return {
             "ok": False,
             "login_required": True,
             "error": str(exc),
             "accounts": list_canvas_accounts(),
         }
+    except (CanvasPreparationError, gemini_browser_session.CanvasPreparationTimeout) as exc:
+        if check_only:
+            _sync_account_status(target_profile, status="signed_in", last_error=str(exc), only_if_exists=True, force=True)
+            return {
+                "ok": False,
+                "error": str(exc),
+                "accounts": list_canvas_accounts(),
+            }
+        raise
 
 
 def logout_canvas_account(profile: str) -> dict[str, Any]:
@@ -1369,6 +1444,20 @@ class GeminiCanvasProvider:
                             False,
                             allow_interactive=not has_next,
                         )
+                    except gemini_browser_session.CanvasAccountRestricted as exc:
+                        check_cancellation()
+                        _invalidate_warm_profile(profile)
+                        _sync_account_status(
+                            profile,
+                            status="restricted",
+                            last_error=str(exc),
+                            only_if_exists=True,
+                            force=True,
+                        )
+                        if has_next:
+                            retried_reasons.append("restricted_switch_account")
+                            continue
+                        raise
                     except gemini_browser_session.CanvasLoginRequired as exc:
                         check_cancellation()
                         _invalidate_warm_profile(profile)
@@ -1415,6 +1504,20 @@ class GeminiCanvasProvider:
                                     False,
                                     allow_interactive=not has_next,
                                 )
+                            except gemini_browser_session.CanvasAccountRestricted as exc:
+                                check_cancellation()
+                                _invalidate_warm_profile(profile)
+                                _sync_account_status(
+                                    profile,
+                                    status="restricted",
+                                    last_error=str(exc),
+                                    only_if_exists=True,
+                                    force=True,
+                                )
+                                if has_next:
+                                    retried_reasons.append("restricted_switch_account")
+                                    continue
+                                raise
                             except gemini_browser_session.CanvasLoginRequired as exc:
                                 check_cancellation()
                                 retry_page_id = ""
@@ -1483,6 +1586,20 @@ class GeminiCanvasProvider:
                             data, _, retry_page_id, retry_req_id, retry_sent_at = self._run_once(
                                 request, effective_model, url, payload, False, allow_interactive=False,
                             )
+                        except gemini_browser_session.CanvasAccountRestricted as exc:
+                            check_cancellation()
+                            _invalidate_warm_profile(profile)
+                            _sync_account_status(
+                                profile,
+                                status="restricted",
+                                last_error=str(exc),
+                                only_if_exists=True,
+                                force=True,
+                            )
+                            if has_next:
+                                retried_reasons.append("restricted_switch_account")
+                                continue
+                            raise
                         except gemini_browser_session.CanvasLoginRequired as exc:
                             check_cancellation()
                             _invalidate_warm_profile(profile)

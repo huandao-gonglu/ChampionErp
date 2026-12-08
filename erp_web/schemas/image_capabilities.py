@@ -128,7 +128,7 @@ class DraftImagesPrepareRequest(BaseModel):
     )
     sku_visual_specs: list[SkuVisualSpec] = Field(
         default_factory=list,
-        max_length=30,
+        max_length=60,
         description="为缺少独立原图的 SKU 提供的外观事实描述与基准参考图 ID（主 AI 可结合商品资料或 product_image_read 读来源原图后填写）。",
     )
     skip_ambiguous_missing_skus: bool = Field(
@@ -141,7 +141,7 @@ class DraftImagesPrepareRequest(BaseModel):
     )
     confirm_large_batch: bool = Field(
         default=False,
-        description="单草稿预计生成超过 20 张时，须经用户确认后设为 true 并传入最新 expected_fingerprint 才提交全量批次。",
+        description="单草稿预计生成超过动态自动上限（基础 20 张 + 组合 SKU 图张数，兜底上限 60 张）时，须经用户确认后设为 true 并传入最新 expected_fingerprint 才提交全量批次。",
     )
 
 

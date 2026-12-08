@@ -283,4 +283,84 @@ describe('GeminiCanvasSettingsCard', () => {
       forceLogin: true,
     }))
   })
+
+  it('受限账号展示受限横幅与标签，已登录账号携带检查异常时展示最近检查原因', () => {
+    const wrapper = mount(GeminiCanvasSettingsCard, {
+      props: {
+        model: { id: 'gemini_canvas_browser', name: 'Gemini Canvas 修图', connection_type: 'browser', canvas_managed: true },
+        canvasStatus: {
+          scope: 'desktop',
+          desktop_online: true,
+          accounts: [
+            {
+              id: 'acct_ok',
+              profile: 'acct_ok',
+              email: 'ok@gmail.com',
+              enabled: true,
+              status: 'signed_in',
+              last_error: '未检测到 Canvas 应用预览。',
+            },
+            {
+              id: 'acct_res',
+              profile: 'acct_res',
+              email: 'restricted@gmail.com',
+              enabled: true,
+              status: 'restricted',
+              last_error: '当前 Google 账号被 Google 限制访问 Gemini。',
+            },
+          ],
+        },
+        isBoundToImageTranslate: true,
+        desktopShell: true,
+        localOperations: true,
+        desktopReason: '',
+        locked: false,
+      },
+    })
+
+    const banner = wrapper.get('[data-testid="canvas-restricted-accounts-banner"]')
+    expect(banner.text()).toContain('1 个 Google 账号被 Google 限制访问 Gemini')
+    expect(banner.text()).toContain('restricted@gmail.com')
+    expect(wrapper.text()).toContain('受限 · 需解除限制')
+    expect(wrapper.get('[data-testid="canvas-account-last-error"]').text()).toContain('最近检查异常：未检测到 Canvas 应用预览。')
+  })
+
+  it('支持配置并发上限并联动概览中的预计并行路数', async () => {
+    const wrapper = mount(GeminiCanvasSettingsCard, {
+      props: {
+        model: {
+          id: 'gemini_canvas_browser',
+          name: 'Gemini Canvas 修图',
+          connection_type: 'browser',
+          canvas_managed: true,
+          max_concurrency: '3',
+        },
+        canvasStatus: {
+          scope: 'desktop',
+          desktop_online: true,
+          accounts: [
+            { id: 'acct_1', profile: 'acct_1', email: 'a@gmail.com', enabled: true, status: 'signed_in' },
+            { id: 'acct_2', profile: 'acct_2', email: 'b@gmail.com', enabled: true, status: 'signed_in' },
+            { id: 'acct_3', profile: 'acct_3', email: 'c@gmail.com', enabled: true, status: 'signed_in' },
+          ],
+        },
+        isBoundToImageTranslate: true,
+        desktopShell: true,
+        localOperations: true,
+        desktopReason: '',
+        locked: false,
+      },
+    })
+
+    // 3 个正常账号原本可并行 6 路，设置上限 3 后显示约可并行 3 路。
+    expect(wrapper.text()).toContain('约可并行 3 路')
+    const select = wrapper.get('[data-testid="canvas-max-concurrency-select"]')
+    expect((select.element as HTMLSelectElement).value).toBe('3')
+
+    await select.setValue('4')
+    expect(wrapper.emitted('updateField')?.[0]).toEqual(['max_concurrency', '4'])
+
+    await select.setValue('')
+    expect(wrapper.emitted('updateField')?.[1]).toEqual(['max_concurrency', ''])
+  })
 })

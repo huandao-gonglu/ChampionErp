@@ -268,6 +268,40 @@ def test_duplicate_draft_api_creates_an_independent_draft(
     assert unknown["ok"] is False
     assert unknown["error"] == "草稿不存在"
 
+    # 批量复制选中草稿（含正常草稿与缺失 ID）
+    second_id = duplicated["draft"]["draft_id"]
+    batch = post_json(
+        backend_server,
+        "/api/duplicate-draft",
+        {"draft_ids": [original_id, second_id, "draft-does-not-exist"]},
+    )
+    assert batch["ok"] is True
+    assert batch["duplicated"] == 2
+    assert len(batch["duplicatedDraftIds"]) == 2
+    assert batch["sourceDraftIds"] == [original_id, second_id]
+    assert batch["missingIds"] == ["draft-does-not-exist"]
+    assert len(batch["failures"]) == 1
+    index_ids = {item["draft_id"] for item in batch["draftsIndex"]}
+    assert set(batch["duplicatedDraftIds"]).issubset(index_ids)
+    assert {original_id, second_id}.issubset(index_ids)
+
+    batch_missing = post_json(
+        backend_server,
+        "/api/duplicate-draft",
+        {"draft_ids": ["draft-does-not-exist"]},
+        expected_status=404,
+    )
+    assert batch_missing["ok"] is False
+    assert batch_missing["error"] == "草稿不存在"
+
+    batch_empty = post_json(
+        backend_server,
+        "/api/duplicate-draft",
+        {"draft_ids": []},
+        expected_status=400,
+    )
+    assert batch_empty["ok"] is False
+
 
 def test_product_research_hot_product_api_returns_candidates(backend_server: str) -> None:
     data = post_json(

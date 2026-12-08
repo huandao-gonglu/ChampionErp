@@ -13,6 +13,7 @@ from erp_shared.browser_ai import (
     GEMINI_CANVAS_THINKING_LEVELS,
     canvas_connection_defaults,
     is_canvas_model,
+    normalize_canvas_max_concurrency,
     normalize_canvas_thinking_level,
     normalize_canvas_url,
 )
@@ -390,6 +391,9 @@ def fixed_canvas_model(
     thinking_level = normalize_canvas_thinking_level(existing.get("thinking_level"))
     if thinking_level:
         row["thinking_level"] = thinking_level
+    max_concurrency = normalize_canvas_max_concurrency(existing.get("max_concurrency"))
+    if max_concurrency is not None:
+        row["max_concurrency"] = max_concurrency
     for local_field in ("browser_mode", "browser_profile", "browser_port", "browser_url", "browser_proxy"):
         if local_field in existing:
             row[local_field] = existing[local_field]
@@ -538,6 +542,9 @@ def normalize_ai_model(value: Any, index: int = 0) -> dict[str, Any]:
             thinking_level = normalize_canvas_thinking_level(raw.get("thinking_level"))
             if thinking_level:
                 normalized["thinking_level"] = thinking_level
+            max_concurrency = normalize_canvas_max_concurrency(raw.get("max_concurrency"))
+            if max_concurrency is not None:
+                normalized["max_concurrency"] = max_concurrency
     if connection_type == CONNECTION_TYPE_BROWSER and raw.get("canvas_managed") is True:
         normalized["canvas_managed"] = True
         normalized["capabilities"] = [CAP_IMAGE_EDIT]

@@ -136,6 +136,39 @@ describe('DraftBoxPanel', () => {
     expect(wrapper.text()).toContain('复制草稿')
   })
 
+  it('勾选多份草稿后支持批量复制选中，未勾选时禁用且不操作剪贴板', async () => {
+    const rowA = draft('draft-batch-a', 'claimed', '待复制草稿 A')
+    const rowB = draft('draft-batch-b', 'claimed', '待复制草稿 B')
+    const writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const wrapper = mount(DraftBoxPanel, {
+      props: {
+        drafts: [rowA, rowB],
+        platformOptions: [],
+        storeConfig: {},
+        loading: false,
+      },
+    })
+
+    const batchDupBtn = wrapper.get('[data-testid="drafts-batch-duplicate"]')
+    expect(batchDupBtn.attributes('disabled')).toBeDefined()
+    expect(batchDupBtn.text()).toBe('批量复制选中')
+
+    const checkboxes = wrapper.findAll('[aria-label="勾选草稿"]')
+    await checkboxes[0].setValue(true)
+    await checkboxes[1].setValue(true)
+
+    expect(batchDupBtn.attributes('disabled')).toBeUndefined()
+    expect(batchDupBtn.text()).toBe('批量复制选中（2）')
+
+    await batchDupBtn.trigger('click')
+    expect(wrapper.emitted('duplicateDrafts')).toEqual([[[rowA, rowB]]])
+    expect(writeText).not.toHaveBeenCalled()
+  })
+
   it('移除来源列并在商品标题下方展示草稿 ID 与一键复制，同时保留来源字段搜索', async () => {
     const row = {
       ...draft('d1a2b3c4d5e6f', 'claimed', '真空封口机'),

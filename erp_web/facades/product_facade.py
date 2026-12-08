@@ -81,8 +81,14 @@ def save_draft_bundle_sku_payload(body: dict[str, Any]) -> ResponseWithStatus:
 
 def duplicate_draft_payload(body: dict[str, Any]) -> ResponseWithStatus:
     products = get_context().products
+    draft_ids = body.get("draft_ids")
+    if draft_ids is None:
+        draft_ids = body.get("draftIds")
+    if draft_ids is not None:
+        result, error, status = products.duplicate_drafts_from_index(draft_ids)
+        return (error or result), status
     result, error, status = products.duplicate_draft_from_index(
-        body.get("draft_id", "")
+        body.get("draft_id", "") or body.get("draftId", "")
     )
     return (error or result), status
 

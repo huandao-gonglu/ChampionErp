@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from .desktop import local_configuration_fingerprint, local_fields_for_connection_type
 
 CANVAS_PREVIEW_WAIT_SECONDS = 95
+CANVAS_MAX_CONCURRENCY_MIN = 1
+CANVAS_MAX_CONCURRENCY_MAX = 8
 DEFAULT_GEMINI_CANVAS_URL = "https://gemini.google.com/share/a3adc37e7008"
 DEFAULT_GEMINI_CANVAS_IMAGE_MODEL = "gemini-3.1-flash-image-preview"
 DEFAULT_GEMINI_CANVAS_THINKING_LEVEL = "high"
@@ -168,6 +170,25 @@ def normalize_canvas_thinking_level(value: Any) -> str:
     if text in _ALLOWED_CANVAS_THINKING_LEVELS:
         return text
     raise ValueError("Gemini Canvas 思考深度仅支持默认、minimal 或 high。")
+
+
+def normalize_canvas_max_concurrency(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().lower()
+    if text in {"", "auto", "default", "0"}:
+        return None
+    try:
+        parsed = int(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Gemini Canvas 并发上限必须是 {CANVAS_MAX_CONCURRENCY_MIN}~{CANVAS_MAX_CONCURRENCY_MAX} 之间的整数，或留空自动计算。"
+        ) from exc
+    if parsed < CANVAS_MAX_CONCURRENCY_MIN or parsed > CANVAS_MAX_CONCURRENCY_MAX:
+        raise ValueError(
+            f"Gemini Canvas 并发上限必须在 {CANVAS_MAX_CONCURRENCY_MIN}~{CANVAS_MAX_CONCURRENCY_MAX} 之间。"
+        )
+    return parsed
 
 
 def canvas_model_supports_thinking_level(model_name: Any) -> bool:

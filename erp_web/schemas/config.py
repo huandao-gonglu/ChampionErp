@@ -39,6 +39,7 @@ class AiModelConfig(TypedDict, total=False):
     timeout_seconds: int
     thinking_enabled: bool  # 缺省时沿用高级请求配置或服务商默认。
     thinking_level: str  # Gemini Canvas 思考深度（留空跟随模型默认，支持 minimal / high）。
+    max_concurrency: int  # Gemini Canvas 并发上限（可选，1~8；缺省按正常启用账号数自动计算）。
     canvas_managed: bool
     canvas_url: str
     local_connection_id: str

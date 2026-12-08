@@ -1500,20 +1500,20 @@ class ProductStore:
             200,
         )
 
-    @product_mutation("draft")
-    def duplicate_draft_from_index(
+    def _duplicate_single_draft(
         self,
         draft_id: str,
-    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
-        """复制独立草稿内容，并为副本创建新的本地与平台身份。"""
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None, int]:
+        """克隆单份草稿并落库，返回 (saved_draft, normalized_product, error, status)。"""
 
         draft_id = str(draft_id or "").strip()
         if not draft_id:
-            return {}, {"ok": False, "error": "draft_id 不能为空"}, 400
+            return None, None, {"ok": False, "error": "draft_id 不能为空"}, 400
         existing = self._db.load_draft_model(draft_id)
         if not existing:
             return (
-                {},
+                None,
+                None,
                 {
                     "ok": False,
                     "error": "草稿不存在",
@@ -1527,7 +1527,8 @@ class ProductStore:
         platform = str(existing.get("platform") or "").strip().lower()
         if not product_id or platform not in PLATFORMS:
             return (
-                {},
+                None,
+                None,
                 {
                     "ok": False,
                     "error": "草稿关联商品或平台无效",
@@ -1538,7 +1539,8 @@ class ProductStore:
         product = self._db.load_product_model(product_id)
         if not product:
             return (
-                {},
+                None,
+                None,
                 {
                     "ok": False,
                     "error": "草稿关联商品不存在",
@@ -1618,9 +1620,21 @@ class ProductStore:
             duplicated,
         )
         draft = self._db.load_draft_model(saved_draft_id)
-        product = normalize_persisted_product_fields(
+        normalized_product = normalize_persisted_product_fields(
             self._db.load_product_model(source_product_id or product_id)
         )
+        return draft, normalized_product, None, 200
+
+    @product_mutation("draft")
+    def duplicate_draft_from_index(
+        self,
+        draft_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        """复制独立草稿内容，并为副本创建新的本地与平台身份。"""
+
+        draft, product, error, status = self._duplicate_single_draft(draft_id)
+        if error is not None or draft is None or product is None:
+            return {}, error or {"ok": False, "error": "复制草稿失败"}, status
         return (
             {
                 "ok": True,
@@ -1633,6 +1647,113 @@ class ProductStore:
             None,
             200,
         )
+
+    @product_mutation("draft")
+    def duplicate_drafts_from_index(
+        self,
+        draft_ids: Any,
+        *,
+        include_indexes: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        """批量复制多份草稿，为每份源草稿创建独立的新副本。"""
+
+        normalized_ids = _normalize_delete_ids(draft_ids)
+        if not normalized_ids:
+            return (
+                {},
+                {
+                    "ok": False,
+                    "error": "请先选择要复制的草稿。",
+                    "duplicated": 0,
+                    "duplicatedDraftIds": [],
+                    "sourceDraftIds": [],
+                    "missingIds": [],
+                    "failures": [],
+                    "items": [],
+                },
+                400,
+            )
+
+        duplicated_draft_ids: list[str] = []
+        source_draft_ids: list[str] = []
+        missing_ids: list[str] = []
+        failures: list[dict[str, str]] = []
+        items: list[dict[str, Any]] = []
+        failure_statuses: list[int] = []
+
+        for source_id in normalized_ids:
+            draft, _product, error, status = self._duplicate_single_draft(source_id)
+            if error is not None or draft is None:
+                error_msg = str((error or {}).get("error") or "复制草稿失败")
+                failure_statuses.append(status)
+                if status == 404:
+                    missing_ids.append(source_id)
+                failures.append({"draft_id": source_id, "error": error_msg})
+                items.append(
+                    {
+                        "source_draft_id": source_id,
+                        "ok": False,
+                        "error": error_msg,
+                    }
+                )
+                continue
+            new_id = str(draft.get("draft_id") or "").strip()
+            duplicated_draft_ids.append(new_id)
+            source_draft_ids.append(source_id)
+            items.append(
+                {
+                    "source_draft_id": source_id,
+                    "draft_id": new_id,
+                    "product_id": str(draft.get("product_id") or "").strip(),
+                    "platform": str(draft.get("platform") or "").strip(),
+                    "ok": True,
+                }
+            )
+
+        duplicated_count = len(duplicated_draft_ids)
+        if duplicated_count == 0:
+            status_code = (
+                404
+                if failure_statuses and all(code == 404 for code in failure_statuses)
+                else 400
+            )
+            error_message = failures[0]["error"] if failures else "草稿不存在"
+            return (
+                {},
+                {
+                    "ok": False,
+                    "error": error_message,
+                    "duplicated": 0,
+                    "duplicatedDraftIds": [],
+                    "sourceDraftIds": [],
+                    "missingIds": missing_ids,
+                    "failures": failures,
+                    "items": items,
+                },
+                status_code,
+            )
+
+        if failures:
+            message = f"已复制 {duplicated_count} 份草稿；{len(failures)} 份失败。"
+        elif duplicated_count == 1:
+            message = "已复制 1 份草稿。"
+        else:
+            message = f"已批量复制 {duplicated_count} 份草稿。"
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "duplicated": duplicated_count,
+            "duplicatedDraftIds": duplicated_draft_ids,
+            "sourceDraftIds": source_draft_ids,
+            "missingIds": missing_ids,
+            "failures": failures,
+            "items": items,
+            "message": message,
+        }
+        if include_indexes:
+            result["productsIndex"] = self.load_products_index()
+            result["draftsIndex"] = self.load_draft_list_rows(scope="all")
+        return result, None, 200
 
     @product_mutation("product")
     def import_draft_record(

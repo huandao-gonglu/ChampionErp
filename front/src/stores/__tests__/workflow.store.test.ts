@@ -41,6 +41,7 @@ vi.mock('@/api/workflow/catalog', () => ({
   claimProducts: vi.fn(),
   loadDraft: vi.fn(),
   duplicateDraft: vi.fn(),
+  duplicateDrafts: vi.fn(),
   saveDraft: vi.fn(),
   deleteDraft: vi.fn(),
 }))
@@ -2630,6 +2631,69 @@ describe('workflow store live API flow', () => {
     expect(store.draftsIndex).toEqual([source, copy])
     expect(store.logs[0]).toContain('已复制草稿：来源商品')
     expect(store.error).toBe('')
+  })
+
+  it('duplicates multiple selected drafts and refreshes drafts index', async () => {
+    const sourceA: DraftIndexItem = {
+      draftId: 'draft-1',
+      productId: 'product-1',
+      sourceProductId: 'product-1',
+      platform: 'mercadolibre',
+      platforms: ['mercadolibre'],
+      targetSites: [],
+      site: 'CBT',
+      language: 'es',
+      status: 'claimed',
+      title: '草稿 A',
+      productTitle: '商品 A',
+      mainImage: '',
+      sourcePlatform: '1688',
+      sourceUrl: '',
+      categoryId: '',
+      categoryPath: '',
+      publishStatus: '',
+      createdAt: '',
+      updatedAt: '',
+      productFilePath: '',
+      raw: {},
+    }
+    const sourceB: DraftIndexItem = { ...sourceA, draftId: 'draft-2', title: '草稿 B', productTitle: '商品 B' }
+    const copyA: DraftIndexItem = { ...sourceA, draftId: 'draft-3' }
+    const copyB: DraftIndexItem = { ...sourceB, draftId: 'draft-4' }
+    vi.mocked(workflowApi.duplicateDrafts).mockResolvedValue({
+      duplicated: 2,
+      duplicatedDraftIds: ['draft-3', 'draft-4'],
+      sourceDraftIds: ['draft-1', 'draft-2'],
+      missingIds: [],
+      failures: [],
+      productsIndex: [],
+      draftsIndex: [sourceA, sourceB, copyA, copyB],
+      message: '已批量复制 2 份草稿。',
+    })
+
+    const store = useWorkflowStore()
+    store.draftsIndex = [sourceA, sourceB]
+    const notice = await store.duplicateDrafts([sourceA, sourceB, sourceA])
+
+    expect(workflowApi.duplicateDrafts).toHaveBeenCalledWith(['draft-1', 'draft-2'])
+    expect(store.draftsIndex).toEqual([sourceA, sourceB, copyA, copyB])
+    expect(notice).toBe('已批量复制 2 份草稿。')
+    expect(store.logs[0]).toContain('已批量复制 2 份草稿。')
+    expect(store.error).toBe('')
+
+    vi.mocked(workflowApi.duplicateDrafts).mockResolvedValue({
+      duplicated: 1,
+      duplicatedDraftIds: ['draft-5'],
+      sourceDraftIds: ['draft-1'],
+      missingIds: ['draft-2'],
+      failures: [{ draftId: 'draft-2', error: '草稿不存在' }],
+      productsIndex: [],
+      draftsIndex: [sourceA, copyA],
+      message: '已复制 1 份草稿；1 份失败。',
+    })
+    const partialNotice = await store.duplicateDrafts([sourceA, sourceB])
+    expect(partialNotice).toBe('')
+    expect(store.error).toContain('draft-2：草稿不存在')
   })
 
   it('updates one draft to a selected secondary site', async () => {

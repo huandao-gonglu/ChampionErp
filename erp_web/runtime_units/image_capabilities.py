@@ -832,7 +832,7 @@ def image_edit(
     description=("准备草稿套图（共用主图、已有原图 SKU 及缺图 SKU 补画）。默认走预设直出（mode='preset_direct'，零规划等待，自动套用内置系统规则+平台默认风格预设，可用 preset_id/prompt 覆写风格）。"
                  "自动检查已选 SKU 是否缺图：规格差异明确（如颜色/件数清楚）的缺图 SKU 会自动按基准图+规格事实合并合成；"
                  "若存在外观模糊的缺图 SKU，返回 status='needs_sku_visual_facts' 及 missing_skus 清单，此时先用 product_image_read 查看来源原图，再用 sku_visual_specs 描述外观并指定基准参考图 ID 重新提交（图与资料均看不清时向用户询问，严禁编造）。"
-                 "单草稿预计超过 20 张时返回 needs_confirmation，需向用户确认改为仅共用图（scope='common_only'）或明确确认全量（confirm_large_batch=true + expected_fingerprint）。"
+                 "单草稿自动提交上限为基础 20 张 + 组合 SKU 图张数（兜底上限 60 张）；超过时返回 needs_confirmation（普通 SKU 偏多时应先核查是否重复生成），需向用户确认改为仅共用图（scope='common_only'）或明确确认全量（confirm_large_batch=true + expected_fingerprint）。"
                  "如需深度重组杂乱素材，可用 mode='custom_plan' 传入主 AI 自己策划的 custom_pages。"
                  "完整草稿准备先用 auto：已有加工图返回 needs_confirmation，明确保留用 keep，确认重做用 regenerate 并传 fingerprint（未完成批次重做会自动复用上次已成功单页）。"
                  "queued 表示已提交，立即继续其他资料准备，完成后用 draft_images_wait 等待回执。"),

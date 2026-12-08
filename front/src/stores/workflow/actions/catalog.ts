@@ -5,6 +5,7 @@ import {
   deleteDraft as deleteDraftApi,
   deleteProducts as deleteProductsApi,
   duplicateDraft as duplicateDraftApi,
+  duplicateDrafts as duplicateDraftsApi,
   exportDrafts as exportDraftsApi,
   exportProducts as exportProductsApi,
   fetchDraftsIndex,
@@ -414,6 +415,35 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
       addLog(result.message || `已复制草稿：${sourceTitle}`)
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : '复制草稿失败')
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function duplicateDrafts(items: DraftIndexItem[]) {
+    const ids = Array.from(new Set(items.map((item) => String(item.draftId || '').trim()).filter(Boolean)))
+    if (!ids.length) {
+      setError('请先勾选要复制的草稿。')
+      return ''
+    }
+    loading.value = true
+    setError('')
+    try {
+      const result = await duplicateDraftsApi(ids)
+      applyMutationIndexes(result)
+      const message = result.message || `已批量复制 ${result.duplicated} 份草稿。`
+      addLog(message)
+      if (result.failures.length) {
+        const detail = result.failures
+          .map((item) => [item.draftId, item.error].filter(Boolean).join('：'))
+          .join('；')
+        setError(`${message}${detail ? `（${detail}）` : ''}`)
+        return ''
+      }
+      return message
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : '批量复制草稿失败')
+      return ''
     } finally {
       loading.value = false
     }
@@ -1054,7 +1084,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
 
   return {
     acceptLoadedDraft,
-    productsRefreshing, libraryLoaded, draftsRefreshing, draftsLoaded, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, updateDraftTargets,
+    productsRefreshing, libraryLoaded, draftsRefreshing, draftsLoaded, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, duplicateDrafts, updateDraftTargets,
     updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip, toggleProductSelection,
     selectAllProducts, claimProductsToDrafts, generateCopyForSelectedProducts, enqueueSelectedProducts,
     uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,

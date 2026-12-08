@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from erp_web.product_model.bundle_model import is_bundle_sku
 from erp_web.product_model.draft_image_model import draft_image_refs_from_pool, normalize_draft_image_refs
 from erp_web.product_model.image_preparation import image_bindings, image_content_fingerprint, image_preparation_status
 from erp_web.release_guard import release_guard
@@ -78,6 +79,15 @@ def _load(products, draft_id):
 
 
 LARGE_IMAGE_BATCH_THRESHOLD = 20
+MAX_AUTO_IMAGE_BATCH_THRESHOLD = 60
+
+
+def auto_image_batch_threshold(bundle_sku_page_count: int) -> int:
+    """基础上限 20 张 + 组合 SKU 图张数动态上调，并以 60 张兜底。"""
+    return min(
+        MAX_AUTO_IMAGE_BATCH_THRESHOLD,
+        LARGE_IMAGE_BATCH_THRESHOLD + max(0, int(bundle_sku_page_count)),
+    )
 
 
 def _response(
@@ -290,16 +300,43 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
             raise BusinessCapabilityError("IMAGE_SET_PLAN_INVALID", str(exc)) from None
 
         synthesized_count = sum(1 for page in plan.pages if page.scope == "sku" and page.sku_source_mode == "synthesized")
-        if len(plan.pages) > LARGE_IMAGE_BATCH_THRESHOLD and not request.confirm_large_batch:
-            common_n = sum(1 for page in plan.pages if page.scope != "sku")
-            sku_n = len(plan.pages) - common_n
+        bundle_sku_ids = {
+            str(sku.get("id") or "")
+            for sku in product.get("sku_items", [])
+            if is_bundle_sku(sku)
+        }
+        common_n = sum(1 for page in plan.pages if page.scope != "sku")
+        bundle_sku_n = sum(
+            1 for page in plan.pages
+            if page.scope == "sku" and any(sid in bundle_sku_ids for sid in page.sku_ids)
+        )
+        regular_sku_n = len(plan.pages) - common_n - bundle_sku_n
+        threshold = auto_image_batch_threshold(bundle_sku_n)
+        if len(plan.pages) > threshold and not request.confirm_large_batch:
+            breakdown = (
+                f"共用主图 {common_n} 张 + 普通 SKU 图 {regular_sku_n} 张 + 组合 SKU 图 {bundle_sku_n} 张"
+                if bundle_sku_n
+                else f"共用主图 {common_n} 张 + SKU 图 {regular_sku_n} 张"
+            )
+            limit_note = (
+                f"单次自动提交兜底上限（{MAX_AUTO_IMAGE_BATCH_THRESHOLD} 张）"
+                if threshold >= MAX_AUTO_IMAGE_BATCH_THRESHOLD
+                else f"单次自动提交上限（{threshold} 张，基础 {LARGE_IMAGE_BATCH_THRESHOLD} 张 + 组合 SKU {bundle_sku_n} 张）"
+                if bundle_sku_n
+                else f"单次自动提交上限（{threshold} 张）"
+            )
+            dedup_hint = (
+                "请先核查普通 SKU 是否存在同外观/同原图未去重导致的重复生成；"
+                if common_n + regular_sku_n > LARGE_IMAGE_BATCH_THRESHOLD
+                else ""
+            )
             return _response(
                 draft_id,
                 fingerprint,
                 "needs_confirmation",
                 (
-                    f"该草稿套图规模较大，共 {len(plan.pages)} 张（共用主图 {common_n} 张 + SKU 图 {sku_n} 张），"
-                    f"超过单次自动提交上限（{LARGE_IMAGE_BATCH_THRESHOLD} 张）。"
+                    f"该草稿套图规模较大，共 {len(plan.pages)} 张（{breakdown}），"
+                    f"超过{limit_note}。{dedup_hint}"
                     f"请向用户确认：仅生成共用主图（传 scope='common_only'），或明确确认全量生成（传 confirm_large_batch=true 与 expected_fingerprint）。"
                 ),
                 synthesized_sku_count=synthesized_count,

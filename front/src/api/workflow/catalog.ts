@@ -77,6 +77,53 @@ export async function duplicateDraft(draftId: string): Promise<DraftMutationResp
   return normalizeDraftMutation(response.data)
 }
 
+export interface DuplicateDraftsResult {
+  duplicated: number
+  duplicatedDraftIds: string[]
+  sourceDraftIds: string[]
+  missingIds: string[]
+  failures: { draftId: string; error: string }[]
+  productsIndex: ProductIndexItem[]
+  draftsIndex: DraftIndexItem[]
+  message: string
+}
+
+export async function duplicateDrafts(draftIds: string[]): Promise<DuplicateDraftsResult> {
+  const response = await apiClient.post('/api/duplicate-draft', { draft_ids: draftIds })
+  const data = asRecord(response.data)
+  ensureOk(data, '批量复制草稿失败')
+  const duplicatedDraftIds = Array.isArray(data.duplicatedDraftIds)
+    ? data.duplicatedDraftIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  const sourceDraftIds = Array.isArray(data.sourceDraftIds)
+    ? data.sourceDraftIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  const missingIds = Array.isArray(data.missingIds)
+    ? data.missingIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  const failures = Array.isArray(data.failures)
+    ? data.failures
+      .map((item) => {
+        const record = asRecord(item)
+        return {
+          draftId: getString(record, ['draft_id', 'draftId']),
+          error: getString(record, ['error'], '复制草稿失败'),
+        }
+      })
+      .filter((item) => item.draftId || item.error)
+    : []
+  return {
+    duplicated: getNumber(data, ['duplicated']) || duplicatedDraftIds.length,
+    duplicatedDraftIds,
+    sourceDraftIds,
+    missingIds,
+    failures,
+    productsIndex: normalizeProductsIndex(data.productsIndex),
+    draftsIndex: normalizeDraftsIndex(data.draftsIndex),
+    message: getString(data, ['message']),
+  }
+}
+
 export async function saveDraft(draft: DraftDetail): Promise<DraftMutationResponse> {
   const response = await apiClient.post('/api/save-draft', { draft: toBackendDraftDetail(draft) })
   return normalizeDraftMutation(response.data)

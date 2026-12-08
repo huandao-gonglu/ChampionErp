@@ -636,6 +636,112 @@ def test_large_batch_requires_confirmation_and_supports_common_only_and_confirm(
     assert full.status == "generated" and full.generated_count == 28
 
 
+def test_large_batch_threshold_dynamically_expands_for_bundle_skus(monkeypatch, app_dir):
+    product, draft, raw = setup_sources(app_dir)
+    context = get_context()
+    # 构造 12 个普通 SKU + 10 个不同构成的组合 SKU：共用 6 + 普通 12 + 组合 10 = 28 张 <= 动态上限 (20 + 10 = 30)。
+    extra_pool = []
+    extra_skus = []
+    extra_draft_skus = []
+    for idx in range(12):
+        path = app_dir / f"reg_sku_{idx}.png"
+        path.write_bytes(raw)
+        aid = f"reg_sku_img_{idx}"
+        extra_pool.append({
+            "id": aid, "url": f"https://example.com/{aid}.png", "path": str(path),
+            "origin": "1688", "usage": "sku", "selected": False, "is_main": False,
+            "status": "ready", "content_sha256": f"{idx + 100:064x}",
+        })
+        sid = f"reg_sku_{idx}"
+        extra_skus.append({"id": sid, "name": f"普通款{idx}", "image_asset_id": aid, "active": True})
+        extra_draft_skus.append({"sku_id": sid, "sku": sid, "selected": True, "overrides": {}})
+    for b_idx in range(10):
+        bid = f"bundle_sku_{b_idx}"
+        extra_skus.append({
+            "id": bid,
+            "name": f"组合装{b_idx}",
+            "image_asset_id": "",
+            "active": True,
+            "bundle_components": [{"sku_id": f"reg_sku_{b_idx}", "quantity": 2}],
+        })
+        extra_draft_skus.append({"sku_id": bid, "sku": bid, "selected": True, "overrides": {}})
+    product["source"]["image_pool"].extend(extra_pool)
+    product["sku_items"].extend(extra_skus)
+    context.products.save_product(product)
+    draft = context.products.draft_record(draft["draft_id"])
+    draft["sku_items"] = extra_draft_skus
+    context.products.save_draft_content(draft)
+    draft = context.products.draft_record(draft["draft_id"])
+
+    calls = image_model(monkeypatch, raw)
+    result = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"]), context=context))
+    assert result.status == "generated"
+    assert result.generated_count == 28 and len(calls) == 28
+
+
+def test_large_batch_threshold_caps_at_sixty_even_with_many_bundle_skus(monkeypatch, app_dir):
+    product, draft, raw = setup_sources(app_dir)
+    context = get_context()
+    # 构造 10 个普通 SKU + 46 个不同构成的组合 SKU：共用 6 + 普通 10 + 组合 46 = 62 张 > 兜底上限 60。
+    extra_pool = []
+    extra_skus = []
+    extra_draft_skus = []
+    for idx in range(10):
+        path = app_dir / f"cap_sku_{idx}.png"
+        path.write_bytes(raw)
+        aid = f"cap_sku_img_{idx}"
+        extra_pool.append({
+            "id": aid, "url": f"https://example.com/{aid}.png", "path": str(path),
+            "origin": "1688", "usage": "sku", "selected": False, "is_main": False,
+            "status": "ready", "content_sha256": f"{idx + 200:064x}",
+        })
+        sid = f"cap_sku_{idx}"
+        extra_skus.append({"id": sid, "name": f"基础款{idx}", "image_asset_id": aid, "active": True})
+        extra_draft_skus.append({"sku_id": sid, "sku": sid, "selected": True, "overrides": {}})
+    for b_idx in range(46):
+        bid = f"cap_bundle_{b_idx}"
+        child_idx = b_idx % 10
+        qty = (b_idx // 10) + 2
+        extra_skus.append({
+            "id": bid,
+            "name": f"组合装{b_idx}",
+            "image_asset_id": "",
+            "active": True,
+            "bundle_components": [{"sku_id": f"cap_sku_{child_idx}", "quantity": qty}],
+        })
+        extra_draft_skus.append({"sku_id": bid, "sku": bid, "selected": True, "overrides": {}})
+    product["source"]["image_pool"].extend(extra_pool)
+    product["sku_items"].extend(extra_skus)
+    context.products.save_product(product)
+    draft = context.products.draft_record(draft["draft_id"])
+    draft["sku_items"] = extra_draft_skus
+    context.products.save_draft_content(draft)
+    draft = context.products.draft_record(draft["draft_id"])
+
+    calls = image_model(monkeypatch, raw)
+    blocked = prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"]), context=context)
+    assert blocked.status == "needs_confirmation"
+    assert blocked.planned_count == 62
+    assert "兜底上限（60 张）" in blocked.message
+    assert "组合 SKU 图 46 张" in blocked.message
+    assert not calls
+
+    latest_fp = image_preparation_status(
+        context.products.load_product_from_index(product["product_id"], ""),
+        context.products.draft_record(draft["draft_id"]),
+    )["fingerprint"]
+    full = wait_result(prepare_draft_images(
+        DraftImagesPrepareRequest(
+            draft_id=draft["draft_id"],
+            decision="regenerate",
+            expected_fingerprint=latest_fp,
+            confirm_large_batch=True,
+        ),
+        context=context,
+    ))
+    assert full.status == "generated" and full.generated_count == 62
+
+
 def test_default_prepare_follows_configured_preset_slots_count_and_order(monkeypatch, app_dir):
     product, draft, raw = setup_sources(app_dir)
     context = get_context()

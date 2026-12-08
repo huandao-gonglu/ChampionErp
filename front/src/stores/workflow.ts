@@ -209,6 +209,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     acceptLoadedDraft: combined.acceptLoadedDraft,
     loadDraftForPricing: combined.loadDraftForPricing,
     duplicateDraft: combined.duplicateDraft,
+    duplicateDrafts: combined.duplicateDrafts,
     updateDraftTargets: combined.updateDraftTargets,
     updateDraftSitesToSell: combined.updateDraftSitesToSell,
     updateDraftLanguage: combined.updateDraftLanguage,

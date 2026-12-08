@@ -411,7 +411,8 @@ def inspect_draft_sku_images(app_dir, product: dict[str, Any], draft: dict[str, 
             total_units = sum(int(c.get("quantity") or 0) for c in sku.get("bundle_components") or [])
             has_facts = bool(ref_ids) and not missing_names and len(ref_ids) <= MAX_SYNTHESIZED_SKU_REFERENCES
             b_sig = bundle_signature(sku)
-            group_hash = hashlib.sha256(f"bundle:{'facts' if has_facts else 'ambiguous'}:{b_sig}:{sku_id}".encode()).hexdigest()[:16]
+            sig_token = b_sig or sku_id
+            group_hash = hashlib.sha256(f"bundle:{'facts' if has_facts else 'ambiguous'}:{sig_token}".encode()).hexdigest()[:16]
             if missing_names:
                 summary = f"组合套装：{label}（缺少子 SKU 原图：{'、'.join(missing_names)}）"
             elif len(ref_ids) > MAX_SYNTHESIZED_SKU_REFERENCES:
@@ -423,16 +424,19 @@ def inspect_draft_sku_images(app_dir, product: dict[str, Any], draft: dict[str, 
                 f"必须将所有子 SKU 按精确数量同时完整画入同一画面中，比例自然协调、清晰分离、不漏件、不多画："
                 f"{'；'.join(ref_lines)}。"
             ) if has_facts else ""
-            missing_groups[group_hash] = {
+            group = missing_groups.setdefault(group_hash, {
                 "group_key": f"missing_{group_hash}",
-                "sku_ids": [sku_id],
-                "names": [sku_name],
+                "sku_ids": [],
+                "names": [],
                 "options_summary": summary,
                 "has_visual_facts": has_facts,
                 "auto_description": auto_desc,
                 "candidate_reference_ids": ref_ids[:MAX_SYNTHESIZED_SKU_REFERENCES] if ref_ids else candidates[:3],
                 "is_bundle": True,
-            }
+            })
+            group["sku_ids"].append(sku_id)
+            if sku_name not in group["names"]:
+                group["names"].append(sku_name)
             continue
         visual_key, tokens, summary = _visual_sku_parts(sku, sku_name)
         has_facts = bool(candidates) and _has_concrete_visual_facts(tokens, summary)

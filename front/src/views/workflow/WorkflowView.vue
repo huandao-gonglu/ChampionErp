@@ -800,6 +800,14 @@ async function handleExportDrafts(draftIds: string[]) {
   draftsNotice.value = message || ''
 }
 
+async function handleDuplicateDrafts(items: DraftIndexItem[]) {
+  const validItems = items.filter((item) => String(item.draftId || '').trim())
+  if (!validItems.length) return
+  draftsNotice.value = `正在批量复制 ${validItems.length} 份草稿，请稍候…`
+  const message = await store.duplicateDrafts(validItems)
+  draftsNotice.value = message || ''
+}
+
 async function handleImportDrafts(file: File) {
   draftsNotice.value = '正在校验并导入草稿压缩包（ZIP），请稍候…'
   const message = await store.importDraftsFromZip(file)
@@ -945,6 +953,7 @@ watch(
                 @update-language="store.updateDraftLanguage"
                 @edit="openDraftWorkspace"
                 @duplicate-draft="store.duplicateDraft"
+                @duplicate-drafts="handleDuplicateDrafts"
                 @delete-draft="deleteDraft"
                 @delete-drafts="deleteDrafts"
                 @export-drafts="handleExportDrafts"

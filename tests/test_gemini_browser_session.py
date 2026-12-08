@@ -159,3 +159,16 @@ def test_wait_for_login_triggers_recover_login_while_loading_blank_or_myaccount_
     with session.connect_gemini_page(tmp_path, MODEL, force_login=True):
         pass
     assert [name for name, _ in bridge] == ["open", "recover_login", "hide", "release_canvas"]
+
+
+def test_restricted_google_account_raises_immediately_when_non_interactive(monkeypatch, bridge, tmp_path):
+    monkeypatch.setattr(session.browser_ai_runtime, "_evaluate", lambda *_args, **_kw: {
+        "signedIn": False, "restricted": True, "loginRequired": False, "email": "", "name": "",
+    })
+    with pytest.raises(session.CanvasAccountRestricted, match="限制") as failure:
+        with session.connect_gemini_page(tmp_path, MODEL, allow_interactive=False):
+            pytest.fail("受限账号不应进入已登录分支")
+    assert failure.value.code == "CANVAS_ACCOUNT_RESTRICTED"
+    assert failure.value.outcome_unknown is False
+    assert [name for name, _ in bridge] == ["open", "close"]
+    assert bridge[1][1]["page"] == "same-page"

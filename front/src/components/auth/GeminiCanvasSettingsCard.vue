@@ -13,6 +13,7 @@ import type {
 
 const DEFAULT_CANVAS_IMAGE_MODEL = 'gemini-3.1-flash-image-preview'
 const CUSTOM_MODEL_VALUE = '__custom__'
+const CANVAS_CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8] as const
 
 const FALLBACK_CANVAS_IMAGE_MODELS: BackendCanvasImageModelOption[] = [
   {
@@ -73,9 +74,26 @@ const signedInCount = computed(() => accounts.value.filter(item => item.status =
 const healthyEnabledCount = computed(() => (
   accounts.value.filter(item => item.enabled !== false && item.status === 'signed_in').length
 ))
-const estimatedMaxConcurrency = computed(() => Math.min(8, healthyEnabledCount.value * 2))
+const configuredMaxConcurrency = computed<number | null>(() => {
+  const raw = fieldText('max_concurrency').trim()
+  if (!raw) return null
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 8) return null
+  return parsed
+})
+const maxConcurrencySelectValue = computed(() => (
+  configuredMaxConcurrency.value ? String(configuredMaxConcurrency.value) : ''
+))
+const estimatedMaxConcurrency = computed(() => {
+  const autoCapacity = Math.min(8, healthyEnabledCount.value * 2)
+  return configuredMaxConcurrency.value
+    ? Math.min(configuredMaxConcurrency.value, autoCapacity)
+    : autoCapacity
+})
 const expiredAccounts = computed(() => accounts.value.filter(isExpiredAccount))
 const enabledExpiredCount = computed(() => expiredAccounts.value.filter(item => item.enabled !== false).length)
+const restrictedAccounts = computed(() => accounts.value.filter(isRestrictedAccount))
+const enabledRestrictedCount = computed(() => restrictedAccounts.value.filter(item => item.enabled !== false).length)
 const desktopBlocked = computed(() => props.desktopShell && !props.localOperations)
 const controlsBusy = computed(() => props.locked || Boolean(pendingAction.value))
 const managedCanvasUrl = computed(() => fieldText('canvas_url') || fieldText('browser_url'))
@@ -150,6 +168,10 @@ function isExpiredAccount(account: BackendCanvasAccountSummary): boolean {
   return account.status === 'login_required' || account.status === 'signed_out'
 }
 
+function isRestrictedAccount(account: BackendCanvasAccountSummary): boolean {
+  return account.status === 'restricted'
+}
+
 function accountTitle(account: BackendCanvasAccountSummary): string {
   return String(account.email || account.name || '已登录 Google 账号（未识别邮箱）')
 }
@@ -158,6 +180,7 @@ function accountStatusLabel(account: BackendCanvasAccountSummary): string {
   switch (account.status) {
     case 'signed_in': return '已登录'
     case 'login_required': return '已过期 · 需重新登录'
+    case 'restricted': return '受限 · 需解除限制'
     case 'rate_limited': return account.cooldown_seconds ? `限流冷却中（${account.cooldown_seconds}s）` : '限流冷却中'
     case 'signed_out': return '未登录 · 需重新登录'
     default: return '待核验'
@@ -170,6 +193,8 @@ function accountStatusClass(account: BackendCanvasAccountSummary): string {
     case 'login_required':
     case 'signed_out':
       return 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200'
+    case 'restricted':
+      return 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
     case 'rate_limited': return 'bg-orange-100 text-orange-800 dark:bg-orange-500/15 dark:text-orange-200'
     default: return 'bg-slate-200 text-slate-700 dark:bg-dark-700 dark:text-slate-300'
   }
@@ -213,10 +238,14 @@ async function handleRefreshAccounts() {
       return
     }
     const expired = (refreshed.accounts || []).filter(isExpiredAccount)
-    if (expired.length) {
+    const restricted = (refreshed.accounts || []).filter(isRestrictedAccount)
+    if (expired.length || restricted.length) {
+      const parts: string[] = []
+      if (expired.length) parts.push(`${expired.map(accountTitle).join('、')} 登录已过期`)
+      if (restricted.length) parts.push(`${restricted.map(accountTitle).join('、')} 受 Google 限制`)
       feedback.value = {
         type: 'info',
-        text: `状态已刷新：${expired.map(accountTitle).join('、')} 登录已过期，请重新登录。`,
+        text: `状态已刷新：${parts.join('；')}，请按提示处理。`,
       }
       return
     }
@@ -419,6 +448,16 @@ function handleThinkingLevelChange(event: Event) {
   if (!supportsThinkingLevel.value) return
   emit('updateField', 'thinking_level', select.value)
 }
+
+function handleMaxConcurrencyChange(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (!props.desktopShell) {
+    select.value = maxConcurrencySelectValue.value
+    emit('handoffDesktop')
+    return
+  }
+  emit('updateField', 'max_concurrency', select.value)
+}
 </script>
 
 <template>
@@ -487,7 +526,7 @@ function handleThinkingLevelChange(event: Event) {
         <div>
           <h4 class="font-semibold text-accent-950 dark:text-white">Google 账号</h4>
           <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">
-            已启用 {{ enabledAccounts.length }} / 共 {{ accounts.length }} 个账号<template v-if="accounts.length">（正常 {{ healthyEnabledCount }} 个，约可并行 {{ estimatedMaxConcurrency }} 路）</template><template v-if="expiredAccounts.length"> · <span class="font-medium text-amber-700 dark:text-amber-300">{{ expiredAccounts.length }} 个已过期需重新登录</span></template>（每个账号独立隔离本机登录态，互不影响）。
+            已启用 {{ enabledAccounts.length }} / 共 {{ accounts.length }} 个账号<template v-if="accounts.length">（正常 {{ healthyEnabledCount }} 个，约可并行 {{ estimatedMaxConcurrency }} 路）</template><template v-if="expiredAccounts.length"> · <span class="font-medium text-amber-700 dark:text-amber-300">{{ expiredAccounts.length }} 个已过期需重新登录</span></template><template v-if="restrictedAccounts.length"> · <span class="font-medium text-rose-700 dark:text-rose-300">{{ restrictedAccounts.length }} 个受 Google 限制</span></template>（每个账号独立隔离本机登录态，互不影响）。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -570,6 +609,62 @@ function handleThinkingLevelChange(event: Event) {
       </div>
 
       <div
+        v-if="restrictedAccounts.length"
+        role="alert"
+        data-testid="canvas-restricted-accounts-banner"
+        class="mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-3 text-sm text-rose-950 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-100"
+      >
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p class="font-semibold">
+              {{ restrictedAccounts.length }} 个 Google 账号被 Google 限制访问 Gemini
+            </p>
+            <p class="mt-0.5 text-xs text-rose-800 dark:text-rose-200/90">
+              <template v-if="enabledRestrictedCount">
+                受限账号在修图时会自动跳过，当前并行路数会相应下降；请在 Google 账号页面解除限制后重新核验。
+              </template>
+              <template v-else>
+                以下账号当前已停用，如需恢复使用请先在 Google 账号页面解除限制。
+              </template>
+            </p>
+          </div>
+          <button
+            v-if="!desktopShell"
+            class="btn btn-primary shrink-0 py-1 text-xs"
+            type="button"
+            @click="emit('handoffDesktop')"
+          >
+            前往桌面端处理
+          </button>
+        </div>
+        <ul class="mt-2 space-y-1.5">
+          <li
+            v-for="item in restrictedAccounts"
+            :key="`restricted-${String(item.profile || item.id)}`"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200/80 bg-white/80 px-2.5 py-1.5 text-xs dark:border-rose-500/30 dark:bg-dark-900/60"
+          >
+            <div class="min-w-0 flex-1">
+              <span class="font-semibold text-rose-950 dark:text-rose-100">{{ accountTitle(item) }}</span>
+              <span v-if="item.enabled === false" class="ml-1.5 text-rose-700 dark:text-rose-300">（已停用）</span>
+              <span v-if="item.last_checked_at" class="ml-1.5 text-rose-700/90 dark:text-rose-300/80">
+                检测于 {{ formatDateTime(item.last_checked_at) }}
+              </span>
+            </div>
+            <button
+              v-if="desktopShell"
+              class="btn btn-primary shrink-0 py-1 text-xs"
+              type="button"
+              :disabled="controlsBusy || desktopBlocked"
+              :data-testid="`canvas-banner-restricted-relogin-${item.profile}`"
+              @click="handleReloginAccount(item)"
+            >
+              {{ pendingAction === `relogin:${item.profile}` ? '处理中…' : '查看/重新登录' }}
+            </button>
+          </li>
+        </ul>
+      </div>
+
+      <div
         v-if="feedback"
         role="status"
         class="mt-3 rounded-lg border px-3 py-2 text-sm"
@@ -588,9 +683,11 @@ function handleThinkingLevelChange(event: Event) {
           :key="String(account.profile || account.id)"
           data-testid="canvas-account-row"
           class="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
-          :class="isExpiredAccount(account)
-            ? 'border-amber-300 bg-amber-50/70 dark:border-amber-500/40 dark:bg-amber-500/10'
-            : 'border-accent-200 bg-accent-50/50 dark:border-dark-700 dark:bg-dark-950/60'"
+          :class="isRestrictedAccount(account)
+            ? 'border-rose-300 bg-rose-50/70 dark:border-rose-500/40 dark:bg-rose-500/10'
+            : isExpiredAccount(account)
+              ? 'border-amber-300 bg-amber-50/70 dark:border-amber-500/40 dark:bg-amber-500/10'
+              : 'border-accent-200 bg-accent-50/50 dark:border-dark-700 dark:bg-dark-950/60'"
         >
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
@@ -607,6 +704,13 @@ function handleThinkingLevelChange(event: Event) {
             </p>
             <p v-if="account.last_error && account.status !== 'signed_in'" class="mt-1 text-xs text-rose-600 dark:text-rose-300">
               {{ account.last_error }}
+            </p>
+            <p
+              v-else-if="account.last_error && account.status === 'signed_in'"
+              data-testid="canvas-account-last-error"
+              class="mt-1 text-xs text-amber-700 dark:text-amber-300"
+            >
+              最近检查异常：{{ account.last_error }}
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -742,16 +846,27 @@ function handleThinkingLevelChange(event: Event) {
           <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">支持 HTTP、HTTPS 和 SOCKS5，地址中不填写账号密码；模型、思考深度与代理修改后点击右上角「保存 AI 设置」生效。</span>
         </label>
         <label class="block">
-          <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">显示名称</span>
-          <input
+          <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">并发上限</span>
+          <select
+            data-testid="canvas-max-concurrency-select"
             class="input"
-            :value="fieldText('name')"
+            :value="maxConcurrencySelectValue"
             :disabled="controlsBusy || desktopBlocked"
-            :readonly="!desktopShell"
-            placeholder="Gemini Canvas 修图"
-            @click="handleWebInputClick"
-            @input="desktopShell && emit('updateField', 'name', eventText($event))"
-          />
+            @mousedown="handleWebSelectPointerDown"
+            @change="handleMaxConcurrencyChange"
+          >
+            <option value="">自动（按账号数计算，最高 8 路）</option>
+            <option
+              v-for="limit in CANVAS_CONCURRENCY_OPTIONS"
+              :key="limit"
+              :value="String(limit)"
+            >
+              {{ limit }} 路
+            </option>
+          </select>
+          <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">
+            限制生图最大并行路数（单账号最多 2 路、总计最高 8 路）；修改后点击右上角「保存 AI 设置」生效。
+          </span>
         </label>
         <label class="block">
           <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">超时秒数</span>
@@ -763,6 +878,18 @@ function handleThinkingLevelChange(event: Event) {
             placeholder="180"
             @click="handleWebInputClick"
             @input="desktopShell && emit('updateField', 'timeout_seconds', eventText($event))"
+          />
+        </label>
+        <label class="block md:col-span-2">
+          <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">显示名称</span>
+          <input
+            class="input"
+            :value="fieldText('name')"
+            :disabled="controlsBusy || desktopBlocked"
+            :readonly="!desktopShell"
+            placeholder="Gemini Canvas 修图"
+            @click="handleWebInputClick"
+            @input="desktopShell && emit('updateField', 'name', eventText($event))"
           />
         </label>
         <details class="md:col-span-2 rounded-lg border border-dashed border-accent-200 bg-accent-50/40 px-3 py-2 text-sm dark:border-dark-700 dark:bg-dark-950/40">

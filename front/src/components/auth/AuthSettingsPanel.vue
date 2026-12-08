@@ -423,6 +423,9 @@ function normalizeAiModelRow(value: unknown, index: number): UnknownRecord {
     ...(connectionType === BROWSER_CONNECTION_TYPE && firstText(record.thinking_level)
       ? { thinking_level: firstText(record.thinking_level) }
       : {}),
+    ...(connectionType === BROWSER_CONNECTION_TYPE && firstText(record.max_concurrency)
+      ? { max_concurrency: firstText(record.max_concurrency) }
+      : {}),
     capabilities: record.canvas_managed === true ? ['image_edit'] : asStringArray(record.capabilities),
     capability_profiles: normalizeCapabilityProfiles(record.capability_profiles),
     cli_tool: cliTool,
@@ -599,6 +602,10 @@ const expiredCanvasAccountLabels = computed(() => (
     .join('、')
 ))
 
+const restrictedCanvasAccounts = computed(() => (
+  (canvasStatus.value.accounts || []).filter(item => item.status === 'restricted')
+))
+
 function focusGeminiCanvasSettings() {
   activeAuthSettingsTab.value = 'ai_models'
   const canvasIndex = aiModels.value.findIndex(item => item.canvas_managed === true)
@@ -610,10 +617,13 @@ function canvasSidebarSummary(): string {
   const enabledCount = list.filter(item => item.enabled !== false).length
   const signedInCount = list.filter(item => item.status === 'signed_in').length
   const expiredCount = expiredCanvasAccounts.value.length
+  const restrictedCount = restrictedCanvasAccounts.value.length
   if (!desktopShell && !canvasStatus.value.desktop_online) return '固定 · 需桌面端登录'
   if (!list.length) return '固定 · 未登录 Google 账号'
   if (expiredCount > 0 && signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${expiredCount} 个过期`
   if (expiredCount > 0) return `固定 · ${expiredCount} 个账号需重新登录`
+  if (restrictedCount > 0 && signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${restrictedCount} 个受限`
+  if (restrictedCount > 0) return `固定 · ${restrictedCount} 个账号受 Google 限制`
   if (signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} 个账号`
   return `固定 · ${enabledCount} 个账号待核验`
 }
@@ -964,6 +974,7 @@ function aiPayload(bindings: UnknownRecord): UnknownRecord {
         delete row.browser_url
         delete row.browser_proxy
         delete row.thinking_level
+        delete row.max_concurrency
         delete row.extra
       } else if (row.connection_type === BROWSER_CONNECTION_TYPE) {
         if (row.canvas_managed === true) {
@@ -975,11 +986,23 @@ function aiPayload(bindings: UnknownRecord): UnknownRecord {
           delete row.canvas_url
           row.capabilities = ['image_edit']
           if (!firstText(row.thinking_level)) delete row.thinking_level
+          const rawMaxConcurrency = firstText(row.max_concurrency)
+          if (!rawMaxConcurrency) {
+            delete row.max_concurrency
+          } else {
+            const parsedMaxConcurrency = Number(rawMaxConcurrency)
+            if (Number.isInteger(parsedMaxConcurrency) && parsedMaxConcurrency >= 1) {
+              row.max_concurrency = parsedMaxConcurrency
+            } else {
+              delete row.max_concurrency
+            }
+          }
         } else {
           row.provider = firstText(row.provider, '浏览器 AI')
           row.browser_provider = firstText(row.browser_provider)
           row.browser_mode = firstText(row.browser_mode, BROWSER_MODE_MANAGED_PROFILE)
           delete row.thinking_level
+          delete row.max_concurrency
         }
         row.base_url = ''
         row.api_key = ''
@@ -1006,6 +1029,7 @@ function aiPayload(bindings: UnknownRecord): UnknownRecord {
         delete row.browser_url
         delete row.browser_proxy
         delete row.thinking_level
+        delete row.max_concurrency
       }
       delete row.generation_capabilities
       if (!localOperations.value && row.connection_type !== API_CONNECTION_TYPE) {

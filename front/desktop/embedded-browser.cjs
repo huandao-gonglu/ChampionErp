@@ -52,8 +52,15 @@ function isRecoverableGoogleHost(hostname) {
   return isGoogleAuthHost(host) || host === 'myaccount.google.com' || host === 'www.google.com' || host === 'google.com'
 }
 
-function isGooglePostLoginRedirectPath(parsed) {
+function isGoogleRestrictionPath(parsed) {
   if (!parsed) return false
+  const host = String(parsed.hostname || '').toLowerCase()
+  const pathname = String(parsed.pathname || '')
+  return host === 'myaccount.google.com' && /^\/restrictions(?:\/|$)/i.test(pathname)
+}
+
+function isGooglePostLoginRedirectPath(parsed) {
+  if (!parsed || isGoogleRestrictionPath(parsed)) return false
   const host = String(parsed.hostname || '').toLowerCase()
   const pathname = String(parsed.pathname || '')
   if (host === 'myaccount.google.com' || host === 'www.google.com' || host === 'google.com') return true
@@ -162,7 +169,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
   function normalizeAccountRow(raw) {
     const profile = String(raw?.profile || raw?.id || '').trim()
     if (!PROFILE_PATTERN.test(profile)) throw new Error('Google 账号会话标识无效。')
-    const status = ['signed_in', 'login_required', 'rate_limited', 'signed_out', 'unknown'].includes(raw?.status)
+    const status = ['signed_in', 'login_required', 'restricted', 'rate_limited', 'signed_out', 'unknown'].includes(raw?.status)
       ? raw.status : 'unknown'
     return {
       id: profile,
@@ -432,7 +439,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         page.lastStalledProbeUrl = ''
         if (parsed && isRecoverableGoogleHost(parsed.hostname)) detachDebugger(page)
         if (page.windowReason === 'LOGIN' || (parsed && isRecoverableGoogleHost(parsed.hostname))) {
-          log(`gemini did-navigate: ${safeOriginPath(address)}`)
+          log(`gemini[${page.profile || 'canvas'}] did-navigate: ${safeOriginPath(address)}`)
         }
       }
     })
@@ -444,7 +451,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         page.lastFinishLoadAt = now
         page.lastStalledProbeUrl = ''
         if (page.windowReason === 'LOGIN') {
-          log(`gemini did-navigate-in-page: ${safeOriginPath(address)}`)
+          log(`gemini[${page.profile || 'canvas'}] did-navigate-in-page: ${safeOriginPath(address)}`)
         }
       })
       contents.on('did-finish-load', () => {
@@ -454,7 +461,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         if (isMainFrame === false) return
         if (errorCode === -3 && page.programmaticNavigation) return
         page.loginNavigationInterrupted = true
-        log(`gemini did-fail-load (${errorCode} ${errorDescription || 'unknown'}): ${safeOriginPath(validatedURL)}`)
+        log(`gemini[${page.profile || 'canvas'}] did-fail-load (${errorCode} ${errorDescription || 'unknown'}): ${safeOriginPath(validatedURL)}`)
       })
       contents.on('render-process-gone', (_event, details) => {
         page.loginNavigationInterrupted = true
@@ -559,10 +566,10 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
           if (details.error === 'net::ERR_ABORTED') {
             if (!currentPage.programmaticNavigation) {
               currentPage.loginNavigationInterrupted = true
-              log(`gemini mainFrame ERR_ABORTED: ${safeOriginPath(details.url)}`)
+              log(`gemini[${currentPage.profile || 'canvas'}] mainFrame ERR_ABORTED: ${safeOriginPath(details.url)}`)
             }
           } else if (details.error) {
-            log(`gemini mainFrame error ${details.error}: ${safeOriginPath(details.url)}`)
+            log(`gemini[${currentPage.profile || 'canvas'}] mainFrame error ${details.error}: ${safeOriginPath(details.url)}`)
           }
         })
       }
@@ -596,7 +603,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         throw new Error('该 Google 账号正在清理登录态，请稍后重试。')
       }
       page = {
-        owner, kind, key, proxy, url,
+        owner, kind, key, profile, proxy, url,
         callId: kind === 'gemini' ? null : call.id,
         callIds: kind === 'gemini' ? new Set([call.id]) : null,
         retiring: false,

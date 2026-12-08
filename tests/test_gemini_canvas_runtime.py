@@ -1491,3 +1491,141 @@ def test_shared_app_confirmation_reclicks_if_dialog_persists_without_preview_con
     assert canvas._canvas_context(Cdp(), timeout=20, expected_url=expected, allow_reveal=False) == ("", 9)
     assert len(confirmations) == 2
     assert confirmations[1] - confirmations[0] >= canvas.CONSENT_RECLICK_INTERVAL_SECONDS
+
+
+def test_multi_account_warmup_syncs_restricted_and_prep_error_to_account_status(monkeypatch, tmp_path, caplog):
+    import logging
+    model = {"browser_provider": "gemini", "browser_url": "https://gemini.google.com/share/test"}
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_sleep_cancellable", lambda _seconds: None)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_ok", "profile": "acct_ok", "enabled": True, "status": "signed_in"},
+        {"id": "acct_restricted", "profile": "acct_restricted", "enabled": True, "status": "signed_in"},
+        {"id": "acct_timeout", "profile": "acct_timeout", "enabled": True, "status": "signed_in"},
+    ])
+    synced: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        canvas,
+        "_sync_account_status",
+        lambda profile, *, status="signed_in", last_error="", **_kw: synced.append((profile, status, last_error)),
+    )
+
+    seen_timeouts: list[tuple[str, int, float | None]] = []
+
+    @contextmanager
+    def fake_connect(
+        app_dir, target_model, timeout, force_login=False, *,
+        allow_interactive=True, preview_timeout=None, use_warm=True,
+    ):
+        profile = target_model["browser_profile"]
+        seen_timeouts.append((profile, timeout, preview_timeout))
+        if profile == "acct_restricted":
+            raise canvas.gemini_browser_session.CanvasAccountRestricted("账号受 Google 限制")
+        if profile == "acct_timeout":
+            raise canvas.CanvasPreparationError("未检测到 Canvas 应用预览")
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", fake_connect)
+    with caplog.at_level(logging.INFO, logger=canvas.logger.name):
+        res = canvas.check_canvas_connection(tmp_path, model, timeout=30)
+
+    assert res == {"ready_accounts": 1, "max_concurrency": 2}
+    # 多账号预热自动把打开超时提升到至少 45s，预览等待使用放宽后的 45s。
+    assert all(open_t >= 45 and prev_t == canvas.MULTI_ACCOUNT_WARMUP_PREVIEW_SECONDS for _, open_t, prev_t in seen_timeouts)
+    # 受限账号不重试，立即写入 restricted；预检超时最终失败保留 signed_in 但写回 last_error。
+    assert len([row for row in seen_timeouts if row[0] == "acct_restricted"]) == 1
+    assert len([row for row in seen_timeouts if row[0] == "acct_timeout"]) == 2
+    assert ("acct_restricted", "restricted", "账号受 Google 限制") in synced
+    assert ("acct_timeout", "signed_in", "未检测到 Canvas 应用预览") in synced
+    assert any("受限 acct_restricted" in rec.message for rec in caplog.records)
+
+
+def test_select_candidates_skips_restricted_and_login_check_reports_restricted_or_prep_error(monkeypatch, tmp_path):
+    model = {"browser_provider": "gemini", "browser_url": "https://gemini.google.com/share/test"}
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_ok", "profile": "acct_ok", "enabled": True, "status": "signed_in"},
+        {"id": "acct_res", "profile": "acct_res", "enabled": True, "status": "restricted"},
+    ])
+    assert canvas._select_candidate_profiles(model) == ["acct_ok"]
+
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_res", "profile": "acct_res", "enabled": True, "status": "restricted"},
+    ])
+    with pytest.raises(canvas.CanvasPreparationError, match="受 Google 限制"):
+        canvas._select_candidate_profiles(model)
+
+    synced: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        canvas,
+        "_sync_account_status",
+        lambda profile, *, status="signed_in", last_error="", **_kw: synced.append((profile, status, last_error)),
+    )
+
+    @contextmanager
+    def raise_restricted(*_args, **_kwargs):
+        raise canvas.gemini_browser_session.CanvasAccountRestricted("受限页")
+        yield
+
+    monkeypatch.setattr(canvas, "_connection", raise_restricted)
+    restricted_res = canvas.login_canvas_account(tmp_path, model, profile="acct_res", check_only=True)
+    assert restricted_res["ok"] is False
+    assert restricted_res["restricted"] is True
+    assert ("acct_res", "restricted", "受限页") in synced
+
+    @contextmanager
+    def raise_prep(*_args, **_kwargs):
+        raise canvas.CanvasPreparationError("未检测到 Canvas 应用预览")
+        yield
+
+    monkeypatch.setattr(canvas, "_connection", raise_prep)
+    prep_res = canvas.login_canvas_account(tmp_path, model, profile="acct_ok", check_only=True)
+    assert prep_res["ok"] is False
+    assert "未检测到 Canvas 应用预览" in prep_res["error"]
+    assert ("acct_ok", "signed_in", "未检测到 Canvas 应用预览") in synced
+
+
+def test_canvas_max_concurrency_caps_connection_check_and_updates_immediately_on_cache_hit(monkeypatch, tmp_path):
+    from erp_shared.browser_ai import normalize_canvas_max_concurrency
+    from erp_web.services import ai_model_config
+
+    assert normalize_canvas_max_concurrency(None) is None
+    assert normalize_canvas_max_concurrency("") is None
+    assert normalize_canvas_max_concurrency("4") == 4
+    with pytest.raises(ValueError, match="1~8"):
+        normalize_canvas_max_concurrency(9)
+
+    saved = ai_model_config.normalize_ai_model({
+        "id": ai_model_config.CANVAS_FIXED_MODEL_ID,
+        "name": "Gemini Canvas 修图",
+        "connection_type": "browser",
+        "browser_provider": "gemini",
+        "canvas_managed": True,
+        "max_concurrency": "3",
+    })
+    assert saved["max_concurrency"] == 3
+
+    model = {"browser_provider": "gemini", "browser_url": "https://gemini.google.com/share/test", "max_concurrency": 3}
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
+        {"id": "acct_cap_1", "profile": "acct_cap_1", "enabled": True, "status": "signed_in"},
+        {"id": "acct_cap_2", "profile": "acct_cap_2", "enabled": True, "status": "signed_in"},
+        {"id": "acct_cap_3", "profile": "acct_cap_3", "enabled": True, "status": "signed_in"},
+    ])
+    calls = 0
+
+    @contextmanager
+    def fake_connect(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        yield object(), "f", 1
+
+    monkeypatch.setattr(canvas, "_connection", fake_connect)
+    # 3 个账号原本容量 6 路，配置 max_concurrency=3 时被封顶为 3 路。
+    assert canvas.check_canvas_connection(tmp_path, model) == {"ready_accounts": 3, "max_concurrency": 3}
+    assert calls == 3
+    # 调整为 5 路或自动（留空）后命中热缓存仍立即返回新的上限，无需重跑预热。
+    assert canvas.check_canvas_connection(tmp_path, {**model, "max_concurrency": 5}) == {"ready_accounts": 3, "max_concurrency": 5}
+    assert canvas.check_canvas_connection(tmp_path, {**model, "max_concurrency": ""}) == {"ready_accounts": 3, "max_concurrency": 6}
+    assert calls == 3

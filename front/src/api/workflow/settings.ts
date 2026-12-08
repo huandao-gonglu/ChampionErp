@@ -144,6 +144,7 @@ export interface CanvasAccountActionResult {
   accounts: BackendCanvasAccountSummary[]
   canvasStatus?: BackendCanvasAccountStatus
   loginRequired?: boolean
+  restricted?: boolean
   gatewayError?: boolean
   error?: string
 }
@@ -204,6 +205,7 @@ export async function loginCanvasAccount(options: {
     accounts,
     canvasStatus,
     loginRequired: data.login_required === true,
+    restricted: data.restricted === true,
     gatewayError: Number(response.status || 0) >= 500,
     error: getString(data, ['error']),
   }

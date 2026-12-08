@@ -25,6 +25,12 @@ class CanvasLoginRequired(RuntimeError):
     outcome_unknown = False
 
 
+class CanvasAccountRestricted(RuntimeError):
+    """Google 账号被限制访问 Gemini（如跳转到 myaccount.google.com/restrictions）。"""
+    code = "CANVAS_ACCOUNT_RESTRICTED"
+    outcome_unknown = False
+
+
 _AUTH_SCRIPT = r"""(() => {
     const links = [...document.querySelectorAll('a[href]')];
     // 分享页可能收起账号头像；登录判断不能依赖它的布局宽度。
@@ -52,7 +58,9 @@ _AUTH_SCRIPT = r"""(() => {
                 && rect.width > 100 && rect.height > 50 && rect.right > 0 && rect.bottom > 0
                 && rect.left < innerWidth && rect.top < innerHeight
         });
-    const signedIn = !challenge && location.hostname === 'gemini.google.com' && Boolean(accountLink);
+    const restricted = location.hostname === 'myaccount.google.com'
+        && /^\/restrictions(?:\/|$)/i.test(location.pathname);
+    const signedIn = !challenge && !restricted && location.hostname === 'gemini.google.com' && Boolean(accountLink);
     let email = '';
     let name = '';
     if (signedIn) {
@@ -95,7 +103,8 @@ _AUTH_SCRIPT = r"""(() => {
         || /^consent\.google\.[a-z.]+$/.test(location.hostname);
     return {
         signedIn,
-        loginRequired: challenge || onGoogleAuth || signIn,
+        restricted,
+        loginRequired: !restricted && (challenge || onGoogleAuth || signIn),
         email,
         name,
     };
@@ -118,6 +127,8 @@ def _auth_state(cdp) -> str:
             if name:
                 cdp.account_name = name
             return "signed_in"
+        if value.get("restricted"):
+            return "restricted"
         if value.get("loginRequired"):
             return "login_required"
     return "loading"
@@ -131,10 +142,12 @@ def _wait_auth_state(
         check_cancellation()
         state = _auth_state(cdp)
         check_cancellation()
-        if state == "signed_in" or (state == "login_required" and not wait_for_login):
+        if state == "signed_in" or (state in {"login_required", "restricted"} and not wait_for_login):
             return state
         if time.monotonic() >= deadline:
             if wait_for_login:
+                if state == "restricted":
+                    raise CanvasAccountRestricted("当前 Google 账号仍处于受限状态，请先在 Google 账号页面解除限制后再试。")
                 raise CanvasPreparationTimeout("等待 Google 登录超时，本次尚未发送修图请求；登录后可重新执行。")
             raise RuntimeError("Gemini 页面未能完成加载，请检查网络和代理；本次尚未发送修图请求。")
         if wait_for_login and state in {"login_required", "loading"}:
@@ -169,12 +182,19 @@ def connect_gemini_page(
     page = EmbeddedPage(page_id)
     page.reused_warm = bool(warm_page_id and not force_login and page_id == warm_page_id)
     # 命中热复用页面时跳过冗余登录探测，交由调用方做单次轻量 Canvas 通道探针（失败自动回退完整检测）。
-    if not page.reused_warm and (force_login or _wait_auth_state(page, timeout) != 'signed_in'):
+    auth_state = "signed_in"
+    if not page.reused_warm and not force_login:
+        auth_state = _wait_auth_state(page, timeout)
+    if not page.reused_warm and (force_login or auth_state != 'signed_in'):
         if not allow_interactive:
             try:
                 request('close', page=page_id)
             except Exception:
                 pass
+            if auth_state == 'restricted':
+                raise CanvasAccountRestricted(
+                    "当前 Google 账号被 Google 限制访问 Gemini，请在设置中点击「重新登录」查看或前往 Google 账号页面解除限制。"
+                )
             raise CanvasLoginRequired("当前 Google 账号未登录或登录已过期，请重新登录。")
         if not force_login:
             page.show()
@@ -201,4 +221,4 @@ def connect_gemini_page(
                 pass
 
 
-__all__ = ["CanvasLoginRequired", "CanvasPreparationTimeout", "connect_gemini_page"]
+__all__ = ["CanvasAccountRestricted", "CanvasLoginRequired", "CanvasPreparationTimeout", "connect_gemini_page"]

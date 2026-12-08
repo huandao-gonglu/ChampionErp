@@ -29,6 +29,7 @@ const emit = defineEmits<{
   refresh: []
   edit: [item: DraftIndexItem, tab?: DraftProgressTab]
   duplicateDraft: [item: DraftIndexItem]
+  duplicateDrafts: [items: DraftIndexItem[]]
   deleteDraft: [item: DraftIndexItem, options?: DeleteDraftOptions]
   deleteDrafts: [items: DraftIndexItem[], options?: DeleteDraftOptions]
   exportDrafts: [draftIds: string[]]
@@ -343,6 +344,12 @@ function confirmPendingDelete() {
   }
 }
 
+function duplicateSelectedDrafts() {
+  localError.value = ''
+  if (props.loading || !selectedDrafts.value.length) return
+  emit('duplicateDrafts', [...selectedDrafts.value])
+}
+
 function triggerExportSelected() {
   localError.value = ''
   if (props.loading || !selectedCount.value) return
@@ -517,6 +524,16 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
               @click="triggerExportSelected"
             >
               <PhDownloadSimple :size="14" aria-hidden="true" />导出选中<span v-if="selectedCount">（{{ selectedCount }}）</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline px-3 py-1.5 text-xs"
+              data-testid="drafts-batch-duplicate"
+              :disabled="props.loading || !selectedCount"
+              :title="selectedCount ? '为勾选的草稿分别创建独立副本' : '请先勾选要复制的草稿'"
+              @click="duplicateSelectedDrafts"
+            >
+              <PhCopy :size="14" aria-hidden="true" />批量复制选中<span v-if="selectedCount">（{{ selectedCount }}）</span>
             </button>
             <button class="btn btn-primary px-3 py-1.5 text-xs" data-testid="drafts-ai-prepare" :disabled="props.loading || !selectedCount" @click="chatStore.prepareDrafts(selectedDraftIds)">AI 准备所选草稿（{{ selectedCount }}）</button>
             <button

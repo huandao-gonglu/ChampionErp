@@ -376,7 +376,9 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/products/import": _EMPTY,
     "/api/drafts/export": _contract(required=("draft_ids",)),
     "/api/drafts/import": _EMPTY,
-    "/api/duplicate-draft": _contract(required=("draft_id",)),
+    "/api/duplicate-draft": _contract(
+        required_any=(("draft_ids", "draftIds", "draft_id", "draftId"),),
+    ),
     "/api/generate-copy": _PRODUCT_OR_DRAFT,
     "/api/generate-copy-batch": _contract(required=("product_ids",)),
     "/api/generate-image-prompts": _PRODUCT,

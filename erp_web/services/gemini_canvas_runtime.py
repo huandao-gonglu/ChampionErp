@@ -27,7 +27,7 @@ def _with_managed_canvas_url(model):
     return {**model, 'canvas_url': url_getter()}
 
 
-def check_canvas_connection(app_dir, model, timeout=30, *, force_login=False):
+def check_canvas_connection(app_dir, model, timeout=45, *, force_login=False):
     model = _with_managed_canvas_url(model)
     try:
         return call_desktop('canvas.check', {'model': model, 'force_login': force_login, 'timeout_seconds': timeout},

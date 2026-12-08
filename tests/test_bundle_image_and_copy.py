@@ -154,6 +154,55 @@ def test_bundle_sku_image_inspection_multi_refs_and_no_dedup(tmp_path):
     assert four_page.source_image_ids == ["img-3", "img-1", "img-0", "img-2"]
 
 
+def test_identical_bundle_skus_deduplicate_into_single_synthesized_page(tmp_path):
+    p0 = _write_img(tmp_path, "r.png", b"red-bytes")
+    product = {
+        "product_id": "p-dedup",
+        "source": {"title": "收纳盒", "image_pool": [{"id": "img-0", "path": str(p0), "status": "ready"}]},
+        "sku_items": [
+            {"id": "s0", "name": "红色", "options": {"颜色": "红"}, "image_asset_id": "img-0", "active": True},
+            {
+                "id": "b-double-a",
+                "name": "红色2件装A",
+                "image_asset_id": "",
+                "active": True,
+                "bundle_components": [{"sku_id": "s0", "quantity": 2}],
+            },
+            {
+                "id": "b-double-b",
+                "name": "红色2件装B",
+                "image_asset_id": "",
+                "active": True,
+                "bundle_components": [{"sku_id": "s0", "quantity": 2}],
+            },
+        ],
+    }
+    draft = {
+        "draft_id": "d-dedup",
+        "platform": "yandex",
+        "language": "ru",
+        "sku_items": [
+            {"sku_id": "b-double-a", "selected": True, "sku": "B2A"},
+            {"sku_id": "b-double-b", "selected": True, "sku": "B2B"},
+        ],
+    }
+    insp = image_set_service.inspect_draft_sku_images(tmp_path, product, draft)
+    assert len(insp["missing_with_facts"]) == 1
+    assert insp["missing_with_facts"][0]["sku_ids"] == ["b-double-a", "b-double-b"]
+
+    plan = image_set_service.build_preset_image_set(
+        app_dir=tmp_path,
+        config={},
+        product=product,
+        draft=draft,
+        sources=[],
+        sku_ids=["b-double-a", "b-double-b"],
+    )
+    sku_pages = [p for p in plan.pages if p.scope == "sku"]
+    assert len(sku_pages) == 1
+    assert sku_pages[0].sku_ids == ["b-double-a", "b-double-b"]
+
+
 def test_generate_page_prompt_respects_allow_main_image_text(tmp_path, monkeypatch):
     p0 = _write_img(tmp_path, "r.png", b"r")
     p1 = _write_img(tmp_path, "b.png", b"b")
