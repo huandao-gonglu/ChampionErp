@@ -731,6 +731,7 @@ export interface BackendAiModelConfig {
   timeout_seconds?: number
   thinking_enabled?: boolean
   thinking_level?: string
+  max_concurrency?: number
   canvas_managed?: boolean
   canvas_url?: string
   local_connection_id?: string
