@@ -625,3 +625,103 @@ def test_call_timeout_while_connected_does_not_abort_queued_image_batch(tmp_path
     assert executed_disconnect == ['d1']
     assert res2['image_batch']['failed'] == 2
     assert '此图片尚未发送' in res2['image_batch']['items'][1]['error']
+
+
+def test_desktop_poll_pushes_available_update_over_http_without_busy_looping(tmp_path, monkeypatch):
+    import hashlib
+    from deploy.publish_desktop import publish
+    from erp_web.services import desktop_version_policy
+
+    root = tmp_path / 'desktop-updates'
+    installer = tmp_path / 'ERP.dmg'
+    installer.write_bytes(b'installer-bytes')
+    publish(
+        root=root,
+        platform='darwin',
+        arch='arm64',
+        version='1.9.0',
+        installer=installer,
+        sha256=hashlib.sha256(installer.read_bytes()).hexdigest(),
+        policy='optional',
+    )
+    monkeypatch.setattr(desktop_version_policy, 'RELEASES', root)
+
+    # 1) 单元级验证：首次 poll 立即返回 desktop_update；同版本二次 poll 正常等待不忙等；发新版后再次立即返回。
+    broker = DesktopConnections()
+    key = broker.connect(session_hash='session-update', client='darwin-arm64/1.2.8')['connection_id']
+    try:
+        started = time.monotonic()
+        first = broker.poll(key, wait_seconds=2)
+        assert time.monotonic() - started < 0.5
+        assert first == {
+            'ok': True,
+            'calls': [],
+            'desktop_update': {'version': '1.9.0', 'minimum': '0.0.0', 'required': False},
+        }
+
+        started = time.monotonic()
+        second = broker.poll(key, wait_seconds=0.15)
+        assert time.monotonic() - started >= 0.1
+        assert second['desktop_update'] == {'version': '1.9.0', 'minimum': '0.0.0', 'required': False}
+
+        publish(
+            root=root,
+            platform='darwin',
+            arch='arm64',
+            version='1.9.1',
+            installer=installer,
+            sha256=hashlib.sha256(installer.read_bytes()).hexdigest(),
+            policy='required',
+        )
+        started = time.monotonic()
+        third = broker.poll(key, wait_seconds=2)
+        assert time.monotonic() - started < 0.5
+        assert third['desktop_update'] == {'version': '1.9.1', 'minimum': '1.9.1', 'required': True}
+    finally:
+        broker.close()
+
+    # 2) HTTP 路由级验证：X-Champion-Client 在 /api/desktop/connect 与 /api/desktop/poll 之间透传并触发推送。
+    # 降回可选策略以便 1.2.8 可以通过 connect 时的最低版本校验。
+    from deploy.publish_desktop import change_policy
+    change_policy(root, 'darwin', 'arm64', '1.9.1', 'optional', '0.0.0')
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    auth_headers = authenticated_headers(server)
+    server_thread = Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    try:
+        connect_req = urllib.request.Request(
+            base + '/api/desktop/connect',
+            data=b'{}',
+            headers={'Content-Type': 'application/json', **auth_headers, 'X-Champion-Client': 'darwin-arm64/1.2.8'},
+        )
+        with urllib.request.urlopen(connect_req, timeout=5) as resp:
+            conn_id = json.load(resp)['connection_id']
+
+        poll_req = urllib.request.Request(
+            base + '/api/desktop/poll',
+            data=b'{}',
+            headers={
+                'Content-Type': 'application/json',
+                **auth_headers,
+                'X-Champion-Client': 'darwin-arm64/1.2.8',
+                'X-Champion-Desktop': conn_id,
+            },
+        )
+        with urllib.request.urlopen(poll_req, timeout=5) as resp:
+            payload = json.load(resp)
+        assert payload['ok'] is True
+        assert payload['calls'] == []
+        assert payload['desktop_update'] == {'version': '1.9.1', 'minimum': '0.0.0', 'required': False}
+
+        disconnect_req = urllib.request.Request(
+            base + '/api/desktop/disconnect',
+            data=b'{}',
+            headers={'Content-Type': 'application/json', **auth_headers, 'X-Champion-Desktop': conn_id},
+        )
+        with urllib.request.urlopen(disconnect_req, timeout=5):
+            pass
+    finally:
+        server.shutdown()
+        server.server_close()

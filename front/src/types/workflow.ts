@@ -67,6 +67,7 @@ export {
   type BackendDesktopHandoffResolved,
   type BackendDesktopInstaller,
   type BackendDesktopInstallers,
+  type BackendDesktopUpdateNotice,
   type BackendApiResponse,
   type BackendAppStateResponse,
   type BackendDraftClaimTarget,

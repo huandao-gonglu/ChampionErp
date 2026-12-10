@@ -16,6 +16,7 @@ from .capability_errors import BusinessCapabilityError
 
 _connection = ContextVar('desktop_connection', default='')
 _connection_session = ContextVar('desktop_connection_session', default='')
+_connection_client = ContextVar('desktop_connection_client', default='')
 # 网页手动图片操作与 AI 图片/采集工具借用本账号唯一在线桌面时只开放 Canvas 图片动作与采集读取；
 # 授权写入、CLI 与本机配置仍须由桌面本机发起。
 _delegated = ContextVar('desktop_delegated', default=False)
@@ -41,6 +42,10 @@ def current_desktop_connection():
     return _connection.get()
 
 
+def current_desktop_client():
+    return _connection_client.get()
+
+
 def is_desktop_connected(connection_id: str) -> bool:
     if not connection_id:
         return False
@@ -53,6 +58,7 @@ def server_worker_context():
     context = copy_context()
     context.run(_connection.set, '')
     context.run(_connection_session.set, '')
+    context.run(_connection_client.set, '')
     context.run(_delegated.set, False)
     return context
 
@@ -69,14 +75,16 @@ def desktop_unavailable_reason(connection_id=None):
 
 
 @contextmanager
-def bind_desktop_connection(connection_id, *, session_hash=''):
+def bind_desktop_connection(connection_id, *, session_hash='', client=''):
     token = _connection.set(connection_id or '')
     session_token = _connection_session.set(session_hash or '')
+    client_token = _connection_client.set(client or '')
     flag = _delegated.set(False)
     try:
         yield
     finally:
         _delegated.reset(flag)
+        _connection_client.reset(client_token)
         _connection_session.reset(session_token)
         _connection.reset(token)
 
@@ -115,6 +123,8 @@ class _Call:
 @dataclass
 class _Connection:
     session_hash: str = ''
+    client: str = ''
+    notified_update_key: tuple[str, str] | None = None
     touched: float = field(default_factory=time.monotonic)
     queue: deque = field(default_factory=deque)
     calls: dict[str, _Call] = field(default_factory=dict)
@@ -126,22 +136,35 @@ class DesktopConnections:
     LEASE_SECONDS = 60
     RECONNECT_WAIT_SECONDS = 8.0
 
-    def __init__(self, *, session_validator=None):
+    def __init__(self, *, session_validator=None, update_checker=None):
         self.session_validator = session_validator
+        self.update_checker = update_checker
         self.condition = Condition()
         self.connections: dict[str, _Connection] = {}
         self.stopped = Event()
         self.worker = Thread(target=self._expire, name='desktop-connections', daemon=True)
         self.worker.start()
 
-    def connect(self, *, session_hash=''):
+    def _check_update(self, client: str):
+        if not client:
+            return None
+        checker = self.update_checker
+        if checker is None:
+            from .desktop_version_policy import available_update
+            checker = available_update
+        try:
+            return checker(client)
+        except Exception:
+            return None
+
+    def connect(self, *, session_hash='', client=''):
         with self.condition:
             if self.stopped.is_set():
                 raise DesktopUnavailable()
             if self.session_validator is not None and not self.session_validator(session_hash):
                 raise DesktopUnavailable('登录会话已失效，请重新登录。')
             key = secrets.token_urlsafe(32)
-            self.connections[key] = _Connection(session_hash=session_hash)
+            self.connections[key] = _Connection(session_hash=session_hash, client=str(client or ''))
             self.condition.notify_all()
             return {'ok': True, 'connection_id': key}
 
@@ -202,7 +225,7 @@ class DesktopConnections:
                     call.done.set()
             self.condition.notify_all()
 
-    def poll(self, key, *, wait_seconds=15):
+    def poll(self, key, *, wait_seconds=15, client=''):
         with self.condition:
             connection = self._get(key)
             # 网关/链路闪断后客户端可能在旧长轮询尚未退出前重发 poll；由新轮询按代次接管，
@@ -211,11 +234,20 @@ class DesktopConnections:
             my_generation = connection.poll_generation
             connection.polling = True
             connection.touched = time.monotonic()
+            if client:
+                connection.client = str(client)
+            effective_client = connection.client
+            previous_update_key = connection.notified_update_key
             self.condition.notify_all()
-            deadline = time.monotonic() + min(15, max(0, wait_seconds))
-            try:
+        deadline = time.monotonic() + min(15, max(0, wait_seconds))
+        try:
+            initial_update = self._check_update(effective_client)
+            initial_key = (initial_update['version'], initial_update['minimum']) if initial_update else None
+            has_unnotified_update = bool(initial_key and initial_key != previous_update_key)
+            with self.condition:
                 while (
                     not connection.queue
+                    and not has_unnotified_update
                     and key in self.connections
                     and connection.poll_generation == my_generation
                     and time.monotonic() < deadline
@@ -234,8 +266,18 @@ class DesktopConnections:
                     elif call and not call.done.is_set():
                         call.sent = True
                         messages.append(message)
-                return {'ok': True, 'calls': messages}
-            finally:
+                effective_client = connection.client
+            final_update = initial_update if has_unnotified_update else self._check_update(effective_client)
+            final_key = (final_update['version'], final_update['minimum']) if final_update else None
+            with self.condition:
+                if self.connections.get(key) is connection and connection.poll_generation == my_generation:
+                    connection.notified_update_key = final_key
+            response: dict[str, Any] = {'ok': True, 'calls': messages}
+            if final_update is not None:
+                response['desktop_update'] = final_update
+            return response
+        finally:
+            with self.condition:
                 if connection.poll_generation == my_generation:
                     connection.polling = False
 
@@ -401,6 +443,7 @@ def desktop_request(func):
     def wrapped(handler, *args, **kwargs):
         headers = getattr(handler, 'headers', None)
         key = str(headers.get('X-Champion-Desktop', '') or '') if headers else ''
+        client = str(headers.get('X-Champion-Client', '') or '') if headers else ''
         from urllib.parse import urlsplit
         path = urlsplit(handler.path).path
         # Electron 主进程使用原生 HTTP。普通网页不能注册执行器或领取本机调用。
@@ -431,6 +474,6 @@ def desktop_request(func):
             except DesktopUnavailable as exc:
                 handler.send_json({'ok': False, 'error': str(exc), 'error_code': exc.code}, 409)
                 return
-        with bind_desktop_connection(key, session_hash=session_hash):
+        with bind_desktop_connection(key, session_hash=session_hash, client=client):
             return func(handler, *args, **kwargs)
     return wrapped

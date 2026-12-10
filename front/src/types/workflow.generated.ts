@@ -617,6 +617,12 @@ export interface BackendDesktopInstallers {
   items: Array<BackendDesktopInstaller>
 }
 
+export interface BackendDesktopUpdateNotice {
+  version: string
+  minimum: string
+  required: boolean
+}
+
 export interface BackendApiResponse {
   schemaVersion?: number
   ok?: boolean

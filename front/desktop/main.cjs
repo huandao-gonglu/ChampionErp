@@ -252,6 +252,7 @@ async function connectAccount(backendBaseUrl) {
   const previous = desktopConnection
   const link = createAccountConnection(backendBaseUrl, runtime, {
     session: accountSession, client: desktopClient, onChange: notifyConnectionChanged,
+    onUpdateAvailable: (info) => { updates?.notifyAvailable?.(info) },
   })
   desktopConnection = link
   await previous?.stop()
@@ -492,16 +493,19 @@ async function createWindow() {
   await win.loadURL(url)
 }
 
-function showDownloadProgress(cancel, kind = 'installer') {
+function showDownloadProgress(onDismiss, kind = 'installer', { mode = 'hide' } = {}) {
   const label = kind === 'update' ? '自动更新包' : '安装包'
   const progress = new BrowserWindow({
-    width: 410, height: 145, resizable: false, autoHideMenuBar: true, title: '正在下载桌面更新',
+    width: 420, height: 150, resizable: false, autoHideMenuBar: true, title: '正在下载桌面更新',
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   })
+  const closeHint = mode === 'cancel'
+    ? '关闭此窗口将暂停下载并退出，下次打开继续下载。'
+    : '关闭此窗口将在后台继续下载，完成后会提示安装。'
   const page = '<meta charset="utf-8"><style>body{font:15px system-ui;padding:8px 18px}</style>' +
-    `<p>正在下载${label}，完成后会校验文件。</p><p>关闭此窗口可取消下载。</p>`
-  void progress.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page)).catch(cancel)
-  progress.once('closed', cancel)
+    `<p>正在下载${label}，完成后会校验文件。</p><p>${closeHint}</p>`
+  void progress.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(page)).catch(onDismiss)
+  progress.once('closed', onDismiss)
   let percent = -1
   return {
     update(value) {
@@ -512,7 +516,7 @@ function showDownloadProgress(cancel, kind = 'installer') {
       progress.setProgressBar(value)
     },
     close() {
-      progress.removeListener('closed', cancel)
+      progress.removeListener('closed', onDismiss)
       if (!progress.isDestroyed()) progress.destroy()
     },
   }

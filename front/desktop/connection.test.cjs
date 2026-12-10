@@ -4,7 +4,7 @@ const { test } = require('node:test')
 const { setTimeout: delay } = require('node:timers/promises')
 const { createAccountConnection, requestJson } = require('./connection.cjs')
 
-async function setup(t, { runtime = { cancel() {}, perform: async () => ({ id: '', ok: true, result: {} }) }, connectOptions = {} } = {}) {
+async function setup(t, { runtime = { cancel() {}, perform: async () => ({ id: '', ok: true, result: {} }) }, connectOptions = {}, onUpdateAvailable } = {}) {
   let generation = 0, valid = '', rejectRegistration = false, resultFailures = 0
   const polls = new Map(), handoffs = [], disconnects = [], results = [], connectionHeaders = []
   const auth = { headers: () => ({ Cookie: 'champion_session=test', 'X-CSRF-Token': 'test' }) }
@@ -47,7 +47,7 @@ async function setup(t, { runtime = { cancel() {}, perform: async () => ({ id: '
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = 'http://127.0.0.1:' + server.address().port
-  const link = createAccountConnection(base, runtime, { session: auth, onChange() {}, connectOptions })
+  const link = createAccountConnection(base, runtime, { session: auth, onChange() {}, onUpdateAvailable, connectOptions })
   t.after(async () => { await link.stop(); server.closeAllConnections(); server.close() })
   return {
     link, base, auth, polls, handoffs, disconnects, results, connectionHeaders,
@@ -145,4 +145,27 @@ test('登录已失效时停止后台重试', async t => {
   await assert.rejects(f.link.ensure(), { status: 401 })
   await delay(1200)
   assert.equal(f.registrations, 1)
+})
+
+test('长轮询响应携带 desktop_update 时通知 onUpdateAvailable，不影响正常任务派发', { timeout: 5000 }, async t => {
+  const notices = []
+  const runtime = {
+    cancel() {},
+    async perform(call) { return { id: call.id, ok: true, result: { ok: true } } },
+  }
+  const f = await setup(t, { runtime, onUpdateAvailable: info => notices.push(info) })
+  await f.link.ensure()
+  const id = f.link.id
+  while (!f.polls.has(id)) await delay(10)
+  const poll = f.polls.get(id)
+  f.polls.delete(id)
+  poll.writeHead(200)
+  poll.end(JSON.stringify({
+    ok: true,
+    calls: [{ id: 'ping-1', operation: 'browser.status', params: {}, timeout: 10 }],
+    desktop_update: { version: '1.10.0', minimum: '1.2.0', required: false },
+  }))
+  while (!f.results.length) await delay(10)
+  assert.deepEqual(notices, [{ version: '1.10.0', minimum: '1.2.0', required: false }])
+  assert.equal(f.results[0].id, 'ping-1')
 })

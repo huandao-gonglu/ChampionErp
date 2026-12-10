@@ -90,7 +90,7 @@ function requestJson(baseUrl, pathname, data, connectionId = '', timeoutMs = 250
 }
 
 async function connectDesktop(baseUrl, runtime, {
-  onDisconnected = () => {}, session, client = '',
+  onDisconnected = () => {}, onUpdateAvailable = () => {}, session, client = '',
   pollTimeoutMs = 35000, pollRetryBudgetMs = 40000, resultTimeoutMs = 90000,
   pollRetryDelaysMs = [500, 1000, 2000, 3000], resultRetryDelaysMs = [1000, 2000, 4000],
 } = {}) {
@@ -153,6 +153,9 @@ async function connectDesktop(baseUrl, runtime, {
         if (!Array.isArray(result.calls)) throw new Error('后端调用列表无效。')
         transientSince = 0
         transientAttempt = 0
+        if (result.desktop_update && typeof result.desktop_update === 'object' && typeof result.desktop_update.version === 'string') {
+          try { onUpdateAvailable(result.desktop_update) } catch { /* 忽略更新通知异常，不中断长轮询。 */ }
+        }
         for (const call of result.calls) {
           if (stopped) break
           if (call.cancel) runtime.cancel(call.id)
@@ -183,7 +186,7 @@ async function connectDesktop(baseUrl, runtime, {
 }
 
 // 一个 ERP 登录会话只维护一个连接。只重建传输通道，已经发出的业务操作不重放。
-function createAccountConnection(baseUrl, runtime, { session, client, onChange, connectOptions } = {}) {
+function createAccountConnection(baseUrl, runtime, { session, client, onChange, onUpdateAvailable, connectOptions } = {}) {
   const headers = session.headers()
   const auth = { headers: () => headers }
   let current, pending, timer, stopped = false, retryMs = 1000
@@ -211,7 +214,7 @@ function createAccountConnection(baseUrl, runtime, { session, client, onChange, 
     }
     if (stopped) throw new Error('桌面会话已结束。')
     if (current?.id) return
-    const link = await connectDesktop(baseUrl, runtime, { ...connectOptions, session: auth, client,
+    const link = await connectDesktop(baseUrl, runtime, { ...connectOptions, session: auth, client, onUpdateAvailable,
       onDisconnected(error) {
         if (stopped || current !== link) return
         current = undefined

@@ -208,11 +208,11 @@ Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model
 
 统一发布默认分发可选桌面更新，构建用 Mac 同样通过客户端升级。`--server-only` 跳过桌面打包和分发；本地需忽略工作区未提交修改仅按 `HEAD` 构建时可加 `--allow-dirty`，CI 环境可通过 `--known-hosts` 指定独立主机公钥文件。`.github/workflows/release.yml` 复用同一 `scripts/release.py` 入口按 `server-only`（`ubuntu-latest`）与 `full`（`macos-15` 导入固定自签 `.p12` 证书）分流发布。
 桌面版本发布由 `scripts/release.py` 和 `deploy/publish_desktop.py` 写入同一套平台/架构清单，Nginx 独立提供安装包。
-`front/desktop/updates.cjs` 负责检查、下载、校验及过期缓存清理。符合条件的 Mac 可在业务运行中下载 ZIP 后直接「立即安装并重启」（先经原生更新器完成验签与暂存并展示状态窗，成功后再经 `main.cjs` 优雅停机释放 `desktopConnection`/`runtime`/`embeddedBrowser`，再调用 `quitAndInstall`；存在在途本机任务时提前提醒确认，验签失败不中断当前会话），也可选择「稍后」在菜单或下次启动时复用缓存一键安装；
+`front/desktop/updates.cjs` 负责检查、断点续传下载、后台静默预下载、校验及过期缓存清理。下载使用固定 `.part` 与 `.part.json` 配合 HTTP `Range`/`If-Range` 与无数据空闲超时自动续传（仅校验失败或清单变更时清理，中断保留断点）；同一路径下载任务单飞复用，关闭常规进度窗仅隐藏并转入后台继续下载（强制启动更新除外），完成后自动弹出安装提示。登录在线期间，服务端 `desktop_connection_service.DesktopConnections.poll` 复用 `services/desktop_version_policy.available_update`（按 `latest.json` stat 缓存）在长轮询响应附带 `desktop_update` 通知客户端，客户端 `connection.cjs` 触发 `updates.notifyAvailable`（及 30 分钟 `watch()` 兜底）经随机延迟静默下载目标包并在校验落盘后弹窗提示安装（不阻塞窗口关闭退出）。符合条件的 Mac 可在业务运行中自动预下载或手动下载 ZIP 后直接「立即安装并重启」（先经原生更新器完成验签与暂存并展示状态窗，成功后再经 `main.cjs` 优雅停机释放 `desktopConnection`/`runtime`/`embeddedBrowser`，再调用 `quitAndInstall`；存在在途本机任务时提前提醒确认，验签失败不中断当前会话），也可选择「稍后」在菜单或下次启动时复用缓存一键安装；
 `update-signature.cjs` 共用固定自签身份并核验原生更新资格，
 `native-update-feed.cjs` 只向原生更新器提供已校验的本机 ZIP，退出替换和重启由 Electron / Squirrel 负责。
 自签和 Developer ID 均分发 DMG 与 ZIP；原生隔离验收入口为 `scripts/test_desktop_auto_update.py`。
-`services/desktop_version_policy.py` 在已上报版本的桌面新提交上执行最低版本规则。
+`services/desktop_version_policy.py` 在已上报版本的桌面新提交上执行最低版本规则，并向在线长轮询提供当前可用版本通知。
 桌面回执和网页继续使用原入口。发布与撤回见[桌面更新发布服务](server-deployment.md#桌面更新发布服务)。
 
 部署、配置、迁移门禁和隔离验收见 [桌面与统一后端](desktop-packaging.md)；当前服务器、访问通道及备份位置见 [服务器部署记录](server-deployment.md)。

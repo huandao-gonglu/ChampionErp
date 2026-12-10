@@ -45,6 +45,12 @@ class DesktopInstallers(TypedDict):
     items: list[DesktopInstaller]
 
 
+class DesktopUpdateNotice(TypedDict):
+    version: str
+    minimum: str
+    required: bool
+
+
 class ApiResponse(TypedDict, total=False):
     schemaVersion: int
     ok: bool

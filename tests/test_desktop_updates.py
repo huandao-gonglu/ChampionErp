@@ -61,3 +61,37 @@ def test_signed_zip_is_published_in_immutable_native_feed(tmp_path):
     assert manifest['macZip']['file'] == 'update.zip'
     feed = json.loads((root / 'darwin-x64/1.2.8/native.json').read_text())
     assert feed['url'] == 'https://hdgl.cc.cd/desktop-updates/darwin-x64/1.2.8/update.zip'
+
+
+def test_available_update_caches_by_stat_refreshes_on_publish_and_handles_invalid_files(tmp_path, monkeypatch):
+    root = tmp_path / 'public/desktop-updates'
+    installer = tmp_path / 'test.dmg'
+    installer.write_bytes(b'macOS installer')
+    args = dict(root=root, installer=installer, platform='darwin', arch='arm64',
+                sha256=hashlib.sha256(installer.read_bytes()).hexdigest())
+    monkeypatch.setattr(desktop_version_policy, 'RELEASES', root)
+
+    assert desktop_version_policy.available_update('') is None
+    assert desktop_version_policy.available_update('invalid-client') is None
+    assert desktop_version_policy.available_update('darwin-arm64/1.2.8') is None
+
+    publish(**args, version='1.3.0', policy='optional')
+    assert desktop_version_policy.available_update('darwin-arm64/1.2.8') == {
+        'version': '1.3.0', 'minimum': '0.0.0', 'required': False,
+    }
+    assert desktop_version_policy.available_update('darwin-arm64/1.3.0') is None
+    assert desktop_version_policy.available_update('darwin-arm64/1.3.1') is None
+    assert desktop_version_policy.available_update('win32-x64/1.2.8') is None
+
+    # 原子替换 latest.json（提升为强制策略并发布新版）后缓存自动失效并返回最新策略。
+    publish(**args, version='1.3.1', policy='required')
+    assert desktop_version_policy.available_update('darwin-arm64/1.2.8') == {
+        'version': '1.3.1', 'minimum': '1.3.1', 'required': True,
+    }
+    assert desktop_version_policy.available_update('darwin-arm64/1.3.0') == {
+        'version': '1.3.1', 'minimum': '1.3.1', 'required': True,
+    }
+
+    # 清单损坏时 available_update 静默返回 None，不中断在线长轮询。
+    (root / 'darwin-arm64/latest.json').write_text('{bad-json', encoding='utf-8')
+    assert desktop_version_policy.available_update('darwin-arm64/1.2.8') is None

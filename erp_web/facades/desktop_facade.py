@@ -1,6 +1,6 @@
 """桌面连接 HTTP 边界；关联由进程内连接服务管理。"""
 from erp_web.context import get_context
-from erp_web.services.desktop_connection_service import current_desktop_connection
+from erp_web.services.desktop_connection_service import current_desktop_client, current_desktop_connection
 from erp_web.services.account_request import current_session
 from erp_web.schemas.api import DesktopInstallers
 from erp_web.services.desktop_version_policy import available_installers
@@ -8,11 +8,17 @@ from erp_web.services.desktop_version_policy import available_installers
 
 def connect(body):
     session = current_session()
-    return get_context().desktop_connections.connect(session_hash=session.token_hash if session else '')
+    return get_context().desktop_connections.connect(
+        session_hash=session.token_hash if session else '',
+        client=current_desktop_client(),
+    )
 
 
 def poll(body):
-    return get_context().desktop_connections.poll(current_desktop_connection())
+    return get_context().desktop_connections.poll(
+        current_desktop_connection(),
+        client=current_desktop_client(),
+    )
 
 
 def complete(body):
