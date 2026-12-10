@@ -143,14 +143,31 @@ def _reachable_same_module_sources(entry, *, max_functions: int = 60) -> list[st
     return sources
 
 
+_READ_ONLY_DERIVED_CACHE_CALLS: dict[str, tuple[str, ...]] = {
+    # 发布预检不改写业务字段、不改 updated_at、不触达外部写接口，但在写权限会话下
+    # 允许按 CAS 同步派生 last_precheck/list_summary 投影供草稿箱展示；只读会话下禁止写入。
+    "product_publish_validate": ("persist_draft_precheck_if_current(",),
+    "product_publish_validate_batch": ("persist_draft_precheck_if_current(",),
+}
+
+
 def test_read_only_capabilities_have_no_write_side_effects() -> None:
     offenders: list[str] = []
     for name, tool in APPLICATION_CAPABILITY_CATALOG.tools.items():
         if tool.definition.side_effect != "none":
             continue
+        allowed_calls = _READ_ONLY_DERIVED_CACHE_CALLS.get(name, ())
+        if allowed_calls:
+            entry_source = inspect.getsource(tool.function)
+            assert "execution.allow_write" in entry_source, (
+                f"{name} 同步派生预检投影时必须受 execution.allow_write 约束"
+            )
         for source in _reachable_same_module_sources(tool.function):
+            sanitized = source
+            for allowed in allowed_calls:
+                sanitized = sanitized.replace(allowed, "")
             for pattern in _READ_ONLY_FORBIDDEN_WRITE_PATTERNS:
-                if pattern.search(source):
+                if pattern.search(sanitized):
                     offenders.append(f"{name}: {pattern.pattern}")
     assert offenders == [], (
         "只读能力（side_effect='none'）不得写持久化状态或外部世界：\n"

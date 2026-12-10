@@ -37,6 +37,7 @@ from erp_web.schemas.image_capabilities import (
     ImageTranslateRequest,
 )
 from erp_web.services import ai_direct_request_service, ai_model_config, image_service
+from erp_web.services.ai_model_errors import direct_model_error_payload
 from erp_web.services.chat_images import user_images
 from erp_web.services.image_content import ContactSheetTile, build_contact_sheets, image_content
 from erp_web.services.image_source import read_source_image, source_image_path
@@ -235,6 +236,60 @@ def _collect_image_sku_metadata(
     return sku_ids_by_asset, sku_names_by_asset, bundle_sku_ids_by_asset, draft_relevant_assets
 
 
+def _call_image_read_model(
+    *,
+    app_dir,
+    model: dict[str, Any],
+    prompt: str,
+    instructions: str,
+    generation_settings: dict[str, Any] | None,
+    timeout_seconds: float,
+    image: BinaryContent,
+    images: list[BinaryContent] | tuple[BinaryContent, ...] = (),
+) -> str:
+    """调用识图直连模型并把超时与模型故障映射为可读、可归属的 BusinessCapabilityError。"""
+    model_id = str(model.get("id") or "").strip()
+    model_name = str(model.get("name") or model.get("model") or model_id).strip()
+    try:
+        return ai_direct_request_service.image_to_text(
+            app_dir=app_dir,
+            use_case_id="global.chat",
+            model=model,
+            prompt=prompt,
+            generation_settings=generation_settings,
+            instructions=instructions,
+            image=image,
+            images=images,
+            timeout_seconds=timeout_seconds,
+        )
+    except TimeoutError:
+        raise BusinessCapabilityError(
+            "IMAGE_READ_TIMEOUT",
+            "识图模型请求超时，请稍后重试或缩小图片范围。",
+            retryable=True,
+        ) from None
+    except Exception as exc:
+        payload = direct_model_error_payload(
+            exc,
+            use_case_id="global.chat",
+            model_id=model_id,
+            model_name=model_name,
+        )
+        if payload is None:
+            raise
+        code = str(payload.get("code") or "IMAGE_READ_MODEL_FAILED")
+        message = str(payload.get("message") or "识图模型请求失败。")
+        if code == "AIModelRequestError" and ("timed out" in message.lower() or "timeout" in message.lower()):
+            code = "IMAGE_READ_TIMEOUT"
+            message = f"识图模型请求超时，请稍后重试或缩小图片范围。（{message}）"
+        raise BusinessCapabilityError(
+            code,
+            message,
+            retryable=bool(payload.get("retryable")),
+            details=payload.get("details") if isinstance(payload.get("details"), dict) else None,
+        ) from None
+
+
 def _tile_tag(
     item: dict[str, Any],
     *,
@@ -327,8 +382,10 @@ def product_image_read(
             raise BusinessCapabilityError("IMAGE_SOURCE_UNAVAILABLE", "图片无法读取，请检查商品原图或重新上传。") from None
         binding = ai_model_config.ai_use_case_binding(config, "global.chat")
         timeout = binding.get("timeout_override_seconds") or model.get("timeout_seconds") or 60
-        text = ai_direct_request_service.image_to_text(
-            app_dir=context.paths.app_dir, use_case_id="global.chat", model=model, prompt=request.question,
+        text = _call_image_read_model(
+            app_dir=context.paths.app_dir,
+            model=model,
+            prompt=request.question,
             generation_settings=binding.get("generation"),
             instructions=(
                 "根据原图回答问题，保留可辨认文字的原文、型号、单位和数字，模糊处标明无法辨认。"
@@ -430,9 +487,8 @@ def product_image_read(
     )
     binding = ai_model_config.ai_use_case_binding(config, "global.chat")
     timeout = binding.get("timeout_override_seconds") or model.get("timeout_seconds") or 60
-    text = ai_direct_request_service.image_to_text(
+    text = _call_image_read_model(
         app_dir=context.paths.app_dir,
-        use_case_id="global.chat",
         model=model,
         prompt=locate_prompt,
         generation_settings=binding.get("generation"),

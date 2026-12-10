@@ -565,3 +565,63 @@ def test_overlapping_desktop_poll_supersedes_orphaned_waiter_without_400_or_drop
 
     monkeypatch.setitem(desktop_routes.POST_HANDLERS, '/api/desktop/poll', lambda _body: {'ok': True, 'calls': []})
     assert desktop_routes.handle_post(DisconnectedHandler(), urlsplit('/api/desktop/poll')) is True
+
+
+def test_call_timeout_while_connected_does_not_abort_queued_image_batch(tmp_path):
+    from erp_web.services.image_batch_service import run_image_batch
+    from erp_web.stores.image_batch_store import ImageBatchStore
+
+    broker = DesktopConnections()
+    key = broker.connect(session_hash='session-timeout')['connection_id']
+    try:
+        with bind_desktop_connection(key, session_hash='session-timeout'):
+            with pytest.raises(DesktopUnavailable) as exc_info:
+                broker.call('canvas.edit', {'model': {'id': 'gemini_canvas_browser'}, 'prompt': 'p', 'images': []}, timeout=0.05)
+        assert exc_info.value.code == 'DESKTOP_CALL_TIMEOUT'
+        assert exc_info.value.outcome_unknown is False
+    finally:
+        broker.close()
+
+    # 1) 单图超时（DESKTOP_CALL_TIMEOUT）不应连坐中止同批次后续排队图片。
+    store = ImageBatchStore(tmp_path / 'batches.sqlite3')
+    executed: list[str] = []
+
+    def process_with_timeout(source: dict) -> dict:
+        executed.append(source['id'])
+        if source['id'] == 's1':
+            raise DesktopUnavailable('等待本机操作超时，此操作尚未发送到桌面端。', outcome_unknown=False, code='DESKTOP_CALL_TIMEOUT')
+        return {'ok': True, 'imagePoolItems': [{'id': f"out-{source['id']}", 'preview_url': 'https://example.test/ok.png'}]}
+
+    res1 = run_image_batch(
+        store=store,
+        app_dir=tmp_path,
+        product_id='prod-1',
+        prompt='test',
+        sources=[{'id': 's1'}, {'id': 's2'}],
+        process=process_with_timeout,
+        persist=lambda _r: None,
+        max_workers=1,
+    )
+    assert executed == ['s1', 's2']
+    assert res1['image_batch']['success'] == 1 and res1['image_batch']['failed'] == 1
+
+    # 2) 真实桌面断连（DESKTOP_UNAVAILABLE）仍立即中止同批次未发送排队图。
+    executed_disconnect: list[str] = []
+
+    def process_with_disconnect(source: dict) -> dict:
+        executed_disconnect.append(source['id'])
+        raise DesktopUnavailable('发起操作的桌面连接已断开，请在原桌面端重新登录。')
+
+    res2 = run_image_batch(
+        store=store,
+        app_dir=tmp_path,
+        product_id='prod-1',
+        prompt='test',
+        sources=[{'id': 'd1'}, {'id': 'd2'}],
+        process=process_with_disconnect,
+        persist=lambda _r: None,
+        max_workers=1,
+    )
+    assert executed_disconnect == ['d1']
+    assert res2['image_batch']['failed'] == 2
+    assert '此图片尚未发送' in res2['image_batch']['items'][1]['error']

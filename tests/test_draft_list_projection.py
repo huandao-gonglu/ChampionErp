@@ -653,3 +653,121 @@ def test_products_index_http_etag_304_and_invalidation(app_dir: Path, monkeypatc
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_publish_validate_tool_persists_precheck_with_cas_and_busts_draft_list_etag(
+    app_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timedelta, timezone
+    from erp_web.runtime_units import publish_capabilities
+    from erp_web.runtime_units.draft_publish_context import persist_draft_precheck_if_current
+    from erp_web.schemas.ai_trace import AiExecutionContext
+    from erp_web.schemas.publish_capabilities import (
+        ProductPublishValidateBatchRequest,
+        ProductPublishValidateRequest,
+    )
+
+    ctx = get_context()
+    product_id, draft_id = _seed_rich_draft(ctx)
+    # 清除初始预检，模拟 AI 完成类目/文案/图片/属性/核价后尚未预检的状态。
+    draft = ctx.db.load_draft_model(draft_id)
+    draft["status"] = "category_ready"
+    draft["last_precheck"] = {}
+    draft["target_sites"][0]["last_precheck"] = {}
+    draft["target_sites"][0]["status"] = "category_ready"
+    ctx.db.upsert_draft_model(product_id, "yandex", draft)
+    before_draft = ctx.db.load_draft_model(draft_id)
+    original_updated_at = before_draft["updated_at"]
+
+    rows_before = ctx.products.load_draft_list_rows(scope="all")
+    row_before = next(r for r in rows_before if r["draft_id"] == draft_id)
+    assert row_before["progress"]["completed_steps"] == 5
+    etag_before = ctx.products.draft_list_etag()
+
+    class _PassAdapter:
+        def validate_draft(self, _prepared, _cfg):
+            return {"platform": "yandex", "ok": True, "errors": [], "warnings": [], "checked_at": "2026-12-09T08:00:00Z"}
+
+        def build_payload(self, _prepared, _cfg):
+            return {"offer_id": "SKU-001", "price": "1990"}
+
+        def validate_payload(self, _payload, _cfg, allow_pending_images=False):
+            return []
+
+    from types import SimpleNamespace
+    monkeypatch.setattr(publish_capabilities, "publishing_adapter_for", lambda _p: _PassAdapter())
+    monkeypatch.setattr(
+        publish_capabilities,
+        "resolve_publish_store_binding",
+        lambda _p, _cfg: SimpleNamespace(identity="yandex:shop-1", label="Yandex Shop"),
+    )
+
+    scope = publish_capabilities.PublishCapabilityScope(context=ctx, publishing_bus=None)  # type: ignore[arg-type]
+    deadline = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    # 1) 只读会话（allow_write=False）不写回预检状态。
+    ro_exec = AiExecutionContext(
+        task_run_id="run-ro",
+        attempt_id="att-ro",
+        deadline_at=deadline,
+        budget_profile="global.chat.default",
+        actor_id="local-user",
+        tenant_id="local",
+        permissions=frozenset({"product.publish"}),
+        allow_write=False,
+    )
+    ro_res = publish_capabilities.product_publish_validate(
+        ProductPublishValidateRequest(draft_id=draft_id, platform="yandex", site="global"),
+        scope=scope,
+        execution=ro_exec,
+    )
+    assert ro_res.passed is True
+    assert ctx.db.load_draft_model(draft_id)["target_sites"][0]["last_precheck"] == {}
+
+    # 2) 写权限会话（allow_write=True）调用批量预检后同步派生预检，不改 updated_at 且 ETag 立即刷新。
+    rw_exec = AiExecutionContext(
+        task_run_id="run-rw",
+        attempt_id="att-rw",
+        deadline_at=deadline,
+        budget_profile="global.chat.default",
+        actor_id="local-user",
+        tenant_id="local",
+        permissions=frozenset({"product.publish"}),
+        allow_write=True,
+    )
+    batch_res = publish_capabilities.product_publish_validate_batch(
+        ProductPublishValidateBatchRequest(draft_ids=[draft_id]),
+        scope=scope,
+        execution=rw_exec,
+    )
+    assert batch_res.passed_count == 1
+    after_draft = ctx.db.load_draft_model(draft_id)
+    assert after_draft["updated_at"] == original_updated_at
+    assert after_draft["target_sites"][0]["last_precheck"]["ok"] is True
+    assert after_draft["target_sites"][0]["status"] == "ready_to_publish"
+
+    rows_after = ctx.products.load_draft_list_rows(scope="all")
+    row_after = next(r for r in rows_after if r["draft_id"] == draft_id)
+    assert row_after["progress"]["completed_steps"] == 6
+    assert row_after["progress"]["prep_stage"] == "ready_to_publish"
+    assert ctx.products.draft_list_etag() != etag_before
+
+    # 3) 并发编辑导致版本变化时，CAS 拒绝落盘过期预检结果，绝不覆盖新内容。
+    stale_context = {
+        "draft": after_draft,
+        "target": after_draft["target_sites"][0],
+        "platform": "yandex",
+        "site": "global",
+    }
+    edited = ctx.db.load_draft_model(draft_id)
+    edited["title"] = "并发修改后的新标题"
+    ctx.db.upsert_draft_model(product_id, "yandex", edited)
+    persisted = persist_draft_precheck_if_current(
+        stale_context,
+        {"platform": "yandex", "ok": False, "errors": [{"code": "STALE", "message": "旧预检"}], "warnings": []},
+        context=ctx,
+    )
+    assert persisted is False
+    reloaded = ctx.db.load_draft_model(draft_id)
+    assert reloaded["title"] == "并发修改后的新标题"

@@ -23,6 +23,7 @@ from erp_web.services import image_set_service, image_translate_service
 from erp_web.services.ai_model_errors import safe_model_error_text
 from erp_web.services.ai_run_cancellation import check_cancellation
 from erp_web.services.capability_errors import BusinessCapabilityError
+from erp_web.services.external_request_context import request_operation
 from erp_web.services.image_batch_service import run_image_batch
 from erp_web.services.operation_availability import ImageDesktopRequired, require_model_platform
 
@@ -360,20 +361,29 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
         store.start_preparation(queued, request.model_dump_json())
 
     def generate():
-        try:
-            result = _generate(
-                request, context, product, draft, plan, fingerprint, batch_id, config,
-                synthesized_count, retained_items=retained_items,
-            )
-        except Exception as exc:
-            result = _response(
-                draft_id, fingerprint, "failed",
-                safe_model_error_text(str(exc)) or "图片准备失败。",
-                batch=store.get(batch_id),
-                synthesized_sku_count=synthesized_count,
-                planned_count=len(plan.pages),
-            )
-        store.finish_preparation(result.model_copy(update={"batch_id": batch_id}))
+        # 后台套图任务独立于触发它的单轮 AI 对话或 HTTP 请求生命周期：
+        # 必须剥离父 request_operation 的 deadline_at 与外部请求上限，
+        # 避免多草稿长耗时生图撞上对话总超时而集体熔断；账号空间与桌面连接上下文仍经 copy_context 保留。
+        with request_operation(
+            "draft_image_prepare",
+            operation_id=batch_id,
+            trigger="background",
+            detach=True,
+        ):
+            try:
+                result = _generate(
+                    request, context, product, draft, plan, fingerprint, batch_id, config,
+                    synthesized_count, retained_items=retained_items,
+                )
+            except Exception as exc:
+                result = _response(
+                    draft_id, fingerprint, "failed",
+                    safe_model_error_text(str(exc)) or "图片准备失败。",
+                    batch=store.get(batch_id),
+                    synthesized_sku_count=synthesized_count,
+                    planned_count=len(plan.pages),
+                )
+            store.finish_preparation(result.model_copy(update={"batch_id": batch_id}))
 
     try:
         release_guard.start_thread("图片批次", "draft-image-prepare", generate)

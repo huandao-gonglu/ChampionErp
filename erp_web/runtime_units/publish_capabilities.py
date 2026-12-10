@@ -16,6 +16,7 @@ from erp_web.product_model import (
 )
 from erp_web.runtime_units.draft_publish_context import (
     load_required_draft_publish_context,
+    persist_draft_precheck_if_current,
     save_draft_precheck_result,
 )
 from erp_web.runtime_units.publish_adapter import (
@@ -429,10 +430,19 @@ def validate_product_publish(
     request: ProductPublishValidateRequest,
     *,
     context: AppContext | None = None,
+    persist_precheck: bool = False,
 ) -> ProductPublishValidationResult:
     """复用平台 adapter 完成草稿预检、payload 校验与摘要 digest。"""
 
-    return evaluate_publish_validation(request, context=context).result
+    active_context = context or get_context()
+    evaluation = evaluate_publish_validation(request, context=active_context)
+    if persist_precheck:
+        persist_draft_precheck_if_current(
+            evaluation.context,
+            evaluation.precheck,
+            context=active_context,
+        )
+    return evaluation.result
 
 
 def validate_products_publish_batch(
@@ -440,6 +450,7 @@ def validate_products_publish_batch(
     *,
     context: AppContext | None = None,
     max_workers: int = _BATCH_VALIDATE_MAX_WORKERS,
+    persist_precheck: bool = False,
 ) -> ProductPublishValidateBatchResult:
     """并发对多份草稿执行只读发布校验，并在本批内共享只读配置与本地 SKU 索引。"""
 
@@ -459,6 +470,12 @@ def validate_products_publish_batch(
                 context=active_context,
                 validation_session=shared_session,
             )
+            if persist_precheck:
+                persist_draft_precheck_if_current(
+                    evaluation.context,
+                    evaluation.precheck,
+                    context=active_context,
+                )
             result = evaluation.result
             sku_count = len(result.summary.sku_items)
             if not request.include_sku_summaries and sku_count:
@@ -677,7 +694,8 @@ PRODUCT_PUBLISH_REQUEST_TOOL = "product_publish_request"
     name=PRODUCT_PUBLISH_VALIDATE_TOOL,
     description=(
         "对草稿目标市场执行确定性发布校验，检查业务字段、源图与图床配置就绪状态，返回摘要、校验错误与 "
-        "validation_digest；严格只读，不上传图片、不提交发布。通过后可直接提交发布（水印合成与图片上传在提交发布时自动完成）。"
+        "validation_digest；不上传图片、不提交发布，也不修改业务字段，写权限会话下同步派生预检进度供草稿箱展示。"
+        "通过后可直接提交发布（水印合成与图片上传在提交发布时自动完成）。"
     ),
     permission="product.publish",
     side_effect="none",
@@ -687,15 +705,21 @@ PRODUCT_PUBLISH_REQUEST_TOOL = "product_publish_request"
 def product_publish_validate(
     request: ProductPublishValidateRequest,
     scope: Annotated[PublishCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
 ) -> ProductPublishValidationResult:
-    return validate_product_publish(request, context=scope.context)
+    return validate_product_publish(
+        request,
+        context=scope.context,
+        persist_precheck=bool(execution.allow_write),
+    )
 
 
 @ai_tool(
     name=PRODUCT_PUBLISH_VALIDATE_BATCH_TOOL,
     description=(
-        "批量并发对多份草稿执行只读发布校验，在服务端共享配置与本地 SKU 索引缓存并返回逐草稿预检摘要、错误与 digest；"
-        "多份草稿统一预检优先调用本工具，避免在脚本里高并发循环调用单个 product_publish_validate。严格只读，不上传图片、不提交发布。"
+        "批量并发对多份草稿执行发布校验，在服务端共享配置与本地 SKU 索引缓存并返回逐草稿预检摘要、错误与 digest；"
+        "多份草稿统一预检优先调用本工具，避免在脚本里高并发循环调用单个 product_publish_validate。"
+        "不上传图片、不提交发布，也不修改业务字段；写权限会话下按版本 CAS 同步派生预检进度供草稿箱展示。"
     ),
     permission="product.publish",
     side_effect="none",
@@ -705,8 +729,13 @@ def product_publish_validate(
 def product_publish_validate_batch(
     request: ProductPublishValidateBatchRequest,
     scope: Annotated[PublishCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
 ) -> ProductPublishValidateBatchResult:
-    return validate_products_publish_batch(request, context=scope.context)
+    return validate_products_publish_batch(
+        request,
+        context=scope.context,
+        persist_precheck=bool(execution.allow_write),
+    )
 
 
 def _publish_request_approval_snapshot(

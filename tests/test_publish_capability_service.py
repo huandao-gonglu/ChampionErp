@@ -581,3 +581,60 @@ def test_publish_validate_returns_structured_hard_errors(
     evaluation = publish_capabilities.evaluate_publish_validation(request)
     assert evaluation.precheck["ok"] is False
     assert evaluation.approved_payload is None
+
+
+def test_publish_validation_session_singleflight_prevents_concurrent_duplicate_sku_index_scans(
+    monkeypatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+    from erp_web.runtime_units import publish_validation_session as session_mod
+
+    query_count = 0
+    query_lock = threading.Lock()
+    barrier = threading.Barrier(8)
+
+    class _FakeCursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, _params=()):
+            nonlocal query_count
+            if "FROM platform_drafts" in sql:
+                with query_lock:
+                    query_count += 1
+                time.sleep(0.05)
+                return _FakeCursor([{"draft_id": "other-draft", "sku": "SKU-DUP"}])
+            return _FakeCursor([])
+
+    fake_ctx = SimpleNamespace(db=SimpleNamespace(_connect=lambda: _FakeConn()))
+    monkeypatch.setattr(session_mod, "get_context", lambda: fake_ctx)
+
+    shared = session_mod.PublishValidationSession()
+
+    def _worker() -> str:
+        group_view = shared.for_sku_group()
+        barrier.wait(timeout=2)
+        return group_view.local_sku_conflict(
+            "yandex",
+            "SKU-DUP",
+            account_id="acct-1",
+            exclude_draft_id="my-draft",
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = [future.result(timeout=5) for future in [pool.submit(_worker) for _ in range(8)]]
+
+    assert query_count == 1
+    assert all("other-draft" in msg for msg in results)

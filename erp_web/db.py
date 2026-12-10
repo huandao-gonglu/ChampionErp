@@ -859,6 +859,7 @@ def build_draft_list_summary(
             "publish_status": publish_status,
         }]
 
+    precheck_timestamps: list[str] = []
     targets: list[dict[str, Any]] = []
     for raw_target in target_dicts:
         t_platform = str(raw_target.get("platform") or platform_default).strip().lower()
@@ -872,6 +873,11 @@ def build_draft_list_summary(
         cat_block = raw_target.get("category_block") if isinstance(raw_target.get("category_block"), dict) else (
             raw_target.get("categoryBlock") if isinstance(raw_target.get("categoryBlock"), dict) else {}
         )
+        raw_precheck = raw_target.get("last_precheck") or raw_target.get("lastPrecheck")
+        if isinstance(raw_precheck, dict):
+            ts = str(raw_precheck.get("persisted_at") or raw_precheck.get("checked_at") or "").strip()
+            if ts:
+                precheck_timestamps.append(ts)
         entry: dict[str, Any] = {
             "platform": t_platform,
             "site": t_site,
@@ -884,7 +890,7 @@ def build_draft_list_summary(
             "category_block": cat_block,
             "attribute_count": attr_count,
             "review_attribute_count": _summary_review_attr_count(raw_target.get("validation_errors")),
-            **_extract_precheck_summary(raw_target.get("last_precheck") or raw_target.get("lastPrecheck")),
+            **_extract_precheck_summary(raw_precheck),
         }
         raw_sts = raw_target.get("sites_to_sell") if isinstance(raw_target.get("sites_to_sell"), list) else (
             raw_target.get("sitesToSell") if isinstance(raw_target.get("sitesToSell"), list) else None
@@ -900,6 +906,13 @@ def build_draft_list_summary(
             ]
         targets.append(entry)
 
+    top_precheck = data.get("last_precheck") or data.get("lastPrecheck")
+    if isinstance(top_precheck, dict):
+        top_ts = str(top_precheck.get("persisted_at") or top_precheck.get("checked_at") or "").strip()
+        if top_ts:
+            precheck_timestamps.append(top_ts)
+    precheck_checked_at = max(precheck_timestamps) if precheck_timestamps else ""
+
     return {
         "v": _DRAFT_LIST_SUMMARY_VERSION,
         "source_product_id": str(data.get("source_product_id") or "").strip(),
@@ -912,6 +925,7 @@ def build_draft_list_summary(
         "image_preparation_mode": str(image_prep.get("mode") or "").strip(),
         "images_manually_modified_at": str(data.get("images_manually_modified_at") or "").strip(),
         "publish_status": publish_status,
+        "precheck_checked_at": precheck_checked_at,
         "selected_sku_pricing": selected_sku_pricing,
         "targets": targets,
     }
@@ -2145,6 +2159,84 @@ class ErpDatabase:
             conn.commit()
         return draft_id
 
+    def update_draft_precheck_if_current(
+        self,
+        draft_id: str,
+        expected_updated_at: str,
+        draft: dict[str, Any],
+    ) -> bool:
+        """仅当草稿版本未变时同步派生预检投影，不改 updated_at，不覆盖并发业务编辑。"""
+        clean_id = str(draft_id or "").strip()
+        expected = str(expected_updated_at or "").strip()
+        if not clean_id or not expected:
+            return False
+        draft_copy = dict(_dict(draft))
+        validate_platform_draft_root_fields(draft_copy)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT product_id, platform, updated_at, draft_json FROM platform_drafts WHERE draft_id = ?",
+                (clean_id,),
+            ).fetchone()
+            if not existing or str(existing["updated_at"] or "").strip() != expected:
+                conn.rollback()
+                return False
+            product_id = str(existing["product_id"] or "").strip()
+            platform = str(existing["platform"] or draft_copy.get("platform") or "").strip().lower()
+            if not product_id or platform not in PLATFORMS:
+                conn.rollback()
+                return False
+            product_row = conn.execute(
+                "SELECT json_extract(product_json, '$.sku_items') AS sku_items_json FROM products WHERE product_id = ?",
+                (product_id,),
+            ).fetchone()
+            product_sku_items = (
+                _list(json_loads(product_row["sku_items_json"], []))
+                if product_row
+                else []
+            )
+            normalized = normalize_platform_draft(
+                draft_copy,
+                platform,
+                {"product_id": product_id, "sku_items": product_sku_items},
+            )
+            normalized["draft_id"] = clean_id
+            normalized["platform"] = platform
+            normalized["platforms"] = _draft_platforms(normalized, platform)
+            normalized = retain_sku_publications(
+                _load_current_draft_json(existing["draft_json"]),
+                normalized,
+            )
+            site = str(normalized.get("site") or normalized.get("site_id") or "").strip()
+            status_val = _draft_status(normalized)
+            stored_payload = _draft_storage_payload(normalized)
+            summary_json = _draft_list_summary_json(
+                stored_payload,
+                primary_platform=platform,
+                primary_site=site,
+                raw_status=status_val,
+            )
+            cursor = conn.execute(
+                """
+                UPDATE platform_drafts
+                SET status = ?, draft_json = ?, list_summary_json = ?
+                WHERE draft_id = ? AND updated_at = ?
+                """,
+                (
+                    status_val,
+                    json_dumps(stored_payload),
+                    summary_json,
+                    clean_id,
+                    expected,
+                ),
+            )
+            updated = int(cursor.rowcount or 0) > 0
+            if updated:
+                conn.commit()
+            else:
+                conn.rollback()
+            return updated
+
     def _load_media(
         self, conn: sqlite3.Connection, product_id: str
     ) -> list[dict[str, Any]]:
@@ -2565,7 +2657,9 @@ class ErpDatabase:
         """O(1) 轻量聚合令牌（绝不扫描 draft_json / product_json / payload_json），供采集箱与草稿箱强校验 ETag 共用。"""
         with self._connect() as conn:
             d_row = conn.execute(
-                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(length(list_summary_json)), 0) FROM platform_drafts"
+                "SELECT COUNT(*), COALESCE(MAX(updated_at), ''), COALESCE(SUM(length(list_summary_json)), 0), "
+                "COALESCE(MAX(json_extract(list_summary_json, '$.precheck_checked_at')), '') "
+                "FROM platform_drafts"
             ).fetchone()
             p_row = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(in_library), 0), COALESCE(MAX(updated_at), '') FROM products"
@@ -2580,6 +2674,7 @@ class ErpDatabase:
             int(d_row[0] or 0),
             str(d_row[1] or ""),
             int(d_row[2] or 0),
+            str(d_row[3] or ""),
             int(p_row[0] or 0),
             int(p_row[1] or 0),
             str(p_row[2] or ""),

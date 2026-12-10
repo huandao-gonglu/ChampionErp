@@ -16,6 +16,9 @@ class PublishValidationSession:
     images: ImageInspectionCache = field(default_factory=ImageInspectionCache)
     logistics_errors: dict[str, str] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    _key_locks: dict[tuple[Any, ...], threading.Lock] = field(
+        default_factory=dict, repr=False, compare=False,
+    )
     _shared_values: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     _platform_sku_index: dict[tuple[str, str], tuple[dict[str, set[str]], set[str]]] = field(
         default_factory=dict, repr=False, compare=False,
@@ -27,6 +30,15 @@ class PublishValidationSession:
         default=None, repr=False, compare=False,
     )
 
+    def _singleflight_lock(self, namespace: str, key: Any) -> threading.Lock:
+        full_key = (namespace, key)
+        with self._lock:
+            lock = self._key_locks.get(full_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._key_locks[full_key] = lock
+            return lock
+
     def for_sku_group(self) -> "PublishValidationSession":
         """构造共享只读查找缓存的组内视图，隔离每份草稿的图片与类目临时缓存。"""
         return PublishValidationSession(
@@ -34,6 +46,7 @@ class PublishValidationSession:
             images=ImageInspectionCache(),
             logistics_errors=self.logistics_errors,
             _lock=self._lock,
+            _key_locks=self._key_locks,
             _shared_values=self._shared_values,
             _platform_sku_index=self._platform_sku_index,
             _yandex_ancestors_by_key=self._yandex_ancestors_by_key,
@@ -100,14 +113,18 @@ class PublishValidationSession:
         with self._lock:
             cached = self._yandex_ancestors_by_key.get(cache_key)
         if cached is None:
-            # 按类目 ID 走 O(log N) 单条索引查询，不把整棵 Yandex 类目树读进内存。
-            looked_up = get_context().category_catalog.cached_category_ancestor_ids(
-                "yandex",
-                cid,
-                api_token=token,
-            )
-            with self._lock:
-                cached = self._yandex_ancestors_by_key.setdefault(cache_key, tuple(looked_up or ()))
+            with self._singleflight_lock("yandex_ancestors", cache_key):
+                with self._lock:
+                    cached = self._yandex_ancestors_by_key.get(cache_key)
+                if cached is None:
+                    # 按类目 ID 走 O(log N) 单条索引查询，不把整棵 Yandex 类目树读进内存。
+                    looked_up = get_context().category_catalog.cached_category_ancestor_ids(
+                        "yandex",
+                        cid,
+                        api_token=token,
+                    )
+                    with self._lock:
+                        cached = self._yandex_ancestors_by_key.setdefault(cache_key, tuple(looked_up or ()))
         if cached:
             return cached
         if isinstance(category_record, dict):
@@ -128,15 +145,19 @@ class PublishValidationSession:
         with self._lock:
             if key in self.logistics_errors:
                 return self.logistics_errors[key]
-        try:
-            get_context().yandex_logistics.validate(plan)
-        except ValueError as exc:
-            error_text = str(exc)
-        else:
-            error_text = ""
-        with self._lock:
-            self.logistics_errors[key] = error_text
-        return error_text
+        with self._singleflight_lock("yandex_logistics", key):
+            with self._lock:
+                if key in self.logistics_errors:
+                    return self.logistics_errors[key]
+            try:
+                get_context().yandex_logistics.validate(plan)
+            except ValueError as exc:
+                error_text = str(exc)
+            else:
+                error_text = ""
+            with self._lock:
+                self.logistics_errors[key] = error_text
+            return error_text
 
     def yandex_shipping_selection_error(self, selection: dict[str, Any]) -> str:
         """校验草稿指定的 Yandex 发布仓库与物流路线是否属于当前账号可用方案。"""
@@ -149,13 +170,17 @@ class PublishValidationSession:
         with self._lock:
             plans_cache = self._shared_values.get("yandex_plans")
         if plans_cache is None:
-            try:
-                plans = get_context().yandex_logistics.plans()
-                loaded_plans = list(plans) if isinstance(plans, list) else []
-            except Exception:
-                loaded_plans = []
-            with self._lock:
-                plans_cache = self._shared_values.setdefault("yandex_plans", loaded_plans)
+            with self._singleflight_lock("yandex_plans", "shared"):
+                with self._lock:
+                    plans_cache = self._shared_values.get("yandex_plans")
+                if plans_cache is None:
+                    try:
+                        plans = get_context().yandex_logistics.plans()
+                        loaded_plans = list(plans) if isinstance(plans, list) else []
+                    except Exception:
+                        loaded_plans = []
+                    with self._lock:
+                        plans_cache = self._shared_values.setdefault("yandex_plans", loaded_plans)
         matched = any(
             (not warehouse_id or str(plan.get("publish_warehouse_id") or "").strip() == warehouse_id)
             and (not route_id or str(plan.get("route_id") or "").strip() == route_id)
@@ -174,69 +199,73 @@ class PublishValidationSession:
         with self._lock:
             if cache_key in self._platform_sku_index:
                 return self._platform_sku_index[cache_key]
-        draft_skus: dict[str, set[str]] = {}
-        online_skus: set[str] = set()
-        try:
-            db = get_context().db
-            with db._connect() as conn:
-                try:
-                    rows = conn.execute(
-                        "SELECT pd.draft_id, json_extract(je.value, '$.sku') AS sku "
-                        "FROM platform_drafts pd, json_each(pd.draft_json, '$.sku_items') je "
-                        "WHERE pd.platform = ? "
-                        "AND COALESCE(json_extract(je.value, '$.selected'), 1) != 0 "
-                        "AND json_extract(je.value, '$.sku') IS NOT NULL "
-                        "AND json_extract(je.value, '$.sku') != ''",
-                        (key,),
-                    ).fetchall()
-                    for row in rows:
-                        draft_id = str(row["draft_id"] or "").strip()
-                        code = str(row["sku"] or "").strip()
-                        if draft_id and code:
-                            draft_skus.setdefault(code, set()).add(draft_id)
-                except sqlite3.OperationalError:
-                    # 兼容包含非法 JSON 草稿或精简 SQLite 环境的读取回退。
-                    rows = conn.execute(
-                        "SELECT draft_id, draft_json FROM platform_drafts WHERE platform = ?",
-                        (key,),
-                    ).fetchall()
-                    for row in rows:
-                        draft_id = str(row["draft_id"] or "").strip()
-                        if not draft_id:
-                            continue
-                        try:
-                            payload = json.loads(row["draft_json"] or "{}")
-                        except (TypeError, ValueError):
-                            continue
-                        if not isinstance(payload, dict):
-                            continue
-                        for item in payload.get("sku_items") or []:
-                            if not isinstance(item, dict) or item.get("selected") is False:
-                                continue
-                            code = str(item.get("sku") or "").strip()
-                            if code:
+        with self._singleflight_lock("platform_sku_index", cache_key):
+            with self._lock:
+                if cache_key in self._platform_sku_index:
+                    return self._platform_sku_index[cache_key]
+            draft_skus: dict[str, set[str]] = {}
+            online_skus: set[str] = set()
+            try:
+                db = get_context().db
+                with db._connect() as conn:
+                    try:
+                        rows = conn.execute(
+                            "SELECT pd.draft_id, json_extract(je.value, '$.sku') AS sku "
+                            "FROM platform_drafts pd, json_each(pd.draft_json, '$.sku_items') je "
+                            "WHERE pd.platform = ? "
+                            "AND COALESCE(json_extract(je.value, '$.selected'), 1) != 0 "
+                            "AND json_extract(je.value, '$.sku') IS NOT NULL "
+                            "AND json_extract(je.value, '$.sku') != ''",
+                            (key,),
+                        ).fetchall()
+                        for row in rows:
+                            draft_id = str(row["draft_id"] or "").strip()
+                            code = str(row["sku"] or "").strip()
+                            if draft_id and code:
                                 draft_skus.setdefault(code, set()).add(draft_id)
-                if acct:
-                    online_rows = conn.execute(
-                        "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
-                        "FROM online_listings WHERE platform = ? AND account_id = ?",
-                        (key, acct),
-                    ).fetchall()
-                else:
-                    online_rows = conn.execute(
-                        "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
-                        "FROM online_listings WHERE platform = ?",
-                        (key,),
-                    ).fetchall()
-                for row in online_rows:
-                    code = str(row["seller_sku"] or "").strip()
-                    if code:
-                        online_skus.add(code)
-        except (AttributeError, RuntimeError, sqlite3.Error):
-            pass
-        result = (draft_skus, online_skus)
-        with self._lock:
-            return self._platform_sku_index.setdefault(cache_key, result)
+                    except sqlite3.OperationalError:
+                        # 兼容包含非法 JSON 草稿或精简 SQLite 环境的读取回退。
+                        rows = conn.execute(
+                            "SELECT draft_id, draft_json FROM platform_drafts WHERE platform = ?",
+                            (key,),
+                        ).fetchall()
+                        for row in rows:
+                            draft_id = str(row["draft_id"] or "").strip()
+                            if not draft_id:
+                                continue
+                            try:
+                                payload = json.loads(row["draft_json"] or "{}")
+                            except (TypeError, ValueError):
+                                continue
+                            if not isinstance(payload, dict):
+                                continue
+                            for item in payload.get("sku_items") or []:
+                                if not isinstance(item, dict) or item.get("selected") is False:
+                                    continue
+                                code = str(item.get("sku") or "").strip()
+                                if code:
+                                    draft_skus.setdefault(code, set()).add(draft_id)
+                    if acct:
+                        online_rows = conn.execute(
+                            "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
+                            "FROM online_listings WHERE platform = ? AND account_id = ?",
+                            (key, acct),
+                        ).fetchall()
+                    else:
+                        online_rows = conn.execute(
+                            "SELECT json_extract(snapshot_json, '$.seller_sku') AS seller_sku "
+                            "FROM online_listings WHERE platform = ?",
+                            (key,),
+                        ).fetchall()
+                    for row in online_rows:
+                        code = str(row["seller_sku"] or "").strip()
+                        if code:
+                            online_skus.add(code)
+            except (AttributeError, RuntimeError, sqlite3.Error):
+                pass
+            result = (draft_skus, online_skus)
+            with self._lock:
+                return self._platform_sku_index.setdefault(cache_key, result)
 
     def local_sku_conflict(
         self,

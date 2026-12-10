@@ -24,8 +24,15 @@ RECONNECTABLE_OPERATIONS = frozenset({'canvas.check', 'canvas.edit', 'canvas.acc
 
 
 class DesktopUnavailable(BusinessCapabilityError):
-    def __init__(self, message='本机连接不可用，请在桌面端连接后重试。', *, outcome_unknown=False):
-        super().__init__('DESKTOP_RESULT_UNKNOWN' if outcome_unknown else 'DESKTOP_UNAVAILABLE', message,
+    def __init__(
+        self,
+        message='本机连接不可用，请在桌面端连接后重试。',
+        *,
+        outcome_unknown=False,
+        code=None,
+    ):
+        resolved_code = code or ('DESKTOP_RESULT_UNKNOWN' if outcome_unknown else 'DESKTOP_UNAVAILABLE')
+        super().__init__(resolved_code, message,
                          details={'outcome_unknown': True} if outcome_unknown else None)
         self.outcome_unknown = outcome_unknown
 
@@ -325,7 +332,15 @@ class DesktopConnections:
             if ctx.cancel is not None and ctx.cancel.is_set():
                 raise DesktopUnavailable('本机操作已取消；已发送的操作需要核对。', outcome_unknown=call.sent)
             if time.time() >= deadline:
-                raise DesktopUnavailable('等待本机操作超时；已发送的操作需要核对。', outcome_unknown=call.sent)
+                if call.sent:
+                    raise DesktopUnavailable('等待本机操作超时；已发送的操作需要核对。', outcome_unknown=True)
+                if self.is_connected(current_desktop_connection() or key):
+                    raise DesktopUnavailable(
+                        '等待本机操作超时，此操作尚未发送到桌面端。',
+                        outcome_unknown=False,
+                        code='DESKTOP_CALL_TIMEOUT',
+                    )
+                raise DesktopUnavailable('本机连接已断开，等待超时且操作尚未发送到桌面端。', outcome_unknown=False)
         check()
         active_key, connection = self._acquire_connection(key, operation=operation, check=check, deadline=deadline)
         with self.condition:

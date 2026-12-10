@@ -20,6 +20,7 @@ from .ai_model_errors import safe_model_error_text
 from .ai_run_cancellation import check_cancellation
 from .capability_errors import BusinessCapabilityError
 from .desktop_connection_service import current_desktop_connection
+from .external_request_context import request_operation
 from . import image_service
 
 
@@ -366,7 +367,17 @@ def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
                 "message": message}
 
     if background:
-        release_guard.start_thread("图片批次", "draft-image-batch", execute)
+        def run_detached() -> None:
+            # 后台图片批次不继承触发请求的 deadline_at 与请求上限，保留账号空间和桌面连接绑定。
+            with request_operation(
+                "image_batch",
+                operation_id=conversation_id,
+                trigger="background",
+                detach=True,
+            ):
+                execute()
+
+        release_guard.start_thread("图片批次", "draft-image-batch", run_detached)
         return {"ok": True, "imagePoolItems": [], "image_batch": batch.snapshot(),
                 "conversation_id": conversation_id, "message": "图片处理已开始。"}
     return execute()

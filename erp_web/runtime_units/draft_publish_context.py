@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from erp_web.db import utc_now
 from erp_web.product_model.precheck_model import normalize_precheck
 from erp_web.context import AppContext, get_context
 from erp_web.marketplace_registry import marketplace_site, marketplace_spec
@@ -553,6 +554,59 @@ def load_required_draft_publish_context(
     }, None, 200
 
 
+_PRESERVED_PUBLISH_STATUSES = frozenset(
+    {
+        "publishing",
+        "queued",
+        "running",
+        "retrying",
+        "pending_confirmation",
+        "published",
+        "real_publish_success",
+        "success",
+        "imported",
+    }
+)
+
+
+def _precheck_target_updates(
+    target: dict[str, Any],
+    precheck: dict[str, Any],
+    *,
+    stamp_persisted_at: bool = False,
+) -> dict[str, Any]:
+    normalized = normalize_precheck(precheck)
+    if stamp_persisted_at and normalized:
+        now = utc_now()
+        normalized = {
+            **normalized,
+            "checked_at": str(normalized.get("checked_at") or "").strip() or now,
+            "persisted_at": now,
+        }
+    errors = list(normalized.get("errors") or [])
+    warnings = list(normalized.get("warnings") or [])
+    requested_status = "ready" if normalized.get("ok") else "not_ready"
+    current_publish_status = str(
+        target.get("publish_status") or ""
+    ).strip().lower()
+    if current_publish_status in _PRESERVED_PUBLISH_STATUSES:
+        publish_status = current_publish_status
+    else:
+        publish_status = requested_status
+    # 预检历史不再内嵌 draft_json；publish_logs 统一存 SQLite 表。
+    target_updates: dict[str, Any] = {
+        "validation_errors": errors + warnings,
+        "publish_status": publish_status,
+        "last_precheck_target": _precheck_target_snapshot(target),
+        "last_precheck": normalized,
+    }
+    if normalized.get("ok") and publish_status not in _PRESERVED_PUBLISH_STATUSES:
+        target_updates["status"] = "ready_to_publish"
+    elif not normalized.get("ok") and publish_status not in _PRESERVED_PUBLISH_STATUSES:
+        target_updates["status"] = "not_ready"
+    return target_updates
+
+
 def save_draft_precheck_result(
     publish_context: dict[str, Any],
     precheck: dict[str, Any],
@@ -562,28 +616,7 @@ def save_draft_precheck_result(
     active_context = context or get_context()
     draft = deepcopy(publish_context.get("draft") if isinstance(publish_context.get("draft"), dict) else {})
     target = publish_context.get("target") if isinstance(publish_context.get("target"), dict) else {}
-    precheck = normalize_precheck(precheck)
-    errors = list(precheck.get("errors") or [])
-    warnings = list(precheck.get("warnings") or [])
-    requested_status = "ready" if precheck.get("ok") else "not_ready"
-    current_publish_status = str(
-        target.get("publish_status") or ""
-    ).strip().lower()
-    if current_publish_status in {"published", "real_publish_success", "success"}:
-        publish_status = current_publish_status
-    else:
-        publish_status = requested_status
-    # 预检历史不再内嵌 draft_json；publish_logs 统一存 SQLite 表。
-    target_updates = {
-        "validation_errors": errors + warnings,
-        "publish_status": publish_status,
-        "last_precheck_target": _precheck_target_snapshot(target),
-        "last_precheck": precheck,
-    }
-    if precheck.get("ok") and publish_status not in {"published", "real_publish_success", "success"}:
-        target_updates["status"] = "ready_to_publish"
-    elif not precheck.get("ok"):
-        target_updates["status"] = "not_ready"
+    target_updates = _precheck_target_updates(target, precheck, stamp_persisted_at=True)
     draft = merge_target_listing_into_draft(
         draft,
         target,
@@ -595,6 +628,52 @@ def save_draft_precheck_result(
         publish_context,
         context=active_context,
     )
+
+
+def persist_draft_precheck_if_current(
+    publish_context: dict[str, Any],
+    precheck: dict[str, Any],
+    *,
+    context: AppContext | None = None,
+) -> bool:
+    """在短锁内按原版本 CAS 同步派生预检投影到草稿，不修改业务字段与 updated_at。"""
+    active_context = context or get_context()
+    db = getattr(active_context, "db", None)
+    products = getattr(active_context, "products", None)
+    if (
+        db is None
+        or not callable(getattr(db, "load_draft_model", None))
+        or not callable(getattr(db, "update_draft_precheck_if_current", None))
+        or products is None
+        or not callable(getattr(products, "mutation_scope", None))
+    ):
+        return False
+    draft = publish_context.get("draft") if isinstance(publish_context.get("draft"), dict) else {}
+    target = publish_context.get("target") if isinstance(publish_context.get("target"), dict) else {}
+    draft_id = str(draft.get("draft_id") or "").strip()
+    expected_updated_at = str(draft.get("updated_at") or "").strip()
+    if not draft_id or not expected_updated_at:
+        return False
+    with products.mutation_scope({"draft_id": draft_id}):
+        latest = db.load_draft_model(draft_id)
+        if not isinstance(latest, dict):
+            return False
+        if str(latest.get("updated_at") or "").strip() != expected_updated_at:
+            return False
+        target_updates = _precheck_target_updates(target, precheck, stamp_persisted_at=True)
+        merged = merge_target_listing_into_draft(
+            deepcopy(latest),
+            target,
+            target_updates,
+            context=active_context,
+        )
+        return bool(
+            db.update_draft_precheck_if_current(
+                draft_id,
+                expected_updated_at,
+                merged,
+            )
+        )
 
 
 def save_draft_target_listing_result(
@@ -624,6 +703,7 @@ __all__ = [
     "draft_for_publish_target",
     "load_required_draft_publish_context",
     "merge_target_listing_into_draft",
+    "persist_draft_precheck_if_current",
     "save_draft_precheck_result",
     "save_draft_target_listing_result",
 ]

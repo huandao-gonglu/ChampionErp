@@ -1140,3 +1140,155 @@ def test_draft_image_set_apply_respects_authorized_draft_scope(monkeypatch, app_
     )
     result = binding.executor({"draft_id": draft["draft_id"]}, allowed_ctx)
     assert result["changed"] is True and result["batch_id"] == request_id and result["source"] == "manual"
+
+
+def test_background_prepare_detaches_parent_request_operation_deadline(monkeypatch, app_dir):
+    import time
+    from erp_web.services.external_request_context import request_context, request_operation
+
+    _product, draft, raw = setup_sources(app_dir)
+    context = get_context()
+    image_model(monkeypatch, raw)
+    orig_generate_page = image_set_service.generate_page
+    seen_contexts: list[tuple[float | None, int | None]] = []
+
+    def wrapped_generate_page(**kwargs):
+        time.sleep(0.08)
+        ctx = request_context("desktop://local", timeout=180, source="desktop")
+        seen_contexts.append((ctx.deadline_at, ctx.max_operation_requests))
+        return orig_generate_page(**kwargs)
+
+    monkeypatch.setattr(image_set_service, "generate_page", wrapped_generate_page)
+
+    with request_operation(
+        "ai_tool:draft_images_prepare",
+        deadline_at=time.time() + 0.02,
+        max_operation_requests=1,
+    ):
+        queued = prepare_draft_images(
+            DraftImagesPrepareRequest(draft_id=draft["draft_id"], count=2),
+            context=context,
+        )
+    assert queued.status == "queued"
+    finished = wait_result(queued)
+    assert finished.status == "generated"
+    assert seen_contexts
+    assert all(deadline is None and limit is None for deadline, limit in seen_contexts)
+
+
+def test_draft_images_wait_group_summary_reports_succeeded_drafts_and_partial_image_counts(monkeypatch, app_dir):
+    from erp_web.facades.agent_capability_facade import build_job_status_readers
+    from erp_web.runtime_units.image_capabilities import DRAFT_IMAGE_JOB_TYPE, ImageCapabilityScope, draft_images_wait
+    from erp_web.schemas.image_capabilities import DraftImageBatchRef, DraftImagesWaitRequest
+
+    product, draft1, raw = setup_sources(app_dir)
+    context = get_context()
+    draft1["title"] = "智能语音夜灯"
+    context.products.save_draft_content(draft1)
+    product2 = deepcopy(product)
+    product2["product_id"] = "prod-wait-partial-2"
+    product2["name"] = "搅拌杯配件"
+    draft2 = deepcopy(product2["drafts"]["yandex"])
+    draft2["draft_id"] = "draft-wait-partial-2"
+    draft2["product_id"] = "prod-wait-partial-2"
+    draft2["source_product_id"] = "prod-wait-partial-2"
+    draft2["title"] = "搅拌杯配件"
+    product2["drafts"] = {"yandex": draft2}
+    context.products.save_product(product2)
+
+    image_model(monkeypatch, raw, fail_scene=False)
+    job1 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft1["draft_id"], count=2), context=context))
+    assert job1.status == "generated"
+
+    image_model(monkeypatch, raw, fail_scene=True)
+    job2 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft2["draft_id"], common_strategy="preset_slots", count=4), context=context))
+    assert job2.status == "failed"
+
+    ref = draft_images_wait(
+        DraftImagesWaitRequest(batches=[
+            DraftImageBatchRef(draft_id=draft1["draft_id"], batch_id=job1.batch_id),
+            DraftImageBatchRef(draft_id=draft2["draft_id"], batch_id=job2.batch_id),
+        ]),
+        scope=ImageCapabilityScope(context=context),
+    )
+    reader = build_job_status_readers(context)[DRAFT_IMAGE_JOB_TYPE]
+    group_state = reader.read_job_state(ref.job_id)
+    assert group_state.status == "failed"
+    assert "图片成功" in group_state.summary
+    assert f"已成功：「智能语音夜灯」({draft1['draft_id']})" in group_state.summary
+    assert f"「搅拌杯配件」({draft2['draft_id']})" in group_state.summary
+    assert "成功" in group_state.error and "可部分采用或重提复用" in group_state.error
+
+    single_state = reader.read_job_state(job2.batch_id)
+    assert single_state.status == "failed"
+    assert "draft_image_set_apply(allow_partial=true)" in single_state.summary
+
+
+def test_product_image_read_surfaces_timeout_and_fatal_model_errors(monkeypatch, app_dir):
+    from datetime import datetime, timedelta, timezone
+    from erp_web.runtime_units.image_capabilities import ImageCapabilityScope, product_image_read
+    from erp_web.schemas.ai_trace import AiExecutionContext
+    from erp_web.schemas.image_capabilities import ProductImageReadRequest
+    from erp_web.services import ai_direct_request_service, ai_model_config
+    from erp_web.services.ai_model_errors import AIHTTPError, AIModelRequestError
+    from erp_web.services.capability_errors import BusinessCapabilityError
+
+    product, draft, _raw = setup_sources(app_dir)
+    context = get_context()
+    monkeypatch.setattr(
+        ai_model_config,
+        "resolve_ai_model",
+        lambda *_a, **_k: {
+            "id": "vision-1",
+            "name": "VisionModel",
+            "model": "vision-1",
+            "capabilities": [ai_model_config.CAP_IMAGE_UNDERSTANDING],
+        },
+    )
+    execution = AiExecutionContext(
+        task_run_id="run-read-1",
+        attempt_id="attempt-1",
+        deadline_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        budget_profile="global.chat.default",
+        actor_id="local-user",
+        tenant_id="local",
+        permissions=frozenset({"product.read"}),
+        business_scope={"conversation_id": "conv-read-1"},
+        allow_write=False,
+    )
+    scope = ImageCapabilityScope(context=context)
+    req = ProductImageReadRequest(product_id=product["product_id"], asset_id="common", question="读取尺寸")
+
+    monkeypatch.setattr(
+        ai_direct_request_service,
+        "image_to_text",
+        lambda **_k: (_ for _ in ()).throw(AIModelRequestError("Request timed out.")),
+    )
+    with pytest.raises(BusinessCapabilityError) as timeout_err:
+        product_image_read(req, scope=scope, execution=execution)
+    assert timeout_err.value.code == "IMAGE_READ_TIMEOUT"
+    assert timeout_err.value.retryable is True
+    assert "超时" in str(timeout_err.value)
+
+    monkeypatch.setattr(
+        ai_direct_request_service,
+        "image_to_text",
+        lambda **_k: (_ for _ in ()).throw(
+            AIHTTPError(
+                status_code=402,
+                reason="Payment Required",
+                detail="quota exhausted",
+                model_id="vision-1",
+                model_name="vision-1",
+                api_style="openai",
+                endpoint="api.example/openai",
+                use_case_id="global.chat",
+                model_display_name="VisionModel",
+            )
+        ),
+    )
+    with pytest.raises(BusinessCapabilityError) as fatal_err:
+        product_image_read(req, scope=scope, execution=execution)
+    assert fatal_err.value.code == "AI_PROVIDER_PAYMENT_REQUIRED"
+    assert fatal_err.value.retryable is False
+    assert (fatal_err.value.details or {}).get("model_id") == "vision-1"
