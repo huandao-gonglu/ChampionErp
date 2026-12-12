@@ -24,6 +24,7 @@ from erp_web.release_guard import ACTIVITIES, locked_file
 
 BASE = Path('/opt/champion-erp')
 BACKUPS = Path('/srv/champion-erp/backups')
+APP_DIR = Path('/var/lib/champion-erp')
 SERVICE = 'champion-erp.service'
 PYTHON_OVERRIDE = Path('/etc/systemd/system/champion-erp.service.d/release-python.conf')
 LOCAL_URL = 'http://127.0.0.1:5050'
@@ -349,6 +350,10 @@ def deploy(args):
                   'revision': args.revision, 'archive_sha256': actual, 'backup': str(backup_dir / 'accounts.tar.gz')}
         write_json(record_path, result)
     directory = BASE / '.release-control-v1'
+    schema_backup = APP_DIR / 'backups' / ('schema-v18-' + args.release_id)
+    migration = ('runuser', '-u', 'champion-erp', '--', python,
+                 release / 'scripts/migrate_research_v18.py', '--app-dir', APP_DIR)
+    migration_started = False
     with safe_release(directory, args.wait_tasks_seconds):
         result['status'] = 'switching'
         write_json(record_path, result)
@@ -358,6 +363,12 @@ def deploy(args):
             backup_script = release / 'deploy/backup_accounts.py'
             run(python, backup_script, 'backup', '--archive', result['backup'])
             run(python, backup_script, 'verify', '--archive', result['backup'])
+            if schema_backup.exists() or schema_backup.is_symlink():
+                raise RuntimeError('本次迁移备份目录已存在，请核实上次发布状态。')
+            migration_started = True
+            run(*migration, '--backup-dir', schema_backup)
+            if (schema_backup / 'manifest.json').is_file():
+                result['schema_backup'] = str(schema_backup)
             prune_release_backups(backup_dir)
             switch_link(release)
             PYTHON_OVERRIDE.parent.mkdir(parents=True, exist_ok=True)
@@ -376,6 +387,11 @@ def deploy(args):
         except BaseException:
             print('发布未通过，恢复上一个程序版本', flush=True)
             run('systemctl', 'stop', SERVICE)
+            if migration_started and (schema_backup / 'manifest.json').is_file():
+                result.update(status='restoring_schema', schema_backup=str(schema_backup))
+                write_json(record_path, result)
+                # 恢复失败时保持停服，禁止旧版接管已迁移的业务库。
+                run(*migration, '--restore', schema_backup)
             switch_link(current)
             if previous_override is None:
                 PYTHON_OVERRIDE.unlink(missing_ok=True)

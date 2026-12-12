@@ -48,6 +48,7 @@ def test_database_owns_schema_and_connection_policy(tmp_path) -> None:
             for index in message_history_indexes
         }
     assert set(REQUIRED_TABLES).issubset(tables)
+    assert {"research_runs", "research_candidates"}.isdisjoint(tables)
     assert user_version == SCHEMA_VERSION
     assert str(journal_mode).lower() == "wal"
     assert foreign_keys == 1
@@ -81,6 +82,8 @@ def test_database_has_only_current_schema_initialization_path() -> None:
     assert "def _current_schema_signature(" in source
     assert "仅接受真正空库或结构完整的当前 schema" in source
     for retired_symbol in (
+        "_legacy_derived_column_upgrade_map",
+        "DROP TABLE research_",
         "is_upgradable_",
         "_execute_upgrade_sql",
         "_cancel_legacy_unfinished_global_tasks",

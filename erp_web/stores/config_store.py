@@ -793,6 +793,13 @@ class ConfigStore:
         _, canonical_secrets = _split_app_runtime_secrets(
             normalized_runtime
         )
+        # 只读打开旧配置时不删除原有授权。下次保存时凭据随退役配置段一起移除。
+        retired = app_config_runtime.RETIRED_APP_CONFIG_SECTIONS.intersection(raw)
+        if retired:
+            canonical_secrets.update({
+                path: value for path, value in stored_secrets.items()
+                if json.loads(path)[0] in retired
+            })
         if canonical_secrets != stored_secrets:
             self._db.replace_runtime_secrets(
                 _APP_RUNTIME_SECRET_NAMESPACE,

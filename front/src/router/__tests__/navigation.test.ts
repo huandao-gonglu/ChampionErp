@@ -22,6 +22,8 @@ describe('工作流顶级导航', () => {
     expect(navKeys).not.toContain('category')
     expect(navKeys).not.toContain('logs')
     expect(routePaths).not.toContain('/logs')
+    expect(navKeys).not.toContain('research')
+    expect(router.resolve('/research').name).toBe('NotFound')
     expect(routePaths).toContain('/pricing')
     expect(routePaths).toContain('/publish')
     expect(navKeys).toContain('orders')

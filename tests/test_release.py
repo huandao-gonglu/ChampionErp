@@ -267,7 +267,7 @@ def test_new_desktop_version_checked_before_switch(monkeypatch):
             release.check_new_desktop_version(update)
 
 
-@pytest.mark.parametrize('failure', ['backup', 'verify', 'smoke'])
+@pytest.mark.parametrize('failure', ['backup', 'verify', 'migration', 'smoke', 'restore'])
 def test_server_timeout_can_resume_and_failed_check_restores_previous_service(tmp_path, monkeypatch, release_guard_dir, failure):
     base = tmp_path / 'server'
     previous = base / 'releases/previous'
@@ -284,6 +284,7 @@ def test_server_timeout_can_resume_and_failed_check_restores_previous_service(tm
     with tarfile.open(archive, 'w:gz') as package:
         package.add(manifest, arcname=manifest.name)
     monkeypatch.setattr(release_server, 'BASE', base)
+    monkeypatch.setattr(release_server, 'APP_DIR', tmp_path / 'business')
     backups = tmp_path / 'backups'
     old_backup = backups / '20261113t034159z-c87d897ac01d'
     old_backup.mkdir(parents=True)
@@ -297,6 +298,18 @@ def test_server_timeout_can_resume_and_failed_check_restores_previous_service(tm
     monkeypatch.setattr(release_server, 'in_use', lambda directory, name: name in active)
     def run(*command):
         calls.append(command)
+        if '--backup-dir' in command:
+            assert calls[-2][2] == 'verify'
+            assert (base / 'current').resolve() == previous
+            if failure == 'migration':
+                raise RuntimeError('发布检查失败')
+            command[-1].mkdir(parents=True)
+            (command[-1] / 'manifest.json').write_text('{}')
+        if '--restore' in command:
+            assert calls[-2] == ('systemctl', 'stop', release_server.SERVICE)
+            assert (command[-1] / 'manifest.json').is_file()
+            if failure == 'restore':
+                raise RuntimeError('发布检查失败')
         if '--archive' in command:
             assert old_backup.is_dir()
             if command[2] == failure:
@@ -320,8 +333,15 @@ def test_server_timeout_can_resume_and_failed_check_restores_previous_service(tm
     active.remove('active')
     with pytest.raises(RuntimeError, match='发布检查失败'):
         release_server.deploy(args)
-    if failure != 'smoke':
+    if failure not in ('smoke', 'restore'):
         assert (old_backup / 'accounts.tar.gz').read_bytes() == b'previous'
+        assert not any('--restore' in call for call in calls)
+    else:
+        assert sum('--restore' in call for call in calls) == 1
+    if failure == 'restore':
+        assert '--restore' in calls[-1]
+        assert json.loads((staging / 'server-result.json').read_text())['status'] == 'restoring_schema'
+        return
     assert (base / 'current').resolve() == previous
     assert override.read_text() == 'previous-python'
     assert json.loads((staging / 'server-result.json').read_text())['status'] == 'rolled_back'
@@ -634,6 +654,7 @@ def test_select_server_files_excludes_non_runtime_directories():
         'LICENSE',
         'scripts/install_release_dependencies.py',
         'scripts/migrate_credentials.py',
+        'scripts/migrate_research_v18.py',
         'scripts/eval_agent_python.py',
         'front/src/App.vue',
         'tests/test_release.py',
@@ -652,6 +673,7 @@ def test_select_server_files_excludes_non_runtime_directories():
         'LICENSE',
         'scripts/install_release_dependencies.py',
         'scripts/migrate_credentials.py',
+        'scripts/migrate_research_v18.py',
     ]
 
 

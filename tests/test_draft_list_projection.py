@@ -15,7 +15,8 @@ import urllib.request
 import pytest
 
 from erp_web.context import get_context
-from erp_web.db import ErpDatabase, _SCHEMA_SQL, SCHEMA_VERSION, json_loads
+from erp_web.db import ErpDatabase, json_loads
+from scripts.migrate_research_v18 import V17_SCHEMA_SQL, _REBUILDABLE_DERIVED_COLUMNS, migrate
 from erp_web.http_handler import Handler
 from erp_web.http_route_units import business_query_routes
 from erp_web.services import image_media_service
@@ -174,9 +175,9 @@ def test_list_summary_written_on_mutations_and_lazy_backfilled_with_equivalence(
     assert json_loads(pub_summary, {}).get("v") == 1
 
 
-def test_legacy_db_without_list_summary_column_auto_adds_column_without_data_loss(tmp_path: Path) -> None:
+def test_v17_migration_adds_list_summary_column_without_data_loss(tmp_path: Path) -> None:
     db_path = tmp_path / "legacy.sqlite3"
-    legacy_sql = _SCHEMA_SQL.replace(
+    legacy_sql = V17_SCHEMA_SQL.replace(
         "    list_summary_json TEXT NOT NULL DEFAULT '',\n",
         "",
         1,
@@ -188,7 +189,7 @@ def test_legacy_db_without_list_summary_column_auto_adds_column_without_data_los
             sql = stmt.strip()
             if sql:
                 conn.execute(sql)
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version = 17")
         conn.execute(
             "INSERT INTO products (product_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
             ("p-legacy", "老商品", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
@@ -210,6 +211,7 @@ def test_legacy_db_without_list_summary_column_auto_adds_column_without_data_los
     finally:
         conn.close()
 
+    migrate(tmp_path, database=db_path)
     reopened = ErpDatabase(db_path)
     rows = reopened.list_draft_rows("all")
     assert len(rows) == 1
@@ -538,11 +540,10 @@ def test_library_list_and_publish_jobs_projection_zero_big_json_scan_and_legacy_
             "SELECT in_library FROM products WHERE product_id = ?", (product_id,)
         ).fetchone()["in_library"] == 0
 
-    # 6) 构造缺少三列派生列的同版本旧库，ErpDatabase 打开时无损补列并回填历史 in_library=false 行
+    # 6) 构造缺少三列派生列的 v17 旧库，离线迁移时无损补列并回填历史 in_library=false 行
     legacy_db_path = tmp_path / "legacy_v17_all_missing.sqlite3"
-    from erp_web.db import _REBUILDABLE_DERIVED_COLUMNS, _SCHEMA_SQL
 
-    legacy_sql = _SCHEMA_SQL
+    legacy_sql = V17_SCHEMA_SQL
     for _, _, snippet, _ in _REBUILDABLE_DERIVED_COLUMNS:
         legacy_sql = legacy_sql.replace(snippet, "\n" if snippet.startswith(",\n") else "", 1)
     raw_conn = sqlite3.connect(legacy_db_path)
@@ -551,7 +552,7 @@ def test_library_list_and_publish_jobs_projection_zero_big_json_scan_and_legacy_
         for stmt in legacy_sql.split(";"):
             if stmt.strip():
                 raw_conn.execute(stmt.strip())
-        raw_conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        raw_conn.execute("PRAGMA user_version = 17")
         raw_conn.execute(
             "INSERT INTO products (product_id, title, product_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
             ("p-in", "在库商品", json.dumps({"in_library": True}), "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"),
@@ -564,6 +565,7 @@ def test_library_list_and_publish_jobs_projection_zero_big_json_scan_and_legacy_
     finally:
         raw_conn.close()
 
+    migrate(tmp_path, database=legacy_db_path)
     upgraded = ErpDatabase(legacy_db_path)
     upgraded_rows = upgraded.list_product_records(list_only=True)
     assert [row["product_id"] for row in upgraded_rows] == ["p-in"]

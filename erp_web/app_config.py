@@ -15,6 +15,7 @@ from erp_web.schemas.yandex_warehouses import YandexWarehouseConfiguration
 
 DEFAULT_EXCHANGE_RATE_API_URL = "https://open.er-api.com/v6/latest/USD"
 PRESERVED_APP_CONFIG_KEYS = {"auto_ai_recognition", "alibaba_cookie"}
+RETIRED_APP_CONFIG_SECTIONS = frozenset({"ai_use_case_prompts", "product_research"})
 _RETIRED_AI_CONFIG_KEYS = frozenset(
     {
         "api_provider",
@@ -94,7 +95,7 @@ def normalize_app_config(config: dict[str, Any]) -> dict[str, Any]:
             + "；请仅使用 ai_models"
         )
     # 旧配置允许读取，已退役的段不进入运行时配置或后续保存。
-    allowed_top_level = set(defaults) | PRESERVED_APP_CONFIG_KEYS | {"ai_use_case_prompts", "product_research"}
+    allowed_top_level = set(defaults) | PRESERVED_APP_CONFIG_KEYS | RETIRED_APP_CONFIG_SECTIONS
     unknown_top_level = sorted(set(incoming) - allowed_top_level)
     if unknown_top_level:
         raise ValueError(
@@ -110,7 +111,6 @@ def normalize_app_config(config: dict[str, Any]) -> dict[str, Any]:
         ai_models,
         incoming.get("ai_use_case_bindings"),
     )
-    # 旧持久化路径继续可读，但不进入当前配置，也不再作为提示词来源。
     raw_pricing = (
         incoming.get("pricing_defaults")
         if isinstance(incoming.get("pricing_defaults"), dict)

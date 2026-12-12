@@ -979,6 +979,7 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
     const pageHeader = () => wrapper.get('header.page-header-sticky')
     const contentCard = () => wrapper.findAll('section')[0]!
 
+    expect(wrapper.find('[data-testid="auth-settings-tab-research"]').exists()).toBe(false)
     expect(pageHeader().get('button.page-save-btn').text()).toBe('保存 AI 设置')
     expect(pageHeader().get('button.page-save-btn').attributes('disabled')).toBeDefined()
     expect(contentCard().findAll('button').some(b => b.text() === '保存 AI 设置')).toBe(false)

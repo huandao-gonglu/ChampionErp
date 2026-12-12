@@ -220,6 +220,12 @@ def manual_action_with_progress(receipt: dict, *, include_image_status: bool = T
     job = receipt.get("job")
     if not job:
         return receipt
+    if job["kind"] not in ("image_batch", "image_preparation"):
+        # 退役任务仅展示历史回执，不把当时的等待状态当作仍在运行。
+        history = {key: value for key, value in receipt.items() if key != "job"}
+        if history.get("state") == "waiting":
+            history.update(state="unknown", message="该任务已停止提供进度查询。")
+        return history
     context = get_context()
     if job["kind"] == "image_batch" and include_image_status:
         batch = context.image_batches.get(job["id"])

@@ -356,6 +356,17 @@ def test_manual_action_runs_directly_and_continues_in_one_chat(chat_server, monk
     assert [entry.conversation_id for entry in get_context().pydantic_messages.list()] == [action_id]
 
 
+def test_retired_manual_action_keeps_history_without_a_live_job():
+    from erp_web.services.manual_ai_action import manual_action_with_progress
+
+    receipt = {"title": "历史操作", "state": "waiting", "job": {"kind": "research", "id": "old"}}
+    history = manual_action_with_progress(receipt)
+    assert history["state"] == "unknown" and "job" not in history
+    assert receipt["state"] == "waiting"
+    completed = manual_action_with_progress({**receipt, "state": "completed", "result": {"count": 2}})
+    assert completed == {"title": "历史操作", "state": "completed", "result": {"count": 2}}
+
+
 def test_manual_action_failure_preserves_business_error_and_chat(chat_server, monkeypatch):
     from erp_web.facades import translation_facade
     from erp_web.runtime_units.text_translation import TranslationRequestError

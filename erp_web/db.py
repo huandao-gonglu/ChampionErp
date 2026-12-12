@@ -38,7 +38,7 @@ from erp_web.product_model.merge_model import (
 )
 
 DEFAULT_DB_NAME = "erp.sqlite3"
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 REQUIRED_TABLES = (
     "online_listings",
@@ -360,63 +360,6 @@ def _current_schema_signature() -> tuple[tuple[str, str, str, str], ...]:
         return _schema_signature(conn)
     finally:
         conn.close()
-
-
-_REBUILDABLE_DERIVED_COLUMNS: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "platform_drafts",
-        "list_summary_json",
-        "    list_summary_json TEXT NOT NULL DEFAULT '',\n",
-        "ALTER TABLE platform_drafts ADD COLUMN list_summary_json TEXT NOT NULL DEFAULT ''",
-    ),
-    (
-        "products",
-        "in_library",
-        ",\n    in_library INTEGER NOT NULL DEFAULT 1\n",
-        "ALTER TABLE products ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1",
-    ),
-    (
-        "publish_jobs",
-        "platform_summary_json",
-        ",\n    platform_summary_json TEXT NOT NULL DEFAULT ''\n",
-        "ALTER TABLE publish_jobs ADD COLUMN platform_summary_json TEXT NOT NULL DEFAULT ''",
-    ),
-)
-
-
-@lru_cache(maxsize=1)
-def _legacy_derived_column_upgrade_map() -> dict[
-    tuple[tuple[str, str, str, str], ...],
-    tuple[tuple[str, str, str], ...],
-]:
-    """仅识别同版本缺少一个或多个可重建派生列的已有库，映射至需补齐的 ALTER 语句。"""
-    upgrades: dict[
-        tuple[tuple[str, str, str, str], ...],
-        tuple[tuple[str, str, str], ...],
-    ] = {}
-    total = len(_REBUILDABLE_DERIVED_COLUMNS)
-    for mask in range(1, 1 << total):
-        legacy_sql = _SCHEMA_SQL
-        missing: list[tuple[str, str, str]] = []
-        for idx, (table_name, col_name, snippet, alter_sql) in enumerate(_REBUILDABLE_DERIVED_COLUMNS):
-            if mask & (1 << idx):
-                replacement = "\n" if snippet.startswith(",\n") else ""
-                if snippet not in legacy_sql:
-                    raise RuntimeError(f"未能定位派生列建表片段：{table_name}.{col_name}")
-                legacy_sql = legacy_sql.replace(snippet, replacement, 1)
-                missing.append((table_name, col_name, alter_sql))
-        conn = sqlite3.connect(":memory:")
-        try:
-            conn.execute("BEGIN")
-            for statement in legacy_sql.split(";"):
-                sql = statement.strip()
-                if sql:
-                    conn.execute(sql)
-            sig = _schema_signature(conn)
-        finally:
-            conn.close()
-        upgrades[sig] = tuple(missing)
-    return upgrades
 
 
 def utc_now() -> str:
@@ -1196,35 +1139,6 @@ class ErpDatabase:
             inspected_version == SCHEMA_VERSION
             and inspected_schema == _current_schema_signature()
         )
-        pending_derived_columns = (
-            _legacy_derived_column_upgrade_map().get(inspected_schema)
-            if inspected_version == SCHEMA_VERSION and not is_current_database
-            else None
-        )
-        if pending_derived_columns:
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    added_in_library = False
-                    for table_name, col_name, alter_sql in pending_derived_columns:
-                        conn.execute(alter_sql)
-                        if table_name == "products" and col_name == "in_library":
-                            added_in_library = True
-                    if added_in_library:
-                        conn.execute(
-                            """
-                            UPDATE products
-                            SET in_library = 0
-                            WHERE COALESCE(json_extract(product_json, '$.in_library'), 1) = 0
-                            """
-                        )
-                    if _schema_signature(conn) != _current_schema_signature():
-                        raise RuntimeError("补齐可重建派生列后 schema 签名不一致")
-                    conn.commit()
-                except BaseException:
-                    conn.rollback()
-                    raise
-            is_current_database = True
         if not is_empty_database and not is_current_database:
             actual = {(row[0], row[1]): row for row in inspected_schema}
             expected = {(row[0], row[1]): row for row in _current_schema_signature()}
@@ -1241,9 +1155,7 @@ class ErpDatabase:
                 f"数据库 schema 校验失败（数据库版本 {inspected_version}，当前版本 {SCHEMA_VERSION}）；"
                 f"{detail}；仅接受真正空库或结构完整的当前 schema。"
                 "请先备份并核对结构，不要删除含业务数据的数据库。"
-                "完整 v15 数据库使用 scripts/migrate_online_products.py；"
-                "完整 v16 数据库使用 scripts/migrate_online_operations.py；"
-                "v16 主库遗留 external_* 审计表使用 scripts/migrate_external_request_audit.py；"
+                "v15 至 v17 请先停服，运行 scripts/migrate_research_v18.py --app-dir <业务根目录>；"
                 "运行时不会迁移、修复或删除数据库。"
             )
         if is_empty_database:

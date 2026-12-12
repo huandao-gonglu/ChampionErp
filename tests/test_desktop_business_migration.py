@@ -1,10 +1,13 @@
 """一次性迁移保留商品、草稿、历史与素材；失败不覆盖来源或已有目标。"""
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import pytest
 from erp_web.context import AppContext, AppPaths
 from erp_web.db import ErpDatabase
 from scripts.migrate_desktop_business import migrate
+from scripts.migrate_research_v18 import RESEARCH_SQL
 from desktop_runtime.config import LocalConfig
 
 
@@ -25,7 +28,16 @@ def test_migration_backs_up_and_preserves_business_ids_and_assets(tmp_path):
     app.config.save_app_config(config)
     original_config = paths.app_config_path.read_bytes()
     app.close()
+    with closing(sqlite3.connect(paths.db_path)) as db:
+        db.executescript(RESEARCH_SQL)
+        db.execute("PRAGMA user_version=17")
+        db.execute("INSERT INTO research_runs(run_id) VALUES ('history')")
+        db.commit()
     report = migrate(source, target, backup, source)
+    for directory in (source, backup):
+        with closing(sqlite3.connect(directory / "erp.sqlite3")) as db:
+            assert db.execute("PRAGMA user_version").fetchone()[0] == 17
+            assert db.execute("SELECT run_id FROM research_runs").fetchall() == [("history",)]
     assert (backup / 'erp.sqlite3').is_file()
     assert (backup / 'config' / 'app_config.json').read_bytes() == original_config
     assert paths.app_config_path.read_bytes() == original_config

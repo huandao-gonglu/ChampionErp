@@ -132,6 +132,9 @@ def migrate(source: Path, target: Path, backup: Path, local: Path, *, source_pre
     marker = target / 'migration-incomplete'
     marker.write_text('迁移未完成，禁止启动业务后端。\n')
     _copy_tree(backup, target)
+    # 仅升级目标副本，原始桌面数据与完整备份保留旧版结构。
+    from scripts.migrate_research_v18 import migrate as migrate_schema
+    migrate_schema(target, database=target / "erp.sqlite3", backup_dir=backup / "schema-v18")
     # 本机配置在备份中保留，但不得随业务目录迁入服务器。
     (target / 'config' / 'desktop-connections.json').unlink(missing_ok=True)
     (target / 'config' / 'desktop-environment.json').unlink(missing_ok=True)

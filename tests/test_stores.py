@@ -405,16 +405,22 @@ def test_retired_research_settings_are_ignored_on_upgrade() -> None:
     store = context.config
     config = store.default_app_config()
     assert "product_research" not in config
-    config["product_research"] = {"search_providers": [{"id": "old"}]}
+    config["product_research"] = {"search_providers": [{"id": "old", "config_json": {"api_key": "retired-key"}}]}
+    config["1688_api"]["access_token"] = "active-token"
     config["pricing_defaults"]["target_margin_percent"] = "37"
+    static, secrets = config_store_module._split_app_runtime_secrets(config)
+    context.db.replace_runtime_secrets("app_config", secrets)
     path = context.paths.app_config_path
-    path.write_text(json.dumps(config), encoding="utf-8")
+    path.write_text(json.dumps(static), encoding="utf-8")
 
     loaded = store.load_app_config()
     assert "product_research" not in loaded
+    assert context.db.load_runtime_secrets("app_config") == secrets
+    assert loaded["1688_api"]["access_token"] == "active-token"
     assert loaded["pricing_defaults"]["target_margin_percent"] == "37"
     store.save_app_config(loaded)
     assert "product_research" not in json.loads(path.read_text(encoding="utf-8"))
+    assert list(context.db.load_runtime_secrets("app_config").values()) == ["active-token"]
 
 
 def test_load_app_config_rejects_plaintext_secrets_without_mutation() -> None:

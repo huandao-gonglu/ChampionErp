@@ -10,7 +10,8 @@ from erp_web.db import ErpDatabase, _current_schema_signature, _schema_signature
 from erp_web.runtime_units.online_product_capabilities import _call
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.stores.online_product_store import OnlineConflict
-from scripts.migrate_online_operations import V16_SCHEMA_SQL, migrate
+from scripts.migrate_online_operations import migrate
+from scripts.migrate_research_v18 import V16_SCHEMA_SQL
 from tests.test_online_products import setup_online, price_request, expire  # noqa: F401
 
 
@@ -187,7 +188,7 @@ def test_v16_migration_keeps_all_rows_and_backup_and_limits_execution_index(tmp_
         assert conn.execute("SELECT * FROM online_jobs").fetchall() == original
     ErpDatabase(path)
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
         assert _schema_signature(conn) == _current_schema_signature()
         assert conn.execute("SELECT * FROM online_jobs").fetchall() == original
         assert conn.execute("SELECT credentials_json FROM store_auth").fetchone()[0] == '{"client_id":"保留账号"}'
