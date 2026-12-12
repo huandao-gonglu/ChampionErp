@@ -137,7 +137,7 @@ async function initializeDesktop() {
     try {
       fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 })
       fs.appendFileSync(browserLogPath, `${new Date().toISOString()} [embedded-browser] ${message}\n`, { mode: 0o600 })
-    } catch {}
+    } catch { /* 诊断日志写入失败不影响内置浏览器运行。 */ }
   }
   // 开发版默认与正式版一致静默运行内置浏览器，仅在登录/验证或显式开启 CHAMPION_ERP_SHOW_BROWSER=1 时显示。
   const showBrowserInDev = !app.isPackaged && /^(1|true|yes)$/i.test(String(process.env.CHAMPION_ERP_SHOW_BROWSER || '').trim())

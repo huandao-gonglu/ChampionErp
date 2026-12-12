@@ -91,7 +91,7 @@ describe('商品来源属性编辑', () => {
     current.source.attributes = Object.fromEntries(Array.from({ length: 70 }, (_, index) => [`属性${index}`, `值${index}`]))
     const wrapper = mount(ProductEditorPanel, { props: { product: current, loading: false } })
     expect(wrapper.findAll('[data-testid="product-attribute-row"]')).toHaveLength(70)
-    await wrapper.get('input[type="search"]').setValue('值69')
+    await wrapper.get('input[aria-label="搜索属性名称或值"]').setValue('值69')
     expect(wrapper.findAll('[data-testid="product-attribute-row"]')).toHaveLength(1)
     expect(Object.keys(toBackendProduct(current).source!.attributes!)).toHaveLength(70)
     await wrapper.get('section[aria-label="来源产品属性"]').findAll('button').find((button) => button.text() === '添加属性')!.trigger('click')

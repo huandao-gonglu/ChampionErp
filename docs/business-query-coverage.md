@@ -20,10 +20,9 @@
 | `pricing_defaults` | `settings.pricing_defaults` |
 | `pricing_templates` | `pricing.templates` |
 | `yandex_warehouses` | `yandex.warehouses` |
-| `product_research` | `settings.product_research` |
 
 含凭据的段只公开业务字段与是否配置；完整维护页保留其受信协议。模型连接元数据不调用
-桌面执行器，选品数据源不返回 API Key，汇率地址不返回带访问参数的原值。
+桌面执行器，汇率地址不返回带访问参数的原值。
 
 ## GET 入口
 
@@ -45,7 +44,6 @@
 | `/api/business-queries/settings.model_bindings` | 统一查询 | settings.model_bindings |
 | `/api/business-queries/settings.models` | 统一查询 | settings.models |
 | `/api/business-queries/settings.pricing_defaults` | 统一查询 | settings.pricing_defaults |
-| `/api/business-queries/settings.product_research` | 统一查询 | settings.product_research |
 | `/api/business-queries/settings.store` | 统一查询 | settings.store |
 | `/api/crossborderbus/services` | 领域读取 | 已有领域查询包含对象归属、快照、分页或远端只读操作，继续复用其领域能力。 |
 | `/api/crossborderbus/settings` | 统一查询 | fulfillment.settings |
@@ -86,8 +84,6 @@
 | `/api/v1/ai-work/conversations/<conversation_id>/image-batch` | 原生对话协议 | 原生历史、事件订阅及对话投影，保留专门协议。 |
 | `/api/v1/ai-work/conversations/<conversation_id>/title` | 原生对话协议 | 原生历史、事件订阅及对话投影，保留专门协议。 |
 | `/api/v1/ai-work/conversations/<conversation_id>/ui-messages` | 原生对话协议 | 原生历史、事件订阅及对话投影，保留专门协议。 |
-| `/api/v1/product-research/hot-products/runs` | 领域任务 | 选品任务的当前/最近/指定快照，已有 research_run_status_query 覆盖其领域读取。 |
-| `/api/v1/product-research/source-registry` | 凭据视图 | 完整数据源编辑配置带凭据占位；普通配置见 settings.product_research。 |
 | `/api/wechat/status` | 身份协议 | 登录、用户管理、配对或授权协议，不是普通业务配置读取。 |
 | `/api/yandex/warehouses` | 统一查询 | yandex.warehouses |
 
@@ -98,7 +94,7 @@
 `--case` 选择失败场景复验。会话凭据仅在内存中使用，结束后退出并撤销。
 
 事实期望从普通页面 JSON 生成，不把期望答案提供给模型，也不使用另一个模型修正答案。
-六类结构化业务问答覆盖货代配置、仓库分工、系统样式、托管目标、模型绑定及选品默认值；
+五类结构化业务问答覆盖货代配置、仓库分工、系统样式、托管目标及模型绑定；
 `tests/test_business_answer_regression.py` 保留历史错误和漏项作为不能通过的反例。
 结构化事实核对与自然语言抽查分别记录，不能把接口成功或格式正确等同于回答准确。
 大文本只校验首段及总长度，单独记录，不宣称逐字完整验收。
@@ -106,3 +102,9 @@
 添加 `--natural` 可执行与上一版相同的三道自然语言题；只记录完成状态与体量，准确性保持待人工复核，不自动判为通过。
 
 线上同源核对覆盖普通配置；发布日志、索引和任务使用有界样本，不递归遍历历史业务数据。
+
+## 采集箱和草稿箱分页范围
+
+- `products.index`、`drafts.index` 保留原路径。工作台传 `view=list&page=1&per_page=50`，页量上限 200。总数针对完整匹配范围，页签计数保留其他维度，AI 继续用 offset/limit 取数。仅原未分页视图沿用原条件缓存。
+- `/api/catalog/selection`、`/api/catalog/delete-preview`、`/api/online-products/selection` 是显式目标核对与操作预检 POST，复用各自领域查询，不新增普通 GET 或可发现资源。
+- 个人直购记录沿用已有 state 读取，按本人记录的关键词和付款状态筛选后分页。AI 工作台的标题、编号及置顶范围查找沿用聊天历史接口。两者均不扩展普通 ERP 数据目录。

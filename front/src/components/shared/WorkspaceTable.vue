@@ -19,6 +19,7 @@ const props = withDefaults(
     density?: WorkspaceTableDensity
     /** 是否启用粘性表头 */
     stickyHeader?: boolean
+    position?: { top: number; left?: number; key?: string; offset?: number }
     /** 可选最大高度（启用纵向滚动），例如 '420px' */
     maxHeight?: string
     /** 加载中状态（写入 aria-busy） */
@@ -35,6 +36,7 @@ const props = withDefaults(
     tableClass?: string
   }>(),
   {
+    position: undefined,
     bordered: true,
     overflow: 'auto',
     fixed: true,
@@ -51,6 +53,7 @@ const props = withDefaults(
   },
 )
 
+const emit = defineEmits<{ 'scroll-position': [top: number] }>()
 const slots = useSlots()
 
 const hasCustomBodies = computed(() => Boolean(slots.bodies))
@@ -62,6 +65,29 @@ const showBlockEmpty = computed(() => props.empty && !showInlineEmptyRow.value)
 
 // 只有实际需要滚动时才增加 Tab 停靠点，避免每个短表多停一次。
 const viewport = useTemplateRef<HTMLDivElement>('viewport')
+function rememberScroll() {
+  const el = viewport.value
+  if (!el) return
+  emit('scroll-position', el.scrollTop)
+  const position = props.position
+  if (!position) return
+  const edge = el.getBoundingClientRect().top + (table.value?.tHead?.clientHeight || 0)
+  const row = Array.from(el.querySelectorAll<HTMLElement>('[data-row-key]')).find(row => row.getBoundingClientRect().bottom > edge)
+  Object.assign(position, { top: el.scrollTop, left: el.scrollLeft, key: row?.dataset.rowKey,
+    offset: row ? row.getBoundingClientRect().top - edge : 0 })
+}
+function restoreScroll(top = props.position?.top || 0) {
+  const el = viewport.value
+  if (!el) return
+  const pos = props.position
+  el.scrollTop = top
+  el.scrollLeft = pos?.left || 0
+  if (!top || !pos?.key) return
+  const row = Array.from(el.querySelectorAll<HTMLElement>('[data-row-key]')).find(row => row.dataset.rowKey === pos.key)
+  if (row) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top
+    - (table.value?.tHead?.clientHeight || 0) - (pos.offset || 0)
+}
+defineExpose({ restoreScroll })
 const table = useTemplateRef<HTMLTableElement>('table')
 const overflowing = ref(false)
 const scrollable = computed(() => (props.overflow === 'auto' || !!props.maxHeight) && overflowing.value)
@@ -94,6 +120,7 @@ const tableStyle = computed(() => (props.minWidth ? { minWidth: props.minWidth }
       :role="caption && scrollable ? 'region' : undefined"
       :aria-label="scrollable && caption || undefined"
       :aria-busy="loading || undefined"
+      @scroll="rememberScroll"
     >
       <table
         ref="table"

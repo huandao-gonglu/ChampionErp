@@ -184,10 +184,19 @@ const missingCount = computed(() => rows.value.filter(row => skuMissingFields(ro
 const inactiveCount = computed(() => rows.value.filter(row => !row.active).length)
 const missingBarcodeCount = computed(() => rows.value.filter(row => row.active && !row.barcode).length)
 
+const keyword = ref('')
 const visibleRows = computed(() => {
-  if (skuFilter.value === 'missing') return rows.value.filter(row => skuMissingFields(row).length > 0)
-  if (skuFilter.value === 'inactive') return rows.value.filter(row => !row.active)
-  return rows.value
+  const term = keyword.value.trim().toLowerCase()
+  return rows.value.filter(row => {
+    if (skuFilter.value === 'missing' && !skuMissingFields(row).length) return false
+    if (skuFilter.value === 'inactive' && row.active) return false
+    return !term || [row.name, row.id, row.source_sku_id, row.barcode, ...Object.values(row.options || {})]
+      .some(value => String(value || '').toLowerCase().includes(term))
+  })
+})
+watch(visibleRows, visible => {
+  const ids = new Set(visible.map(row => row.id))
+  selected.value = selected.value.filter(id => ids.has(id))
 })
 
 const selectedVisibleCount = computed(() => visibleRows.value.filter(row => selected.value.includes(row.id)).length)
@@ -205,6 +214,7 @@ function toggleSelectAll(checked: boolean) {
 watch(batchField, () => { batchValue.value = '' })
 watch(() => props.focusSkuId, async id => {
   if (!id) return
+  keyword.value = ''
   skuFilter.value = 'all'
   expanded.value = id
   selected.value = [id]
@@ -225,6 +235,7 @@ function applyBatch() {
 
 function add() {
   const id = crypto.randomUUID()
+  keyword.value = ''
   skuFilter.value = 'all'
   rows.value.push({
     id,
@@ -254,6 +265,10 @@ function add() {
           规格与 SKU
           <span class="ml-1 rounded-full bg-accent-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-accent-600 dark:bg-dark-700 dark:text-accent-200">{{ rows.length }}</span>
         </h3>
+        <div class="control-row flex flex-wrap items-end gap-2">
+          <input v-model="keyword" class="input" type="search" aria-label="查找商品 SKU" placeholder="规格名称、货号或条码" @keydown.esc="keyword = ''" @keydown.enter.prevent />
+          <button class="btn btn-outline" type="button" @click="keyword = ''; skuFilter = 'all'">重置</button>
+        </div>
         <div class="flex items-center gap-1 text-xs" role="group" aria-label="按 SKU 完整度筛选">
           <button type="button" class="sku-filter-pill" :aria-pressed="skuFilter === 'all'" @click="skuFilter = 'all'">
             全部 {{ rows.length }}

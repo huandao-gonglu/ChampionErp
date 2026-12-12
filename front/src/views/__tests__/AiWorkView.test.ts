@@ -545,6 +545,18 @@ describe('AiWorkView 对话与历史', () => {
     expect(wrapper.get('[aria-label="展开历史侧栏"]').isVisible()).toBe(true)
   })
 
+  it('置顶条件由服务端先筛后分页，无结果也能返回全部', async () => {
+    const wrapper = setupView().mountNow()
+    await flushPromises()
+    mocks.fetchConversations.mockResolvedValueOnce({ ok: true, conversations: [] })
+    await wrapper.findAll('button').find(button => button.text() === '已置顶')!.trigger('click')
+    await flushPromises()
+    expect(mocks.fetchConversations).toHaveBeenLastCalledWith(100, 'pinned')
+    await wrapper.findAll('button').find(button => button.text() === '全部')!.trigger('click')
+    await flushPromises()
+    expect(mocks.fetchConversations).toHaveBeenLastCalledWith(100, 'chats')
+  })
+
   it('左侧栏支持搜索过滤与一键收起/展开，收起后仍保留返回工作台与新对话入口', async () => {
     mocks.fetchConversations.mockResolvedValue({
       ok: true,
@@ -558,7 +570,13 @@ describe('AiWorkView 对话与历史', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="ai-work-sidebar"]').exists()).toBe(true)
+    mocks.fetchConversations.mockResolvedValueOnce({ok: true, conversations: [
+      { conversation_id: 'conversation-1', title: '订单采购对账', created_at: '2026-11-27T08:00:00+08:00', updated_at: '2026-11-27T09:00:00+08:00' },
+    ]})
     await wrapper.get('[data-testid="ai-work-search"]').setValue('采购')
+    await wrapper.get('[data-testid="ai-work-search"]').trigger('keydown', {key:'Enter'})
+    await flushPromises()
+    expect(mocks.fetchConversations).toHaveBeenLastCalledWith(100, 'chats', 0, undefined, '采购')
     expect(wrapper.find('[data-testid="ai-work-conversation-conversation-1"]').exists()).toBe(true)
     expect(wrapper.find(`[data-testid="ai-work-conversation-${GLOBAL_CHAT_ID}"]`).exists()).toBe(false)
 

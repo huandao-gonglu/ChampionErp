@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useListSessionsStore } from '@/stores/listSessions'
+import { computed, toRefs, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchTariffRules, type TariffRules, type TariffSettings } from '@/api/managedSettings'
 
 const props = defineProps<{ platform: TariffSettings['platform']; scope: 'effective' | 'shared' }>()
@@ -7,8 +8,8 @@ const emit = defineEmits<{ close: [] }>()
 const details = ref<TariffRules | null>(null)
 const loading = ref(false)
 const error = ref('')
-const search = ref('')
-const page = ref(1)
+const { search, page } = toRefs(useListSessionsStore().get('tariffs:' + props.platform + ':' + props.scope,
+  () => ({ search: '', page: 1 })))
 const pageSize = 20
 let disposed = false
 const title = computed(() => `${props.platform === 'ozon' ? 'Ozon OGL' : 'Yandex'} ${props.scope === 'shared' ? '管理员默认运费表' : '当前运费表'}`)
@@ -32,7 +33,7 @@ async function load() {
   error.value = ''
   try {
     const result = await fetchTariffRules(props.platform, props.scope)
-    if (!disposed) { details.value = result; page.value = 1 }
+    if (!disposed) { details.value = result; page.value = Math.min(page.value, pageCount.value) }
   } catch (cause) {
     if (!disposed) error.value = cause instanceof Error ? cause.message : '运费规则读取失败'
   } finally { if (!disposed) loading.value = false }
@@ -62,7 +63,7 @@ onBeforeUnmount(() => { disposed = true })
         <dt class="muted">生效日期</dt><dd>{{ details.effective_date || '未提供' }}</dd>
         <dt class="muted">导入时间</dt><dd>{{ details.imported_at ? new Date(details.imported_at).toLocaleString('zh-CN') : '未记录' }}</dd>
       </dl>
-      <label class="block text-sm">搜索物流商、渠道或包裹类别<input v-model="search" type="search" class="input mt-2 w-full" /></label>
+      <label class="block text-sm">搜索物流商、渠道或包裹类别<input v-model="search" aria-label="查找运费规则" type="search" class="input mt-2 w-full" /></label>
       <p class="muted text-sm">费用统一按每克展示，重量单位为克，尺寸单位为厘米。金额保留运费表币种。</p>
       <div class="overflow-x-auto rounded-lg border border-accent-200 dark:border-dark-700">
         <table class="w-full min-w-[1080px] text-left text-sm">

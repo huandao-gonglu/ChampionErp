@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspacePage from '@/components/layout/WorkspacePage.vue'
 import { focusTab, tabState } from '@/utils/tabNavigation'
 import { PhArrowLeft, PhArrowsClockwise, PhWarningCircle, PhX } from '@phosphor-icons/vue'
 
@@ -33,14 +34,14 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col space-y-4">
+  <WorkspacePage mode="document">
     <!-- 吸顶工作台顶栏：与页面级 PageHeader 对齐同一右上角坐标，保存按钮固定在最右侧 -->
-    <div class="page-header-sticky border-b border-accent-200/90 !pb-0 dark:border-dark-700">
-      <header class="flex flex-wrap items-start justify-between gap-3">
+    <template #header>
+      <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="flex min-w-0 flex-1 basis-64 items-center gap-3">
           <button
             type="button"
-            class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+            class="btn btn-outline !min-h-10 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
             @click="emit('close')"
           >
             <PhArrowLeft :size="15" aria-hidden="true" />返回草稿箱
@@ -60,7 +61,7 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
           <button
             v-if="!props.syncMessage"
             type="button"
-            class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm"
+            class="btn btn-outline !min-h-10 !rounded-xl !px-3 !py-1.5 text-sm"
             :disabled="props.refreshing || props.reloadDisabled || !props.draftId"
             @click="emit('reload')"
           >
@@ -68,7 +69,7 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
           </button>
           <slot name="actions" />
         </div>
-      </header>
+      </div>
 
       <div
         v-if="props.syncMessage"
@@ -86,12 +87,11 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
         </button>
       </div>
 
-      <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="草稿编辑功能" @keydown="focusTab">
+      <nav class="list-tabs mt-2 !mb-0" role="tablist" aria-label="草稿编辑功能" @keydown="focusTab">
         <button
           v-for="tab in tabs"
           :key="tab.key"
           type="button"
-          class="draft-workspace-tab"
           :title="tab.summary"
           role="tab"
           v-bind="tabState(props.activeTab === tab.key)"
@@ -100,7 +100,7 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
           {{ tab.label }}
         </button>
       </nav>
-    </div>
+    </template>
 
     <div
       v-if="props.errorMessage"
@@ -126,14 +126,5 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
         <slot :name="props.activeTab" />
       </div>
     </div>
-  </section>
+  </WorkspacePage>
 </template>
-
-<style scoped>
-.draft-workspace-tab {
-  @apply shrink-0 whitespace-nowrap border-b-2 border-transparent px-3.5 py-2.5 text-xs font-medium text-accent-600 transition hover:text-accent-950 dark:text-accent-300 dark:hover:text-white;
-}
-.draft-workspace-tab[aria-selected='true'] {
-  @apply border-primary-500 font-semibold text-primary-700 dark:text-primary-300;
-}
-</style>

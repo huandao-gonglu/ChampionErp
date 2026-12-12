@@ -2,6 +2,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as pages from '@/api/workflow/catalogPage'
 import * as catalog from '@/api/workflow/catalog'
 import * as draftImagesApi from '@/api/draftImages'
 import { normalizeProductIndexItem } from '@/api/workflow/normalizers/responses'
@@ -29,6 +30,7 @@ async function setup(tab: 'library' | 'drafts' | 'auth' = 'library') {
   setActivePinia(pinia)
   const store = useWorkflowStore()
   store.productsIndex = rows
+  vi.spyOn(pages, 'readCatalogPage').mockResolvedValue({ items: rows, total: 2, counts: {}, sources: [], ids: [], selected: [], page: 1 })
   vi.spyOn(store, 'loadState').mockResolvedValue(undefined)
   vi.spyOn(store, 'hydrateTab').mockResolvedValue(undefined)
   const load = vi.spyOn(catalog, 'loadProduct')
@@ -38,7 +40,7 @@ async function setup(tab: 'library' | 'drafts' | 'auth' = 'library') {
     attachTo: document.body,
     global: {
       plugins: [pinia, router],
-      stubs: { LibraryPanel: false, DraftWorkspacePanel: false, WorkspaceTable: false, PageSaveButton: false },
+      stubs: { WorkspacePage: false, LibraryPanel: false, DraftWorkspacePanel: false, WorkspaceTable: false, PageSaveButton: false },
     },
   })
   await flushPromises()

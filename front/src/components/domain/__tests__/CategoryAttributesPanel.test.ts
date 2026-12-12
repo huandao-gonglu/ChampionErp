@@ -510,7 +510,7 @@ describe('CategoryAttributesPanel', () => {
     const search = wrapper.get<HTMLInputElement>('[data-dictionary-search-id="BRAND"]')
     expect(search.attributes('placeholder')).toContain('不会作为属性值保存')
     await search.setValue('Remote Brand')
-    await vi.advanceTimersByTimeAsync(250)
+    await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
 
     expect(fetchCategoryAttributeValues).toHaveBeenNthCalledWith(

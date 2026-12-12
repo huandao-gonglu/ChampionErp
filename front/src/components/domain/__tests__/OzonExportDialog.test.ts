@@ -170,6 +170,9 @@ describe('Ozon 模板导出弹窗', () => {
     const titleDialog = wrapper.findAll('dialog').find(d => d.text().includes('查看标题修正'))!
     await titleDialog.get('header button').trigger('click')
     await flushPromises()
+    await wrapper.get('[aria-label="查找导出预览"]').setValue('不匹配的规格')
+    expect(wrapper.find('[data-testid="ozon-export-row"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('预览显示 0 条 · 导出范围 1 个 SKU')
     await button('生成 1 个 SKU 文件')
     expect(generateOzonExport).toHaveBeenCalledWith(expect.objectContaining({ listing_ids: ['one'], preview_fingerprint: 'preview-v1' }))
     expect(wrapper.text()).toContain('文件生成完成不代表商品已在 Ozon 上架')

@@ -109,6 +109,7 @@ def test_business_endpoints_are_capability_or_internal_only() -> None:
         "授权基础设施",
         "静态资源",
         "浏览器调试",
+        "开发调试基础设施",
         "AI 会话运输",
         "本机连接协议",
         "桌面导航交接",
@@ -127,3 +128,9 @@ def test_business_endpoints_are_capability_or_internal_only() -> None:
         assert key in allowed_business_exclusions, (
             f"业务域入口不得 excluded：{entry.method} {entry.path}"
         )
+
+
+def test_ui_selection_is_not_a_discoverable_resource():
+    for path in ("/api/catalog/selection", "/api/catalog/delete-preview", "/api/online-products/selection"):
+        entry, = [entry for entry in AI_CAPABILITY_COVERAGE_MANIFEST if entry.path == path]
+        assert (entry.method, entry.disposition) == ("POST", "internal_only")

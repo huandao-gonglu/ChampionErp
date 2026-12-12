@@ -15,6 +15,28 @@ JobStatus = Literal["queued", "running", "submitted", "waiting_confirmation", "c
 PublishedAtSource = Literal["", "platform", "local_publish", "price_updated"]
 
 
+class ListingSelectionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_max_length=500)
+    platform: Platform
+    catalog: Literal["current", "archived"] = "current"
+    page: int = Field(default=1, ge=1)
+    q: str = ""
+    status: str = ""
+    market: str = ""
+    warehouse_id: str = ""
+    stock_state: str = ""
+    issue_state: str = ""
+    price_state: str = ""
+    group_kind: str = ""
+
+
+class ListingSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_max_length=256, str_min_length=1, str_strip_whitespace=True)
+    query: ListingSelectionQuery
+    account_id: str
+    listing_ids: list[str] = Field(min_length=1, max_length=1000)
+
+
 class OnlineConflictResponse(BaseModel):
     ok: Literal[False] = False
     error: str

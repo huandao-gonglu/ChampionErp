@@ -26,32 +26,14 @@ import {
 import { useAppStore } from '@/stores/app'
 import { useOrderNotificationsStore } from '@/stores/orderNotifications'
 import { orderPlatformNames, type OrderPlatform, type OrderState } from '@/types/orders'
-import type {
-  MercadoLibreAuthChecklist,
-  Product,
-  ProductIndexItem,
-  PublishJob,
-} from '@/types/workflow'
-
-const props = defineProps<{
-  product: Product
-  productsIndex: ProductIndexItem[]
-  selectedIds: string[]
-  progressPercent: number
-  authChecklist: MercadoLibreAuthChecklist | null
-  publishJob: PublishJob | null
-  logs: string[]
+defineProps<{
   loading: boolean
   error: string
 }>()
 
 const emit = defineEmits<{
   navigate: [key: string]
-  refreshProducts: []
-  openProduct: [item: ProductIndexItem]
-  editImages: [item: ProductIndexItem]
   collect: []
-  publishSelected: []
 }>()
 
 const appStore = useAppStore()
@@ -72,7 +54,7 @@ const windowOptions: { value: DashboardWindowDays; label: string }[] = [
   { value: 30, label: '近 30 天' },
 ]
 
-const readyStatuses = new Set(['ready_to_publish', 'published'])
+
 
 let clockTimer: ReturnType<typeof setInterval> | undefined
 let refreshTimer: ReturnType<typeof setInterval> | undefined
@@ -111,7 +93,6 @@ async function loadAnalytics(silent = false) {
 }
 
 async function handleManualRefresh() {
-  emit('refreshProducts')
   await Promise.all([loadAnalytics(false), orderStore.refreshSummary()])
 }
 
@@ -206,7 +187,7 @@ const orderSummary = computed(() => analytics.value?.order_summary ?? {
 })
 
 const catalogSummary = computed(() => analytics.value?.catalog_summary ?? {
-  products_total: props.productsIndex.length,
+  products_total: 0,
   window_collected: 0,
   previous_window_collected: 0,
   window_collected_delta_pct: 0,
@@ -247,15 +228,8 @@ const platformBreakdown = computed<DashboardPlatformBreakdown[]>(() => {
 
 const trends = computed(() => analytics.value?.trends ?? [])
 
-const readyToPublishCount = computed(() => {
-  const fromProducts = props.productsIndex.filter((item) => {
-    if (item.publishQueueReady) return true
-    return Object.values(item.draftStatuses || {}).some((status) => readyStatuses.has(String(status || '').toLowerCase()))
-  }).length
-  return Math.max(fromProducts, catalogSummary.value.ready_drafts)
-})
-
-const productsTotalCount = computed(() => Math.max(props.productsIndex.length, catalogSummary.value.products_total))
+const readyToPublishCount = computed(() => catalogSummary.value.ready_drafts)
+const productsTotalCount = computed(() => catalogSummary.value.products_total)
 
 const trendStats = computed(() => {
   if (!trends.value.length) return { total: 0, avg: '0.0', peak: 0, peakLabel: '-' }
@@ -362,7 +336,7 @@ function platformSharePercent(total: number) {
     }"
   >
     <PageHeader title="跨境运营指挥大屏">
-      <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-accent-500">
+      <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-accent-500 dark:text-accent-300">
         <span>上次更新 {{ lastUpdatedLabel }}</span>
         <span class="hidden sm:inline">·</span>
         <span
@@ -386,7 +360,7 @@ function platformSharePercent(total: number) {
             :key="opt.value"
             type="button"
             :aria-pressed="windowDays === opt.value"
-            class="min-h-7 rounded-lg px-2.5 py-1 text-xs font-semibold transition"
+            class="min-h-[30px] rounded-lg px-2.5 py-1 text-xs font-semibold transition"
             :class="windowDays === opt.value
               ? 'bg-white font-bold text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-200'
               : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
@@ -396,7 +370,7 @@ function platformSharePercent(total: number) {
           </button>
         </div>
 
-        <div class="dashboard-clock items-center gap-2 rounded-xl border border-accent-200 bg-white/80 px-3 py-1.5 dark:border-white/10 dark:bg-white/[0.03]">
+        <div class="dashboard-clock h-10 items-center gap-2 rounded-xl border border-accent-200 bg-white/80 px-3 py-1.5 dark:border-white/10 dark:bg-white/[0.03]">
           <PhClock :size="15" class="text-primary-600 dark:text-primary-400" />
           <div class="leading-tight">
             <p class="font-mono text-sm font-bold tabular-nums text-accent-950 dark:text-white">{{ nowText }}</p>
@@ -788,6 +762,17 @@ function platformSharePercent(total: number) {
   .dashboard-clock {
     display: flex;
   }
+}
+@media (min-width: 70rem) and (min-height: 40rem) {
+  .dashboard-stage:not(.dashboard-stage--fullscreen) {
+    block-size: calc(100dvh - 2 * var(--workflow-content-pt, 0px) - var(--workflow-mobile-nav-height, 0px));
+  }
+  .dashboard-stage > .dashboard-panels {
+    flex: 1 1 0;
+    min-block-size: 14rem;
+    grid-auto-rows: minmax(0, 1fr);
+  }
+  .dashboard-panels > .telemetry-panel { min-height: 0; overflow: auto; }
 }
 @media (max-height: 48rem) {
   .order-legend > div, .trend-stats > div {

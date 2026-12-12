@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useListSessionsStore } from '@/stores/listSessions'
+import { useListSearch } from '@/composables/useListSearch'
+import { toRefs } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
@@ -64,8 +67,20 @@ const editor = ref<{ id: string; mode: 'rename' | 'delete' }>()
 const nameInput = ref<HTMLInputElement>()
 const searchInput = ref<HTMLInputElement>()
 const name = ref('')
-const searchQuery = ref('')
-const sidebarFilter = ref<'all' | 'pinned'>('all')
+const session = useListSessionsStore().get('ai:history', () => ({
+  searchQuery: '', applied: '', offset: 0, sidebarFilter: 'all' as 'all' | 'pinned', top: 0,
+}))
+const { searchQuery, sidebarFilter } = toRefs(session)
+const historyList = ref<HTMLElement>()
+const hasMore = ref(false)
+const historySearch = useListSearch(searchQuery, q => {
+  session.applied = q
+  void historyPage(0)
+})
+function historyPage(offset: number) {
+  session.top = 0
+  return refreshConversations(false, offset)
+}
 const compact = useMediaQuery('(max-width: 767px)')
 const desktopCollapsed = ref(false)
 const historyOpen = ref(false)
@@ -133,7 +148,7 @@ const displayConversations = computed<ConversationListEntry[]>(() => {
   const entries: ConversationListEntry[] = [...conversations.value]
   const activeId = chatStore.activeConversationId
   const hasServerEntry = entries.some((entry) => entry.conversation_id === activeId)
-  if (activeId && chatStore.chat && !hasServerEntry) {
+  if (!session.offset && activeId && chatStore.chat && !hasServerEntry) {
     entries.unshift({
       conversation_id: activeId,
       created_at: '',
@@ -149,13 +164,13 @@ function conversationTitle(id: string, saved?: string): string {
   return saved || (id.startsWith(GLOBAL_CHAT_CONVERSATION_PREFIX) ? '新对话' : '业务任务')
 }
 
-const pinnedCount = computed(() => displayConversations.value.filter(item => item.pinned).length)
+watch(sidebarFilter, () => { void historyPage(0) })
 
 const filteredConversations = computed<ConversationListEntry[]>(() => {
-  const query = searchQuery.value.trim().toLowerCase()
+  const query = session.applied.toLowerCase()
   return displayConversations.value.filter(entry => {
     if (sidebarFilter.value === 'pinned' && !entry.pinned) return false
-    if (!query) return true
+    if (!query || !entry.temporary) return true
     const title = conversationTitle(entry.conversation_id, entry.title).toLowerCase()
     return title.includes(query) || entry.conversation_id.toLowerCase().includes(query)
   })
@@ -304,6 +319,7 @@ async function change(row: PydanticConversationSummary, action: ChatManagementAc
       if (item && action === 'rename') item.title = title
       else if (item) item.pinned = action === 'pin'
     }
+    if (session.applied || session.offset || hasMore.value || sidebarFilter.value === 'pinned') await refreshConversations(false)
   } catch (cause) {
     actionError.value = { id, message: formatError(cause, '对话操作失败') }
   } finally {
@@ -455,12 +471,15 @@ async function selectConversation(conversationId: string): Promise<void> {
   await selection
 }
 
-async function refreshConversations(): Promise<void> {
+async function refreshConversations(restoreSelection = true, offset = session.offset): Promise<void> {
   const generation = ++listRequestGeneration
   loadingList.value = true
   listError.value = ''
   try {
-    const response = await fetchPydanticConversations(100, 'chats')
+    const scope = sidebarFilter.value === 'pinned' ? 'pinned' : 'chats'
+    const response = offset || session.applied
+      ? await fetchPydanticConversations(100, scope, offset, undefined, session.applied)
+      : await fetchPydanticConversations(100, scope)
     if (generation !== listRequestGeneration) return
     if (!response?.ok) {
       listError.value = '读取对话列表失败，请稍后重试。'
@@ -468,13 +487,20 @@ async function refreshConversations(): Promise<void> {
     }
     const nextConversations = validateConversationList(response.conversations)
       .sort(byUpdatedDesc)
+    if (!nextConversations.length && offset) return refreshConversations(restoreSelection, Math.max(0, offset - 100))
+    session.offset = offset
+    hasMore.value = !!response.has_more
     conversations.value = nextConversations
+    await nextTick()
+    if (generation !== listRequestGeneration) return
+    if (historyList.value) historyList.value.scrollTop = session.top
+    if (!restoreSelection) return
 
     const requestedId = requestedConversationId.value
     const activeId = chatStore.activeConversationId || ''
     let nextId = ''
     // 活动会话尚未出现在列表时保持选中。
-    // 时保持选中；旧 URL 和未完成的导航不得覆盖用户刚创建的新对话。
+    // 旧 URL 和未完成的导航不得覆盖用户刚创建的新对话。
     if (selectedId.value) nextId = selectedId.value
     else if (requestedId) nextId = requestedId
     else if (activeId && chatStore.chat) nextId = activeId
@@ -542,10 +568,10 @@ onBeforeUnmount(() => {
       aria-label="历史对话"
       data-testid="ai-work-sidebar"
     >
-      <div class="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-3 dark:border-dark-800">
+      <div class="flex shrink-0 items-center justify-between py-1.5 gap-2 border-b border-slate-200/80 px-3 dark:border-dark-800">
         <RouterLink
           :to="workspaceReturnRoute"
-          class="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold text-primary-600 transition hover:text-primary-700 dark:text-primary-300"
+          class="inline-flex min-h-10 min-w-0 items-center gap-1.5 text-xs font-bold text-primary-600 transition hover:text-primary-700 dark:text-primary-300"
           data-testid="ai-work-back"
         >
           <PhArrowLeft :size="14" class="shrink-0" aria-hidden="true" />
@@ -554,7 +580,7 @@ onBeforeUnmount(() => {
         <div class="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2 py-1 text-xs font-semibold text-white transition hover:bg-primary-700"
+            class="inline-flex min-h-10 items-center gap-1 rounded-lg bg-primary-600 px-2 py-1 text-xs font-semibold text-white transition hover:bg-primary-700"
             data-testid="ai-work-new-chat"
             @click="startNewChat"
           >
@@ -563,7 +589,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="flex size-7 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 dark:text-accent-400 dark:hover:bg-dark-800 dark:hover:text-white"
+            class="flex size-10 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700 dark:text-accent-400 dark:hover:bg-dark-800 dark:hover:text-white"
             aria-label="收起历史侧栏"
             title="收起历史侧栏"
             data-testid="ai-work-sidebar-toggle"
@@ -580,12 +606,12 @@ onBeforeUnmount(() => {
           <PhMagnifyingGlass :size="13" class="pointer-events-none absolute left-2.5 text-slate-400 dark:text-accent-500" aria-hidden="true" />
           <input
             ref="searchInput"
-            v-model="searchQuery"
-            type="search"
+            v-model="searchQuery" maxlength="200" type="search"
             aria-label="搜索历史对话"
-            :placeholder="conversations.length ? `搜索 ${conversations.length} 条历史对话…` : '搜索历史对话…'"
+            placeholder="搜索全部对话标题或编号"
             data-testid="ai-work-search"
-            class="w-full rounded-lg border border-slate-200 bg-white py-1 pl-7 pr-7 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-primary-400 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:placeholder:text-accent-500 dark:focus:border-primary-500/60"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-white py-1 pl-7 pr-7 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-primary-400 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:placeholder:text-accent-500 dark:focus:border-primary-500/60"
+            v-on="historySearch.events"
           />
           <button
             v-if="searchQuery"
@@ -597,8 +623,8 @@ onBeforeUnmount(() => {
             <PhX :size="12" aria-hidden="true" />
           </button>
         </div>
-        <div v-if="pinnedCount || loadingList" class="flex items-center justify-between gap-1 text-caption">
-          <div v-if="pinnedCount" class="flex items-center gap-1">
+        <div class="flex items-center justify-between gap-1 text-caption">
+          <div class="flex items-center gap-1">
             <button
               type="button"
               class="min-h-7 rounded-md px-2 py-0.5 font-medium transition"
@@ -608,7 +634,7 @@ onBeforeUnmount(() => {
                 : 'text-slate-500 hover:text-slate-700 dark:text-accent-400 dark:hover:text-accent-200'"
               @click="sidebarFilter = 'all'"
             >
-              全部 ({{ conversations.length }})
+              全部
             </button>
             <button
               type="button"
@@ -619,7 +645,7 @@ onBeforeUnmount(() => {
                 : 'text-slate-500 hover:text-slate-700 dark:text-accent-400 dark:hover:text-accent-200'"
               @click="sidebarFilter = 'pinned'"
             >
-              已置顶 ({{ pinnedCount }})
+              已置顶
             </button>
           </div>
           <span v-if="loadingList" class="ml-auto text-caption text-slate-400 dark:text-accent-500">同步中…</span>
@@ -632,9 +658,10 @@ onBeforeUnmount(() => {
         class="m-2.5 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
       >
         {{ listError }}
+        <button class="underline" type="button" @click="refreshConversations(false)">重试</button>
       </p>
 
-      <div v-if="!displayConversations.length && !loadingList && !listError" class="px-5 py-8 text-center">
+      <div v-if="sidebarFilter === 'all' && !session.applied && !displayConversations.length && !loadingList && !listError" class="px-5 py-8 text-center">
         <p class="text-xs font-bold text-slate-700 dark:text-accent-200">暂无对话记录</p>
         <p class="mt-1.5 text-caption leading-5 text-slate-500 dark:text-accent-400">
           发送第一条消息后会自动保存在这里。
@@ -645,7 +672,7 @@ onBeforeUnmount(() => {
         没有匹配的对话记录
       </div>
 
-      <div v-else class="ai-work-conversation-list flex-1 overflow-y-auto px-2 py-2">
+      <div v-else ref="historyList" class="ai-work-conversation-list flex-1 overflow-y-auto px-2 py-2" @scroll="session.top = ($event.target as HTMLElement).scrollTop">
         <div v-for="group in groupedConversations" :key="group.key" class="mb-2.5 last:mb-0">
           <p class="px-2 pb-1 text-caption font-medium text-slate-400 dark:text-accent-500">
             {{ group.label }}
@@ -813,6 +840,11 @@ onBeforeUnmount(() => {
           </ul>
         </div>
       </div>
+      <nav v-if="session.offset || hasMore" class="flex shrink-0 items-center justify-between gap-2 p-2" aria-label="历史对话分页">
+        <button type="button" class="ws-row-btn" :disabled="loadingList || !session.offset" @click="historyPage(session.offset - 100)">上一页</button>
+        <span class="text-xs">第 {{ 1 + session.offset / 100 }} 页</span>
+        <button type="button" class="ws-row-btn" :disabled="loadingList || !hasMore" @click="historyPage(session.offset + 100)">下一页</button>
+      </nav>
     </aside>
 
     <!-- 窄窗口在历史列表与对话间切换，保留当前消息和输入状态。 -->
@@ -822,7 +854,7 @@ onBeforeUnmount(() => {
           <template v-if="sidebarCollapsed">
             <button
               type="button"
-              class="flex size-7 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 dark:text-accent-300 dark:hover:bg-dark-800 dark:hover:text-white"
+              class="flex size-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 dark:text-accent-300 dark:hover:bg-dark-800 dark:hover:text-white"
               aria-label="展开历史侧栏"
               title="展开历史侧栏"
               data-testid="ai-work-sidebar-toggle"
@@ -870,7 +902,7 @@ onBeforeUnmount(() => {
           <button
             v-if="sidebarCollapsed"
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-primary-700"
+            class="inline-flex min-h-10 items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-primary-700"
             data-testid="ai-work-new-chat"
             @click="startNewChat"
           >
@@ -880,7 +912,7 @@ onBeforeUnmount(() => {
           <button
             v-if="accountStore.isAdmin && selectedId"
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 dark:border-dark-700 dark:text-accent-200 dark:hover:bg-dark-800"
+            class="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 dark:border-dark-700 dark:text-accent-200 dark:hover:bg-dark-800"
             data-testid="ai-work-context-debug"
             @click="contextDebugOpen = true"
           >
@@ -894,10 +926,10 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 dark:border-dark-700 dark:text-accent-200 dark:hover:bg-dark-800"
+            class="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 dark:border-dark-700 dark:text-accent-200 dark:hover:bg-dark-800"
             data-testid="ai-work-refresh"
             :disabled="refreshBusy"
-            @click="refreshConversations"
+            @click="refreshConversations()"
           >
             <PhArrowsClockwise :size="13" :class="{ 'motion-safe:animate-spin': refreshBusy }" aria-hidden="true" />
             {{ refreshBusy ? '刷新中…' : '刷新' }}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useListSessionsStore } from '@/stores/listSessions'
+import { computed, toRefs, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchForbiddenCategories, importForbiddenCategories } from '@/api/forbiddenCategories'
 import type { BackendForbiddenCategories } from '@/types/workflow.generated'
 
@@ -10,9 +11,8 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const search = ref('')
-const page = ref(1)
-const pageSize = ref(20)
+const { search, page, pageSize } = toRefs(useListSessionsStore().get('settings:forbidden',
+  () => ({ search: '', page: 1, pageSize: 20 })))
 let disposed = false
 const filtered = computed(() => {
   const query = search.value.trim().toLocaleLowerCase()

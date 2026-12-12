@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ForbiddenCategoriesPanel from '../ForbiddenCategoriesPanel.vue'
@@ -14,6 +15,7 @@ async function choose(wrapper: ReturnType<typeof open>, file: File) {
   await input.trigger('change'); await flushPromises()
 }
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.clearAllMocks()
   vi.mocked(fetchForbiddenCategories).mockResolvedValue(structuredClone(saved))
   vi.mocked(importForbiddenCategories).mockResolvedValue({ ...saved, filename: '新名单.xlsx', categories: [{ category_id: '789', name: '新类目' }] })

@@ -21,14 +21,25 @@ describe('账号路由及传输边界', () => {
     await router.push('/register')
     expect(router.currentRoute.value.name).toBe('AccountRegister')
   })
-  it('普通用户无法进入管理页面，管理员可以进入', async () => {
+  it.each(['/admin/users', '/?tab=adminUsers'])('用户管理入口 %s 只允许管理员在工作台内打开', async entry => {
     const store = useAccountStore()
     store.user = { id: 'a', email: 'a@example.com', display_name: '甲', role: 'user', status: 'enabled', created_at: 0, updated_at: 0 }
-    await router.push('/admin/users')
-    expect(router.currentRoute.value.name).toBe('WorkflowHome')
+    await router.push('/?tab=account')
+    await router.push(entry)
+    expect(router.currentRoute.value.fullPath).toBe('/')
     store.user.role = 'admin'
-    await router.push('/admin/users')
-    expect(router.currentRoute.value.name).toBe('AccountUsers')
+    await router.push(entry)
+    expect(router.currentRoute.value.name).toBe('WorkflowHome')
+    expect(router.currentRoute.value.fullPath).toBe('/?tab=adminUsers')
+  })
+  it('个人账号旧链接登录后仍在工作台打开，保留账单交接参数', async () => {
+    await router.push('/account?newapi_target=wallet')
+    const destination = router.currentRoute.value.query.redirect
+    expect(router.currentRoute.value.name).toBe('AccountLogin')
+    useAccountStore().user = { id: 'a', email: 'a@example.com', display_name: '甲', role: 'user', status: 'enabled', created_at: 0, updated_at: 0 }
+    await router.push(accountDestination(destination))
+    expect(router.currentRoute.value.name).toBe('WorkflowHome')
+    expect(router.currentRoute.value.query).toEqual({ tab: 'account', newapi_target: 'wallet' })
   })
   it('AI 流携带会话和当前 CSRF', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response('{}'))

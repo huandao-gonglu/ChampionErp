@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { useListSessionsStore } from '@/stores/listSessions'
 import { draftContextTitle, draftListTitle } from '@/utils/draftDisplayTitle'
 import {
   claimProducts as claimProductsApi,
@@ -8,10 +8,7 @@ import {
   duplicateDrafts as duplicateDraftsApi,
   exportDrafts as exportDraftsApi,
   exportProducts as exportProductsApi,
-  fetchDraftsIndex,
-  fetchProductsIndex,
   generateCopy as generateCopyApi,
-  generateCopyBatch,
   generateImagePrompts,
   imagePoolAction,
   imageEdit as imageEditApi,
@@ -53,9 +50,7 @@ type WorkflowCatalogActionsPort = Pick<
   WorkflowRuntime,
   | 'product'
   | 'productsIndex'
-  | 'libraryRows'
   | 'draftsIndex'
-  | 'selectedProductIds'
   | 'currentDraft'
   | 'currentDraftProductContext'
   | 'imagePrompt'
@@ -95,57 +90,9 @@ type WorkflowCatalogActionsPort = Pick<
 
 type DraftTargetSelectionSource = DraftIndexItem | DraftDetail
 
-export interface RefreshDraftsOptions {
-  silent?: boolean
-  force?: boolean
-  minIntervalMs?: number
-}
-
-export type RefreshProductsOptions = RefreshDraftsOptions
-
-function productsRowsSignature(rows: ProductIndexItem[]): string {
-  return JSON.stringify(
-    rows.map((row) => [
-      row.productId,
-      row.updatedAt,
-      row.title,
-      row.collectStatus,
-      row.mainImage,
-      row.mainImageFallback ?? '',
-      row.libraryStage ?? '',
-      row.draftCount ?? 0,
-      row.publishedCount ?? 0,
-      row.publishingCount ?? 0,
-      row.failedCount ?? 0,
-      row.platforms,
-      row.publishedPlatforms ?? [],
-    ]),
-  )
-}
-
-function draftsRowsSignature(rows: DraftIndexItem[]): string {
-  return JSON.stringify(
-    rows.map((row) => [
-      row.draftId,
-      row.updatedAt,
-      row.status,
-      row.publishState ?? '',
-      row.publishStatus,
-      row.title,
-      row.productTitle,
-      row.language,
-      row.mainImage,
-      row.progress?.statusCode ?? '',
-      row.progress?.completedSteps ?? 0,
-      row.progress?.forbidden ?? false,
-      row.targetSites.map((target) => [target.platform, target.site, target.language]),
-    ]),
-  )
-}
-
 export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort) {
   const {
-    product, productsIndex, libraryRows, draftsIndex, selectedProductIds, currentDraft,
+    product, productsIndex, draftsIndex, currentDraft,
     currentDraftProductContext, imagePrompt, fillFormFromState, pricingResult, draftForSave,
     categoryResults, categoryRecommendations, categoryAutoMatchProductName, categoryPrecheck, precheck, precheckResults,
     payloadPreview, copyGenerating, activeMarketplace, appConfig, storeConfig, loading,
@@ -155,159 +102,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     syncPricingInputFromProduct,
   } = runtime
 
-  const productsRefreshing = ref(false)
-  const libraryLoaded = ref(false)
-  let productsRefreshSequence = 0
-  let libraryLastFetchedAt = 0
-  let libraryLastSignature = ''
-  let libraryLastArrayRef: ProductIndexItem[] | null = null
-  let libraryInflight: { sequence: number; promise: Promise<void> } | null = null
-
-  async function refreshProductsIndex(
-    view: 'full' | 'list' = 'full',
-    options: RefreshProductsOptions = {},
-  ) {
-    if (view === 'list') {
-      const silent = Boolean(options.silent)
-      const force = Boolean(options.force)
-      const minIntervalMs = Number(options.minIntervalMs || 0)
-      const hasMutatedExternally = libraryLastArrayRef !== null && libraryRows.value !== libraryLastArrayRef
-      const recentlyFetched = (
-        !force
-        && !hasMutatedExternally
-        && libraryLoaded.value
-        && minIntervalMs > 0
-        && Date.now() - libraryLastFetchedAt < minIntervalMs
-      )
-      if (recentlyFetched) return
-      if (silent && libraryInflight) {
-        return libraryInflight.promise
-      }
-
-      const sequence = ++productsRefreshSequence
-      const previous = libraryRows.value
-      const showRefreshing = !silent || !libraryLoaded.value
-      if (showRefreshing) {
-        productsRefreshing.value = true
-        setError('')
-      }
-      const run = (async () => {
-        try {
-          const rows = await fetchProductsIndex('list')
-          if (sequence !== productsRefreshSequence || previous !== libraryRows.value) return
-          const nextSignature = productsRowsSignature(rows)
-          const unchanged = libraryLoaded.value && nextSignature === libraryLastSignature
-          libraryLoaded.value = true
-          libraryLastFetchedAt = Date.now()
-          if (!unchanged) {
-            libraryRows.value = rows
-            libraryLastSignature = nextSignature
-            libraryLastArrayRef = libraryRows.value
-            addLog(`采集箱已刷新：${libraryRows.value.length} 条。`)
-          } else {
-            libraryLastArrayRef = libraryRows.value
-          }
-        } catch (exc) {
-          if (!silent && sequence === productsRefreshSequence) {
-            setError(exc instanceof Error ? exc.message : '刷新采集箱失败')
-          }
-        } finally {
-          if (sequence === productsRefreshSequence && showRefreshing) {
-            productsRefreshing.value = false
-          }
-          if (libraryInflight?.sequence === sequence) {
-            libraryInflight = null
-          }
-        }
-      })()
-      libraryInflight = { sequence, promise: run }
-      return run
-    }
-
-    const sequence = ++productsRefreshSequence
-    const previous = productsIndex.value
-    productsRefreshing.value = true
-    setError('')
-    try {
-      const rows = await fetchProductsIndex(view)
-      if (sequence !== productsRefreshSequence || previous !== productsIndex.value) return
-      productsIndex.value = rows
-      addLog(`采集箱已刷新：${rows.length} 条。`)
-    } catch (exc) {
-      if (sequence === productsRefreshSequence) setError(exc instanceof Error ? exc.message : '刷新采集箱失败')
-    } finally {
-      if (sequence === productsRefreshSequence) productsRefreshing.value = false
-    }
-  }
-
-  const draftsRefreshing = ref(false)
-  const draftsLoaded = ref(false)
-  let draftsRefreshSequence = 0
-  let draftsLastFetchedAt = 0
-  let draftsLastScope = ''
-  let draftsLastSignature = ''
-  let draftsLastArrayRef: DraftIndexItem[] | null = null
-  let draftsInflight: { scope: string; sequence: number; promise: Promise<void> } | null = null
-
-  async function refreshDraftsIndex(scope = 'all', options: RefreshDraftsOptions = {}) {
-    const silent = Boolean(options.silent)
-    const force = Boolean(options.force)
-    const minIntervalMs = Number(options.minIntervalMs || 0)
-    const hasMutatedExternally = draftsLastArrayRef !== null && draftsIndex.value !== draftsLastArrayRef
-    const recentlyFetched = (
-      !force
-      && !hasMutatedExternally
-      && draftsLoaded.value
-      && draftsLastScope === scope
-      && minIntervalMs > 0
-      && Date.now() - draftsLastFetchedAt < minIntervalMs
-    )
-    if (recentlyFetched) return
-    if (silent && draftsInflight && draftsInflight.scope === scope) {
-      return draftsInflight.promise
-    }
-
-    const sequence = ++draftsRefreshSequence
-    const previous = draftsIndex.value
-    const showRefreshing = !silent || !draftsLoaded.value
-    if (showRefreshing) {
-      draftsRefreshing.value = true
-      setError('')
-    }
-    const run = (async () => {
-      try {
-        const rows = await fetchDraftsIndex(scope)
-        if (sequence !== draftsRefreshSequence || previous !== draftsIndex.value) return
-        const nextSignature = draftsRowsSignature(rows)
-        const unchanged = draftsLoaded.value && draftsLastScope === scope && nextSignature === draftsLastSignature
-        draftsLoaded.value = true
-        draftsLastFetchedAt = Date.now()
-        draftsLastScope = scope
-        if (!unchanged) {
-          draftsIndex.value = rows
-          draftsLastSignature = nextSignature
-          draftsLastArrayRef = draftsIndex.value
-          addLog(`草稿箱已刷新：${draftsIndex.value.length} 条。`)
-        } else {
-          draftsLastArrayRef = draftsIndex.value
-        }
-      } catch (exc) {
-        if (!silent && sequence === draftsRefreshSequence) {
-          setError(exc instanceof Error ? exc.message : '刷新草稿箱失败')
-        }
-      } finally {
-        if (sequence === draftsRefreshSequence && showRefreshing) {
-          draftsRefreshing.value = false
-        }
-        if (draftsInflight?.sequence === sequence) {
-          draftsInflight = null
-        }
-      }
-    })()
-    draftsInflight = { scope, sequence, promise: run }
-    return run
-  }
-
+  const sessions = useListSessionsStore()
   let productLoadSequence = 0
   async function loadProduct(item: Pick<ProductIndexItem, 'productId' | 'productFilePath'>) {
     const sequence = ++productLoadSequence
@@ -420,8 +215,8 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     }
   }
 
-  async function duplicateDrafts(items: DraftIndexItem[]) {
-    const ids = Array.from(new Set(items.map((item) => String(item.draftId || '').trim()).filter(Boolean)))
+  async function duplicateDrafts(items: string[]) {
+    const ids = Array.from(new Set(items.map((item) => String(item || '').trim()).filter(Boolean)))
     if (!ids.length) {
       setError('请先勾选要复制的草稿。')
       return ''
@@ -430,7 +225,11 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     setError('')
     try {
       const result = await duplicateDraftsApi(ids)
-      applyMutationIndexes(result)
+      const failed = new Set(result.failures.map(item => item.draftId))
+      const completed = new Set(result.sourceDraftIds)
+      if (result.duplicated !== completed.size || completed.size + failed.size !== ids.length ||
+          ids.some(id => completed.has(id) === failed.has(id))) throw new Error('复制回执与提交范围不一致，请先核对草稿箱。')
+      sessions.removeCompleted('drafts', result.sourceDraftIds)
       const message = result.message || `已批量复制 ${result.duplicated} 份草稿。`
       addLog(message)
       if (result.failures.length) {
@@ -551,7 +350,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
   async function deleteDraftsByIds(
     draftIds: string[],
     items: DraftIndexItem[] = [],
-    options: { deleteProduct?: boolean } = {},
+    options: import('@/types/workflow').DeleteDraftOptions = {},
   ) {
     const ids = Array.from(new Set(draftIds.map((id) => String(id || '').trim()).filter(Boolean)))
     if (!ids.length) {
@@ -562,10 +361,10 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     setError('')
     try {
       const targetArg = ids.length === 1 ? ids[0] : ids
-      const result = options.deleteProduct
-        ? await deleteDraftApi(targetArg, { deleteProduct: true })
+      const result = options.confirmation || options.deleteProduct
+        ? await deleteDraftApi(options.confirmation ? ids : targetArg, options)
         : await deleteDraftApi(targetArg)
-      applyMutationIndexes(result)
+      if (!options.confirmation) applyMutationIndexes(result)
       const deletedProductIds = result.deletedProductIds || []
       if (deletedProductIds.length) {
         if (Array.isArray(result.raw?.productsIndex)) {
@@ -573,7 +372,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
         } else {
           productsIndex.value = productsIndex.value.filter((item) => !deletedProductIds.includes(item.productId))
         }
-        selectedProductIds.value = selectedProductIds.value.filter((id) => !deletedProductIds.includes(id))
+        sessions.removeCompleted('products', deletedProductIds)
       }
       const deletedIds = result.deletedDraftIds?.length
         ? result.deletedDraftIds
@@ -582,6 +381,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
           : result.deletedDraftId
             ? [result.deletedDraftId]
             : []
+      sessions.removeCompleted('drafts', deletedIds)
       const affectedProductIds = result.affectedProductIds?.length
         ? result.affectedProductIds
         : Array.from(new Set(items.filter((item) => deletedIds.includes(item.draftId)).map((item) => item.productId).filter(Boolean)))
@@ -621,11 +421,12 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     await deleteDraftsByIds([item.draftId], [item], options)
   }
 
-  async function deleteDrafts(items: DraftIndexItem[], options?: { deleteProduct?: boolean }) {
-    await deleteDraftsByIds(items.map((item) => item.draftId), items, options)
+  async function deleteDrafts(ids: string[], options: import('@/types/workflow').DeleteDraftOptions) {
+    if (!options.confirmation) return
+    await deleteDraftsByIds(ids, [], options)
   }
 
-  async function deleteProductsByIds(productIds: string[]) {
+  async function deleteProductsByIds(productIds: string[], confirmation?: import('@/api/workflow/catalogPage').Confirmation) {
     const ids = Array.from(new Set(productIds.map((id) => String(id || '').trim()).filter(Boolean)))
     if (!ids.length) {
       setError('请先选择要删除的商品。')
@@ -634,9 +435,9 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     loading.value = true
     setError('')
     try {
-      const result = await deleteProductsApi(ids)
-      productsIndex.value = result.productsIndex
-      selectedProductIds.value = selectedProductIds.value.filter((id) => !result.deletedIds.includes(id))
+      const result = confirmation ? await deleteProductsApi(ids, confirmation) : await deleteProductsApi(ids)
+      productsIndex.value = confirmation ? productsIndex.value.filter(row => !result.deletedIds.includes(row.productId)) : result.productsIndex
+      sessions.removeCompleted('products', result.deletedIds)
       if (result.product && result.deletedIds.includes(product.value.productId)) {
         product.value = result.product
         syncCollectDiagnosticsFromProduct('当前商品已删除。')
@@ -655,8 +456,8 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     await deleteProductsByIds([item.productId])
   }
 
-  async function deleteSelectedProducts() {
-    await deleteProductsByIds(selectedProductIds.value)
+  async function deleteSelectedProducts(ids: string[], confirmation: import('@/api/workflow/catalogPage').Confirmation) {
+    if (confirmation) await deleteProductsByIds(ids, confirmation)
   }
 
   function formatArchiveSize(sizeBytes: number) {
@@ -705,7 +506,6 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     setError('')
     try {
       const result = await importProductsApi(file)
-      libraryRows.value = result.productsIndex
       productsIndex.value = result.productsIndex
       const message = result.message || `已导入 ${result.imported} 个商品到采集箱。`
       addLog(message)
@@ -759,22 +559,6 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     }
   }
 
-  function toggleProductSelection(productId: string, checked?: boolean) {
-    const exists = selectedProductIds.value.includes(productId)
-    const shouldAdd = checked ?? !exists
-    if (shouldAdd && !exists) selectedProductIds.value.push(productId)
-    if (!shouldAdd) selectedProductIds.value = selectedProductIds.value.filter((id) => id !== productId)
-  }
-
-  function selectAllProducts(checked: boolean, productIds?: string[]) {
-    const targetIds = (productIds?.length ? productIds : libraryRows.value.map((item) => item.productId)).filter(Boolean)
-    if (!checked) {
-      selectedProductIds.value = selectedProductIds.value.filter((id) => !targetIds.includes(id))
-      return
-    }
-    selectedProductIds.value = Array.from(new Set([...selectedProductIds.value, ...targetIds]))
-  }
-
   async function claimProductsToDrafts(productIds: string[], targets: MarketplaceTargetSite[]) {
     if (loading.value) return false
     const ids = [...new Set(productIds.map((id) => id.trim()).filter(Boolean))]
@@ -790,11 +574,11 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     setError('')
     try {
       const result = await claimProductsApi(ids, targets)
-      applyMutationIndexes(result)
       addLog(`已将 ${result.claimedCount} 个商品推到草稿箱，生成 ${result.draftCount} 份草稿。`)
+      const failedIds = new Set(result.failures.map(item => item.productId))
+      if (result.claimedCount + failedIds.size !== ids.length) throw new Error('推送回执数量不一致，请先核对草稿箱。')
+      sessions.removeCompleted('products', ids.filter(id => !failedIds.has(id)))
       if (result.failures.length) {
-        const failedIds = new Set(result.failures.map((item) => item.productId))
-        selectedProductIds.value = selectedProductIds.value.filter((id) => !ids.includes(id) || failedIds.has(id))
         setError(`已生成 ${result.draftCount} 份草稿；${result.failures.length} 个商品失败：${result.failures.map((item) => `${item.productId}：${item.error}`).join('；')}`)
         return false
       }
@@ -805,33 +589,6 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     } finally {
       loading.value = false
     }
-  }
-
-  async function generateCopyForSelectedProducts() {
-    const ids = selectedProductIds.value.length ? selectedProductIds.value : product.value.productId ? [product.value.productId] : []
-    if (!ids.length) {
-      setError('请先选择要批量生成文案的商品。')
-      return
-    }
-    loading.value = true
-    setError('')
-    try {
-      const platform = activeMarketplace.value
-      const result = await withAiConversation(
-        'AI 批量生成文案',
-        id => generateCopyBatch(ids, platform, id),
-      )
-      productsIndex.value = await fetchProductsIndex()
-      addLog(`批量 AI 文案完成：${ids.length} 个商品，平台 ${platform}。${String(result.message || '')}`)
-    } catch (exc) {
-      setError(exc instanceof Error ? exc.message : '批量生成文案失败')
-    } finally {
-      loading.value = false
-    }
-  }
-
-  async function enqueueSelectedProducts() {
-    setError('发布入队已改为草稿目标级操作，请从草稿箱进入对应草稿并完成预检后入队。')
   }
 
   async function uploadReferenceImages(files: File[]) {
@@ -1084,9 +841,9 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
 
   return {
     acceptLoadedDraft,
-    productsRefreshing, libraryLoaded, draftsRefreshing, draftsLoaded, refreshProductsIndex, refreshDraftsIndex, loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, duplicateDrafts, updateDraftTargets,
-    updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip, toggleProductSelection,
-    selectAllProducts, claimProductsToDrafts, generateCopyForSelectedProducts, enqueueSelectedProducts,
+    loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, duplicateDrafts, updateDraftTargets,
+    updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip,
+    claimProductsToDrafts,
     uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,
     saveCurrentProduct, saveCurrentDraft, assignUpc, generateCopy, generateImagePromptPack, translateImages,
   }

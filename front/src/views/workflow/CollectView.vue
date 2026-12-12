@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, useId, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import {
   PhArrowLeft,
@@ -12,6 +12,7 @@ import {
   PhInfo,
   PhLightning,
   PhLink,
+  PhMagnifyingGlass,
   PhPlay,
   PhPlus,
   PhShieldWarning,
@@ -21,6 +22,7 @@ import {
   PhWarningCircle,
   PhX,
 } from '@phosphor-icons/vue'
+import { useListSessionsStore } from '@/stores/listSessions'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { fetchOneBoundQuota, type OneBoundQuotaView } from '@/api/alibabaAuthorization'
@@ -29,7 +31,7 @@ import { useWorkflowCollectionStore } from '@/stores/workflow/collection'
 import { businessStorageKey } from '@/utils/accountTransport'
 import { desktopOperationReason, hasLocalOperations } from '@/utils/desktop'
 import { launchDesktop } from '@/utils/desktopHandoff'
-import { normalizeCollectUrl } from '@/utils/collectQueue'
+import { collectBatchStatusLabels, normalizeCollectUrl } from '@/utils/collectQueue'
 import type { CollectBatchStatus, CollectForm } from '@/types/workflow'
 import CollectBatchManager from './CollectBatchManager.vue'
 import CollectLinkDetail from './CollectLinkDetail.vue'
@@ -40,7 +42,12 @@ const props = defineProps<{ form: CollectForm; loading: boolean; error: string }
 const emit = defineEmits<{ openLibrary: []; openProduct: [id: string]; saveSettings: [] }>()
 const store = useWorkflowCollectionStore()
 const splitView = useMediaQuery('(min-width: 1280px)')
-const selectedId = ref('')
+const session = useListSessionsStore().get('workflow:collect', () => ({
+  selectedId: '', search: '', status: '' as CollectBatchStatus | '', modeFilter: '' as LinkMode | '',
+  sort: 'none' as 'none' | 'ascending' | 'descending', timeSort: 'newest' as 'newest' | 'oldest',
+  checkedIds: new Set<string>(), top: 0, position: { top: 0 },
+}))
+const { selectedId, search, status, modeFilter, sort, timeSort, checkedIds } = toRefs(session)
 const selected = computed(() => store.links.find(row => row.id === selectedId.value))
 const detailMode = ref<'auto' | 'open' | 'closed'>('auto')
 const showDetail = computed(() => !!selected.value && (detailMode.value === 'open' || (detailMode.value === 'auto' && splitView.value)))
@@ -51,12 +58,6 @@ const backButton = ref<HTMLButtonElement>()
 let listScrollTop = 0
 let documentScrollTop = 0
 
-const search = ref('')
-const status = ref<CollectBatchStatus | ''>('')
-const modeFilter = ref<LinkMode | ''>('')
-const sort = ref<'none' | 'ascending' | 'descending'>('none')
-const timeSort = ref<'newest' | 'oldest'>('newest')
-const checkedIds = ref(new Set<string>())
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
 function createdTimestamp(row: CollectionLink) {
@@ -91,6 +92,13 @@ const visibleRows = computed(() => {
   return indexed.map(item => item.row)
 })
 
+function clearFilters() {
+  search.value = ''
+  status.value = ''
+  modeFilter.value = ''
+  sort.value = 'none'
+  timeSort.value = 'newest'
+}
 const batchRows = computed(() => checkedIds.value.size
   ? visibleRows.value.filter(row => checkedIds.value.has(row.id))
   : visibleRows.value)
@@ -167,12 +175,19 @@ watch([visibleRows, splitView], () => {
   }
   keepSelectionVisible()
 }, { immediate: true })
-watch(() => store.links.map(row => row.id), ids => {
-  if (!checkedIds.value.size) return
-  const available = new Set(ids)
-  for (const id of checkedIds.value) {
-    if (!available.has(id)) checkedIds.value.delete(id)
-  }
+function reconcileChecks() {
+  if (!store.ready || store.syncError || !checkedIds.value.size) return
+  const visible = new Set(visibleRows.value.map(row => row.id))
+  const previous = checkedIds.value.size
+  for (const id of checkedIds.value) if (!visible.has(id)) checkedIds.value.delete(id)
+  const removed = previous - checkedIds.value.size
+  if (removed) notice.value = '已取消 ' + removed + ' 条不再匹配或已失效的勾选。'
+}
+watch([visibleRows, () => store.ready, () => store.syncError], reconcileChecks)
+watch([search, status, modeFilter, sort, timeSort], () => {
+  session.top = 0
+  session.position = { top: 0 }
+  if (listPane.value) listPane.value.scrollTop = 0
 })
 watch(replacingList, async (replacing, _, onCleanup) => {
   let current = true
@@ -235,6 +250,7 @@ async function refresh(manual = false) {
   if (manual) manualRefreshing.value = true
   try {
     await store.refreshLinks()
+    reconcileChecks()
     void loadOneBoundQuota()
   } catch { /* 状态栏显示同步错误。 */ }
   finally {
@@ -252,6 +268,7 @@ onMounted(() => {
     const savedMode = localStorage.getItem(businessStorageKey(DEFAULT_MODE_STORAGE_KEY))
     if (savedMode === 'api' || savedMode === 'browser') props.form.mode = savedMode
   } catch { /* 忽略本地存储不可用 */ }
+  if (listPane.value) listPane.value.scrollTop = session.top
   void refresh()
   window.addEventListener('focus', refreshVisible)
   document.addEventListener('visibilitychange', refreshVisible)
@@ -427,36 +444,100 @@ function runRow(row: CollectionLink) {
 
 <template>
   <div class="collection-page">
-    <PageHeader title="采集商品" class="collection-heading">
+    <PageHeader fill-actions title="采集商品" class="collection-heading">
       <template #leading>
         <button v-if="replacingList" ref="backButton" type="button" class="btn btn-outline collection-action" @click="closeDetail">
           <PhArrowLeft :size="16" aria-hidden="true" />返回列表
         </button>
       </template>
       <template #actions>
-        <div class="flex flex-wrap items-center justify-end gap-2">
+        <div class="flex max-w-full flex-1 flex-wrap items-center justify-end gap-2">
           <template v-if="!replacingList">
-            <button type="button" class="btn btn-primary collection-action tabular-nums" :disabled="busy || !pendingRows.length" @click="run(pendingRows)">
-              <PhSpinnerGap v-if="store.running" :size="16" class="animate-spin" aria-hidden="true" />
-              <PhPlay v-else :size="15" weight="fill" aria-hidden="true" />
-              开始待采集（{{ pendingRows.length }}）
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline collection-action tabular-nums"
-              :class="failedRows.length ? 'border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10' : ''"
-              :disabled="busy || !failedRows.length"
-              @click="run(failedRows)"
+            <div class="flex min-w-0 flex-[1_1_18rem] items-center gap-2" role="group" aria-label="快速添加链接">
+              <div class="relative min-w-0 flex-1">
+                <PhLink :size="15" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
+                <input
+                  v-model="quickUrl"
+                  type="text"
+                  :disabled="busy || !store.ready"
+                  aria-label="快速粘贴商品链接或 1688 分享文案"
+                  placeholder="粘贴链接或 1688 分享文案，回车加入"
+                  class="input h-10 !py-0 !pl-8 !pr-7 text-xs"
+                  @paste="handleQuickPaste"
+                  @keydown.enter.prevent="quickAdd"
+                />
+                <button
+                  v-if="quickUrl"
+                  type="button"
+                  aria-label="清空快速输入"
+                  class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200"
+                  @click="quickUrl = ''"
+                >
+                  <PhX :size="12" aria-hidden="true" />
+                </button>
+              </div>
+              <button
+                v-if="quickUrl.trim()" type="button"
+                class="btn btn-primary shrink-0 !px-3 !py-1 text-xs"
+                :disabled="busy || !store.ready || !quickUrl.trim()"
+                @click="quickAdd"
+              >
+                <PhSpinnerGap v-if="quickAdding" :size="14" class="animate-spin" aria-hidden="true" />
+                <PhPlus v-else :size="14" weight="bold" aria-hidden="true" />
+                {{ quickAdding ? '加入中…' : '快速加入' }}
+              </button>
+            </div>
+            <div
+              class="inline-flex shrink-0 items-center rounded-lg border border-accent-200/90 bg-accent-100/90 p-0.5 dark:border-dark-700 dark:bg-dark-900"
+              role="group"
+              aria-label="新链接默认采集方式"
+              title="仅决定新加入链接的默认方式；批量修改已有链接请勾选后点击「改方式」"
             >
-              <PhArrowsClockwise :size="16" aria-hidden="true" />重试失败（{{ failedRows.length }}）
-            </button>
+              <button
+                type="button"
+                class="mode-segment"
+                :aria-pressed="currentMode === 'browser'"
+                @click="currentMode = 'browser'"
+              >
+                <PhBrowsers :size="14" aria-hidden="true" />浏览器采集
+              </button>
+              <button
+                type="button"
+                class="mode-segment"
+                :aria-pressed="currentMode === 'api'"
+                @click="currentMode = 'api'"
+              >
+                <PhLightning :size="14" aria-hidden="true" />1688 API
+              </button>
+            </div>
             <button
               type="button"
-              class="btn btn-outline collection-action"
+              :class="['btn collection-action', quickUrl.trim() ? 'btn-outline' : 'btn-primary']"
               :disabled="busy || !store.ready"
               @click="show('add')"
             >
               <PhPlus :size="16" weight="bold" aria-hidden="true" />添加链接
+            </button>
+            <span
+              v-if="oneboundQuota?.active_provider === 'onebound' && oneboundQuota.buyer"
+              data-testid="collect-onebound-quota"
+              class="inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-medium tabular-nums"
+              :class="oneboundQuota.buyer.balance <= 0
+                ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
+                : 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300'"
+            >
+              万邦余额 {{ oneboundQuota.buyer.balance }} 次
+            </span>
+
+            <button
+              type="button"
+              class="btn btn-outline toolbar-icon"
+              :title="form.outputDir ? `输出目录：${form.outputDir}` : '配置采集输出目录'"
+              @click="show('settings')"
+            >
+              <PhGearSix :size="15" aria-hidden="true" />
+              <span class="sr-only">采集设置</span>
+              <span v-if="form.outputDir" class="size-1.5 rounded-full bg-primary-500" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -474,97 +555,88 @@ function runRow(row: CollectionLink) {
         </div>
       </template>
     </PageHeader>
-
-    <div class="collection-card">
-      <!-- 紧凑快速粘贴与默认方式工具栏 -->
-      <div
-        v-show="!replacingList"
-        class="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-accent-200/80 bg-accent-50 px-5 py-2.5 dark:border-dark-700 dark:bg-dark-950/70"
-      >
-        <div
-          class="inline-flex shrink-0 items-center rounded-lg border border-accent-200/90 bg-accent-100/90 p-0.5 dark:border-dark-700 dark:bg-dark-900"
-          role="group"
-          aria-label="新链接默认采集方式"
-          title="仅决定新加入链接的默认方式；批量修改已有链接请勾选后点击「改方式」"
-        >
-          <button
-            type="button"
-            class="mode-segment"
-            :aria-pressed="currentMode === 'browser'"
-            @click="currentMode = 'browser'"
-          >
-            <PhBrowsers :size="14" aria-hidden="true" />浏览器采集
-          </button>
-          <button
-            type="button"
-            class="mode-segment"
-            :aria-pressed="currentMode === 'api'"
-            @click="currentMode = 'api'"
-          >
-            <PhLightning :size="14" aria-hidden="true" />1688 API
-          </button>
-        </div>
-
-        <div class="flex min-w-[240px] max-w-2xl flex-1 items-center gap-2" role="group" aria-label="快速添加链接">
-          <div class="relative min-w-0 flex-1">
-            <PhLink :size="15" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
-            <input
-              v-model="quickUrl"
-              type="text"
-              :disabled="busy || !store.ready"
-              aria-label="快速粘贴商品链接或 1688 分享文案"
-              placeholder="粘贴商品链接或 1688 分享文案回车加入（粘贴多条自动展开批量框）…"
-              class="input h-8 !py-0 !pl-8 !pr-7 text-xs"
-              @paste="handleQuickPaste"
-              @keydown.enter.prevent="quickAdd"
-            />
-            <button
-              v-if="quickUrl"
-              type="button"
-              aria-label="清空快速输入"
-              class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200"
-              @click="quickUrl = ''"
-            >
-              <PhX :size="12" aria-hidden="true" />
-            </button>
-          </div>
-          <button
-            type="button"
-            class="btn btn-outline !min-h-8 shrink-0 !px-3 !py-1 text-xs"
-            :disabled="busy || !store.ready || !quickUrl.trim()"
-            @click="quickAdd"
-          >
-            <PhSpinnerGap v-if="quickAdding" :size="14" class="animate-spin" aria-hidden="true" />
-            <PhPlus v-else :size="14" weight="bold" aria-hidden="true" />
-            {{ quickAdding ? '加入中…' : '快速加入' }}
-          </button>
-        </div>
-
-        <span
-          v-if="oneboundQuota?.active_provider === 'onebound' && oneboundQuota.buyer"
-          data-testid="collect-onebound-quota"
-          class="inline-flex shrink-0 items-center rounded-sm border px-2 py-0.5 text-xs font-medium tabular-nums"
-          :class="oneboundQuota.buyer.balance <= 0
-            ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300'
-            : 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300'"
-        >
-          万邦余额 {{ oneboundQuota.buyer.balance }} 次
-        </span>
-
-        <button
-          type="button"
-          class="collection-tool ml-auto shrink-0"
-          :title="form.outputDir ? `输出目录：${form.outputDir}` : '配置采集输出目录'"
-          @click="show('settings')"
-        >
-          <PhGearSix :size="15" aria-hidden="true" />
-          <span>采集设置</span>
-          <span v-if="form.outputDir" class="size-1.5 rounded-full bg-primary-500" aria-hidden="true" />
+    <div v-show="!replacingList" class="list-tools">
+      <nav class="list-tabs" aria-label="按状态筛选">
+        <button type="button" :aria-pressed="status === ''" @click="status = ''">
+          全部 <span class="tab-badge tabular-nums">{{ matching.length }}</span>
         </button>
-      </div>
+        <button
+          v-for="(label, key) in collectBatchStatusLabels"
+          :key="key"
+          type="button"
+          :aria-pressed="status === key"
+          @click="status = key"
+        >
+          {{ label }} <span class="tab-badge tabular-nums">{{ counts[key] || 0 }}</span>
+        </button>
+      </nav>
 
+      <div class="control-row flex flex-wrap items-center gap-2">
+        <div class="relative w-48 sm:w-56">
+          <PhMagnifyingGlass aria-hidden="true" :size="15" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
+          <input
+            v-model="search"
+            type="search"
+            aria-label="搜索 URL 或商品名称"
+            placeholder="搜索 URL 或商品名称"
+            class="input h-10 !py-0 !pl-8 !pr-7 text-xs"
+          />
+          <button
+            v-if="search"
+            type="button"
+            aria-label="清空搜索"
+            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200"
+            @click="search = ''"
+          >
+            <PhX :size="12" aria-hidden="true" />
+          </button>
+        </div>
+        <select
+          v-model="modeFilter"
+          aria-label="按采集方式筛选"
+          class="input h-10 !w-auto !py-0 !pl-2.5 !pr-7 text-xs"
+        >
+          <option value="">全部方式</option>
+          <option value="browser">浏览器</option>
+          <option value="api">1688 API</option>
+        </select>
+        <button class="btn btn-ghost" type="button" @click="clearFilters">重置</button>
+      </div>
+    </div>
+
+    <div v-if="!replacingList && (checkedIds.size || pendingRows.length || failedRows.length)" class="control-row flex flex-wrap items-center gap-2 text-sm">
+      <span v-if="checkedIds.size" class="mr-auto text-primary-800 dark:text-primary-200">
+        当前筛选已选 {{ batchRows.length }} 条
+        <span v-if="checkedIds.size > batchRows.length">（另 {{ checkedIds.size - batchRows.length }} 条不在当前筛选中，不受批量操作影响）</span>
+      </span>
+      <button v-if="pendingRows.length" type="button" class="btn btn-primary collection-action tabular-nums" :disabled="busy || !store.ready || !!store.syncError || !pendingRows.length" @click="run(pendingRows)">
+        <PhSpinnerGap v-if="store.running" :size="16" class="animate-spin" aria-hidden="true" />
+        <PhPlay v-else :size="15" weight="fill" aria-hidden="true" />
+        {{ checkedIds.size ? '所选' : '筛选结果' }} · 开始待采集（{{ pendingRows.length }}）
+      </button>
+      <button
+        v-if="failedRows.length"
+        type="button"
+        class="btn btn-outline collection-action tabular-nums"
+        :class="failedRows.length ? 'border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10' : ''"
+        :disabled="busy || !store.ready || !!store.syncError || !failedRows.length"
+        @click="run(failedRows)"
+      >
+        <PhArrowsClockwise :size="16" aria-hidden="true" />{{ checkedIds.size ? '所选' : '筛选结果' }} · 重试失败（{{ failedRows.length }}）
+      </button>
+      <template v-if="checkedIds.size">
+        <button type="button" class="btn btn-outline" :disabled="busy || !store.ready || !!store.syncError || !removableCheckedRows.length" @click="show('modeBatch')">
+          <PhSlidersHorizontal :size="15" aria-hidden="true" />改方式
+        </button>
+        <button type="button" class="btn btn-danger" :disabled="busy || !store.ready || !!store.syncError || !removableCheckedRows.length" @click="show('removeBatch')">
+          <PhTrash :size="15" aria-hidden="true" />批量移除
+        </button>
+        <button type="button" class="btn btn-ghost" @click="checkedIds.clear()">清空勾选</button>
+      </template>
+    </div>
+    <div class="collection-card">
       <!-- 状态与反馈提示条（不与 footer 重复） -->
-      <div v-if="activeError || store.waitingId || store.running || notice" class="shrink-0 space-y-2 px-5 pt-3">
+      <div v-if="activeError || store.waitingId || store.running || notice" class="mb-2 shrink-0 space-y-2">
         <div
           v-if="activeError"
           role="alert"
@@ -645,28 +717,23 @@ function runRow(row: CollectionLink) {
 
       <!-- 主内容区：列表 + 嵌入式详情 -->
       <div class="collection-panes" :class="{ 'collection-panes--split': splitView && showDetail }">
-        <div v-show="!replacingList" ref="listPane" class="collection-pane" role="region" aria-label="采集链接列表" tabindex="0">
+        <div v-show="!replacingList" ref="listPane" class="collection-pane" role="region" aria-label="采集链接列表" tabindex="0" @scroll="session.top = ($event.target as HTMLElement).scrollTop">
           <CollectBatchManager
-            v-model:search="search"
-            v-model:status="status"
-            v-model:mode-filter="modeFilter"
             v-model:sort="sort"
             v-model:time-sort="timeSort"
             :rows="visibleRows"
+            :has-active-filters="Boolean(search.trim() || status || modeFilter)"
+            :position="session.position"
             :total="store.links.length"
-            :counts="counts"
             :ready="store.ready"
             :selected-id="selectedId"
             :checked-ids="checkedIds"
-            :busy="busy"
+            :busy="busy || !store.ready || !!store.syncError"
+            @clear-filters="clearFilters"
             @select="openDetail"
             @check="checkRow"
             @check-all="checkVisible"
-            @clear-checks="checkedIds.clear()"
             @run="runRow"
-            @run-batch="run"
-            @change-mode-checked="show('modeBatch')"
-            @remove-checked="show('removeBatch')"
             @request-add="show('add')"
             @open-product="emit('openProduct', $event)"
           />
@@ -850,16 +917,16 @@ function runRow(row: CollectionLink) {
 
 <style scoped>
 .collection-page {
-  gap: 12px;
+  gap: 10px;
   @apply flex min-h-0 min-w-0 flex-1 flex-col;
 }
 .collection-heading {
   position: sticky;
   inset-block-start: var(--workflow-mobile-nav-height, 0px);
-  @apply z-10 min-h-10 shrink-0 items-center bg-accent-100 dark:bg-dark-900;
+  @apply z-10 min-h-10 shrink-0 items-center bg-accent-100 dark:bg-dark-950;
 }
 .collection-card {
-  @apply flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-accent-200 bg-white shadow-card dark:border-dark-700 dark:bg-dark-900/80;
+  @apply flex min-h-0 min-w-0 flex-1 flex-col;
 }
 .collection-panes {
   display: grid;
@@ -873,23 +940,21 @@ function runRow(row: CollectionLink) {
 }
 .collection-pane {
   scrollbar-gutter: stable;
-  @apply min-h-0 min-w-0 overflow-auto px-5 py-4;
+  @apply min-h-0 min-w-0 overflow-auto;
 }
 .collection-panes--split .collection-pane--detail {
-  @apply border-l border-accent-200/80 bg-accent-50/40 dark:border-dark-700 dark:bg-dark-950/50;
+  @apply rounded-lg border p-4 border-accent-200/80 bg-accent-50/40 dark:border-dark-700 dark:bg-dark-950/50;
 }
 .collection-action {
-  @apply min-h-9 px-3 py-1.5;
+  @apply min-h-10 px-3 py-1.5;
 }
 .mode-segment {
-  @apply inline-flex min-h-7 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-accent-600 transition hover:text-accent-900 dark:text-accent-300 dark:hover:text-white;
+  @apply inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 text-xs font-medium text-accent-600 transition hover:text-accent-900 dark:text-accent-300 dark:hover:text-white;
 }
 .mode-segment[aria-pressed='true'] {
   @apply bg-white font-semibold text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300;
 }
-.collection-tool {
-  @apply inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-accent-600 transition hover:bg-accent-200/60 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/10 dark:hover:text-white;
-}
+
 @media (height < 560px) {
   .collection-panes { grid-template-rows: auto; }
   .collection-pane { overflow: visible; }

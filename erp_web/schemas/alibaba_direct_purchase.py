@@ -147,6 +147,11 @@ class DirectPurchaseState(TypedDict):
     account_name: str
     blocked_reason: str
     records: list[DirectPurchaseRecord]
+    page: int
+    per_page: int
+    total: int
+    record_count: int
+    unpaid_count: int
 
 
 __all__ = [

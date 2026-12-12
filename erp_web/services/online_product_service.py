@@ -205,12 +205,14 @@ class OnlineProductService:
         }
 
     def list(self, platform: str, *, query: str = "", status: str = "", market: str = "", page: int = 1, catalog: str = "current", warehouse_id: str = "",
-             stock_state: str = "", issue_state: str = "", price_state: str = "", group_kind: str = "", list_only: bool = False) -> dict[str, Any]:
+             stock_state: str = "", issue_state: str = "", price_state: str = "", group_kind: str = "", list_only: bool = False,
+             selection_ids: tuple[str, ...] = (), selection_account: str = "") -> dict[str, Any]:
         records, context = self._list_context(platform, catalog, warehouse_id, list_only=list_only)
         latest_id = (context["latest_sync"] or {}).get("id", "")
         jobs = (self.store.list_page_jobs(platform, account, latest_id) if list_only else self.store.jobs(platform, account)) if (account := context["account_id"]) else []
         result = listing_page(records, query=query, status=status, market=market, page=page,
-                              stock_state=stock_state, issue_state=issue_state, price_state=price_state, group_kind=group_kind)
+                              stock_state=stock_state, issue_state=issue_state, price_state=price_state, group_kind=group_kind,
+                              clamp_page=list_only, selection_ids=selection_ids if selection_account == context["account_id"] else ())
         if platform == "yandex":
             visible = {row["id"] for row in result["items"]}
             cutoff = datetime.now(timezone.utc) - SALES_MAX_AGE

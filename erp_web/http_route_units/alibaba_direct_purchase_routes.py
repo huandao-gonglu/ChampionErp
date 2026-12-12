@@ -90,7 +90,8 @@ def handle_get(handler, parsed) -> bool:
             refresh = str((query.get("refresh") or [""])[0]).strip().lower() in {"1", "true", "yes"}
             handler.send_json(callback(refresh=refresh))
         else:
-            handler.send_json(callback())
+            params = parse_qs(parsed.query)
+            handler.send_json(callback(**{key: params[key][0] for key in ("q", "payment", "page", "per_page") if key in params}))
     except ExternalRequestBlocked as exc:
         handler.send_json({"ok": False, "error": f"万邦 1688 请求已暂停：{exc}"}, 409)
     except (ValueError, TypeError) as exc:

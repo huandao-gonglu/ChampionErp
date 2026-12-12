@@ -84,7 +84,7 @@ function removeAttribute(id: number) {
           <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
           <label class="block">
             <span class="sr-only">搜索{{ props.title }}</span>
-            <input v-model="search" type="search" class="input h-8 !rounded-xl !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索属性名称或值" />
+            <input v-model="search" type="search" aria-label="搜索属性名称或值" class="input h-10 !rounded-xl !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索属性名称或值" />
           </label>
           <button
             v-if="search"

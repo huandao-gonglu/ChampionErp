@@ -1,3 +1,4 @@
+import { useAiChatStore } from '@/stores/aiChat'
 import { createPinia, setActivePinia } from 'pinia'
 // @vitest-environment jsdom
 
@@ -5,8 +6,36 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
 import { formatDateTime } from '@/utils/format'
+import { useListSessionsStore } from '@/stores/listSessions'
 import { useAiPageContextStore } from '@/stores/aiPageContext'
 import type { DraftIndexItem, MarketplaceOption } from '@/types/workflow'
+
+import { readCatalogPage, previewDelete } from '@/api/workflow/catalogPage'
+vi.mock('@/api/workflow/catalogPage', () => ({ readCatalogPage: vi.fn(), previewDelete: vi.fn() }))
+
+type Fixture = DraftIndexItem
+let fixture: Fixture[]
+async function mountFixture({ props }: { props: { drafts: Fixture[]; platformOptions: MarketplaceOption[]; storeConfig: object; loading: boolean; notice?: string }; global?: object }) {
+  fixture = props.drafts
+  vi.mocked(readCatalogPage).mockImplementation(async (_, query, ids) => {
+    const counts: Record<string, number> = { all: fixture.length }
+    const items = fixture.filter(row => {
+      const state = row.publishState || 'unpublished'
+      counts[state] = (counts[state] || 0) + 1
+      return [state, 'all'].includes(String(query.scope)) && JSON.stringify(row).includes(String(query.q))
+        && (query.prep === 'all' || query.prep === row.progress?.prepStage)
+    })
+    const selected = fixture.filter(row => ids.includes(row.draftId))
+    return { items: items.slice(0, 50), counts, total: items.length, preparation: {}, sources: [], selected, page: 1, ids: selected.map(row => row.draftId) }
+  })
+  vi.mocked(previewDelete).mockImplementation(async (_, __, ids) => ({
+    ids, version: 'v', blocked: 0, unavailable: 0, detached: 0, can_delete_product: fixture.filter(row => ids.includes(row.draftId)).every(row =>
+      row.productInLibrary !== false && (row.productDraftCount ?? fixture.filter(other => other.productId === row.productId).length) === 1)
+  }))
+  const wrapper = mount(DraftBoxPanel, { props: { ...props, storeConfig: { ...props.storeConfig } }, global: { stubs: { Teleport: true } } })
+  await flushPromises()
+  return wrapper
+}
 
 const platformOptions: MarketplaceOption[] = [{
   key: 'mercadolibre',
@@ -59,44 +88,97 @@ function draft(draftId: string, status: string, title: string): DraftIndexItem {
 
 describe('DraftBoxPanel', () => {
   beforeEach(() => setActivePinia(createPinia()))
+  it('跨页勾选 21 项后排除 8 项和失效 1 项，各入口只提交命中 12 项', async () => {
+    const rows = Array.from({ length: 21 }, (_, i) => draft('d-' + i, 'claimed', '草稿'))
+    const wrapper = await mountFixture({ props: { drafts: rows.slice(0, 3), platformOptions: [], storeConfig: {}, loading: false } })
+    const session = useListSessionsStore().entries.get('workflow:drafts') as { ids: string[] }
+    session.ids = rows.map(row => row.draftId)
+    const ids = session.ids.slice(0, 12)
+    vi.mocked(readCatalogPage).mockResolvedValueOnce({
+      items: rows.slice(0, 3), selected: rows.slice(0, 12), ids, page: 1, total: 12,
+      counts: {}, preparation: {}, sources: [], hidden: 8, invalid: 1,
+    })
+    await wrapper.get('[aria-label="刷新草稿箱"]').trigger('click')
+    await flushPromises()
+    expect(session.ids).toEqual(ids)
+    expect(wrapper.text()).toContain('已取消 8')
+    const prepare = vi.spyOn(useAiChatStore(), 'prepareDrafts').mockImplementation(() => {})
+    expect(useAiPageContextStore().snapshot()?.selected_draft_ids).toEqual(ids)
+    await wrapper.get('[data-testid="drafts-ai-prepare"]').trigger('click')
+    expect(prepare).toHaveBeenCalledWith(ids)
+    await wrapper.get('[data-testid="drafts-batch-duplicate"]').trigger('click')
+    await wrapper.get('[data-testid="drafts-export-button"]').trigger('click')
+    expect(wrapper.emitted('duplicateDrafts')?.[0][0]).toEqual(ids)
+    expect(wrapper.emitted('exportDrafts')?.[0][0]).toEqual(ids)
+    await wrapper.get('[data-testid="drafts-batch-delete"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
+    expect(wrapper.emitted('deleteDrafts')?.[0][0]).toEqual(ids)
+    wrapper.unmount()
+  })
+
   it('勾选、取消与删除同步到聊天背景，发送快照不受后续改选影响', async () => {
     localStorage.removeItem('ai-chat-read-background')
     const rows = [draft('draft-a', 'claimed', '草稿 A'), draft('draft-b', 'claimed', '草稿 B')]
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: { drafts: rows, platformOptions: [], storeConfig: {}, loading: false },
     })
     const context = useAiPageContextStore()
     expect(context.snapshot()).toEqual({ page: 'drafts', selected_draft_ids: [] })
     await wrapper.get('[aria-label="全选当前草稿"]').setValue(true)
+    await flushPromises()
     const sent = context.snapshot()
     expect(sent?.selected_draft_ids).toEqual(['draft-a', 'draft-b'])
     await wrapper.findAll('[aria-label="勾选草稿"]')[0].setValue(false)
+    await flushPromises()
     expect(context.snapshot()?.selected_draft_ids).toEqual(['draft-b'])
     expect(sent?.selected_draft_ids).toEqual(['draft-a', 'draft-b'])
-    await wrapper.setProps({ drafts: [rows[0]] })
+    fixture = [rows[0]]
+    await wrapper.get('[aria-label="刷新草稿箱"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
     expect(context.snapshot()?.selected_draft_ids).toEqual([])
     wrapper.unmount()
     expect(context.snapshot()).toBeUndefined()
   })
+  it.each([1000, 1001])('跨页选择 %i 项时聊天背景完整发送或完全省略', async count => {
+    const rows = Array.from({ length: count }, (_, i) => draft('d-' + i, 'claimed', '草稿'))
+    const wrapper = await mountFixture({ props: { drafts: rows.slice(0, 1), platformOptions: [], storeConfig: {}, loading: false } })
+    const session = useListSessionsStore().entries.get('workflow:drafts') as { ids: string[] }
+    session.ids = rows.map(row => row.draftId)
+    fixture = rows
+    await wrapper.get('[aria-label="刷新草稿箱"]').trigger('click')
+    await flushPromises()
+    expect(useAiPageContextStore().snapshot()?.selected_draft_ids).toEqual(count === 1000 ? session.ids : [])
+    expect(session.ids).toHaveLength(count)
+    if (count > 1000) expect(wrapper.text()).toContain('最多支持 1000')
+    wrapper.unmount()
+  })
   it('改写刊登标题后仍显示采集标题，缺少商品名称时显示商品编号', async () => {
     const row = draft('fan', 'claimed', '便携风扇')
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: { drafts: [row], platformOptions: [], storeConfig: {}, loading: false },
     })
     const localized = { ...row, title: 'Ventilador portátil' }
-    await wrapper.setProps({ drafts: [localized] })
+    fixture = [localized]
+    await wrapper.get('[aria-label="刷新草稿箱"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
     expect(wrapper.text()).toContain(row.productTitle)
     expect(wrapper.text()).not.toContain(localized.title)
 
-    await wrapper.setProps({ drafts: [{ ...localized, productTitle: '' }] })
+    fixture = [{ ...localized, productTitle: '' }]
+    await wrapper.get('[aria-label="刷新草稿箱"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
     expect(wrapper.text()).toContain(row.productId)
     expect(wrapper.text()).not.toContain(localized.title)
   })
 
-  it('展示草稿创建时间', () => {
+  it('展示草稿创建时间', async () => {
     const row = draft('created-time', 'claimed', '带创建时间的草稿')
     row.createdAt = '2026-09-01T12:34:56+08:00'
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [row],
         platformOptions: [],
@@ -120,7 +202,7 @@ describe('DraftBoxPanel', () => {
       configurable: true,
       value: { writeText },
     })
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [row],
         platformOptions: [],
@@ -130,6 +212,7 @@ describe('DraftBoxPanel', () => {
     })
 
     await wrapper.get('[data-testid="duplicate-draft-button"]').trigger('click')
+    await flushPromises()
 
     expect(wrapper.emitted('duplicateDraft')).toEqual([[row]])
     expect(writeText).not.toHaveBeenCalled()
@@ -144,7 +227,7 @@ describe('DraftBoxPanel', () => {
       configurable: true,
       value: { writeText },
     })
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [rowA, rowB],
         platformOptions: [],
@@ -153,19 +236,21 @@ describe('DraftBoxPanel', () => {
       },
     })
 
-    const batchDupBtn = wrapper.get('[data-testid="drafts-batch-duplicate"]')
-    expect(batchDupBtn.attributes('disabled')).toBeDefined()
-    expect(batchDupBtn.text()).toBe('批量复制选中')
+    expect(wrapper.find('[data-testid="drafts-batch-duplicate"]').exists()).toBe(false)
 
     const checkboxes = wrapper.findAll('[aria-label="勾选草稿"]')
     await checkboxes[0].setValue(true)
+    await flushPromises()
     await checkboxes[1].setValue(true)
+    await flushPromises()
 
+    const batchDupBtn = wrapper.get('[data-testid="drafts-batch-duplicate"]')
     expect(batchDupBtn.attributes('disabled')).toBeUndefined()
-    expect(batchDupBtn.text()).toBe('批量复制选中（2）')
+    expect(wrapper.get('header').text()).toContain('已选 2 份')
 
     await batchDupBtn.trigger('click')
-    expect(wrapper.emitted('duplicateDrafts')).toEqual([[[rowA, rowB]]])
+    await flushPromises()
+    expect(wrapper.emitted('duplicateDrafts')).toEqual([[[rowA.draftId, rowB.draftId]]])
     expect(writeText).not.toHaveBeenCalled()
   })
 
@@ -179,7 +264,7 @@ describe('DraftBoxPanel', () => {
       configurable: true,
       value: { writeText },
     })
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [row],
         platformOptions: [],
@@ -200,21 +285,28 @@ describe('DraftBoxPanel', () => {
     expect(copyBtn.attributes('title')).toBe('复制草稿 ID')
     await copyBtn.trigger('click')
     await flushPromises()
+    await flushPromises()
     expect(writeText).toHaveBeenCalledWith('d1a2b3c4d5e6f')
     expect(copyBtn.attributes('title')).toBe('已复制草稿 ID')
 
     // 搜索框仍支持按来源商品 ID、来源链接和草稿 ID 检索
     const searchInput = wrapper.get('input[type="search"]')
     await searchInput.setValue(row.sourceProductId)
+    await wrapper.get('input[type="search"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     await searchInput.setValue('987654')
+    await wrapper.get('input[type="search"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     await searchInput.setValue('d1a2b3c4d5e6f')
+    await wrapper.get('input[type="search"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
   })
 
   it('草稿箱按待发布、发布中、发布失败和已发布区分展示并支持搜索', async () => {
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [
           draft('category', 'category_ready', '类目已选择'),
@@ -235,25 +327,31 @@ describe('DraftBoxPanel', () => {
     expect(wrapper.text()).not.toContain('正在发布商品')
     expect(wrapper.text()).not.toContain('发布失败商品')
     expect(wrapper.text()).not.toContain('已发布商品')
-    expect(wrapper.text()).toContain('待发布：2')
-    expect(wrapper.text()).toContain('发布中：1')
-    expect(wrapper.text()).toContain('发布失败：1')
-    expect(wrapper.text()).toContain('已发布：1')
+    expect(wrapper.get('[data-testid="draft-tab-unpublished"] .tab-badge').text()).toBe('2')
+    expect(wrapper.get('[data-testid="draft-tab-publishing"] .tab-badge').text()).toBe('1')
+    expect(wrapper.get('[data-testid="draft-tab-failed"] .tab-badge').text()).toBe('1')
+    expect(wrapper.get('[data-testid="draft-tab-published"] .tab-badge').text()).toBe('1')
 
     await wrapper.get('[data-testid="draft-tab-publishing"]').trigger('click')
+    await flushPromises()
     expect(wrapper.get('tbody').text()).toContain('正在发布商品')
     expect(wrapper.get('tbody').text()).not.toContain('已发布商品')
 
     await wrapper.get('[data-testid="draft-tab-failed"]').trigger('click')
+    await flushPromises()
     expect(wrapper.get('tbody').text()).toContain('发布失败商品')
     expect(wrapper.get('tbody').text()).not.toContain('正在发布商品')
 
     await wrapper.get('[data-testid="draft-tab-published"]').trigger('click')
+    await flushPromises()
     expect(wrapper.get('tbody').text()).toContain('已发布商品')
     expect(wrapper.get('tbody').text()).not.toContain('类目已选择')
 
     await wrapper.get('[data-testid="draft-tab-all"]').trigger('click')
+    await flushPromises()
     await wrapper.get('input[type="search"]').setValue('发布失败')
+    await wrapper.get('input[type="search"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.get('tbody').text()).toContain('发布失败商品')
   })
@@ -268,7 +366,7 @@ describe('DraftBoxPanel', () => {
       listingCurrency: 'USD',
       sitesToSell: [{ siteId: 'MLM', logisticType: 'remote' }],
     }]
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [row],
         platformOptions,
@@ -278,12 +376,16 @@ describe('DraftBoxPanel', () => {
     })
 
     await wrapper.get('[data-testid="draft-language-select"]').setValue('pt-BR')
+    await flushPromises()
     expect(wrapper.emitted('updateLanguage')).toEqual([[row, 'pt-BR']])
 
     await wrapper.get('[data-testid="draft-market-select-button"]').trigger('click')
+    await flushPromises()
     const checkboxes = wrapper.findAll('[data-testid="draft-target-checkbox"]')
     await checkboxes[1].setValue(true)
+    await flushPromises()
     await wrapper.get('[data-testid="draft-market-select-save"]').trigger('click')
+    await flushPromises()
 
     expect(wrapper.emitted('updateTargets')?.[0]?.[0]).toEqual(row)
     expect(wrapper.emitted('updateTargets')?.[0]?.[1]).toEqual([
@@ -302,7 +404,7 @@ describe('DraftBoxPanel', () => {
   it('发布中草稿禁止删除，删除已发布草稿需弹窗二次确认', async () => {
     const publishingRow = { ...draft('pub-ing', 'publishing', '发布中商品'), publishState: 'publishing' as const }
     const publishedRow = { ...draft('pub-done', 'published', '已发布商品'), publishState: 'published' as const }
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [publishingRow, publishedRow],
         platformOptions: [],
@@ -313,24 +415,29 @@ describe('DraftBoxPanel', () => {
     })
 
     await wrapper.get('[data-testid="draft-tab-publishing"]').trigger('click')
+    await flushPromises()
     const publishingDeleteBtn = wrapper.get('[data-testid="delete-draft-button"]')
     expect(publishingDeleteBtn.attributes('disabled')).toBeDefined()
     await publishingDeleteBtn.trigger('click')
-    expect(wrapper.emitted('deleteDraft')).toBeUndefined()
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')).toBeUndefined()
 
     await wrapper.get('[data-testid="draft-tab-published"]').trigger('click')
+    await flushPromises()
     await wrapper.get('[data-testid="delete-draft-button"]').trigger('click')
-    expect(wrapper.emitted('deleteDraft')).toBeUndefined()
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')).toBeUndefined()
     expect(wrapper.text()).toContain('确认删除已发布草稿')
     expect(wrapper.text()).toContain('不会下架或修改平台已发布的线上商品')
 
     await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
-    expect(wrapper.emitted('deleteDraft')).toEqual([[publishedRow]])
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')).toEqual([[[publishedRow.draftId], expect.objectContaining({ confirmation: expect.any(Object) })]])
   })
 
   it('支持勾选导出草稿 ZIP 与导入 ZIP 校验', async () => {
     const row = draft('draft-exp-1', 'claimed', '待导出草稿')
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [row],
         platformOptions: [],
@@ -341,12 +448,14 @@ describe('DraftBoxPanel', () => {
     })
 
     expect(wrapper.text()).toContain('已成功导入 1 份草稿')
-    const exportBtn = wrapper.get('[data-testid="drafts-export-button"]')
-    expect(exportBtn.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="drafts-export-button"]').exists()).toBe(false)
 
     await wrapper.get('[aria-label="勾选草稿"]').setValue(true)
+    await flushPromises()
+    const exportBtn = wrapper.get('[data-testid="drafts-export-button"]')
     expect(exportBtn.attributes('disabled')).toBeUndefined()
     await exportBtn.trigger('click')
+    await flushPromises()
     expect(wrapper.emitted('exportDrafts')).toEqual([[['draft-exp-1']]])
 
     const input = wrapper.get('[data-testid="drafts-import-input"]')
@@ -414,7 +523,7 @@ describe('DraftBoxPanel', () => {
       },
     }
 
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [forbiddenRow, readyRow],
         platformOptions: [],
@@ -440,13 +549,15 @@ describe('DraftBoxPanel', () => {
     expect(hint.text()).toContain('Ozon')
 
     // 方案 A：点击「禁售类目」二级筛选仅展示禁售草稿
-    await wrapper.get('[data-testid="draft-prep-filter-category_forbidden"]').trigger('click')
+    await wrapper.get('[data-testid="draft-prep-filters"]').setValue('category_forbidden')
+    await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.get('tbody').text()).toContain('植物营养液')
     expect(wrapper.get('tbody').text()).not.toContain('便携充气泵')
 
     // 点击「价」步骤胶囊直接透传对应编辑 Tab
     await wrapper.get('[data-testid="draft-step-pricing"]').trigger('click')
+    await flushPromises()
     expect(wrapper.emitted('edit')?.[0]).toEqual([forbiddenRow, 'pricing'])
   })
 
@@ -469,7 +580,7 @@ describe('DraftBoxPanel', () => {
       productDraftCount: 1,
       productInLibrary: false,
     }
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [soloRow, multiRow, detachedRow],
         platformOptions: [],
@@ -484,11 +595,13 @@ describe('DraftBoxPanel', () => {
     // 1) 1 对 1 在库草稿：默认未勾选、可勾选；内部按下外部松开不关闭，正常遮罩点击关闭并重置勾选
     await deleteButtons()[0].trigger('click')
     await flushPromises()
+    await flushPromises()
     expect(wrapper.text()).toContain('确认删除草稿')
     const soloCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
     expect(soloCheckbox.element.disabled).toBe(false)
     expect(soloCheckbox.element.checked).toBe(false)
     await soloCheckbox.setValue(true)
+    await flushPromises()
     expect(soloCheckbox.element.checked).toBe(true)
 
     const dialog = wrapper.get('dialog')
@@ -501,34 +614,41 @@ describe('DraftBoxPanel', () => {
     await dialog.trigger('pointerup', pointer)
     await flushPromises()
     expect(wrapper.find('dialog').exists()).toBe(false)
-    expect(wrapper.emitted('deleteDraft')).toBeUndefined()
+    expect(wrapper.emitted('deleteDrafts')).toBeUndefined()
 
     // 重新打开应重置为未勾选，勾选后确认透传 { deleteProduct: true }
     await deleteButtons()[0].trigger('click')
     await flushPromises()
+    await flushPromises()
     const reopenedCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
     expect(reopenedCheckbox.element.checked).toBe(false)
     await reopenedCheckbox.setValue(true)
+    await flushPromises()
     await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
-    expect(wrapper.emitted('deleteDraft')?.[0]).toEqual([soloRow, { deleteProduct: true }])
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')?.[0]).toEqual([[soloRow.draftId], expect.objectContaining({ deleteProduct: true })])
 
     // 2) 多草稿商品（1 对多）：复选框禁用并提示草稿数
     await deleteButtons()[1].trigger('click')
     await flushPromises()
+    await flushPromises()
     const multiCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
     expect(multiCheckbox.element.disabled).toBe(true)
-    expect(wrapper.text()).toContain('共有 2 份草稿')
+    expect(wrapper.text()).toContain('仅当所有待删草稿')
     await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
-    expect(wrapper.emitted('deleteDraft')?.[1]).toEqual([multiRow])
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')?.[1]).toEqual([[multiRow.draftId], expect.objectContaining({ deleteProduct: false })])
 
     // 3) 已移出采集箱商品：复选框禁用并说明原因
     await deleteButtons()[2].trigger('click')
     await flushPromises()
+    await flushPromises()
     const detachedCheckbox = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
     expect(detachedCheckbox.element.disabled).toBe(true)
-    expect(wrapper.text()).toContain('已不在采集箱中')
+    expect(wrapper.text()).toContain('仅当所有待删草稿')
     await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
-    expect(wrapper.emitted('deleteDraft')?.[2]).toEqual([detachedRow])
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')?.[2]).toEqual([[detachedRow.draftId], expect.objectContaining({ deleteProduct: false })])
   })
 
   it('批量删除草稿仅在全部所选草稿均为 1 对 1 在库关系时允许勾选一并删除采集', async () => {
@@ -552,7 +672,7 @@ describe('DraftBoxPanel', () => {
       ...draft('d-s2', 'claimed', '共享商品2'),
       productId: 'p-shared',
     }
-    const wrapper = mount(DraftBoxPanel, {
+    const wrapper = await mountFixture({
       props: {
         drafts: [soloA, soloB, shared1, shared2],
         platformOptions: [],
@@ -563,29 +683,40 @@ describe('DraftBoxPanel', () => {
     })
 
     const rowChecks = wrapper.findAll('input[aria-label="勾选草稿"]')
-    const batchDeleteBtn = () => wrapper.findAll('button').find((btn) => btn.text().includes('批量删除选中'))!
+    const batchDeleteBtn = () => wrapper.get('[data-testid="drafts-batch-delete"]')
 
     // 全为独立 1 对 1 草稿：可用
     await rowChecks[0].setValue(true)
+    await flushPromises()
     await rowChecks[1].setValue(true)
+    await flushPromises()
     await batchDeleteBtn().trigger('click')
+    await flushPromises()
     await flushPromises()
     const checkboxOk = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
     expect(checkboxOk.element.disabled).toBe(false)
     await checkboxOk.setValue(true)
+    await flushPromises()
     await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
-    expect(wrapper.emitted('deleteDrafts')?.[0]).toEqual([[soloA, soloB], { deleteProduct: true }])
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')?.[0]).toEqual([[soloA.draftId, soloB.draftId], expect.objectContaining({ deleteProduct: true })])
 
-    // 勾选同一商品的 2 份草稿（即使 productDraftCount 未下发，也按本地同 productId 计数识别为非 1 对 1）：禁用
+    // 勾选同一商品的 2 份草稿（预检返回非一对一）：禁用
     await rowChecks[0].setValue(false)
+    await flushPromises()
     await rowChecks[1].setValue(false)
+    await flushPromises()
     await rowChecks[2].setValue(true)
+    await flushPromises()
     await rowChecks[3].setValue(true)
+    await flushPromises()
     await batchDeleteBtn().trigger('click')
+    await flushPromises()
     await flushPromises()
     const checkboxBlocked = wrapper.get<HTMLInputElement>('[data-testid="delete-draft-with-product-checkbox"]')
     expect(checkboxBlocked.element.disabled).toBe(true)
     await wrapper.get('[data-testid="confirm-delete-draft"]').trigger('click')
-    expect(wrapper.emitted('deleteDrafts')?.[1]).toEqual([[shared1, shared2]])
+    await flushPromises()
+    expect(wrapper.emitted('deleteDrafts')?.[1]).toEqual([[shared1.draftId, shared2.draftId], expect.objectContaining({ deleteProduct: false })])
   })
 })

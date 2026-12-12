@@ -152,7 +152,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       fs.writeFileSync(temporary, JSON.stringify(all, null, 2), { mode: 0o600 })
       fs.renameSync(temporary, accountsFile)
     } catch (error) {
-      try { fs.rmSync(temporary, { force: true }) } catch {}
+      try { fs.rmSync(temporary, { force: true }) } catch { /* 清理失败时仍应上报原始写入错误。 */ }
       throw error
     }
   }

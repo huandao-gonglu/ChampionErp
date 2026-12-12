@@ -19,6 +19,7 @@ const saveAction = computed<PageSaveAction | null>(() => (
   revision.value
     ? {
         label: saving.value ? '保存中…' : '保存自定义指令',
+        dirty: content.value !== savedContent.value,
         disabled: saving.value || loading.value || !valid.value || content.value === savedContent.value,
         busy: saving.value,
         title: saving.value

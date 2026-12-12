@@ -1,3 +1,4 @@
+import { useListSessionsStore } from './listSessions'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { fetchAccountSession, loginAccount, logoutAccount, type AccountUser } from '@/api/accounts'
@@ -33,6 +34,7 @@ export const useAccountStore = defineStore('account', () => {
 
   function reloadIdentity(destination: string) {
     clearCategoryAttrsCache()
+    useListSessionsStore().clear()
     clearBusinessStorage()
     try {
       const channel = new BroadcastChannel('champion-account')
@@ -58,6 +60,7 @@ export const useAccountStore = defineStore('account', () => {
     setAccountIdentity('')
     setCsrfToken('')
     clearCategoryAttrsCache()
+    useListSessionsStore().clear()
     clearBusinessStorage()
     // 清除 KeepAlive、Pinia、进行中的订阅和页面缓存，不向领域任务发送取消。
     window.location.replace('/login')

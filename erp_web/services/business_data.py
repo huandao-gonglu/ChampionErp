@@ -92,7 +92,10 @@ class BusinessDataCatalog:
         resource = self.resource(request.resource)
         if permissions is not None and resource.permission not in permissions:
             raise ValueError('无权读取此业务资源')
-        full = self.load(request.resource, request.params)
+        parameters = resource.parameters.model_validate(request.params)
+        if hasattr(parameters, 'for_catalog_read'):
+            parameters = parameters.for_catalog_read()
+        full = resource.loader(parameters)
         path = request.path or resource.default_path
         value = at_path(full, path)
         fields = request.fields or (list(resource.default_fields) if not request.path else [])

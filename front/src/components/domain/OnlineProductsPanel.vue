@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import ToolbarPopover from '@/components/layout/ToolbarPopover.vue'
+import SelectionBar from '@/components/layout/SelectionBar.vue'
 import { focusTab, tabState } from '@/utils/tabNavigation'
 import { formatYandexWarranty } from '@/utils/yandexWarranty'
 import { onlineDisplayImageUrl } from '@/utils/draftImages'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useListSessionsStore } from '@/stores/listSessions'
+import { useListSearch } from '@/composables/useListSearch'
+import { computed, nextTick, toRefs, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onClickOutside } from '@vueuse/core'
 import {
   PhArrowLeft,
@@ -34,11 +38,38 @@ import { useAiPageContext } from '@/composables/useAiPageContext'
 import type { SalesSkuBinding } from '@/types/orders'
 import { fetchYandexShopNames, refreshOnlineSales, fetchOnlineDetail, fetchOnlineProducts, onlineAction, previewOnlineBatch, submitOnlineBatch, type OnlineBatchPreview, refreshOnlineDetail, refreshOnlineStatus, type OnlineJob, type OnlineListing, type OnlineOperation, type OnlinePage, type OnlinePlatform } from '@/api/onlineProducts'
 
-const emit = defineEmits<{ 'open-task': [jobId?: string] }>()
+const emit = defineEmits<{ 'open-task': [jobId?: string]; 'open-auth': [] }>()
 
-const platform = ref<OnlinePlatform>('mercadolibre')
-const catalog = ref<'current' | 'archived'>('current')
-const warehouse = ref('')
+const sessions = useListSessionsStore()
+const navigation = sessions.get('online:navigation', () => ({
+  platform: 'mercadolibre' as OnlinePlatform, catalog: 'current' as 'current' | 'archived',
+}))
+const { platform, catalog } = toRefs(navigation)
+function directory() {
+  return sessions.get('online:' + platform.value + ':' + catalog.value, () => ({
+    warehouse: '', query: '', applied: '', status: '', market: '', stockState: '', issueState: '', priceState: '',
+    groupKind: '', currentPage: 1, position: { top: 0 }, more: false, account: '', checkedListings: new Set<string>(), expandedGroups: new Set<string>(),
+  }))
+}
+function directoryField<K extends keyof ReturnType<typeof directory>>(key: K) {
+  return computed({ get: () => directory()[key], set: value => { directory()[key] = value } })
+}
+const table = ref<InstanceType<typeof WorkspaceTable>>()
+const position = directoryField('position')
+const more = directoryField('more')
+const warehouse = directoryField('warehouse')
+const query = directoryField('query')
+const applied = directoryField('applied')
+const status = directoryField('status')
+const market = directoryField('market')
+const stockState = directoryField('stockState')
+const issueState = directoryField('issueState')
+const priceState = directoryField('priceState')
+const groupKind = directoryField('groupKind')
+const currentPage = directoryField('currentPage')
+const checkedListings = directoryField('checkedListings')
+const expandedGroups = directoryField('expandedGroups')
+const account = directoryField('account')
 const syncCatalog = ref<'current' | 'archived'>('current')
 const syncCatalogLabel = computed(() => syncCatalog.value === 'archived' ? '归档商品' : '普通商品')
 const platforms: Record<OnlinePlatform, string> = {mercadolibre: 'Mercado Libre', ozon: 'Ozon', yandex: 'Yandex Market'}
@@ -57,37 +88,59 @@ watch(() => page.value?.account_id, async (account, _, onCleanup) => {
     // 店名不可用时仍可查看已同步的价格。
   }
 })
-const checkedListings = ref(new Set<string>())
+const verified = ref(false)
 const actionMenuOpen = ref(false), actionMenu = ref<HTMLElement | null>(null)
 const showOzonExport = ref(false)
 const exportListingIds = ref<string[]>([])
-const checkedGroups = ref(new Set<string>())
 const batchSelection = ref<{preview:OnlineBatchPreview; operation:'sale_state'|'archive'; changes:Record<string,unknown>; title:string; key:string; scope_id:string} | null>(null)
 const batchError = ref('')
-const selectedRows = computed(() => (page.value?.items || []).filter(row=>checkedListings.value.has(row.id)))
+const selectedRows = computed(() => {
+  if (!verified.value) return []
+  const rows = new Map([...(page.value?.selected_items || []), ...(page.value?.items || [])].map(row => [row.id, row]))
+  return [...checkedListings.value].flatMap(id => rows.get(id) ?? [])
+})
+const canAct = computed(() => verified.value && checkedListings.value.size > 0 && checkedListings.value.size === selectedRows.value.length)
 const canArchiveSelection = computed(() => selectedRows.value.length > 0 && selectedRows.value.every(row=>row.capabilities.archive?.enabled))
 const selectedWarehouse = computed(() => page.value?.warehouses?.find(item=>item.id===warehouse.value))
 const canSaleSelection = computed(() => (!page.value?.warehouses?.length || !!selectedWarehouse.value) && selectedRows.value.length > 0 && selectedRows.value.every(row=>!row.archived && row.details_state==='ready' && !row.errors.length && row.capabilities.sale_state?.enabled))
 async function beginSelection(operation:'sale_state'|'archive', target:boolean | 'paused' | 'active') {
-  if (busy.value) return
+  if (busy.value || !canAct.value) return
+  const ticket = sequence
+  const ids = [...checkedListings.value]
   const changes = operation==='archive' ? {archived:target} : {state:target}
   const scope_id = operation==='archive' ? 'business' : selectedWarehouse.value ? `campaign:${selectedWarehouse.value.campaign_id}` : 'global'
   const title = operation==='archive' ? (target ? '归档所选商品' : '恢复所选归档') : target==='paused' ? '停售所选商品' : '恢复所选商品销售'
   busy.value = true; error.value=''; batchError.value=''; actionMenuOpen.value=false
   try {
     const result = await previewOnlineBatch({platform:platform.value,catalog:catalog.value,
-      group_ids:[...checkedGroups.value],listing_ids:[...checkedListings.value],operation,changes,scope_id})
+      listing_ids:ids,operation,changes,scope_id})
+    if (disposed || ticket !== sequence) return
+    const returned = new Set(result.items.map(row => row.listing_id))
+    if (returned.size !== result.items.length || ids.length !== returned.size || ids.some(id => !returned.has(id))) {
+      throw new Error('商品范围已变化，请刷新并重新核对所选 SKU。')
+    }
     batchSelection.value = {preview:result,operation,changes,title,key:crypto.randomUUID(),scope_id}
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '读取所选商品失败' }
   finally { busy.value=false }
 }
 async function submitSelection() {
   const batch = batchSelection.value
-  if (!batch || busy.value || batch.preview.errors.length) return
+  if (!batch || busy.value || batch.preview.errors.length || !canAct.value) return
+  if (batch.preview.items.length !== checkedListings.value.size ||
+      batch.preview.items.some(row => !checkedListings.value.has(row.listing_id))) {
+    batchSelection.value = null
+    error.value = '勾选范围已变化，请重新预览。'
+    return
+  }
   busy.value = true; batchError.value=''
   try {
     const jobs = await submitOnlineBatch({items:batch.preview.items.map(({listing_id,version})=>({listing_id,version})),
       operation:batch.operation,changes:batch.changes,scope_id:batch.scope_id,idempotency_key:batch.key})
+    const targets = new Set(batch.preview.items.map(row => row.listing_id))
+    if (!Array.isArray(jobs) || !jobs.every(job => job.id && targets.delete(job.target_id)) || targets.size) {
+      batchError.value = '提交回执不完整，请先到任务队列核对处理结果。'
+      return
+    }
     notice.value = `已提交 ${batch.preview.product_count} 个商品、${jobs.length} 个 SKU 的${batch.title.replace('所选商品','').replace('所选','')}请求，处理结果可在任务队列查看。`
     noticeTaskId.value = jobs[0]?.id || ''
     batchSelection.value=null
@@ -97,10 +150,11 @@ async function submitSelection() {
   finally { busy.value=false }
 }
 onClickOutside(actionMenu, () => { actionMenuOpen.value = false })
-function toggleListings(ids: string[], checked: boolean, groupId?: string) {
-  if (groupId && checked) checkedGroups.value.add(groupId)
-  if (!checked) for (const group of page.value?.groups || []) {
-    if (group.item_ids.some(id=>ids.includes(id))) checkedGroups.value.delete(group.id)
+function toggleListings(ids: string[], checked: boolean) {
+  if (!verified.value || busy.value || batchSelection.value) return
+  if (checked && new Set([...checkedListings.value, ...ids]).size > 1000) {
+    notice.value = '一次最多勾选 1000 个 SKU，请缩小范围。'
+    return
   }
   for (const id of ids) {
     if (checked) checkedListings.value.add(id)
@@ -109,12 +163,11 @@ function toggleListings(ids: string[], checked: boolean, groupId?: string) {
 }
 function groupChecked(ids: string[]) { return ids.length > 0 && ids.every(id => checkedListings.value.has(id)) }
 function groupPartial(ids: string[]) { return ids.some(id => checkedListings.value.has(id)) && !groupChecked(ids) }
-function clearSelection() { checkedListings.value.clear(); checkedGroups.value.clear(); actionMenuOpen.value = false; showOzonExport.value = false }
+function clearSelection() { checkedListings.value.clear(); batchSelection.value=null; actionMenuOpen.value = false; showOzonExport.value = false }
 function beginOzonExport() {
-  if (!checkedListings.value.size) return
+  if (!canAct.value) return
   exportListingIds.value = [...checkedListings.value]; actionMenuOpen.value = false; showOzonExport.value = true
 }
-const expandedGroups = ref(new Set<string>())
 // 转到聊天输入框后仍保留最近操作的商品，避免发送时丢失指代。
 const focusedProduct = ref<{group_id: string; listing_id?: string} | null>(null)
 const listingGroups = computed(() => {
@@ -172,7 +225,7 @@ function toggleGroup(id: string) {
   if (expandedGroups.value.has(id)) expandedGroups.value.delete(id)
   else expandedGroups.value.add(id)
 }
-const query = ref(''), status = ref(''), market = ref(''), stockState = ref(''), issueState = ref(''), priceState = ref(''), groupKind = ref(''), currentPage = ref(1)
+const search = useListSearch(query, value => { applied.value = value; filter() })
 const loading = ref(false), busy = ref(false), error = ref(''), notice = ref('')
 const noticeTaskId = ref('')
 const conflictJobId = ref('')
@@ -227,10 +280,7 @@ const canHotRefresh = computed(() => !!page.value?.account_id && (page.value?.su
 const stale = computed(() => !!page.value?.latest_sync && Date.now() - Date.parse(page.value.latest_sync.updated_at) > 3600000)
 const hasDimensionFilters = computed(() => Boolean(query.value.trim() || status.value || market.value || warehouse.value || stockState.value || issueState.value || priceState.value || groupKind.value))
 const activeFilterCount = computed(() => [
-  query.value.trim(),
-  platform.value === 'yandex' && catalog.value === 'archived' ? 'archived' : '',
-  warehouse.value,
-  market.value,
+  platform.value === 'yandex' && warehouse.value,
   status.value,
   stockState.value,
   issueState.value,
@@ -261,14 +311,10 @@ function applySummaryShortcut(key: 'total' | 'active' | 'paused' | 'attention') 
   filter()
 }
 function resetFilters() {
-  query.value = ''; status.value = ''; market.value = ''; warehouse.value = ''
+  applied.value = ''; status.value = ''; market.value = ''; warehouse.value = ''
   stockState.value = ''; issueState.value = ''; priceState.value = ''; groupKind.value = ''
-  if (catalog.value !== 'current') {
-    catalog.value = 'current'
-    selected.value = null
-    expandedGroups.value.clear()
-  }
-  filter()
+  if (query.value) query.value = ''
+  else filter()
 }
 const saleMarket = computed(() => selected.value?.markets.find(market=>`campaign:${market.id}`===scope.value))
 const currentSaleState = computed(() => saleMarket.value ? (saleMarket.value.raw_sub_status?.includes('hidden') ? 'paused' : saleMarket.value.raw_status==='PUBLISHED' ? 'active' : 'unknown') : selected.value?.sale_state)
@@ -310,10 +356,10 @@ function showSyncProgressText(job: OnlineJob) {
 const summaryItems = computed(() => {
   const s = page.value?.summary || { total: 0, active: 0, paused: 0, attention: 0 }
   return [
-    { key: 'total', label: '全部 SKU', count: s.total, tone: 'default' },
-    { key: 'active', label: '在售', count: s.active, tone: 'success' },
-    { key: 'paused', label: '已停售', count: s.paused, tone: 'muted' },
-    { key: 'attention', label: '需关注', count: s.attention, tone: s.attention > 0 ? 'warning' : 'muted' },
+    { key: 'total', label: '全部 SKU', count: s.total },
+    { key: 'active', label: '在售', count: s.active },
+    { key: 'paused', label: '已停售', count: s.paused },
+    { key: 'attention', label: '需关注', count: s.attention },
   ] as const
 })
 function showSync() {
@@ -367,7 +413,11 @@ function listingStatus(row: OnlineListing) {
   if (row.sale_state === 'paused') return 'paused'
   return row.platform === 'yandex' && row.raw_status === 'ARCHIVED' ? 'unknown' : row.raw_status
 }
-function switchCatalog(next: 'current' | 'archived') { catalog.value=next; status.value=''; selected.value=null; expandedGroups.value.clear(); filter() }
+function switchCatalog(next: 'current' | 'archived') {
+  if (catalog.value === next) return
+  catalog.value = next
+  enterDirectory()
+}
 function feedbackCounts(row: OnlineListing) {
   const issues = row.platform_issues || []
   return {affected_sku_count: issues.length ? 1 : 0,
@@ -415,10 +465,10 @@ function salesSummaryNote(scopes: Array<{label: string; cached_at?: string; read
   return `${missing} 项${kind === 'price' ? '价格' : '库存'}未返回`
 }
 async function refreshPageSales(result: OnlinePage, ticket: number) {
-  const ids = result.sales_due_ids || []
+  const ids = [...new Set(result.sales_due_ids || [])]
   try {
     for (let offset = 0; offset < ids.length; offset += 100) {
-      if (disposed || document.hidden || ticket !== sequence || hasActive.value || busy.value) return
+      if (disposed || document.hidden || ticket !== sequence || hasActive.value || busy.value || selected.value || modal.value || batchSelection.value || showOzonExport.value) return
       await refreshOnlineSales(result.account_id, ids.slice(offset, offset + 100))
     }
     if (!disposed && ticket === sequence) await refresh(true, false)
@@ -433,9 +483,11 @@ async function refresh(quiet = false, checkSales = true) {
   const ticket = ++sequence
   if (!quiet) loading.value = true
   try {
-    const result = await fetchOnlineProducts({
+    verified.value = false
+    const ids = [...checkedListings.value]
+    const params = {
       platform: platform.value,
-      q: query.value,
+      q: applied.value,
       status: status.value,
       market: market.value,
       page: currentPage.value,
@@ -445,21 +497,46 @@ async function refresh(quiet = false, checkSales = true) {
       ...(issueState.value ? { issue_state: issueState.value } : {}),
       ...(priceState.value ? { price_state: priceState.value } : {}),
       ...(groupKind.value ? { group_kind: groupKind.value } : {}),
-    })
+    }
+    const result = ids.length
+      ? await fetchOnlineProducts(params, {account_id: account.value, listing_ids: ids})
+      : await fetchOnlineProducts(params)
     if (ticket !== sequence) return
-    if (page.value?.account_id !== result.account_id) {
+    if (account.value && account.value !== result.account_id) {
       clearSelection()
       expandedGroups.value.clear()
       focusedProduct.value = null
       selected.value = null
+      account.value = result.account_id
+      page.value = null
+      resetFilters()
+      return
     }
-    page.value = result
+    account.value = result.account_id
     if (warehouse.value && !result.warehouses?.some(item=>item.id===warehouse.value)) {
       warehouse.value=''; await refresh(quiet); return
     }
-    const visibleIds = new Set(result.items.map(row => row.id))
-    checkedListings.value = new Set([...checkedListings.value].filter(id => visibleIds.has(id)))
-    checkedGroups.value = new Set([...checkedGroups.value].filter(id=>result.groups.some(group=>group.id===id)))
+    if (ids.length && checkedListings.value.size) {
+      const matched = result.matched_ids
+      const unresolved = new Set(ids)
+      if (!Array.isArray(matched) || !Array.isArray(result.hidden_ids) || !Array.isArray(result.unavailable_ids) ||
+          ![...matched, ...result.hidden_ids, ...result.unavailable_ids].every(id => unresolved.delete(id)) || unresolved.size ||
+          !result.selected_items || matched.length !== result.selected_items.length ||
+          matched.some((id, index) => !checkedListings.value.has(id) || result.selected_items?.[index]?.id !== id)) {
+        throw new Error('未能核对勾选范围，请刷新重试。')
+      }
+      if (matched.length !== ids.length) {
+        notice.value = '已取消 ' + result.hidden_ids?.length + ' 个不符合条件的 SKU，' + result.unavailable_ids?.length + ' 个已失效。'
+        noticeTaskId.value = ''
+      }
+      checkedListings.value = new Set(matched)
+    }
+    page.value = result
+    currentPage.value = result.page
+    verified.value = true
+    await nextTick()
+    if (ticket !== sequence) return
+    table.value?.restoreScroll()
     const focus = focusedProduct.value
     if (focus && !result.groups.some(group => group.id === focus.group_id
       && (!focus.listing_id || group.item_ids.includes(focus.listing_id)))) focusedProduct.value = null
@@ -599,10 +676,30 @@ async function submit() {
       && 'conflict_job_id' in raw && typeof raw.conflict_job_id === 'string') conflictJobId.value = raw.conflict_job_id
   } finally {busy.value=false}
 }
-function filter() {clearSelection(); focusedProduct.value=null; currentPage.value=1; void refresh()}
-watch(currentPage, clearSelection, {flush:'sync'})
+function filter() {
+  batchSelection.value = null
+  focusedProduct.value = null
+  currentPage.value = 1
+  position.value = { top: 0 }
+  void refresh()
+}
+function enterDirectory() {
+  viewEpoch++
+  search.cancel()
+  focusedProduct.value = null
+  statusErrors.value = {}
+  brokenThumbnails.value = new Set()
+  modal.value = ''
+  notice.value = ''
+  page.value = null
+  selected.value = null
+  noticeTaskId.value = ''
+  batchSelection.value = null
+  actionMenuOpen.value = false
+  void refresh()
+}
 watch(currentPage, () => { focusedProduct.value = null }, {flush:'sync'})
-watch(platform, () => { viewEpoch++; warehouse.value=''; catalog.value='current'; stockState.value=''; issueState.value=''; priceState.value=''; groupKind.value=''; focusedProduct.value=null; statusErrors.value={}; brokenThumbnails.value=new Set(); modal.value=''; notice.value=''; page.value=null; selected.value=null; noticeTaskId.value=''; expandedGroups.value.clear(); status.value=market.value=''; filter() })
+watch(platform, () => { catalog.value='current'; enterDirectory() }, {flush:'sync'})
 function visibilityChanged() {
   clearTimeout(timer)
   if (!document.hidden) void refresh(true)
@@ -615,17 +712,35 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
 </script>
 
 <template>
-  <section class="online-products space-y-4">
-    <div v-show="!showOzonExport && modal !== 'content'" class="space-y-4">
+  <section class="online-products space-y-4" :class="{ 'online-list': !showOzonExport && modal !== 'content' }">
+    <div v-show="!showOzonExport && modal !== 'content'" class="online-list-body space-y-3">
       <PageHeader title="在线商品">
+        <template #context>
+          <div class="inline-flex max-w-full items-center overflow-x-auto gap-1 rounded-xl bg-accent-100/90 p-1 dark:bg-dark-900" role="tablist" aria-label="平台" @keydown="focusTab">
+            <button v-for="(name,key) in platforms" :key="key" type="button" role="tab" :disabled="busy" v-bind="tabState(platform===key)" class="seg-tab shrink-0" @click="platform=key">{{ name }}</button>
+          </div>
+          <SelectionBar v-if="platform === 'yandex' && checkedListings.size" unit="个 SKU" :items="selectedRows.map(row => ({ id: row.id, label: row.seller_sku + ' · ' + row.title }))" :disabled="busy || !canAct" @remove="toggleListings($event, false)" />
+        </template>
         <template #actions>
           <div class="flex flex-wrap items-center justify-end gap-2">
-            <button type="button" class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm" @click="emit('open-task')"><PhListChecks :size="15" aria-hidden="true" />任务队列</button>
+            <div v-if="platform==='yandex'" ref="actionMenu" class="relative ml-auto flex items-center gap-2" @keydown.esc.stop="actionMenuOpen=false">
+              <button type="button" class="inline-flex h-10 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
+                <span>操作</span>
+                <PhCaretDown :size="12" class="transition-transform" :class="actionMenuOpen ? 'rotate-180' : ''" aria-hidden="true" />
+              </button>
+              <div v-if="actionMenuOpen" id="online-product-actions" class="absolute right-0 top-full z-20 mt-1.5 w-52 rounded-xl border border-accent-200 bg-white p-1.5 shadow-lg dark:border-dark-600 dark:bg-dark-900">
+                <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','paused')">停售所选商品</button>
+                <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','active')">恢复所选商品销售</button>
+                <button type="button" class="online-action" :disabled="!canArchiveSelection || loading || busy" @click="beginSelection('archive',catalog!=='archived')">{{ catalog==='archived' ? '恢复所选归档' : '归档所选商品' }}</button>
+                <button type="button" class="online-action" :disabled="!canAct || loading || busy" data-testid="online-export-ozon" @click="beginOzonExport">导出到 Ozon<span v-if="checkedListings.size" class="mt-0.5 block text-caption font-normal text-accent-500 dark:text-accent-400">当前筛选已选 {{ checkedListings.size }} 个 SKU</span></button>
+              </div>
+            </div>
+            <button type="button" class="btn btn-outline min-h-10 !px-3 !py-1.5 text-sm" @click="emit('open-task')"><PhListChecks :size="15" aria-hidden="true" />任务队列</button>
             <button
               v-if="canHotRefresh"
               type="button"
               data-testid="hot-refresh-btn"
-              class="btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm"
+              class="btn btn-outline min-h-10 !px-3.5 !py-1.5 text-sm"
               :disabled="busy || loading"
               :title="platform === 'yandex' ? '仅刷新当前目录已有商品的价格、可售库存与销售状态（跳过目录图文，数秒完成）' : '跳过全店目录翻页，直接并发刷新本地已有商品的最新价格、库存与销售状态'"
               @click="startHotRefresh"
@@ -634,51 +749,121 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
             </button>
             <button
               type="button"
-              :class="canHotRefresh ? 'btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm' : 'btn btn-primary !min-h-9 !rounded-xl !px-3.5 !py-1.5 text-sm'"
+              class="btn btn-primary min-h-10"
               :disabled="busy || loading || !page?.account_id || otherCatalogSync"
               :title="canHotRefresh ? (platform === 'yandex' ? '全量同步目录、图文、卡片反馈并清理已删除商品' : '全量发现店铺新增/已删除商品并同步完整信息') : ''"
               @click="showSync"
             >
-              <PhArrowsClockwise v-if="activeSync" :size="15" class="animate-spin" aria-hidden="true" />{{ activeSync ? '查看同步进度' : otherCatalogSync ? '其他目录同步中' : '↻ 同步商品' }}
+              <PhArrowsClockwise v-if="activeSync" :size="15" class="animate-spin" aria-hidden="true" />{{ activeSync ? '查看同步进度' : otherCatalogSync ? '其他目录同步中' : platform === 'yandex' ? '同步当前目录' : '全店同步' }}
             </button>
           </div>
         </template>
       </PageHeader>
-
-      <div class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70">
-        <!-- 顶栏：平台切换 + 紧凑指标概览（点击可快捷筛选） -->
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-accent-200/80 pb-3 dark:border-dark-700">
-          <div class="inline-flex items-center gap-1 rounded-xl bg-accent-100/90 p-1 dark:bg-dark-900" role="tablist" aria-label="平台" @keydown="focusTab">
-            <button v-for="(name,key) in platforms" :key="key" type="button" role="tab" :disabled="busy" v-bind="tabState(platform===key)" class="seg-tab" @click="platform=key">{{ name }}</button>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="商品概览">
+      <div class="online-list-card">
+        <div class="list-tools">
+          <div class="list-tabs" role="group" aria-label="商品概览">
             <button
               v-for="metric in summaryItems"
               :key="metric.key"
               type="button"
               :data-testid="`summary-${metric.key}`"
-              class="summary-chip"
+              :aria-pressed="summaryActive(metric.key)"
               :data-active="summaryActive(metric.key) || undefined"
               :disabled="loading || (metric.key !== 'total' && metric.count === 0 && !summaryActive(metric.key))"
               @click="applySummaryShortcut(metric.key)"
             >
-              <span class="text-accent-500 dark:text-accent-400">{{ metric.label }}</span>
-              <span
-                class="text-sm font-bold tabular-nums"
-                :class="metric.tone === 'success' ? 'text-primary-700 dark:text-primary-400' : metric.tone === 'warning' ? 'text-amber-600 dark:text-amber-400' : metric.tone === 'muted' ? 'text-accent-500 dark:text-accent-400' : 'text-accent-950 dark:text-white'"
-              >
-                {{ metric.count }}
-              </span>
+              {{ metric.label }} <span class="tab-badge">{{ metric.count }}</span>
             </button>
           </div>
-        </div>
+          <form aria-label="商品搜索与筛选" class="control-row flex flex-wrap items-center gap-2" @submit.prevent="search.submit()">
+            <div class="relative w-64 max-w-full">
+              <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
+              <input v-model="query" class="input h-10 !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索标题、卖家 SKU 或平台商品 ID" aria-label="搜索商品" v-on="search.events" />
+              <button v-if="query" type="button" aria-label="清空搜索" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200" @click="query=''">
+                <PhX :size="12" aria-hidden="true" />
+              </button>
+            </div>
+            <label v-if="platform==='yandex'" class="filter-chip" :data-active="catalog==='archived' || undefined">
+              <span class="filter-label">目录</span>
+              <select :value="catalog" class="filter-select" aria-label="商品目录" data-testid="filter-catalog" :disabled="busy" @change="switchCatalog(($event.target as HTMLSelectElement).value as 'current' | 'archived')">
+                <option value="current">普通商品</option>
+                <option value="archived">归档商品</option>
+              </select>
+            </label>
+            <label v-if="platform!=='yandex'" class="filter-chip" :data-active="!!market || undefined">
+              <span class="filter-label">市场</span>
+              <select v-model="market" class="filter-select" aria-label="销售市场" @change="filter">
+                <option value="">全部市场</option>
+                <option v-for="s in page?.markets" :key="s">{{ s }}</option>
+              </select>
+            </label>
+            <ToolbarPopover v-model:open="more" label="更多筛选">
+              <template #trigger>更多筛选<span v-if="activeFilterCount">（{{ activeFilterCount }}）</span></template>
+              <div class="grid gap-2 sm:grid-cols-2" data-testid="online-filter-row">
+                <label v-if="platform==='yandex'" class="filter-chip" :data-active="!!warehouse || undefined">
+                  <span class="filter-label">仓库</span>
+                  <select v-model="warehouse" class="filter-select" aria-label="仓库" @change="filter">
+                    <option value="">全部仓库</option>
+                    <option v-for="item in page?.warehouses" :key="item.id" :value="item.id">{{ item.name }}</option>
+                  </select>
+                </label>
+                <label class="filter-chip" :data-active="!!status || undefined">
+                  <span class="filter-label">状态</span>
+                  <select v-model="status" class="filter-select" aria-label="销售状态" @change="filter">
+                    <option value="">全部状态</option>
+                    <option v-for="s in page?.statuses" :key="s" :value="s">{{ label(s) }}</option>
+                  </select>
+                </label>
 
+                <label class="filter-chip" :data-active="!!stockState || undefined">
+                  <span class="filter-label">库存</span>
+                  <select v-model="stockState" class="filter-select" aria-label="库存状态" data-testid="filter-stock" @change="filter">
+                    <option value="">全部库存</option>
+                    <option value="in_stock">有库存</option>
+                    <option value="out_of_stock">零库存</option>
+                    <option value="unknown">库存未知</option>
+                  </select>
+                </label>
+
+                <label class="filter-chip" :data-active="!!issueState || undefined">
+                  <span class="filter-label">反馈</span>
+                  <select v-model="issueState" class="filter-select" aria-label="平台反馈" data-testid="filter-issue" @change="filter">
+                    <option value="">全部反馈</option>
+                    <option value="attention">需关注</option>
+                    <option value="error">有平台错误</option>
+                    <option value="warning">有平台警告</option>
+                    <option value="clean">无异常反馈</option>
+                  </select>
+                </label>
+
+                <label class="filter-chip" :data-active="!!priceState || undefined">
+                  <span class="filter-label">价格</span>
+                  <select v-model="priceState" class="filter-select" aria-label="价格状态" data-testid="filter-price" @change="filter">
+                    <option value="">全部价格</option>
+                    <option value="priced">已有报价</option>
+                    <option value="missing">暂无报价</option>
+                    <option value="read_error">报价读取异常</option>
+                  </select>
+                </label>
+
+                <label class="filter-chip" :data-active="!!groupKind || undefined">
+                  <span class="filter-label">形态</span>
+                  <select v-model="groupKind" class="filter-select" aria-label="商品形态" data-testid="filter-kind" @change="filter">
+                    <option value="">全部形态</option>
+                    <option value="group">合卡商品</option>
+                    <option value="single">单品</option>
+                  </select>
+                </label>
+              </div>
+            </ToolbarPopover>
+            <button type="button" class="btn btn-ghost" data-testid="reset-filters" @click="resetFilters">重置</button>
+          </form>
+        </div>
         <!-- 通知与错误提示（紧凑单行 + 暗色适配） -->
         <div
           v-if="error"
           role="alert"
-          class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+          class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
         >
           <div class="flex min-w-0 items-center gap-2">
             <PhWarningCircle :size="15" weight="fill" class="shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
@@ -690,7 +875,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
         <div
           v-if="notice && !error"
           role="status"
-          class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/80 px-3 py-2 text-xs font-medium text-primary-800 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
+          class="mt-3 flex items-center justify-between gap-2 rounded-xl border border-primary-200/80 bg-primary-50/80 px-3 py-1 text-xs font-medium text-primary-800 dark:border-primary-500/25 dark:bg-primary-500/10 dark:text-primary-200"
         >
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <PhCheckCircle :size="15" weight="fill" class="shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
@@ -706,30 +891,35 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
         <div
           v-if="page?.latest_sync"
           data-testid="online-sync-bar"
-          class="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-accent-200/80 bg-accent-50/70 px-3 py-2 text-xs dark:border-dark-700 dark:bg-dark-900/60"
+          class="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border border-accent-200/80 bg-accent-50/70 px-3 py-1 text-xs dark:border-dark-700 dark:bg-dark-900/60"
         >
-          <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-            <span class="sync-pill" :data-tone="syncStatusTone">
+          <div class="flex min-w-0 flex-[1_1_20rem] flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span class="sync-pill shrink-0" :data-tone="syncStatusTone">
               <span class="sync-dot" :class="{ 'animate-pulse': ['queued', 'running'].includes(page.latest_sync.status) }" aria-hidden="true" />
               最近同步 · {{ syncTarget(page.latest_sync) }} · {{ page.latest_sync.status === 'confirmed' ? '同步完成' : label(page.latest_sync.status) }}
             </span>
             <span v-if="showSyncProgressText(page.latest_sync)" role="status" class="font-medium text-accent-700 dark:text-accent-200">{{ syncProgress(page.latest_sync) }}</span>
-            <span class="tabular-nums text-accent-500 dark:text-accent-400">
-              成功 {{ page.latest_sync.result.completed || 0 }}
-              · 新增 {{ page.latest_sync.result.created || 0 }}
-              · 更新 {{ page.latest_sync.result.updated || 0 }}
-              <template v-if="page.latest_sync.result.removed"> · 已清理 {{ page.latest_sync.result.removed }}</template>
-              <template v-if="page.latest_sync.result.moved"> · 调整目录 {{ page.latest_sync.result.moved }}</template>
-              <template v-if="page.latest_sync.result.failed"> · <span class="font-semibold text-rose-600 dark:text-rose-400">失败 {{ page.latest_sync.result.failed }}</span></template>
-              <template v-else> · 失败 0</template>
-            </span>
-            <span v-if="page.latest_sync.result.error" class="font-medium text-rose-600 dark:text-rose-300">{{ page.latest_sync.result.error }}</span>
+            <span v-if="page.latest_sync.result.error" :title="page.latest_sync.result.error" class="min-w-0 flex-[1_1_10rem] truncate font-medium text-rose-600 dark:text-rose-300">{{ page.latest_sync.result.error }}</span>
           </div>
-          <div class="flex shrink-0 flex-wrap items-center gap-3">
+          <div class="flex max-w-full flex-wrap items-center gap-3">
             <span v-if="stale" class="inline-flex items-center gap-1 rounded-md bg-amber-100/80 px-2 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300" title="价格、库存和内容快照已超过一小时，可同步更新；商品状态可单独刷新。">
               <PhClockCountdown :size="12" aria-hidden="true" />快照已超 1 小时
             </span>
             <span class="tabular-nums text-caption text-accent-500 dark:text-accent-400">{{ time(page.latest_sync.updated_at) }}</span>
+            <button v-if="page.latest_sync.result.error?.includes('重新授权')" type="button" class="font-semibold text-primary-700 hover:underline dark:text-primary-300" @click="emit('open-auth')">前往授权</button>
+            <ToolbarPopover label="同步详情" subtle>
+              <p class="mb-2">{{ syncTarget(page.latest_sync) }} · {{ label(page.latest_sync.status) }}</p>
+              <span class="tabular-nums text-accent-500 dark:text-accent-400">
+                成功 {{ page.latest_sync.result.completed || 0 }}
+                · 新增 {{ page.latest_sync.result.created || 0 }}
+                · 更新 {{ page.latest_sync.result.updated || 0 }}
+                <template v-if="page.latest_sync.result.removed"> · 已清理 {{ page.latest_sync.result.removed }}</template>
+                <template v-if="page.latest_sync.result.moved"> · 调整目录 {{ page.latest_sync.result.moved }}</template>
+                <template v-if="page.latest_sync.result.failed"> · <span class="font-semibold text-rose-600 dark:text-rose-400">失败 {{ page.latest_sync.result.failed }}</span></template>
+                <template v-else> · 失败 0</template>
+              </span>
+              <p v-if="page.latest_sync.result.error" class="mt-2 break-words text-rose-600 dark:text-rose-300">{{ page.latest_sync.result.error }}</p>
+            </ToolbarPopover>
             <button type="button" class="font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="emit('open-task', page.latest_sync.id)">查看结果 →</button>
           </div>
         </div>
@@ -749,123 +939,9 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
         </div>
 
         <!-- 商品表格（顶部集成搜索、多维筛选与批量操作） -->
-        <div class="mt-3 rounded-xl border border-accent-200/90 bg-white dark:border-dark-700 dark:bg-dark-900/30">
-          <form aria-label="商品搜索与筛选" class="space-y-2.5 rounded-t-xl border-b border-accent-200/80 bg-accent-50/55 px-3 py-2.5 dark:border-dark-700 dark:bg-dark-900/55" @submit.prevent="filter">
-            <div class="flex flex-wrap items-center gap-2">
-              <div class="relative min-w-[220px] flex-1 sm:max-w-sm">
-                <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
-                <input v-model="query" class="input h-8 !py-0 !pl-8 !pr-7 text-xs" placeholder="搜索标题、卖家 SKU 或平台商品 ID" aria-label="搜索商品" />
-                <button v-if="query" type="button" aria-label="清空搜索" class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200" @click="query=''; filter()">
-                  <PhX :size="12" aria-hidden="true" />
-                </button>
-              </div>
-
-              <button class="inline-flex h-8 items-center rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" type="submit">搜索</button>
-
-              <button
-                v-if="activeFilterCount > 0"
-                type="button"
-                data-testid="reset-filters"
-                class="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white"
-                @click="resetFilters"
-              >
-                清空筛选（{{ activeFilterCount }}）
-              </button>
-
-              <div v-if="platform==='yandex'" ref="actionMenu" class="relative ml-auto flex items-center gap-2" @keydown.esc.stop="actionMenuOpen=false">
-                <span v-if="checkedListings.size" class="inline-flex items-center gap-1.5 rounded-sm bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800 tabular-nums dark:bg-primary-500/15 dark:text-primary-200">
-                  已选 {{ checkedListings.size }} 个 SKU
-                  <button type="button" class="text-caption underline opacity-80 hover:opacity-100" @click="clearSelection">清空</button>
-                </span>
-                <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
-                  <span>操作</span>
-                  <PhCaretDown :size="12" class="transition-transform" :class="actionMenuOpen ? 'rotate-180' : ''" aria-hidden="true" />
-                </button>
-                <div v-if="actionMenuOpen" id="online-product-actions" class="absolute right-0 top-full z-20 mt-1.5 w-52 rounded-xl border border-accent-200 bg-white p-1.5 shadow-lg dark:border-dark-600 dark:bg-dark-900">
-                  <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','paused')">停售所选商品</button>
-                  <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','active')">恢复所选商品销售</button>
-                  <button type="button" class="online-action" :disabled="!canArchiveSelection || loading || busy" @click="beginSelection('archive',catalog!=='archived')">{{ catalog==='archived' ? '恢复所选归档' : '归档所选商品' }}</button>
-                  <button type="button" class="online-action" :disabled="!checkedListings.size || loading || busy" data-testid="online-export-ozon" @click="beginOzonExport">导出到 Ozon<span v-if="checkedListings.size" class="mt-0.5 block text-caption font-normal text-accent-500 dark:text-accent-400">当前筛选已选 {{ checkedListings.size }} 个 SKU</span></button>
-                </div>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2" data-testid="online-filter-row">
-              <label v-if="platform==='yandex'" class="filter-chip" :data-active="catalog==='archived' || undefined">
-                <span class="filter-label">目录</span>
-                <select :value="catalog" class="filter-select" aria-label="商品目录" data-testid="filter-catalog" :disabled="busy" @change="switchCatalog(($event.target as HTMLSelectElement).value as 'current' | 'archived')">
-                  <option value="current">普通商品</option>
-                  <option value="archived">归档商品</option>
-                </select>
-              </label>
-
-              <label v-if="platform==='yandex'" class="filter-chip" :data-active="!!warehouse || undefined">
-                <span class="filter-label">仓库</span>
-                <select v-model="warehouse" class="filter-select" aria-label="仓库" @change="clearSelection(); filter()">
-                  <option value="">全部仓库</option>
-                  <option v-for="item in page?.warehouses" :key="item.id" :value="item.id">{{ item.name }}</option>
-                </select>
-              </label>
-
-              <label v-if="platform!=='yandex'" class="filter-chip" :data-active="!!market || undefined">
-                <span class="filter-label">市场</span>
-                <select v-model="market" class="filter-select" aria-label="销售市场" @change="filter">
-                  <option value="">全部市场</option>
-                  <option v-for="s in page?.markets" :key="s">{{ s }}</option>
-                </select>
-              </label>
-
-              <label class="filter-chip" :data-active="!!status || undefined">
-                <span class="filter-label">状态</span>
-                <select v-model="status" class="filter-select" aria-label="销售状态" @change="filter">
-                  <option value="">全部状态</option>
-                  <option v-for="s in page?.statuses" :key="s" :value="s">{{ label(s) }}</option>
-                </select>
-              </label>
-
-              <label class="filter-chip" :data-active="!!stockState || undefined">
-                <span class="filter-label">库存</span>
-                <select v-model="stockState" class="filter-select" aria-label="库存状态" data-testid="filter-stock" @change="filter">
-                  <option value="">全部库存</option>
-                  <option value="in_stock">有库存</option>
-                  <option value="out_of_stock">零库存</option>
-                  <option value="unknown">库存未知</option>
-                </select>
-              </label>
-
-              <label class="filter-chip" :data-active="!!issueState || undefined">
-                <span class="filter-label">反馈</span>
-                <select v-model="issueState" class="filter-select" aria-label="平台反馈" data-testid="filter-issue" @change="filter">
-                  <option value="">全部反馈</option>
-                  <option value="attention">需关注</option>
-                  <option value="error">有平台错误</option>
-                  <option value="warning">有平台警告</option>
-                  <option value="clean">无异常反馈</option>
-                </select>
-              </label>
-
-              <label class="filter-chip" :data-active="!!priceState || undefined">
-                <span class="filter-label">价格</span>
-                <select v-model="priceState" class="filter-select" aria-label="价格状态" data-testid="filter-price" @change="filter">
-                  <option value="">全部价格</option>
-                  <option value="priced">已有报价</option>
-                  <option value="missing">暂无报价</option>
-                  <option value="read_error">报价读取异常</option>
-                </select>
-              </label>
-
-              <label class="filter-chip" :data-active="!!groupKind || undefined">
-                <span class="filter-label">形态</span>
-                <select v-model="groupKind" class="filter-select" aria-label="商品形态" data-testid="filter-kind" @change="filter">
-                  <option value="">全部形态</option>
-                  <option value="group">合卡商品</option>
-                  <option value="single">单品</option>
-                </select>
-              </label>
-            </div>
-          </form>
-
+        <div class="online-list-table mt-2 rounded-xl border border-accent-200/90 bg-white dark:border-dark-700 dark:bg-dark-900/30">
           <WorkspaceTable
+            ref="table" :position="position" sticky-header
             :bordered="false"
             :fixed="false"
             min-width="900px"
@@ -884,10 +960,10 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
               </tr>
             </template>
             <template #bodies>
-              <tbody v-for="group in listingGroups" :key="group.id" class="ws-table__body">
+              <tbody v-for="group in listingGroups" :key="group.id" :data-row-key="group.id" class="ws-table__body">
                 <tr v-if="group.kind === 'group'" data-group="true" data-testid="online-group" @click="focusedProduct={group_id:group.id}" @focusin="focusedProduct={group_id:group.id}">
                   <td v-if="platform==='yandex'" class="text-center">
-                    <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked, group.id)" />
+                    <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="groupChecked(group.item_ids)" :indeterminate.prop="groupPartial(group.item_ids)" :disabled="!verified || loading || busy" :aria-label="`选择商品：${group.title}`" data-testid="select-online-group" @click.stop @change="toggleListings(group.item_ids, ($event.target as HTMLInputElement).checked)" />
                   </td>
                   <td>
                     <button type="button" class="group flex max-w-md items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2" data-testid="toggle-group" :aria-expanded="expandedGroups.has(group.id)" :aria-label="`${expandedGroups.has(group.id) ? '收起' : '展开'}合卡商品：${group.title}`" @click="toggleGroup(group.id)">
@@ -934,7 +1010,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                 <template v-if="group.kind === 'single' || expandedGroups.has(group.id)">
                   <tr v-for="row in group.rows" :key="row.id" data-testid="online-listing" :data-child="group.kind === 'group' || undefined" :data-selected="checkedListings.has(row.id) || undefined" @click="focusedProduct={group_id:group.id,listing_id:row.id}" @focusin="focusedProduct={group_id:group.id,listing_id:row.id}">
                     <td v-if="platform==='yandex'" class="text-center">
-                      <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="checkedListings.has(row.id)" :disabled="loading" :aria-label="`选择 SKU：${row.seller_sku || row.remote_id}`" data-testid="select-online-listing" @click.stop @change="toggleListings([row.id], ($event.target as HTMLInputElement).checked)" />
+                      <input type="checkbox" class="size-4 cursor-pointer align-middle accent-primary-600" :checked="checkedListings.has(row.id)" :disabled="!verified || loading || busy" :aria-label="`选择 SKU：${row.seller_sku || row.remote_id}`" data-testid="select-online-listing" @click.stop @change="toggleListings([row.id], ($event.target as HTMLInputElement).checked)" />
                     </td>
                     <td>
                       <div class="flex max-w-md items-center gap-2" :class="{'ml-5 border-l-2 border-primary-200 pl-3 dark:border-primary-500/30': group.kind === 'group'}">
@@ -1006,8 +1082,8 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                 <span>数据来自最近一次平台同步；修改提交后，以平台回读结果确认生效。</span>
               </div>
               <div class="flex items-center gap-1.5">
-                <button type="button" class="ws-row-btn" :disabled="currentPage<=1 || loading" @click="currentPage--; refresh()">上一页</button>
-                <button type="button" class="ws-row-btn" :disabled="currentPage*(page?.per_page || 25) >= (page?.total || 0) || loading" @click="currentPage++; refresh()">下一页</button>
+                <button type="button" class="ws-row-btn" :disabled="currentPage<=1 || loading" @click="position.top = 0; currentPage--; refresh()">上一页</button>
+                <button type="button" class="ws-row-btn" :disabled="currentPage*(page?.per_page || 25) >= (page?.total || 0) || loading" @click="position.top = 0; currentPage++; refresh()">下一页</button>
               </div>
             </template>
           </WorkspaceTable>
@@ -1027,7 +1103,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
           <button
             type="button"
             data-testid="online-content-back"
-            class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+            class="btn btn-outline !min-h-10 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
             :disabled="busy"
             @click="modal = ''"
           >
@@ -1259,13 +1335,13 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
     <WorkspaceDialog :open="!!batchSelection" :title="batchSelection?.title || '批量操作'" :modal="false" :close-disabled="busy" width="640px" data-testid="online-batch-dialog" @close="batchSelection=null">
       <template v-if="batchSelection">
         <p class="mb-3">共 {{ batchSelection.preview.product_count }} 个商品、{{ batchSelection.preview.items.length }} 个 SKU，作用范围：{{ batchSelection.preview.scope }}。</p>
-        <p class="muted mb-4">勾选商品父行包含该目录下的全部规格，不受搜索和销售状态筛选影响；单独勾选 SKU 仅处理该规格。</p>
+        <p class="muted mb-4">勾选父行只选中当时符合筛选条件的 SKU。本次操作仅处理下方列出的规格。</p>
         <p v-if="batchSelection.operation==='archive'" class="mb-4 text-sm">{{ batchSelection.changes.archived ? '成功后移入归档列表，原库存和停售设置保留。平台仓仍有实物库存的商品可能无法归档。' : '成功后移回普通商品列表，原库存和停售设置保留；恢复归档不保证立即可售。' }}</p>
         <p v-else class="mb-4 text-sm">{{ batchSelection.changes.state==='paused' ? '停售会隐藏当前店铺中的所选商品，库存保持不变。' : '恢复会解除当前店铺的隐藏设置，实际可售仍受库存和平台审核限制。' }}</p>
         <ul class="mb-5 max-h-64 space-y-3 overflow-y-auto"><li v-for="entry in batchSelection.preview.items" :key="entry.listing_id">{{ entry.seller_sku }} · {{ entry.title }}</li></ul>
         <div v-if="batchSelection.preview.errors.length" role="alert" class="mb-4 text-sm text-rose-600"><p>以下商品暂不能执行，请调整选择后重新预览：</p><p v-for="entry in batchSelection.preview.errors" :key="entry.listing_id">{{ entry.seller_sku }}：{{ entry.error }}</p></div>
         <p v-if="batchError" role="alert" class="mb-4 text-sm text-rose-600">{{ batchError }}</p>
-        <button class="btn btn-primary w-full" :disabled="busy || !!batchSelection.preview.errors.length" @click="submitSelection">{{ busy ? '正在提交…' : `确认${batchSelection.title}` }}</button>
+        <button class="btn btn-primary w-full" :disabled="!canAct || busy || !!batchSelection.preview.errors.length" @click="submitSelection">{{ busy ? '正在提交…' : `确认${batchSelection.title}` }}</button>
       </template>
     </WorkspaceDialog>
   </section>
@@ -1278,15 +1354,19 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
 .seg-tab[aria-selected='true'] {
   @apply bg-primary-600 font-semibold text-white shadow-sm dark:bg-primary-600 dark:text-white;
 }
-.summary-chip {
-  @apply inline-flex items-baseline gap-1.5 rounded-lg border border-transparent px-2.5 py-1 transition hover:bg-accent-100/80 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent dark:hover:bg-white/5;
-}
-.summary-chip[data-active='true'] {
-  @apply border-primary-200 bg-primary-50/80 dark:border-primary-500/35 dark:bg-primary-500/15;
+@media (min-height: 560px) {
+  .online-list, .online-list-body, .online-list-card, .online-list-table, .online-list-table :deep(.ws-table-shell) {
+    display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
+  }
+  .online-list-card > :not(.online-list-table), .online-list-table > form { flex-shrink: 0; }
+  .online-list-table :deep(.ws-table-shell) { min-height: 12rem; }
+  .online-list-table :deep(.ws-table-scroll) { min-height: 0; flex: 1; }
+  .online-list-table :deep(.ws-table__footer) { flex-shrink: 0; }
 }
 .filter-chip {
-  @apply inline-flex h-7 items-center gap-1 rounded-lg border border-accent-200/90 bg-white pl-2 pr-1 text-xs transition hover:border-accent-300 dark:border-dark-600 dark:bg-dark-900 dark:hover:border-dark-500;
+  @apply inline-flex h-10 min-w-0 items-center gap-1 rounded-lg border border-accent-200/90 bg-white pl-2 pr-1 text-xs transition hover:border-accent-300 dark:border-dark-600 dark:bg-dark-900 dark:hover:border-dark-500;
 }
+.filter-chip:focus-within { outline: 2px solid var(--text-primary); outline-offset: 2px; }
 .filter-chip[data-active='true'] {
   @apply border-primary-400/80 bg-primary-50/70 dark:border-primary-500/50 dark:bg-primary-500/10;
 }
@@ -1297,7 +1377,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
   @apply text-primary-700 dark:text-primary-300;
 }
 .filter-select {
-  @apply h-full cursor-pointer border-0 bg-transparent py-0 pl-0.5 pr-1 text-xs font-medium text-accent-900 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-100;
+  @apply h-full min-w-0 flex-1 cursor-pointer border-0 bg-transparent py-0 pl-0.5 pr-1 text-xs font-medium text-accent-900 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-100;
 }
 .sync-pill {
   @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-0.5 text-caption font-semibold;

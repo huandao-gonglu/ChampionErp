@@ -14,6 +14,20 @@ function setup() {
 }
 
 describe('商品 SKU 批量资料编辑', () => {
+  it('按货号和条码筛选保留完整文档，批量修改只影响命中项', async () => {
+    const { rows, wrapper } = setup()
+    rows[0].source_sku_id = 'sku-001'
+    rows[2].barcode = '22222'
+    const input = wrapper.get('[aria-label="查找商品 SKU"]')
+    await input.setValue('SKU-001')
+    expect(wrapper.find('[aria-label="批量选择 b"]').exists()).toBe(false)
+    await wrapper.get('[aria-label="批量选择 a"]').setValue(true)
+    await wrapper.get('[aria-label="批量设置值"]').setValue('9')
+    await wrapper.findAll('button').find(button => button.text().startsWith('应用到选中'))!.trigger('click')
+    await input.setValue('22222')
+    expect(wrapper.find('[aria-label="批量选择 c"]').exists()).toBe(true)
+    expect(rows.map(row => row.cost_cny)).toEqual(['9', '2', '3'])
+  })
   it('定位指定 SKU 后只修改勾选范围，保留其他规格和重量', async () => {
     const { rows, wrapper } = setup()
     expect(wrapper.get<HTMLInputElement>('input[aria-label="批量选择 b"]').element.checked).toBe(true)

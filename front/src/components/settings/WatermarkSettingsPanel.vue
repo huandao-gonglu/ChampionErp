@@ -25,6 +25,7 @@ const saveAction = computed<PageSaveAction | null>(() => (
   settings.value
     ? {
         label: saving.value ? '保存中…' : '保存水印设置',
+        dirty: dirty.value,
         disabled: busy.value || loading.value || !dirty.value,
         busy: saving.value,
         title: saving.value ? '正在保存水印设置' : !dirty.value && !busy.value && !loading.value ? '当前没有未保存的修改' : undefined,

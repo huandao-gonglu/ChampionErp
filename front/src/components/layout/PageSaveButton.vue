@@ -10,7 +10,7 @@ const props = withDefaults(defineProps<{
 })
 
 function handleClick(event: MouseEvent) {
-  if (props.action.disabled) return
+  if (props.action.disabled || props.action.busy) return
   if (props.action.form) {
     // 浏览器中由原生 form 属性触发表单校验与提交；未挂载到 document.body 的测试环境回退调用 requestSubmit。
     const button = event.currentTarget as HTMLButtonElement | null
@@ -43,7 +43,7 @@ function handleClick(event: MouseEvent) {
       :form="props.action.form || undefined"
       :data-testid="props.action.testId || 'page-save-button'"
       :title="props.action.title || undefined"
-      :disabled="props.action.disabled"
+      :disabled="props.action.disabled || props.action.busy"
       :aria-busy="props.action.busy || undefined"
       class="btn btn-primary page-save-btn"
       @click="handleClick"

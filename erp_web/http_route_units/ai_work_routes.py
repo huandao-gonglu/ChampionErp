@@ -38,8 +38,11 @@ def handle_conversation_list(handler: JsonRequestHandler, parsed: object) -> Non
     try:
         params = urllib.parse.parse_qs(parsed.query)
         scope = params.pop("scope", [""])[0]
-        if scope not in ("", "all", "chats"):
+        if scope not in ("", "all", "chats", "pinned"):
             raise ValueError("对话列表范围无效。")
+        query = params.pop("q", [""])[0].strip() if scope else ""
+        if len(query) > 200:
+            raise ValueError("对话关键词不能超过 200 个字符。")
         offset = int(params.pop("offset", ["0"])[0])
         if offset < 0:
             raise ValueError("列表起始位置不能小于零。")
@@ -55,8 +58,10 @@ def handle_conversation_list(handler: JsonRequestHandler, parsed: object) -> Non
         )
         return
     if scope:
-        rows = ai_chat_facade.named_conversations(limit, offset, scope == "chats")
-        handler.send_json({"ok": True, "conversations": rows})
+        rows = ai_chat_facade.named_conversations(
+            limit + 1, offset, scope in ("chats", "pinned"), query, pinned_only=scope == "pinned",
+        )
+        handler.send_json({"ok": True, "conversations": rows[:limit], "has_more": len(rows) > limit})
         return
     summaries = get_context().pydantic_messages.list(limit=limit)
     handler.send_json(

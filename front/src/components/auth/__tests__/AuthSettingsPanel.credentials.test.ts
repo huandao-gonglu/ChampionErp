@@ -167,6 +167,8 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
   }
 })
 
+beforeEach(() => { setActivePinia(createPinia()) })
+
 describe('AuthSettingsPanel 固定 Gemini Canvas 多账号与桌面交接', () => {
   beforeEach(() => vi.stubGlobal('championDesktop', { localOperations: true }))
   afterEach(() => vi.unstubAllGlobals())

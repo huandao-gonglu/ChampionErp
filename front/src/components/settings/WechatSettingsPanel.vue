@@ -31,6 +31,7 @@ const saveAction = computed<PageSaveAction | null>(() => (
   state.value
     ? {
         label: savingForwarding.value ? '保存中…' : busy.value ? '处理中…' : '保存转发设置',
+        dirty: forwardingDirty.value,
         disabled: busy.value || !forwardingDirty.value,
         busy: savingForwarding.value,
         title: savingForwarding.value ? '正在保存转发设置' : !forwardingDirty.value && !busy.value ? '当前没有未保存的修改' : undefined,

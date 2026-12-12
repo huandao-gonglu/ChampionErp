@@ -15,6 +15,11 @@ class ConversationTitles:
 
             db.execute("CREATE TABLE IF NOT EXISTS pins (conversation_id TEXT PRIMARY KEY)")
 
+    def matching_ids(self, query: str) -> list[str]:
+        with closing(self.connect()) as db:
+            return [key for key, title in db.execute("SELECT conversation_id, title FROM titles WHERE state <> 'deleted'")
+                    if query.casefold() in title.casefold()]
+
     def pinned_ids(self):
         with closing(self.connect()) as db:
             return {key for key, in db.execute("SELECT conversation_id FROM pins")}

@@ -238,6 +238,7 @@ function removeSlot(index: number) {
 
 const saveAction = computed<PageSaveAction>(() => ({
   label: saving.value ? '保存中…' : '保存预设',
+  dirty: dirty.value,
   disabled: loading.value || saving.value || !dirty.value,
   busy: saving.value,
   title: saving.value ? '正在保存套图风格预设' : !dirty.value && !loading.value ? '当前没有未保存的修改' : undefined,

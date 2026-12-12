@@ -243,10 +243,10 @@ class AlibabaDirectPurchaseService:
             logger.exception("万邦直购付款额度入账失败")
             return False
 
-    def state(self) -> dict:
+    def state(self, *, q: str = "", payment: str = "all", page: int = 1, per_page: int = 50) -> dict:
         status = self.status_provider()
         scope = str(status.get("account_scope") or "")
-        records = [public_record(row) for row in self.store.list_records(scope)] if scope else []
+        history = self.store.record_page(scope, q=q, payment=payment, page=page, per_page=per_page)
         return {
             "ok": True,
             "configured": bool(status["configured"]),
@@ -255,7 +255,8 @@ class AlibabaDirectPurchaseService:
             "member_id": str(status["member_id"] or ""),
             "account_name": str(status["account_name"] or ""),
             "blocked_reason": str(status["blocked_reason"] or ""),
-            "records": records,
+            **history,
+            "records": [public_record(row) for row in history["records"]],
         }
 
     def _load_saved_addresses(self, config: dict, *, refresh: bool = False):

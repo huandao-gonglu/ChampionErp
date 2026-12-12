@@ -511,3 +511,23 @@ def test_direct_purchase_http_e2e_for_admin_and_normal_user(accounts_http):
         # 管理员同样可用直购接口
         a_addrs = admin_client.get(origin + "/api/alibaba/direct-purchase/addresses").json()
         assert len(a_addrs["items"]) == 1
+
+
+def test_history_filters_before_pagination_and_isolates_accounts(tmp_path):
+    from erp_web.stores.alibaba_direct_purchase_store import AlibabaDirectPurchaseStore
+
+    store = AlibabaDirectPurchaseStore(tmp_path / "history.db")
+    with store.connect() as conn:
+        conn.executemany(
+            "INSERT INTO alibaba_direct_purchases VALUES (?,?,'created',?,?,?,?,?)",
+            [(f"record-{i}", "a" if i < 51 else "b", '{"view":{"title":"礼盒"}}',
+              '{"order_numbers":["tail"]}' if i in (0, 51) else '{}',
+              '{"state":"succeeded"}' if i == 0 else '{}', f"{i:03}", "") for i in range(52)])
+        conn.commit()
+    def read(**kwargs):
+        return store.record_page("a", **dict({"q": "", "payment": "all", "page": 1, "per_page": 50}, **kwargs))
+    assert read()["total"] == 51
+    assert read(page=2)["records"][0]["id"] == "record-0"
+    assert read(q="tail")["total"] == 1
+    assert read(q="礼盒", payment="paid", page=2)["page"] == 1
+    assert read(payment="unpaid")["total"] == 50

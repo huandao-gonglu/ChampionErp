@@ -91,6 +91,12 @@ def handle_save_draft(handler: JsonRequestHandler) -> None:
     handler.send_json(result, status)
 
 
+def handle_catalog_selection(handler: JsonRequestHandler) -> None:
+    body = validate_request_payload(handler.read_body(), endpoint=handler.path)
+    result, status = product_facade.catalog_selection_payload(body, preview=handler.path == "/api/catalog/delete-preview")
+    handler.send_json(result, status)
+
+
 def handle_delete_products(handler: JsonRequestHandler) -> None:
     result, status = product_facade.delete_products_payload(
         validate_request_payload(handler.read_body(), endpoint=handler.path)
@@ -162,6 +168,8 @@ POST_HANDLERS: dict[str, PostHandler] = {
     "/api/load-product": handle_load_product,
     "/api/load-draft": handle_load_draft,
     "/api/duplicate-draft": handle_duplicate_draft,
+    "/api/catalog/selection": handle_catalog_selection,
+    "/api/catalog/delete-preview": handle_catalog_selection,
     "/api/delete-draft": handle_delete_draft,
     "/api/delete-products": handle_delete_products,
     "/api/products/export": handle_export_products,

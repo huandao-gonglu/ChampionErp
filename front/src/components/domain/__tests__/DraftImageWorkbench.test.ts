@@ -23,7 +23,7 @@ function fixture() {
   draft.skuItems = product.skuItems.map(sku => ({ sku_id: sku.id, selected: true, overrides: {}, sku: sku.id, stock: '20', pricing: {}, publications: {}, attributes_by_target: {} }))
   const busy = ref(false), batch = ref<ImageBatchSnapshot | null>(null)
   const controller: DraftImageWorkbenchController = {
-    busy: computed(() => busy.value), checking: ref(false), batch, skuInspection: ref(null), notice: ref(''), undoLabel: computed(() => 'AI 修改 2 张'), redoLabel: computed(() => ''),
+    busy: computed(() => busy.value), saving: ref(false), checking: ref(false), batch, skuInspection: ref(null), notice: ref(''), undoLabel: computed(() => 'AI 修改 2 张'), redoLabel: computed(() => ''),
     start: vi.fn(), resumeTranslation: vi.fn(), resumeImageSet: vi.fn(), add: vi.fn(), upload: vi.fn(), confirmKeep: vi.fn(), resetOriginal: vi.fn(), remove: vi.fn(), reorder: vi.fn(), undo: vi.fn(), redo: vi.fn(),
     planSet: vi.fn(), generateSet: vi.fn(), applySet: vi.fn(),
   }

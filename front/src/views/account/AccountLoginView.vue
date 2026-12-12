@@ -83,23 +83,23 @@ async function submit() {
       <div v-else-if="registering && desktop" class="mt-6">
         <a href="/register" target="_blank" rel="noopener noreferrer" class="btn btn-primary">在浏览器中注册</a>
       </div>
-      <form v-else class="mt-6 space-y-5" @submit.prevent="submit">
+      <form v-else :aria-busy="busy" class="mt-6 space-y-5" @submit.prevent="submit">
         <label v-if="registering" class="block text-sm font-semibold">
           显示名称
-          <input v-model="name" name="display_name" autocomplete="name" required maxlength="80" class="input mt-2 w-full" :disabled="busy" />
+          <input v-model="name" name="display_name" autocomplete="name" required maxlength="80" class="input mt-2 h-10 w-full !py-0" :disabled="busy" />
         </label>
         <label class="block text-sm font-semibold">
           登录邮箱
-          <input v-model="email" type="email" name="email" autocomplete="username" required maxlength="254" class="input mt-2 w-full" :disabled="busy" />
+          <input v-model="email" type="email" name="email" autocomplete="username" required maxlength="254" class="input mt-2 h-10 w-full !py-0" :disabled="busy" />
         </label>
         <label class="block text-sm font-semibold">
           密码
-          <input v-model="password" type="password" name="password" :autocomplete="registering ? 'new-password' : 'current-password'" required :minlength="registering ? 15 : undefined" maxlength="128" class="input mt-2 w-full" :disabled="busy" />
+          <input v-model="password" type="password" name="password" :autocomplete="registering ? 'new-password' : 'current-password'" required :minlength="registering ? 15 : undefined" maxlength="128" class="input mt-2 h-10 w-full !py-0" :disabled="busy" />
           <span v-if="registering" class="mt-2 block text-xs font-normal text-accent-500 dark:text-accent-300">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。</span>
         </label>
         <label v-if="registering" class="block text-sm font-semibold">
           确认密码
-          <input v-model="confirmation" type="password" name="password_confirmation" autocomplete="new-password" required minlength="15" maxlength="128" class="input mt-2 w-full" :disabled="busy" />
+          <input v-model="confirmation" type="password" name="password_confirmation" autocomplete="new-password" required minlength="15" maxlength="128" class="input mt-2 h-10 w-full !py-0" :disabled="busy" />
         </label>
         <RegistrationCode v-if="registering" v-model="emailCode" :email="email" />
         <div v-else-if="canRemember" class="flex flex-wrap gap-x-5 gap-y-2 text-sm">

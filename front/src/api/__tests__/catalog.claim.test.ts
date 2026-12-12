@@ -11,7 +11,6 @@ describe('采集箱推到草稿请求', () => {
     vi.mocked(apiClient.post).mockResolvedValue({ data: {
       ok: true, claimed_count: 1, draft_count: 2,
       items: [{ product_id: 'p1', ok: true }, { product_id: 'missing', ok: false, error: '商品不存在' }],
-      productsIndex: [], draftsIndex: [],
     } })
     const result = await claimProducts(['p1', 'missing'], [
       { platform: 'mercadolibre', site: 'MLM', language: 'es', listingCurrency: '' },
@@ -21,6 +20,7 @@ describe('采集箱推到草稿请求', () => {
     expect(apiClient.post).toHaveBeenCalledOnce()
     expect(apiClient.post).toHaveBeenCalledWith('/api/claim-products', {
       product_ids: ['p1', 'missing'],
+      include_indexes: false,
       targets: [
         { platform: 'mercadolibre', site: 'MLM', language: 'es' },
         { platform: 'mercadolibre', site: 'MLC', language: 'es' },
@@ -29,7 +29,6 @@ describe('采集箱推到草稿请求', () => {
     })
     expect(result).toEqual({
       claimedCount: 1, draftCount: 2, failures: [{ productId: 'missing', error: '商品不存在' }],
-      productsIndex: [], draftsIndex: [],
     })
   })
 

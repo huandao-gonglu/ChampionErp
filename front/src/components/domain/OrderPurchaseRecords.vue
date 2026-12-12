@@ -18,7 +18,13 @@ const showCancelled = ref(false)
 const refreshingAll = ref(false)
 const trackers = ref<InstanceType<typeof OrderPurchaseTracking>[]>([])
 const cancelledCount = computed(() => props.records.filter(record => record.status === 'cancelled').length)
-const visibleRecords = computed(() => props.records.filter(record => showCancelled.value || record.status !== 'cancelled'))
+const keyword = ref('')
+const visibleRecords = computed(() => {
+  const term = keyword.value.trim().toLowerCase()
+  return props.records.filter(record => (showCancelled.value || record.status !== 'cancelled') &&
+    (!term || [record.purchase_order_number, ...record.items.flatMap(item => [item.title, item.sku, item.source?.specification])]
+      .some(value => value?.toLowerCase().includes(term))))
+})
 const lastChecked = computed(() => props.records.map(record => record.progress?.data?.checked_at || '').filter(Boolean).sort().at(-1))
 let disposed = false
 watch(() => !!cancelling.value || queries.size > 0 || refreshingAll.value, locked => emit('lock', locked), { flush: 'sync' })
@@ -65,8 +71,9 @@ defineExpose({ refreshAll })
         {{ showCancelled ? '隐藏作废记录' : `查看作废记录（${cancelledCount}）` }}
       </button>
     </header>
+    <input v-if="records.length > 1" v-model="keyword" type="search" class="order-input" aria-label="查找采购记录" placeholder="采购单号、商品或 SKU" />
     <p v-if="!visibleRecords.length" class="order-muted empty-purchases">
-      尚未登记采购单。
+      {{ keyword ? '没有匹配的采购单。' : '尚未登记采购单。' }}
     </p>
     <details v-for="record in visibleRecords" :key="record.id" class="purchase-record">
       <summary class="record-summary">

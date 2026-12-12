@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TaskQueuePanel from '../TaskQueuePanel.vue'
@@ -23,6 +24,7 @@ function render(props: { initialTaskId?: string; initialSource?: string } = {}, 
 }
 let wrapper: ReturnType<typeof render>
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.resetAllMocks()
   vi.useFakeTimers()
   Object.defineProperty(document, 'hidden', { configurable: true, value: false })
@@ -32,6 +34,15 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('统一任务队列', () => {
+  it.each([403, 404])('定位目标返回 %i 时移除临时链接并恢复列表', async status => {
+    vi.mocked(fetchTask).mockRejectedValueOnce(Object.assign(new Error('不可访问'), { status }))
+    wrapper = render({ initialTaskId: task.id, initialSource: 'online' })
+    await flushPromises()
+    expect(wrapper.emitted('close-task')).toHaveLength(1)
+    expect(wrapper.text()).toContain('任务已失效或无权访问')
+    expect(fetchTasks).toHaveBeenCalled()
+  })
+
   it('同排的搜索、下拉和日期控件保持等高，日期标签不拉伸相邻控件', async () => {
     const style = document.createElement('style')
     style.textContent = styles
@@ -41,10 +52,10 @@ describe('统一任务队列', () => {
       await flushPromises()
       const group = wrapper.get('[aria-label="任务筛选"]')
       const fields = group.findAll('input, select')
-      expect(getComputedStyle(group.element).alignItems).toBe('flex-end')
+      expect(getComputedStyle(group.get('.control-row').element).alignItems).toBe('center')
       expect(fields).toHaveLength(9)
-      expect(group.findAll('label > .field-label')).toHaveLength(fields.length)
-      expect(getComputedStyle(wrapper.get('header button').element).minHeight).toBe('2.5rem')
+      expect(group.findAll('label > .field-label, label > .sr-only')).toHaveLength(fields.length)
+      expect(getComputedStyle(wrapper.get('[aria-label="刷新列表"]').element).minHeight).toBe('2.5rem')
       for (const field of fields) {
         const css = getComputedStyle(field.element)
         expect(css.height).toBe('2.5rem')
@@ -58,6 +69,7 @@ describe('统一任务队列', () => {
   it('操作、店铺和起止日期可组合筛选，保留原有查询条件', async () => {
     wrapper = render()
     await flushPromises()
+    await wrapper.get('button[aria-label="更多筛选"]').trigger('click')
     await wrapper.get('[aria-label="操作类型"]').setValue('publish')
     await wrapper.get('[aria-label="店铺"]').setValue('store-1')
     const [start, end] = wrapper.findAll('input[type="date"]')
@@ -326,5 +338,87 @@ describe('统一任务队列', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await flushPromises()
     expect(checkTask).toHaveBeenCalledOnce()
+  })
+})
+
+describe('列表查询节奏和会话恢复', () => {
+  it('搜索停输 300ms 生效，回车立即提交且不重复，清空立即生效', async () => {
+    wrapper = render(); await flushPromises()
+    const input = wrapper.get('input[aria-label="搜索任务号或商品"]')
+    await input.setValue('商品')
+    await vi.advanceTimersByTimeAsync(299)
+    expect(fetchTasks).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: '商品' }))
+    await input.setValue('新商品')
+    await input.trigger('keydown', { key: 'Enter' }); await flushPromises()
+    const count = vi.mocked(fetchTasks).mock.calls.length
+    await vi.advanceTimersByTimeAsync(300)
+    expect(fetchTasks).toHaveBeenCalledTimes(count)
+    await input.setValue(''); await flushPromises()
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: '' }))
+  })
+
+  it('中文组合输入不查询，组合结束后才计时', async () => {
+    wrapper = render(); await flushPromises()
+    const input = wrapper.get('input[aria-label="搜索任务号或商品"]')
+    await input.trigger('compositionstart')
+    await input.setValue('商品'); await vi.advanceTimersByTimeAsync(400)
+    expect(fetchTasks).toHaveBeenCalledTimes(1)
+    await input.trigger('compositionend'); await vi.advanceTimersByTimeAsync(299)
+    expect(fetchTasks).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: '商品' }))
+  })
+
+  it('轮询不提前读取输入，新查询不被未完成的轮询吞掉，迟到错误无效', async () => {
+    wrapper = render(); await flushPromises()
+    await vi.advanceTimersByTimeAsync(4800)
+    let rejectOld!: (error: Error) => void
+    vi.mocked(fetchTasks).mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject }))
+    await wrapper.get('input[aria-label="搜索任务号或商品"]').setValue('新条件')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: '' }))
+    await vi.advanceTimersByTimeAsync(100)
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: '新条件' }))
+    rejectOld(new Error('过期请求失败')); await flushPromises()
+    expect(wrapper.text()).not.toContain('过期请求失败')
+  })
+
+  it('离开停止轮询，重新挂载恢复页码和生效条件，重新读取列表', async () => {
+    vi.mocked(fetchTasks).mockResolvedValue({ ok: true, items: [task], total: 100, page: 1, accounts: [] })
+    wrapper = render(); await flushPromises()
+    await wrapper.get('[aria-label="业务来源"]').setValue('publish'); await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '下一页')!.trigger('click'); await flushPromises()
+    wrapper.unmount(); vi.mocked(fetchTasks).mockClear()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(fetchTasks).not.toHaveBeenCalled()
+    wrapper = render(); await flushPromises()
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'publish', page: 2 }))
+  })
+
+  it('显式链接覆盖来源，关闭后恢复原来源和分页，同页改目标直接读取', async () => {
+    vi.mocked(fetchTasks).mockResolvedValue({ ok: true, items: [task], total: 100, page: 1, accounts: [] })
+    wrapper = render(); await flushPromises()
+    await wrapper.get('[aria-label="业务来源"]').setValue('publish'); await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '下一页')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '下一页')!.trigger('click'); await flushPromises()
+    await wrapper.setProps({ initialTaskId: 'online:first', initialSource: 'online' }); await flushPromises()
+    expect(fetchTask).toHaveBeenLastCalledWith('online:first')
+    await wrapper.setProps({ initialTaskId: 'online:second' }); await flushPromises()
+    expect(fetchTask).toHaveBeenLastCalledWith('online:second')
+    await wrapper.get('[aria-label="关闭任务详情"]').trigger('click'); await flushPromises()
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'publish', page: 3 }))
+  })
+
+  it('重置保留列表可操作，刷新失败保留旧行并提供重试', async () => {
+    wrapper = render(); await flushPromises()
+    await wrapper.get('[aria-label="状态"]').setValue('waiting'); await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '重置')!.trigger('click'); await flushPromises()
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ status: '', page: 1 }))
+    vi.mocked(fetchTasks).mockRejectedValueOnce(new Error('暂时不可用'))
+    await wrapper.get('[aria-label="刷新列表"]').trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('测试商品')
+    expect(wrapper.get('[role="alert"]').text()).toContain('重试')
   })
 })

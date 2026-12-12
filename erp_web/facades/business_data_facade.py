@@ -24,7 +24,7 @@ def business_query_payload(name, query=None):
 def draft_list_etag(query=None):
     """仅对合法的草稿列表视图请求（view=list）计算 O(1) 强校验 ETag。"""
     values = {key: items[0] if len(items) == 1 else items for key, items in (query or {}).items()}
-    if values.get('view') != 'list':
+    if values.get('view') != 'list' or set(values) - {'view', 'scope'}:
         return None
     try:
         resource = build_business_data_catalog(get_context()).resource('drafts.index')
@@ -37,7 +37,7 @@ def draft_list_etag(query=None):
 def product_list_etag(query=None):
     """仅对合法的采集箱列表视图请求（view=list）计算 O(1) 强校验 ETag。"""
     values = {key: items[0] if len(items) == 1 else items for key, items in (query or {}).items()}
-    if values.get('view') != 'list':
+    if values.get('view') != 'list' or set(values) - {'view', 'scope'}:
         return None
     try:
         resource = build_business_data_catalog(get_context()).resource('products.index')

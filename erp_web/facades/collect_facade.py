@@ -66,6 +66,7 @@ def claim_products_payload(body: dict[str, Any]) -> ResponseWithStatus:
     try:
         result = claim_products_to_platforms(
             body.get("product_ids") if isinstance(body.get("product_ids"), list) else [],
+            include_indexes=body.get("include_indexes", True),
             selected_markets=body.get("targets") if isinstance(body.get("targets"), list) else [],
         )
     except ValueError as exc:

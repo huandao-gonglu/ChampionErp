@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { orderPlatformNames, ORDER_PAGE_SIZE } from '@/types/orders'
 import type { OrdersPage } from '@/types/orders'
@@ -16,9 +16,13 @@ import {
   orderProcessingProgress,
   stateTone,
 } from './orderPresentation'
-const props = defineProps<{ page: OrdersPage; offset: number; now: number; error: string }>()
+const props = defineProps<{ position?: { top: number }; page: OrdersPage; offset: number; now: number; error: string }>()
 defineEmits<{ page: [offset: number] }>()
 const route = useRoute()
+const table = ref<InstanceType<typeof WorkspaceTable>>()
+function restore() { if (!route.query.order) table.value?.restoreScroll() }
+onMounted(restore)
+watch([() => props.page, () => route.query.order], restore, { flush: 'post' })
 const currentPage = computed(() => Math.floor(props.offset / ORDER_PAGE_SIZE) + 1)
 const rows = computed(() => props.page.items.map(order => {
   const progress = orderProcessingProgress(order)
@@ -28,6 +32,7 @@ const pageCount = computed(() => Math.max(1, Math.ceil(props.page.total / ORDER_
 </script>
 <template>
   <WorkspaceTable
+    ref="table" :position="position" sticky-header
     min-width="1040px"
     :empty="!page.items.length"
     table-class="order-table"
@@ -55,7 +60,7 @@ const pageCount = computed(() => Math.max(1, Math.ceil(props.page.total / ORDER_
 
     <tr
       v-for="{ order, progress, hint } in rows"
-      :key="order.id"
+      :key="order.id" :data-row-key="order.id"
       :class="{ 'order-row-active': route.query.order === order.id }"
       :data-active="route.query.order === order.id || undefined"
     >

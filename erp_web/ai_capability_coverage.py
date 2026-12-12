@@ -160,6 +160,11 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         ("GET", "/api/wechat/status"), ("POST", "/api/wechat/login"), ("POST", "/api/wechat/verify"),
         ("POST", "/api/wechat/unbind"), ("POST", "/api/wechat/settings"),
     )),
+    *(AiCapabilityCoverageEntry(method="POST", path=path, business_domain="列表范围核对", disposition="internal_only",
+        reason="仅核对工作台勾选及删除候选，不发布为 AI 资源。普通读取复用业务查询目录。")
+      for path in ("/api/catalog/selection", "/api/catalog/delete-preview", "/api/online-products/selection")),
+    AiCapabilityCoverageEntry(method="GET", path="/api/v1/ai-work/conversations/<conversation_id>/context-usage",
+        business_domain="AI 会话运输", disposition="internal_only", reason="管理员界面查看当前对话的上下文用量和压缩诊断。"),
     *(AiCapabilityCoverageEntry(method="POST", path=path, business_domain="在线商品", disposition="internal_only",
         reason="在线商品页面的多选范围预览与平台批量投递门面；AI 的 online_products_change/online_products_changes_apply 通过原生审批复用逐项领域队列、版本和冲突校验，不调用此页面门面。") for path in (
         "/api/online-products/change-batch/preview", "/api/online-products/change-batch",
@@ -773,6 +778,10 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         capability_names=("text_translate",),
     ),
     # -------------------------------------------------- 图片（POST）
+    AiCapabilityCoverageEntry(
+        method="POST", path="/api/draft-images/confirm-keep", business_domain="图片",
+        disposition="internal_only", reason="草稿图片工作台显式确认保留当前图片，按用户操作和草稿版本处理。",
+    ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/draft-images/plan-set", business_domain="图片",
         disposition="internal_only", reason="草稿图片工作台按风格预设与规格事实组装可编辑套图方案，无独立规划模型调用。",

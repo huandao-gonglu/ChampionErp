@@ -45,6 +45,10 @@ export interface OnlineProductGroup {
   feedback_summary: OnlineFeedbackSummary
 }
 export interface OnlinePage {
+  matched_ids?: string[]
+  hidden_ids?: string[]
+  unavailable_ids?: string[]
+  selected_items?: OnlineListing[]
   sales_due_ids?: string[]
   warehouses?: Array<{id:string; name:string; campaign_id:string}>
   items: OnlineListing[]; groups: OnlineProductGroup[]; total: number; listing_total: number; page: number; per_page: number; account_id: string; store_name: string; state: string; markets: string[]; statuses: string[]
@@ -54,7 +58,10 @@ function checked<T>(data: T & {ok?: boolean; error?: string}): T {
   if (data.ok === false) throw new Error(data.error || '在线商品请求失败')
   return data
 }
-export async function fetchOnlineProducts(params: Record<string, string | number>): Promise<OnlinePage> {
+export async function fetchOnlineProducts(params: Record<string, string | number>, selection?: {account_id: string; listing_ids: string[]}): Promise<OnlinePage> {
+  if (selection?.listing_ids.length) {
+    return checked((await apiClient.post('/api/online-products/selection', {query: params, ...selection})).data)
+  }
   return checked((await apiClient.get('/api/online-products', {params: {...params, view: 'list'}})).data)
 }
 export async function fetchYandexShopNames(accountId: string): Promise<Record<string, string>> {

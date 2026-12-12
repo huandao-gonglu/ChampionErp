@@ -27,30 +27,30 @@ async function perform(action: () => Promise<unknown>) {
 </script>
 
 <template>
-  <main class="min-h-screen bg-accent-100 p-4 text-accent-950 dark:bg-dark-950 dark:text-white md:p-10">
-    <div class="mx-auto max-w-3xl space-y-8">
-      <PageHeader title="个人账号">
-        <template #actions>
-          <RouterLink to="/" class="btn btn-outline">返回工作台</RouterLink>
-          <RouterLink v-if="account.isAdmin" to="/admin/users" class="btn btn-outline">用户管理</RouterLink>
-          <button class="btn btn-danger" :disabled="busy" @click="perform(account.logout)">退出登录</button>
-        </template>
-      </PageHeader>
-      <p v-if="error" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ error }}</p>
-      <section class="card sm:p-6">
-        <h2 class="break-words text-lg font-semibold">{{ account.user?.display_name }}</h2>
-        <p class="mt-2 break-all text-sm">{{ account.user?.email }}</p>
-        <p class="mt-2 text-sm text-accent-500 dark:text-accent-300">{{ (account.isAdmin ? '管理员' : '普通用户') }}</p>
-      </section>
-      <NewAPIAccount />
-      <form class="space-y-5 card sm:p-6" @submit.prevent="changePassword">
-        <h2 class="break-words text-lg font-semibold">修改密码</h2>
-        <p class="text-sm text-accent-500 dark:text-accent-300">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。 密码变更后，所有设备需要重新登录。</p>
-        <label class="block text-sm font-semibold">原密码<input v-model="current" type="password" autocomplete="current-password" required maxlength="128" class="input mt-2 w-full" :disabled="busy" /></label>
-        <label class="block text-sm font-semibold">新密码<input v-model="password" type="password" autocomplete="new-password" required minlength="15" maxlength="128" class="input mt-2 w-full" :disabled="busy" /></label>
-        <label class="block text-sm font-semibold">确认密码<input v-model="confirmation" type="password" autocomplete="new-password" required minlength="15" maxlength="128" class="input mt-2 w-full" :disabled="busy" /></label>
+  <section class="space-y-3">
+    <PageHeader sticky title="个人账号">
+      <template #actions>
+        <button class="btn btn-outline" :disabled="busy" @click="perform(account.logout)">退出登录</button>
+      </template>
+    </PageHeader>
+    <p v-if="error" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ error }}</p>
+    <div class="grid items-start gap-4 lg:grid-cols-2">
+      <div class="min-w-0 space-y-4">
+        <section class="card space-y-2">
+          <h2 class="card-title break-words">{{ account.user?.display_name }}</h2>
+          <p class="break-all text-sm">{{ account.user?.email }}</p>
+          <p class="muted">{{ account.isAdmin ? '管理员' : '普通用户' }}</p>
+        </section>
+        <NewAPIAccount />
+      </div>
+      <form :aria-busy="busy" class="card min-w-0 space-y-4" @submit.prevent="changePassword">
+        <h2 class="card-title">修改密码</h2>
+        <p class="muted">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。密码变更后，所有设备需要重新登录。</p>
+        <label class="block text-sm font-semibold">原密码<input v-model="current" type="password" autocomplete="current-password" required maxlength="128" class="input mt-2 h-10 w-full !py-0" :disabled="busy" /></label>
+        <label class="block text-sm font-semibold">新密码<input v-model="password" type="password" autocomplete="new-password" required minlength="15" maxlength="128" class="input mt-2 h-10 w-full !py-0" :disabled="busy" /></label>
+        <label class="block text-sm font-semibold">确认密码<input v-model="confirmation" type="password" autocomplete="new-password" required minlength="15" maxlength="128" class="input mt-2 h-10 w-full !py-0" :disabled="busy" /></label>
         <button type="submit" class="btn btn-primary" :disabled="busy">{{ (busy ? '正在提交…' : '修改密码') }}</button>
       </form>
     </div>
-  </main>
+  </section>
 </template>

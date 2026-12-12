@@ -21,6 +21,9 @@ const app = useAppStore()
 watch(() => value.value?.label_error, (message, previous) => {
   if (message && message !== previous) app.pushToast(`${message} 请点击“重新获取面单”重试。`, 'error')
 })
+const parcelSearch = ref('')
+const visibleParcels = computed(() => value.value?.parcels.filter(parcel =>
+  parcel.tracking_number.toLowerCase().includes(parcelSearch.value.trim().toLowerCase())))
 const error = ref('')
 const pending = ref(false)
 const refreshing = ref(false)
@@ -223,6 +226,8 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
           <p class="parcel-selection" :data-confirmed="value.parcels_confirmed" aria-live="polite">
             已选 {{ parcelCount }} 个 · {{ value.parcels_confirmed ? '清单已确认' : '清单待确认' }}
           </p>
+          <input v-if="value.parcels.length > 1" v-model="parcelSearch" class="order-input" type="search" aria-label="查找国内运单" placeholder="查找国内运单" />
+          <p v-if="parcelSearch" role="status">显示 {{ visibleParcels?.length }} 个包裹，清空查找后可全选。</p>
           <div class="parcel-table-wrap">
             <table class="parcel-table" aria-label="本次报单包裹">
               <thead>
@@ -234,7 +239,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
                         aria-label="全部包裹参与本次报单"
                         :checked="!!value.parcels.length && parcelCount === value.parcels.length"
                         :indeterminate="parcelCount > 0 && parcelCount < value.parcels.length"
-                        :disabled="!value.editable || pending || !value.parcels.length"
+                        :disabled="!value.editable || pending || !!parcelSearch || !value.parcels.length"
                         @change="setIncluded(null, ($event.target as HTMLInputElement).checked)"
                       />本次
                     </label>
@@ -242,7 +247,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(poll); clearInterval(keepE
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="parcel in value.parcels" :key="parcel.id" :data-included="parcel.included">
+                <tr v-for="parcel in visibleParcels" :key="parcel.id" :data-included="parcel.included">
                   <td>
                     <input
                       type="checkbox"

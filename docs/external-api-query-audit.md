@@ -71,13 +71,13 @@
 | 授权验证、账号能力、店铺币种 | 授权/验证/保存等操作按对应入口请求平台；Mercado Libre 按业务需要刷新 Token | 不等同于常驻状态轮询；凭据更新不应隐式重放未知写入 |
 | 类目树、类目属性、字典、仓库、物流报价 | 类目/字典/报价等明确业务入口按需查询，部分有缓存、分页或备用查询路径 | 前端字典搜索有 250 ms 防抖，一次输入变化仍可调用外部 API；没有独立周期刷新线程 |
 | 汇率 | 核价需要汇率或人工强制刷新时调用配置的汇率 API，默认 `https://open.er-api.com/v6/latest/USD` | 默认缓存 3600 秒；缓存过期后由下一次业务调用刷新，不是每小时主动刷新 |
-| Sorftime 选品、1688 搜索/详情、HTML 采集 | 用户/工具启动的领域任务调用配置供应商；Sorftime 当前单次请求 `max_attempts=1`，关键词查询一页 | 选品页面的任务轮询只读本地，不能按页面刷新次数计算 Sorftime 调用次数 |
+| 1688 商品详情与 HTML 采集 | 用户或工具启动采集时按所选方式读取商品 | 网页采集与 API 采集分开统计 |
 | 图片下载、翻译/生成、S3 上传及公开验证 | 按图片操作、面单交付或发布素材准备执行，可能逐素材外发 | S3 `total_max_attempts=1`；Head 不存在时上传，再核验对象与公开内容，不是周期查询 |
 | AI API | 已发起的 Agent run、工具回执续跑或明确推理任务调用模型 | 推理不接入业务请求拦截，SDK 使用原生有限重试（当前默认最多额外 2 次）；原生 Agent 的工具/输出验证重试独立存在（主 Agent 配置 retries=2，类目 Agent retries=4，文案结构验证 retries=2 且最多 3 次模型请求），可能增加模型回合，不是页面轮询 |
 | 通用外部请求管理 | 收到业务请求后检查限额/冷却/租约，再决定发送 | 默认 max_attempts=1，Schema 允许显式只读预算最多 3 次。冷却到期不会自行造请求，只允许下一次业务请求探测；写入未知不重放 |
 | Browser/CLI 连接 | 仅在已启动的采集或模型任务中等待结果 | 浏览器适配器的 0.4–1 秒检查主要读取 CDP/DOM，有任务超时；网页自身网络行为不由本清单覆盖 |
 
-源码补充：[汇率](../erp_web/runtime_units/pricing_runtime.py)、[类目字段搜索](../front/src/components/domain/CategoryAttributesPanel.vue)、[Sorftime](../erp_web/services/sorftime_client.py)、[供应商采集](../erp_web/runtime_units/source_collect_1688_api.py)、[S3](../erp_web/services/s3_image_storage.py)、[外部请求管理](../erp_web/services/external_request_manager.py)、[请求 Schema](../erp_web/schemas/external_requests.py)、[AI Provider](../erp_web/services/ai_provider_catalog.py)、[主 Agent](../erp_web/services/global_agent_chat_service.py)。
+源码补充：[汇率](../erp_web/runtime_units/pricing_runtime.py)、[类目字段搜索](../front/src/components/domain/CategoryAttributesPanel.vue)、[供应商采集](../erp_web/runtime_units/source_collect_1688_api.py)、[S3](../erp_web/services/s3_image_storage.py)、[外部请求管理](../erp_web/services/external_request_manager.py)、[请求 Schema](../erp_web/schemas/external_requests.py)、[AI Provider](../erp_web/services/ai_provider_catalog.py)、[主 Agent](../erp_web/services/global_agent_chat_service.py)。
 
 ## 4. 仅访问本地后端或状态的轮询（按用户决定保留）
 
@@ -87,7 +87,7 @@
 | --- | --- | --- | --- |
 | L1 | 订单提醒与订单列表 | 前端 store 启动后每轮完成等待 5 秒读摘要；订单中心活动时同时读本地列表；store.stop 时停止 | 否；周期本地读取不触发 A1，A1 仅进页/按钮发起 |
 | L2 | 在线商品页面 | 有 queued/running 任务且页面可见时每 5 秒读本地；隐藏/卸载停止定时读取 | 否；运行中任务的本地刷新保留，统一任务队列每 5 秒仅读取本地结果，平台确认按 A4/A5 的后台计划执行 |
-| L3 | 选品页面 | 运行中每 2 秒读任务状态；隐藏时跳过，终态/错误/卸载停止 | 否 |
+| L3 | （已退役）选品页面 | 页面与任务轮询已移除 | 已移除 |
 | L4 | （已退役）全局外部请求异常提醒 | 已随「中断与恢复」控制台移除，不再存在 5 秒轮询 | 已移除 |
 | L5 | （已退役）系统设置请求管理面板 | 已随「中断与恢复」控制台移除，鉴权恢复统一归「授权配置 → 测试连接」 | 已移除 |
 | L6 | AI 聊天恢复 | 优先 SSE；无 EventSource、停止中或回执同步时约 0.2–2 秒读本地；读取失败最多额外 3 次指数退避；轮询随任务结束停止，但选中聊天的 SSE 会继续重连，切换/释放聊天时清理 | 状态读取不执行模型；既有后台 Agent run 可能继续外发 |
@@ -98,7 +98,7 @@
 | L11 | AI SSE 心跳与重连 | 每条 SSE 连接每秒检查本地历史版本，最多约 60 秒后关闭；前端约 1 秒后回读并重连，选中的聊天即使没有活跃运行也可持续连接 | 否，只读本地；本次不调整 |
 | L12 | 订单截止时间、Toast、复制提示、下载 URL 释放 | 订单时钟每 60 秒；其余是一次性 UI 定时器 | 不产生 API 请求 |
 
-源码：[订单前端 Store](../front/src/stores/orderNotifications.ts)、[在线商品页](../front/src/components/domain/OnlineProductsPanel.vue)、[选品页](../front/src/components/domain/ProductResearchPanel.vue)、[全局请求提醒](../front/src/components/common/ExternalRequestNotice.vue)、[请求管理页](../front/src/components/settings/ExternalRequestControlPanel.vue)、[AI Store](../front/src/stores/aiChat.ts)、[采集等待](../front/src/stores/workflow/actions/collection.ts)、[Job 扫描](../erp_web/services/agent_job_service.py)、[服务启动](../erp_web/server.py)。
+源码：[订单前端 Store](../front/src/stores/orderNotifications.ts)、[在线商品页](../front/src/components/domain/OnlineProductsPanel.vue)、[全局请求提醒](../front/src/components/common/ExternalRequestNotice.vue)、[请求管理页](../front/src/components/settings/ExternalRequestControlPanel.vue)、[AI Store](../front/src/stores/aiChat.ts)、[采集等待](../front/src/stores/workflow/actions/collection.ts)、[Job 扫描](../erp_web/services/agent_job_service.py)、[服务启动](../erp_web/server.py)。
 
 ## 5. 实际审计样本
 
@@ -122,3 +122,9 @@
 - 主动订单同步及面单失败不自动重试；平台回调仍可正常处理。
 - 在线商品和发布任务历史定时字段不启动新预算；新确认统一有限调度，人工核验共用占位、冷却及实际请求计数。自动计划停止后仍可显式发起受限单轮查询，不重新启动自动确认，失败不重放写入。
 - A7/A8 后台完成已授权业务，所有其他按需外部请求见第 3 节；本次不改变其业务行为。
+
+## 工作台列表和按需补查
+
+- 两箱查询、选集交集、删除预检、直购记录筛选只读 ERP 本地数据。订单翻页、详情参数切换、手动检索不新增平台同步。直购授权、收银台、付款核对仍用原业务动作。
+- 在线商品先展示目录缓存。Yandex 沿用 60 分钟过期规则，缺有效时间也需补查。当前页 SKU 去重后按每批最多 100 项读取，复用原有在途合并。切换条件或离开页面后停止旧批次的后续调度，补查完成只重读当前查询。失败时保留可用值和时间。整店同步有单独入口。
+- Ozon 属性候选只在达到两字符时发起远程搜索，单字符仅过滤已加载候选。前端回归使用模拟适配器，不代表已联调真实平台。

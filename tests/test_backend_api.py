@@ -195,8 +195,10 @@ def test_save_product_and_publish_precheck_api_exist(backend_server: str, sample
     claimed = post_json(
         backend_server,
         "/api/claim-products",
-        {"product_ids": [saved["product"]["product_id"]], "targets": [{"platform": "yandex", "site": "global", "language": "ru-RU"}]},
+        {"product_ids": [saved["product"]["product_id"]], "targets": [{"platform": "yandex", "site": "global", "language": "ru-RU"}],
+         "include_indexes": False},
     )
+    assert "productsIndex" not in claimed and "draftsIndex" not in claimed
     draft_id = claimed["items"][0]["draft_ids"][0]
 
     precheck = post_json(

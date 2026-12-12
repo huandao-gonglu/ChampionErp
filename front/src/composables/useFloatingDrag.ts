@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { floatingPanelPosition } from '@/utils/floatingPanelPosition'
 
 /** 只按气泡大小约束拖拽范围，弹窗独立选择方向，不改变气泡位置。 */
-export function useFloatingDrag(element: Ref<HTMLElement | null>) {
+export function useFloatingDrag(element: Ref<HTMLElement | null>, sidebarWidth?: Ref<number>) {
   const right = ref(20)
   const bottom = ref(20)
   const dragging = ref(false)
@@ -10,10 +10,14 @@ export function useFloatingDrag(element: Ref<HTMLElement | null>) {
   const size = ref({ width: 56, height: 56 })
   let pointer: { id: number; x: number; y: number; right: number; bottom: number; target: HTMLElement } | null = null
   let suppressClick = false
-  const style = computed(() => ({ right: `${right.value}px`, bottom: `${bottom.value}px` }))
+  const detached = ref(false)
+  const dockWidth = computed(() => !detached.value && viewport.value.width >= 768 && sidebarWidth?.value ? sidebarWidth.value - 24 : 0)
+  const style = computed(() => dockWidth.value
+    ? { left: '12px', bottom: '12px', width: dockWidth.value + 'px', height: '40px' }
+    : { right: right.value + 'px', bottom: bottom.value + 'px' })
   const panel = computed(() => floatingPanelPosition({
-    left: viewport.value.width - right.value - size.value.width,
-    top: viewport.value.height - bottom.value - size.value.height,
+    left: dockWidth.value ? 12 : viewport.value.width - right.value - size.value.width,
+    top: viewport.value.height - (dockWidth.value ? 12 : bottom.value) - size.value.height,
     ...size.value,
   }, viewport.value))
 
@@ -32,6 +36,11 @@ export function useFloatingDrag(element: Ref<HTMLElement | null>) {
     const dy = event.clientY - pointer.y
     if (!dragging.value && Math.hypot(dx, dy) < 6) return
     if (!dragging.value) {
+      if (dockWidth.value) {
+        pointer.right = viewport.value.width - pointer.x - 28
+        pointer.bottom = viewport.value.height - pointer.y - 28
+        detached.value = true
+      }
       dragging.value = true
       suppressClick = true
       pointer.target.setPointerCapture?.(pointer.id)
@@ -88,5 +97,5 @@ export function useFloatingDrag(element: Ref<HTMLElement | null>) {
     window.removeEventListener('resize', clampPosition)
   })
 
-  return { style, panel, dragging, start, handleClick, cancel }
+  return { style, panel, dockWidth, dragging, start, handleClick, cancel }
 }

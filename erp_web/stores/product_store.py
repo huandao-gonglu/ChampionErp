@@ -1000,10 +1000,10 @@ class ProductStore:
         return sanitized
 
     def load_products_index(self) -> list[dict[str, Any]]:
-        return self.sanitize_products_index(self._db.list_product_records())
+        return self.sanitize_products_index(self._db.list_product_records(limit=None))
 
-    def load_product_list_rows(self) -> list[dict[str, Any]]:
-        return self.sanitize_products_index(self._db.list_product_records(list_only=True))
+    def load_product_list_rows(self, *, connection=None, ids=None) -> list[dict[str, Any]]:
+        return self.sanitize_products_index(self._db.list_product_records(limit=None, list_only=True, connection=connection, ids=ids))
 
     def product_list_etag(self) -> str:
         """基于数据库 O(1) 轻量聚合令牌与共享 S3 目标生成采集箱列表强校验 ETag。"""
@@ -1116,15 +1116,15 @@ class ProductStore:
         forbidden_map, _, s3_profile = self._load_shared_draft_list_context()
         return [
             self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
-            for item in self._db.list_draft_records(scope=scope)
+            for item in self._db.iter_draft_records(scope=scope)
             if isinstance(item, dict)
         ]
 
-    def load_draft_list_rows(self, scope: str = "active") -> list[dict[str, Any]]:
+    def load_draft_list_rows(self, scope: str = "active", *, connection=None, ids=None) -> list[dict[str, Any]]:
         forbidden_map, _, s3_profile = self._load_shared_draft_list_context()
         return [
             self._enrich_draft_row(item, forbidden_map=forbidden_map, s3_profile=s3_profile)
-            for item in self._db.list_draft_rows(scope)
+            for item in self._db.list_draft_rows(scope, limit=None, connection=connection, ids=ids)
             if isinstance(item, dict)
         ]
 
@@ -1140,6 +1140,7 @@ class ProductStore:
         product_ids: list[Any],
         *,
         include_indexes: bool = True,
+        verify=None,
     ) -> dict[str, Any]:
         ids = _normalize_delete_ids(
             product_ids if isinstance(product_ids, list) else [product_ids]
@@ -1155,7 +1156,7 @@ class ProductStore:
                 result["productsIndex"] = self.load_products_index()
             return result
 
-        outcomes = self._db.remove_products_from_library(ids)
+        outcomes = self._db.remove_products_from_library(ids, verify=verify)
         deleted_ids: list[str] = []
         detached_ids: list[str] = []
         preserved_draft_count = 0
@@ -1206,6 +1207,7 @@ class ProductStore:
         *,
         delete_product: bool = False,
         include_indexes: bool = True,
+        verify=None,
     ) -> dict[str, Any]:
         normalized_ids = _normalize_delete_ids(draft_id)
         if not normalized_ids:
@@ -1224,7 +1226,7 @@ class ProductStore:
                 empty_result["draftsIndex"] = self.load_draft_list_rows(scope="all")
             return empty_result
 
-        publish_states = self._db.draft_publish_states(normalized_ids)
+        publish_states = {} if verify else self._db.draft_publish_states(normalized_ids)
         blocked_ids: list[str] = []
         deletable_ids: list[str] = []
         for normalized_id in normalized_ids:
@@ -1236,6 +1238,7 @@ class ProductStore:
         batch_outcome = self._db.delete_draft_models(
             deletable_ids,
             delete_products=bool(delete_product),
+            verify=verify,
         )
         deleted_ids = batch_outcome["deleted_ids"]
         missing_ids = batch_outcome["missing_ids"]

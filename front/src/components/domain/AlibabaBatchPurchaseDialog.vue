@@ -171,7 +171,7 @@ onMounted(() => run(load))
       <div class="flex items-center gap-3">
         <button
           type="button"
-          class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+          class="btn btn-outline !min-h-10 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
           :disabled="busy"
           @click="emit('close')"
         >
@@ -180,7 +180,7 @@ onMounted(() => run(load))
         <span class="h-5 w-px shrink-0 bg-accent-200 dark:bg-dark-700" aria-hidden="true" />
         <h2 class="text-base font-bold text-accent-950 dark:text-white">1688 批量采购</h2>
       </div>
-      <button type="button" class="btn btn-outline !min-h-9 !rounded-xl !px-3 !py-1.5 text-sm" :disabled="busy" @click="run(load)">
+      <button type="button" class="btn btn-outline !min-h-10 !rounded-xl !px-3 !py-1.5 text-sm" :disabled="busy" @click="run(load)">
         刷新采购记录
       </button>
     </header>

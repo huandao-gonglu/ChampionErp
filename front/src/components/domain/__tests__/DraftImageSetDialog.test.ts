@@ -69,7 +69,7 @@ async function fixture(
   const batch = ref<ImageBatchSnapshot | null>(saved || null), busy = ref(false)
   const skuInspection = ref<DraftSkuImageInspection | null>(inspection)
   const controller: DraftImageWorkbenchController = {
-    busy: computed(() => busy.value), checking: ref(false), batch, skuInspection, notice: ref(''), undoLabel: computed(() => ''), redoLabel: computed(() => ''),
+    busy: computed(() => busy.value), saving: ref(false), checking: ref(false), batch, skuInspection, notice: ref(''), undoLabel: computed(() => ''), redoLabel: computed(() => ''),
     start: vi.fn(), resumeTranslation: vi.fn(), resumeImageSet: vi.fn(), add: vi.fn(), upload: vi.fn(), confirmKeep: vi.fn(), resetOriginal: vi.fn(), remove: vi.fn(), reorder: vi.fn(), undo: vi.fn(), redo: vi.fn(),
     planSet: vi.fn(async () => ({ ok: true, plan: structuredClone(plan), updated_at: 'planned-version' })), generateSet: vi.fn(), applySet: vi.fn(),
   }

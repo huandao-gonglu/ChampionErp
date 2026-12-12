@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useListSearch } from '@/composables/useListSearch'
+import { computed, nextTick, toRef, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   PhArrowClockwise,
@@ -60,7 +61,6 @@ const {
   agreement,
   payConfirmed,
   canOperate,
-  purchasableSkus,
   selectedItems,
   selectedTotalQuantity,
   selectedSummaryItems,
@@ -78,11 +78,27 @@ const {
 const { skuQuantities, manualFields, cashierUrls } = directStore
 
 const urlInputRef = ref<HTMLInputElement | null>(null)
-const skuSearch = ref('')
-const onlyPurchasable = ref(false)
+const skuTable = ref<InstanceType<typeof WorkspaceTable>>()
+const skuSearch = toRef(directStore.skuFilters, 'search')
+const onlyPurchasable = toRef(directStore.skuFilters, 'onlyPurchasable')
+const removedSkus = ref(0)
 const addressExpanded = ref(false)
 const recordsDrawerOpen = ref(false)
-const recordFilter = ref<'all' | 'unpaid' | 'paid'>('all')
+const { history } = directStore
+function loadRecords(payment: string, page = 1) {
+  history.payment = payment
+  history.page = page
+  void directStore.loadState()
+}
+const historySearch = useListSearch(toRef(history, 'search'), q => {
+  history.q = q
+  loadRecords(history.payment)
+})
+function resetHistory() {
+  history.payment = 'all'
+  if (history.search) history.search = ''
+  else loadRecords('all')
+}
 const copiedOrderNumber = ref('')
 
 const addressEntries: Array<[keyof DirectPurchaseAddressFields, string, number]> = [
@@ -193,24 +209,18 @@ const activeAddressSummary = computed(() => {
   }
 })
 
-const filteredRecords = computed(() => {
-  const list = state.value?.records || []
-  if (recordFilter.value === 'unpaid') {
-    return list.filter((row) => row.state === 'created' && !isRecordPaid(row))
-  }
-  if (recordFilter.value === 'paid') {
-    return list.filter((row) => isRecordPaid(row))
-  }
-  return list
-})
+const filteredRecords = computed(() => state.value?.records || [])
 
-watch(
-  () => resolvedProduct.value?.resolve_token,
-  () => {
-    skuSearch.value = ''
-    onlyPurchasable.value = false
-  },
-)
+const visiblePurchasable = computed(() => filteredSkus.value.filter(sku => sku.purchasable).map(sku => sku.sku_id))
+watch([skuSearch, onlyPurchasable], () => {
+  directStore.skuFilters.position = { top: 0 }
+  skuTable.value?.restoreScroll(0)
+  const visible = new Set(visiblePurchasable.value)
+  const retained = selectedSkuIds.value.filter(id => visible.has(id))
+  removedSkus.value = selectedSkuIds.value.length - retained.length
+  if (removedSkus.value) selectedSkuIds.value = retained
+})
+watch(skuTable, table => table?.restoreScroll(), { flush: 'post' })
 
 function selectSavedAddressCard(id: string, blocked: string) {
   if (blocked || actionBusy.value) return
@@ -249,11 +259,11 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="space-y-4">
-    <PageHeader
-      title="1688 直购"
-      description="经万邦企业 Key 直接购买 1688 商品，记录完全独立，不进入采集箱、草稿箱或 ERP 订单工作流。"
-    >
+  <div class="space-y-3">
+    <PageHeader title="1688 直购">
+      <template #context>
+        <span class="badge" title="通过万邦企业 Key 购买，记录独立于采集箱、草稿箱与 ERP 订单">独立直购</span>
+      </template>
       <template #actions>
         <div class="flex flex-wrap items-center gap-2">
           <span
@@ -266,14 +276,14 @@ onMounted(() => {
           <button
             v-else
             type="button"
-            class="btn btn-outline !min-h-9 !px-3 !py-1.5 text-sm"
+            class="btn btn-outline min-h-10 !px-3 !py-1.5 text-sm"
             @click="emit('openAuth')"
           >
             前往平台授权
           </button>
           <button
             type="button"
-            class="btn btn-outline !min-h-9 !px-3 !py-1.5 text-sm"
+            class="btn btn-outline min-h-10 !px-3 !py-1.5 text-sm"
             @click="recordsDrawerOpen = true"
           >
             <PhClockCounterClockwise :size="15" aria-hidden="true" />
@@ -284,12 +294,12 @@ onMounted(() => {
                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
                 : 'bg-accent-100 text-accent-700 dark:bg-dark-800 dark:text-accent-300'"
             >
-              {{ state?.records.length || 0 }}<template v-if="unpaidRecordCount > 0"> · {{ unpaidRecordCount }}待付</template>
+              {{ state?.record_count || 0 }}<template v-if="unpaidRecordCount > 0"> · {{ unpaidRecordCount }}待付</template>
             </span>
           </button>
           <button
             type="button"
-            class="btn btn-outline !min-h-9 !px-3 !py-1.5 text-sm"
+            class="btn btn-outline min-h-10 !px-3 !py-1.5 text-sm"
             :disabled="stateLoading"
             @click="directStore.loadState(savedAddresses.length === 0)"
           >
@@ -347,7 +357,7 @@ onMounted(() => {
     <!-- 顶置全宽链接解析栏 -->
     <section
       aria-label="解析 1688 商品链接"
-      class="rounded-2xl border border-accent-200 bg-white p-3 shadow-sm dark:border-dark-700 dark:bg-dark-900/70"
+      class="control-row border-b border-accent-200 pb-2 dark:border-dark-700"
     >
       <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
         <div class="relative flex flex-1 items-center">
@@ -455,19 +465,21 @@ onMounted(() => {
                   />
                   <input
                     v-model="skuSearch"
-                    type="text"
+                    type="search"
+                    :disabled="actionBusy || submissionUncertain"
                     aria-label="筛选规格"
                     placeholder="筛选规格或 SKU…"
-                    class="input !min-h-8 w-44 !pl-8 !pr-2.5 !py-1 text-xs"
+                    class="input h-10 w-44 !pl-8 !pr-2.5 !py-0 text-xs"
                   />
                 </div>
                 <label class="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-accent-600 dark:text-accent-300">
-                  <input v-model="onlyPurchasable" type="checkbox" aria-label="仅看可购规格" />
+                  <input v-model="onlyPurchasable" :disabled="actionBusy || submissionUncertain" type="checkbox" aria-label="仅看可购规格" />
                   仅看可购
                 </label>
               </div>
 
               <div class="flex flex-wrap items-center gap-2 text-xs text-accent-600 dark:text-accent-300">
+                <span v-if="removedSkus" role="status">已取消 {{ removedSkus }} 项不符合条件的勾选</span>
                 <span>
                   已选 <strong class="tabular-nums text-accent-950 dark:text-white">{{ selectedItems.length }}</strong> 项 ·
                   共 <strong class="tabular-nums text-accent-950 dark:text-white">{{ selectedTotalQuantity }}</strong> 件
@@ -475,10 +487,10 @@ onMounted(() => {
                 <button
                   type="button"
                   class="btn btn-outline btn-xs"
-                  :disabled="!purchasableSkus.length || actionBusy"
-                  @click="directStore.selectAllPurchasable"
+                  :disabled="!visiblePurchasable.length || actionBusy || submissionUncertain"
+                  @click="directStore.selectAllPurchasable(visiblePurchasable)"
                 >
-                  全选可购规格
+                  全选可购规格（{{ visiblePurchasable.length }}）
                 </button>
                 <button
                   type="button"
@@ -501,6 +513,8 @@ onMounted(() => {
 
             <WorkspaceTable
               v-else
+              ref="skuTable"
+              :position="directStore.skuFilters.position"
               :fixed="false"
               sticky-header
               max-height="420px"
@@ -518,6 +532,7 @@ onMounted(() => {
               <tr
                 v-for="sku in filteredSkus"
                 :key="sku.sku_id"
+                :data-row-key="sku.sku_id"
                 :data-selected="directStore.isSkuChecked(sku.sku_id) || undefined"
                 :class="!sku.purchasable ? 'opacity-60' : ''"
               >
@@ -1125,41 +1140,55 @@ onMounted(() => {
     >
       <template #toolbar>
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-accent-200 bg-accent-50/70 px-5 py-2.5 dark:border-dark-700 dark:bg-dark-800/60">
+          <div class="control-row flex w-full items-end gap-2">
+            <input v-model="history.search" type="search" class="input min-w-0 flex-1" placeholder="订单号、商品名称、商品或 SKU 编号" aria-label="搜索直购记录" v-on="historySearch.events" />
+            <button class="btn btn-outline" type="button" @click="resetHistory">重置</button>
+          </div>
           <div class="inline-flex rounded-lg bg-white p-0.5 text-xs shadow-sm ring-1 ring-accent-200 dark:bg-dark-900 dark:ring-dark-700">
             <button
               type="button"
               class="rounded-md px-2.5 py-1 font-medium transition"
-              :class="recordFilter === 'all' ? 'bg-primary-600 text-white' : 'text-accent-600 dark:text-accent-300'"
-              @click="recordFilter = 'all'"
+              :class="history.payment === 'all' ? 'bg-primary-600 text-white' : 'text-accent-600 dark:text-accent-300'"
+              @click="loadRecords('all')"
             >
-              全部（{{ state?.records.length || 0 }}）
+              全部（{{ state?.record_count || 0 }}）
             </button>
             <button
               type="button"
               class="rounded-md px-2.5 py-1 font-medium transition"
-              :class="recordFilter === 'unpaid' ? 'bg-primary-600 text-white' : 'text-accent-600 dark:text-accent-300'"
-              @click="recordFilter = 'unpaid'"
+              :class="history.payment === 'unpaid' ? 'bg-primary-600 text-white' : 'text-accent-600 dark:text-accent-300'"
+              @click="loadRecords('unpaid')"
             >
               待付款（{{ unpaidRecordCount }}）
             </button>
             <button
               type="button"
               class="rounded-md px-2.5 py-1 font-medium transition"
-              :class="recordFilter === 'paid' ? 'bg-primary-600 text-white' : 'text-accent-600 dark:text-accent-300'"
-              @click="recordFilter = 'paid'"
+              :class="history.payment === 'paid' ? 'bg-primary-600 text-white' : 'text-accent-600 dark:text-accent-300'"
+              @click="loadRecords('paid')"
             >
               已付款
             </button>
           </div>
+          <div v-if="state && state.total > state.per_page" class="flex w-full items-center justify-between gap-2">
+            <button type="button" class="ws-row-btn" :disabled="stateLoading || history.page <= 1" @click="loadRecords(history.payment, history.page - 1)">上一页</button>
+            <span>第 {{ state.page }} 页 · 共 {{ state.total }} 条</span>
+            <button type="button" class="ws-row-btn" :disabled="stateLoading || state.page * state.per_page >= state.total" @click="loadRecords(history.payment, history.page + 1)">下一页</button>
+          </div>
+          <p v-if="stateError" role="alert">
+            {{ stateError }}
+            <button type="button" class="ws-row-btn" @click="directStore.loadState()">重试读取</button>
+          </p>
+          <p v-if="stateLoading" role="status">正在读取直购记录…</p>
           <p class="text-caption text-accent-500 dark:text-accent-400">付款后点「刷新状态」同步额度</p>
         </div>
       </template>
 
       <p
-        v-if="!filteredRecords.length"
+        v-if="!filteredRecords.length && !stateLoading && !stateError"
         class="rounded-xl bg-accent-50/70 p-6 text-center text-sm text-accent-500 dark:bg-dark-800/50 dark:text-accent-400"
       >
-        {{ state?.records.length ? '当前筛选下暂无直购记录' : '暂无直购记录' }}
+        {{ history.q || history.payment !== 'all' ? '当前筛选下暂无直购记录' : '暂无直购记录' }}
       </p>
 
       <div v-else class="space-y-3">

@@ -367,6 +367,7 @@ async function loadRemoteOptions(append = false) {
     state.loadedQuery = query
     state.nextCursor = page.nextCursor
     state.hasMore = page.hasMore && Boolean(page.nextCursor)
+    if (!state.hasMore && page.values.length >= 50) state.hint = '候选项可能未全部显示，请细化关键词。'
     void localizeOptionsPageInBackground(page.values)
   } catch (error) {
     if (requestId !== state.requestId) return
@@ -392,7 +393,14 @@ function openDictionary() {
   }
 }
 
-function scheduleSearch(value: string) {
+let composing = false
+function startComposition() {
+  composing = true
+  if (searchTimer) clearTimeout(searchTimer)
+  dictState.value.requestId++
+}
+function scheduleSearch(value: string, immediate = false) {
+  if (composing) return
   const state = dictState.value
   state.query = value
   state.open = true
@@ -422,9 +430,8 @@ function scheduleSearch(value: string) {
     state.hint = 'Ozon 平台枚举搜索至少需要 2 个字符，已先按当前已加载项筛选'
     return
   }
-  searchTimer = setTimeout(() => {
-    void loadRemoteOptions(false)
-  }, 250)
+  if (!query || immediate) void loadRemoteOptions(false)
+  else searchTimer = setTimeout(() => { void loadRemoteOptions(false) }, 300)
 }
 
 function selectOption(option: CategoryAttributeOption) {
@@ -711,7 +718,9 @@ onBeforeUnmount(() => {
             autocomplete="off"
             @focus="openDictionary"
             @blur="closeDictionary"
-            @keydown.enter.prevent="commitCustomValue"
+            @compositionstart="startComposition"
+            @compositionend="composing = false; scheduleSearch(($event.target as HTMLInputElement).value)"
+            @keydown.enter.prevent="!$event.isComposing && !composing && (allowsCustomValue ? commitCustomValue() : scheduleSearch(dictState.query, true))"
             @input="scheduleSearch(($event.target as HTMLInputElement).value)"
           />
           <button

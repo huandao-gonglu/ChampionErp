@@ -60,13 +60,14 @@ function status(entry: SkuPricingEntry) {
     <header class="pricing-results-header">
       <div class="flex flex-wrap items-center gap-3"><h3>SKU 核价结果</h3><span class="pricing-tag">{{ entries.length }} 项报价</span><span class="ml-auto flex items-center gap-1.5 text-xs" :class="problemCount || error ? 'text-amber-600 dark:text-amber-300' : 'text-primary-700 dark:text-primary-300'"><PhWarningCircle v-if="problemCount || error" :size="16" /><PhCheckCircle v-else-if="readyCount" :size="16" />{{ loading ? '查询佣金与运费中' : applied ? '已全部应用' : problemCount ? `${readyCount} / ${entries.length} 项已就绪` : stale ? '等待重新核价' : readyCount ? '已计算' : '等待手动计算' }}</span></div>
       <p class="pricing-subtle mt-2 text-xs">{{ skuCount }} 个规格 × {{ markets.length }} 个市场，展开可查看物流与佣金依据。</p>
-      <div class="pricing-results-toolbar">
+      <div class="pricing-results-toolbar control-row">
         <div class="pricing-results-tabs" aria-label="筛选核价市场">
           <button type="button" :class="{ active: !market }" :aria-pressed="!market" @click="market = ''">全部 {{ entries.length }}</button>
           <button v-for="entry in markets" :key="entry.target.targetKey" type="button" :class="{ active: market === entry.target.targetKey }" :aria-pressed="market === entry.target.targetKey" @click="market = entry.target.targetKey">{{ marketName(entry.target) }} {{ entries.filter(item => item.target.targetKey === entry.target.targetKey).length }}</button>
         </div>
         <label class="pricing-results-search"><PhMagnifyingGlass :size="15" /><input v-model="search" type="search" aria-label="搜索规格或 SKU" placeholder="搜索规格或 SKU" /></label>
         <button type="button" class="pricing-button pricing-problem-filter" :class="{ 'pricing-button-selected': problemsOnly }" :aria-pressed="problemsOnly" @click="problemsOnly = !problemsOnly"><PhSlidersHorizontal :size="15" />仅看异常<span v-if="problemCount"> {{ problemCount }}</span></button>
+        <button type="button" class="pricing-button" @click="market = ''; problemsOnly = false; search = ''">重置</button>
       </div>
       <div v-if="error" role="alert" class="pricing-results-alert"><span class="min-w-0 flex-1">{{ error }}</span><button type="button" :disabled="loading" @click="emit('retry')">重试</button><button type="button" @click="emit('problems')">查看详情</button></div>
     </header>

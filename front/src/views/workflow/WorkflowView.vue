@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspacePage from '@/components/layout/WorkspacePage.vue'
 import { focusTab, tabState } from '@/utils/tabNavigation'
 import { draftContextTitle } from '@/utils/draftDisplayTitle'
 import { modelOperationReason } from '@/utils/desktop'
@@ -15,12 +16,12 @@ import {
   PhCheckCircle,
   PhCopy,
   PhImage,
-  PhUser,
-  PhUsers,
   PhWarningCircle,
   PhX,
 } from '@phosphor-icons/vue'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
+import AccountUsersView from '@/views/account/AccountUsersView.vue'
+import PersonalAccountView from '@/views/account/PersonalAccountView.vue'
 import AuthSettingsPanel from '@/components/auth/AuthSettingsPanel.vue'
 import DraftCategoryWorkspace from '@/views/workflow/DraftCategoryWorkspace.vue'
 import DraftPublishPrecheckWorkspace from './DraftPublishPrecheckWorkspace.vue'
@@ -68,7 +69,7 @@ import { provideDraftSystemUpdate } from '@/composables/useDraftSystemUpdate'
 import { useWorkflowCollectionStore } from '@/stores/workflow/collection'
 import { useWorkflowPublishingStore } from '@/stores/workflow/publishing'
 import { useWorkflowSettingsStore } from '@/stores/workflow/settings'
-import type { DeleteDraftOptions, DraftIndexItem, MarketplaceTargetSite, ProductIndexItem } from '@/types/workflow'
+import type {  DraftIndexItem, MarketplaceTargetSite, ProductIndexItem } from '@/types/workflow'
 
 const store = useWorkflowStore()
 useOrderCenterEntrySync()
@@ -81,9 +82,7 @@ const settingsStore = useWorkflowSettingsStore()
 const {
   product,
   productsIndex,
-  libraryRows,
   draftsIndex,
-  selectedProductIds,
   currentDraft,
   currentDraftServerSnapshot,
   currentDraftProductContext,
@@ -98,7 +97,6 @@ const {
   pricingInput,
   pricingResult,
   copyGenerating,
-  publishJob,
   platformOptions,
 } = storeToRefs(publishingStore)
 const {
@@ -114,13 +112,11 @@ const {
   authLink,
 } = storeToRefs(settingsStore)
 const {
-  logs,
   loading,
   error,
   errorScope,
 } = storeToRefs(activityStore)
 const {
-  progressPercent,
   imagePool,
 } = storeToRefs(store)
 
@@ -129,7 +125,10 @@ const account = useAccountStore()
 const route = useRoute()
 const router = useRouter()
 const { copied: productIdCopied, copy: copyToClipboard } = useClipboard()
-const activeNav = ref('dashboard')
+const navItems = computed(() => workflowNavItems.filter(item => !item.adminOnly || account.isAdmin))
+const activeNav = computed(() => navItems.value.find(item => item.key === route.query.tab)?.key ?? 'dashboard')
+const listWorkspace = computed(() => ['collect', 'publish', 'library', 'drafts', 'onlineProducts', 'adminUsers'].includes(activeNav.value)
+  || (activeNav.value === 'orders' && !route.query.order))
 const initialStateLoaded = ref(false)
 const editorOpen = ref(false)
 const focusProductSku = ref('')
@@ -323,15 +322,14 @@ const productEditorMissingSkuCount = computed(() => product.value.skuItems.filte
 const productEditorAttributeCount = computed(() => Object.keys(product.value.attributes || {}).length + Object.keys(product.value.source.attributes || {}).length)
 const productEditorBackLabel = computed(() => {
   if (draftWorkspaceOpen.value) return '返回草稿编辑'
-  const current = navItems.find((item) => item.key === activeNav.value)
+  const current = navItems.value.find((item) => item.key === activeNav.value)
   return current ? `返回${current.title}` : '返回列表'
 })
 const imageEditorTitle = ref('采集箱图片编辑')
-const navItems = workflowNavItems
 
 useAiPageContext(() => {
-  if (route.path !== '/') return null
-  return { page: activeNav.value in aiPageLabels ? activeNav.value as keyof typeof aiPageLabels : 'dashboard' }
+  if (route.path !== '/' || !(activeNav.value in aiPageLabels)) return null
+  return { page: activeNav.value as keyof typeof aiPageLabels }
 })
 useAiPageContext(() => {
   if (route.path === '/' && draftWorkspaceOpen.value) {
@@ -583,10 +581,6 @@ async function handleApplyPrice() {
   }
 }
 
-async function openProductImageEditor(item?: ProductIndexItem) {
-  await openProductEditor(item, 'images')
-}
-
 const imageWorkbench = useDraftImageWorkbench({
   draft: currentDraft, productContext: currentDraftProductContext, active: draftWorkspaceOpen,
   save: () => imageSaveState.save(),
@@ -634,17 +628,8 @@ async function editEditorImages(request: { prompt: string; imageIds: string[] })
   await runProductMutationWithDraftSync(() => store.editImagesWithPrompt(request.prompt, { sourceImageIds: request.imageIds }))
 }
 
-async function deleteDraft(item: DraftIndexItem, options?: DeleteDraftOptions) {
-  await store.deleteDraft(item, options)
-}
-
-async function deleteDrafts(items: DraftIndexItem[], options?: DeleteDraftOptions) {
-  const validItems = items.filter((item) => String(item.draftId || '').trim())
-  if (!validItems.length) return
-  await store.deleteDrafts(validItems, options)
-}
-
 function closeProductEditor() {
+  if (productSaving.value) return false
   if (productEditorDirty.value && !window.confirm('商品资料有未保存修改，离开将放弃这些更改。确认返回？')) return false
   editorOpen.value = false
   productEditorNotice.value = ''
@@ -655,14 +640,13 @@ function closeProductEditor() {
 }
 
 function closeDraftWorkspace() {
+  if (draftSaving.value || imageWorkbench.saving.value) return false
   if (imageSaveState.dirty.value && !window.confirm('图片设置尚未保存，离开将放弃这些修改。确认返回？')) return false
   if (draftSync.dirty.value && !window.confirm('草稿内容或平台属性有未保存修改，离开将放弃这些修改。确认返回？')) return false
   cancelCategoryPrefetch?.()
   cancelCategoryPrefetch = null
   draftWorkspaceOpen.value = false
   activityStore.clearError()
-  const row = draftsIndex.value.find(item => item.draftId === currentDraft.value.draftId)
-  if (activeNav.value === 'drafts' && row?.updatedAt !== currentDraft.value.updatedAt) void store.refreshDraftsIndex('all', { force: true })
   void nextTick(() => scrollWindowTo(listScrollBeforeDraft))
   return true
 }
@@ -675,7 +659,6 @@ async function copyProductId() {
 let settingsLoad: Promise<void> | undefined
 let fullStateLoad: Promise<void> | undefined
 let navigationSequence = 0
-let cancelCatalogPrefetch: (() => void) | null = null
 let cancelCategoryPrefetch: (() => void) | null = null
 
 function scheduleIdleDraftCategoryPrefetch(draftId: string) {
@@ -709,49 +692,23 @@ function scheduleIdleDraftCategoryPrefetch(draftId: string) {
   }
 }
 
-function scheduleIdleCatalogPrefetch() {
-  const needsDrafts = !store.draftsLoaded && activeNav.value !== 'drafts'
-  const needsLibrary = !store.libraryLoaded && activeNav.value !== 'library'
-  if (cancelCatalogPrefetch || (!needsDrafts && !needsLibrary)) return
-  const run = () => {
-    cancelCatalogPrefetch = null
-    if (!store.draftsLoaded && activeNav.value !== 'drafts') {
-      store.prefetchDraftsIndex()
-    }
-    if (!store.libraryLoaded && activeNav.value !== 'library') {
-      store.prefetchLibraryRows()
-    }
-  }
-  const idleApi = window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number
-    cancelIdleCallback?: (id: number) => void
-  }
-  if (typeof idleApi.requestIdleCallback === 'function') {
-    const id = idleApi.requestIdleCallback(run, { timeout: 2000 })
-    cancelCatalogPrefetch = () => idleApi.cancelIdleCallback?.(id)
-  } else {
-    const timer = window.setTimeout(run, 800)
-    cancelCatalogPrefetch = () => window.clearTimeout(timer)
-  }
-}
-
 async function refreshDomainForNav(key: string) {
   const sequence = ++navigationSequence
-  if (['drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'directPurchase'].includes(key)) {
+  if (key === 'account' || key === 'adminUsers') return
+  if (['dashboard', 'drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'directPurchase'].includes(key)) {
     const configReady = fullStateLoad ?? (settingsLoad ??= store.loadState(true))
     await Promise.all([configReady, store.hydrateTab(key)])
   } else {
     fullStateLoad ??= settingsLoad
       ? settingsLoad.then(() => product.value.productId ? undefined : store.loadState())
       : store.loadState()
-    const earlyLoad = key === 'auth' || key === 'dashboard' ? store.hydrateTab(key) : undefined
+    const earlyLoad = key === 'auth' ? store.hydrateTab(key) : undefined
     await fullStateLoad
     if (sequence !== navigationSequence) return
     await (earlyLoad ?? store.hydrateTab(key))
   }
   if (sequence === navigationSequence) {
     initialStateLoaded.value = true
-    scheduleIdleCatalogPrefetch()
   }
 }
 
@@ -771,9 +728,10 @@ function openOnlineTask(jobId?: string) {
   void router.push({ name: 'WorkflowHome', query: { tab: 'publish', source: 'online', ...(jobId ? { task_id: `online:${jobId}` } : {}) } })
 }
 function closeTaskDetail() {
-  if (!route.query.task_id) return
+  if (!route.query.task_id && !route.query.source) return
   const query = { ...route.query }
   delete query.task_id
+  delete query.source
   void router.replace({ query })
 }
 
@@ -803,12 +761,8 @@ async function handleExportDrafts(draftIds: string[]) {
   draftsNotice.value = message || ''
 }
 
-async function handleDuplicateDrafts(items: DraftIndexItem[]) {
-  const validItems = items.filter((item) => String(item.draftId || '').trim())
-  if (!validItems.length) return
-  draftsNotice.value = `正在批量复制 ${validItems.length} 份草稿，请稍候…`
-  const message = await store.duplicateDrafts(validItems)
-  draftsNotice.value = message || ''
+async function handleDuplicateDrafts(ids: string[]) {
+  if (ids.length) draftsNotice.value = await store.duplicateDrafts(ids)
 }
 
 async function handleImportDrafts(file: File) {
@@ -817,13 +771,25 @@ async function handleImportDrafts(file: File) {
   draftsNotice.value = message || ''
 }
 
-function warnUnsavedImages(event: BeforeUnloadEvent) {
-  if (!draftWorkspaceOpen.value || (!imageSaveState.dirty.value && !draftSync.dirty.value)) return
+const settingsPage = ref<{ dirty: boolean; busy: boolean; losesSection: boolean }>()
+const editingChanges = computed(() => productEditorDirty.value || (draftWorkspaceOpen.value && draftContentDirty.value))
+const writingDocument = computed(() => (editorOpen.value && productSaving.value) ||
+  (draftWorkspaceOpen.value && (draftSaving.value || imageWorkbench.saving.value)))
+const removeLeaveGuard = router.beforeEach?.((to, from) => {
+  const leaving = to.name !== from.name || to.query.tab !== from.query.tab
+  const changingSection = to.query.settings_section !== from.query.settings_section || to.query.auth_section !== from.query.auth_section
+  if (!leaving && !changingSection) return true
+  if (writingDocument.value || settingsPage.value?.busy) return false
+  const losesInput = leaving ? editingChanges.value || settingsPage.value?.dirty : settingsPage.value?.losesSection
+  return !losesInput || window.confirm('当前页面有未保存的修改，离开将放弃这些修改。确认离开？')
+})
+function warnUnsaved(event: BeforeUnloadEvent) {
+  if (!editingChanges.value && !writingDocument.value && !settingsPage.value?.dirty && !settingsPage.value?.busy) return
   event.preventDefault()
   event.returnValue = ''
 }
 onMounted(async () => {
-  window.addEventListener('beforeunload', warnUnsavedImages)
+  window.addEventListener('beforeunload', warnUnsaved)
   window.addEventListener('focus', checkDraftUpdates)
   await refreshDomainForNav(activeNav.value)
 })
@@ -833,31 +799,21 @@ onActivated(() => {
   if (initialStateLoaded.value && activeNav.value === 'publish') void refreshDomainForNav('publish')
 })
 onBeforeUnmount(() => {
-  cancelCatalogPrefetch?.()
-  cancelCatalogPrefetch = null
   cancelCategoryPrefetch?.()
   cancelCategoryPrefetch = null
   draftWorkspaceOpen.value = false
-  window.removeEventListener('beforeunload', warnUnsavedImages)
+  removeLeaveGuard?.()
+  window.removeEventListener('beforeunload', warnUnsaved)
   window.removeEventListener('focus', checkDraftUpdates)
 })
 
 
-watch(
-  () => route.query,
-  () => {
-    const tab = String(route.query.tab || '')
-    const previous = activeNav.value
-    activeNav.value = navItems.some((item) => item.key === tab) ? tab : 'dashboard'
-    if (previous !== activeNav.value) {
-      editorOpen.value = false
-      draftWorkspaceOpen.value = false
-      activityStore.clearError()
-      if (settingsLoad || fullStateLoad) void refreshDomainForNav(activeNav.value)
-    }
-  },
-  { immediate: true },
-)
+watch(activeNav, key => {
+  editorOpen.value = false
+  draftWorkspaceOpen.value = false
+  activityStore.clearError()
+  void refreshDomainForNav(key)
+})
 </script>
 
 <template>
@@ -873,44 +829,25 @@ watch(
         />
       </div>
 
-      <main class="workflow-main min-w-0" :class="{ 'workflow-main--collect': activeNav === 'collect' && !editorOpen && !draftWorkspaceOpen }">
+      <main class="workflow-main min-w-0" :class="{ 'workflow-main--collect': listWorkspace && !editorOpen && !draftWorkspaceOpen }">
         <div class="workflow-mobile-nav control-row sticky top-0 z-30 flex shrink-0 items-center gap-2 border-b border-accent-200 bg-white dark:border-dark-700 dark:bg-dark-900 md:hidden">
           <select :value="activeNav" aria-label="工作区导航" class="input flex-1" @change="navigate(($event.target as HTMLSelectElement).value)">
             <option v-for="item in navItems" :key="item.key" :value="item.key">{{ item.title }}</option>
           </select>
-          <RouterLink class="btn btn-ghost btn-sm shrink-0" to="/account" aria-label="个人账号">
-            <PhUser :size="18" aria-hidden="true" />
-            <span class="hidden sm:inline">个人账号</span>
-          </RouterLink>
-          <RouterLink v-if="account.isAdmin" class="btn btn-ghost btn-sm shrink-0" to="/admin/users" aria-label="用户管理">
-            <PhUsers :size="18" aria-hidden="true" />
-            <span class="hidden sm:inline">用户管理</span>
-          </RouterLink>
         </div>
 
         <div class="workflow-content">
           <!-- 主导航视图层（进入商品/草稿编辑时通过 v-show 隐藏，返回时完整保留列表筛选、勾选与状态） -->
           <div
             v-show="!editorOpen && !draftWorkspaceOpen"
-            :class="activeNav === 'collect' ? 'flex min-h-0 flex-1 flex-col' : ''"
+            :class="listWorkspace ? 'flex min-h-0 flex-1 flex-col' : ''"
           >
             <DashboardView
               v-if="activeNav === 'dashboard'"
-              :product="product"
-              :products-index="productsIndex"
-              :selected-ids="selectedProductIds"
-              :progress-percent="progressPercent"
-              :auth-checklist="mercadolibreAuthChecklist"
-              :publish-job="publishJob"
-              :logs="logs"
-              :loading="loading || store.productsRefreshing"
+              :loading="loading"
               :error="navError"
               @navigate="navigate"
-              @refresh-products="store.refreshProductsIndex"
-              @open-product="openProductEditor"
-              @edit-images="openProductImageEditor"
               @collect="navigate('collect')"
-              @publish-selected="store.enqueueSelectedProducts"
             />
 
             <CollectView
@@ -925,43 +862,34 @@ watch(
 
             <LibraryPanel
               v-else-if="activeNav === 'library'"
-              :items="libraryRows"
-              :selected-ids="selectedProductIds"
+              :hidden="editorOpen"
               :platform-options="platformOptions"
               :store-config="storeConfig"
               :loading="loading"
-              :refreshing="store.productsRefreshing"
               :error="navError"
               :notice="libraryNotice"
-              @refresh="store.refreshProductsIndex('list', { force: true })"
               @claim="claimAndOpenDrafts"
               @edit="openProductEditor"
-              @delete-item="store.deleteProduct"
               @delete-selected="store.deleteSelectedProducts"
               @export-products="handleExportLibraryProducts"
               @import-products="handleImportLibraryProducts"
               @clear-notice="libraryNotice = ''"
-              @toggle="store.toggleProductSelection"
-              @select-all="store.selectAllProducts"
             />
 
-            <div v-else-if="activeNav === 'drafts'" class="space-y-6">
+            <div v-else-if="activeNav === 'drafts'" class="flex min-h-0 flex-1 flex-col">
               <DraftBoxPanel
-                :drafts="draftsIndex"
-                :refreshing="store.draftsRefreshing"
+                :hidden="draftWorkspaceOpen"
                 :opening-draft-id="openingDraftId"
                 :platform-options="platformOptions"
                 :store-config="storeConfig"
                 :loading="loading"
                 :error="navError"
                 :notice="draftsNotice"
-                @refresh="store.refreshDraftsIndex('all', { force: true })"
                 @update-language="store.updateDraftLanguage"
                 @edit="openDraftWorkspace"
                 @duplicate-draft="store.duplicateDraft"
                 @duplicate-drafts="handleDuplicateDrafts"
-                @delete-draft="deleteDraft"
-                @delete-drafts="deleteDrafts"
+                @delete-drafts="store.deleteDrafts"
                 @export-drafts="handleExportDrafts"
                 @import-drafts="handleImportDrafts"
                 @clear-notice="draftsNotice = ''"
@@ -971,13 +899,16 @@ watch(
 
             <TaskQueuePanel v-else-if="activeNav === 'publish'" :initial-task-id="String(route.query.task_id || '')" :initial-source="String(route.query.source || '')" @close-task="closeTaskDetail" />
 
-            <SystemSettingsPanel v-else-if="activeNav === 'systemSettings'" />
+            <PersonalAccountView v-else-if="activeNav === 'account'" />
+            <AccountUsersView v-else-if="activeNav === 'adminUsers'" />
+            <SystemSettingsPanel v-else-if="activeNav === 'systemSettings'" ref="settingsPage" />
             <OrderCenterPanel v-else-if="activeNav === 'orders'" />
-            <OnlineProductsPanel v-else-if="activeNav === 'onlineProducts'" @open-task="openOnlineTask" />
+            <OnlineProductsPanel v-else-if="activeNav === 'onlineProducts'" @open-task="openOnlineTask" @open-auth="router.push({ name: 'WorkflowHome', query: { tab: 'auth', auth_section: 'stores' } })" />
             <AlibabaDirectPurchaseView v-else-if="activeNav === 'directPurchase'" @open-auth="navigate('auth')" />
 
             <div v-else-if="activeNav === 'auth'" class="space-y-6">
               <AuthSettingsPanel
+                ref="settingsPage"
                 :app-config="appConfig"
                 :ai-config="aiConfig"
                 :models-reading="modelsReading"
@@ -1010,18 +941,14 @@ watch(
           </div>
 
           <!-- 原地商品编辑工作台（占满主区宽度，顶栏与页面级 PageHeader 对齐同一右上角坐标） -->
-          <section
-            v-if="editorOpen"
-            aria-label="商品编辑工作台"
-            class="flex min-w-0 flex-col space-y-4"
-          >
-            <header class="page-header-sticky border-b border-accent-200/90 !pb-0 dark:border-dark-700">
+          <WorkspacePage v-if="editorOpen" mode="document" aria-label="商品编辑工作台">
+            <template #header>
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="flex min-w-0 flex-1 items-center gap-3">
                   <button
                     type="button"
                     data-testid="product-editor-back"
-                    class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+                    class="btn btn-outline !min-h-10 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
                     @click="closeProductEditor"
                   >
                     <PhArrowLeft :size="15" aria-hidden="true" />{{ productEditorBackLabel }}
@@ -1074,12 +1001,11 @@ watch(
               </div>
 
               <!-- 4 分区工作台导航 -->
-              <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="商品编辑选项" @keydown="focusTab">
+              <nav class="list-tabs mt-2 !mb-0" role="tablist" aria-label="商品编辑选项" @keydown="focusTab">
                 <button
                   type="button"
                   role="tab"
                   v-bind="tabState(productEditorTab === 'basic')"
-                  class="product-editor-tab"
                   @click="productEditorTab = 'basic'"
                 >
                   基础资料
@@ -1088,11 +1014,10 @@ watch(
                   type="button"
                   role="tab"
                   v-bind="tabState(productEditorTab === 'skus')"
-                  class="product-editor-tab"
                   @click="productEditorTab = 'skus'"
                 >
                   规格与 SKU
-                  <span class="product-editor-badge tabular-nums">{{ product.skuItems.length }}</span>
+                  <span class="tab-badge tabular-nums">{{ product.skuItems.length }}</span>
                   <span
                     v-if="productEditorMissingSkuCount"
                     class="rounded-full bg-amber-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-amber-800 tabular-nums dark:bg-amber-500/20 dark:text-amber-200"
@@ -1104,24 +1029,22 @@ watch(
                   type="button"
                   role="tab"
                   v-bind="tabState(productEditorTab === 'attributes')"
-                  class="product-editor-tab"
                   @click="productEditorTab = 'attributes'"
                 >
                   商品属性
-                  <span class="product-editor-badge tabular-nums">{{ productEditorAttributeCount }}</span>
+                  <span class="tab-badge tabular-nums">{{ productEditorAttributeCount }}</span>
                 </button>
                 <button
                   type="button"
                   role="tab"
                   v-bind="tabState(productEditorTab === 'images')"
-                  class="product-editor-tab"
                   @click="productEditorTab = 'images'"
                 >
                   图片素材
-                  <span class="product-editor-badge tabular-nums">{{ imagePool.length }}</span>
+                  <span class="tab-badge tabular-nums">{{ imagePool.length }}</span>
                 </button>
               </nav>
-            </header>
+            </template>
 
             <div v-if="productEditorError || productEditorNotice" class="space-y-2">
               <div
@@ -1179,7 +1102,7 @@ watch(
                 @clear="() => runProductMutationWithDraftSync(() => store.clearSourceImages())"
               />
             </div>
-          </section>
+          </WorkspacePage>
 
           <!-- 原地草稿编辑工作台（占满主区宽度；从草稿内跳转补商品 SKU 时通过 v-show 保留上下文） -->
           <div v-if="draftWorkspaceOpen" v-show="!editorOpen">
@@ -1338,17 +1261,5 @@ watch(
   .workflow-main--collect {
     block-size: 100dvh;
   }
-}
-.product-editor-tab {
-  @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent px-3 py-2.5 text-xs font-medium text-accent-600 transition hover:text-accent-950 dark:text-accent-300 dark:hover:text-white;
-}
-.product-editor-tab[aria-selected='true'] {
-  @apply border-primary-500 font-semibold text-primary-700 dark:text-primary-300;
-}
-.product-editor-badge {
-  @apply inline-flex min-w-5 items-center justify-center rounded-full bg-accent-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-600 dark:bg-dark-800 dark:text-accent-300;
-}
-.product-editor-tab[aria-selected='true'] .product-editor-badge {
-  @apply bg-primary-100 text-primary-800 dark:bg-primary-500/20 dark:text-primary-200;
 }
 </style>

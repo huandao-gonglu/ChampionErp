@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type LocationQueryRaw, type RouteRecordRaw } from 'vue-router'
 import { updateDocumentTitle } from './title'
+import { workflowNavItems } from '@/constants/navigation'
 import { useAccountStore } from '@/stores/account'
 import { accountDestination } from '@/utils/accountTransport'
 
@@ -28,6 +29,8 @@ const legacyWorkflowEntries = [
   { path: '/media', tab: 'library', title: '采集箱' },
   { path: '/pricing', tab: 'drafts', title: '草稿箱' },
   { path: '/publish', tab: 'publish', title: '任务队列' },
+  { path: '/account', tab: 'account', title: '个人账号' },
+  { path: '/admin/users', tab: 'adminUsers', title: '用户管理' },
   { path: '/settings', tab: 'systemSettings', title: '设置' },
   { path: '/auth', tab: 'auth', title: '授权' },
 ] as const
@@ -39,7 +42,7 @@ const legacyEntryRoutes: RouteRecordRaw[] = legacyWorkflowEntries.map((entry) =>
     if (entry.path === '/settings' && to.query.auth_section) {
       query.tab = 'auth'
     }
-    return { name: 'WorkflowHome', query }
+    return { name: 'WorkflowHome', query, hash: to.hash }
   },
   meta: { title: entry.title, hideInMenu: true },
 }))
@@ -47,8 +50,6 @@ const legacyEntryRoutes: RouteRecordRaw[] = legacyWorkflowEntries.map((entry) =>
 const routes: RouteRecordRaw[] = [
   { path: '/login', name: 'AccountLogin', component: () => import('@/views/account/AccountLoginView.vue'), meta: { public: true, title: '登录' } },
   { path: '/register', name: 'AccountRegister', component: () => import('@/views/account/AccountLoginView.vue'), meta: { public: true, title: '注册' } },
-  { path: '/account', name: 'PersonalAccount', component: () => import('@/views/account/PersonalAccountView.vue'), meta: { title: '个人账号' } },
-  { path: '/admin/users', name: 'AccountUsers', component: () => import('@/views/account/AccountUsersView.vue'), meta: { admin: true, title: '用户管理' } },
   // Setup Routes
   // Public Routes
   ...workflowRoutes,
@@ -92,7 +93,9 @@ router.beforeEach(async (to) => {
     try { await account.refresh() } catch { /* 登录页展示连接错误，业务页继续受身份保护。 */ }
   }
   if (!to.meta.public && !account.user) return { name: 'AccountLogin', query: { redirect: to.fullPath } }
-  if (to.meta.admin && !account.isAdmin) return { name: 'WorkflowHome' }
+  if (to.name === 'WorkflowHome' && !account.isAdmin && workflowNavItems.some(item => item.adminOnly && item.key === to.query.tab)) {
+    return { name: 'WorkflowHome' }
+  }
   if (to.meta.public && account.user) return accountDestination(to.query.redirect)
   if (to.name === 'WorkflowHome' && (to.query.settings_section === 'logistics' || to.query.auth_section === 'logistics')) {
     const query: LocationQueryRaw = { ...to.query, tab: 'auth', auth_section: 'crossborderbus', bus_section: 'rules' }

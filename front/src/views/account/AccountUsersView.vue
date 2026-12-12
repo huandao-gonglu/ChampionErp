@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, useId } from 'vue'
+import { PhArrowsClockwise } from '@phosphor-icons/vue'
+import { useListSessionsStore } from '@/stores/listSessions'
+import { useListSearch } from '@/composables/useListSearch'
+import { computed, nextTick, onBeforeUnmount, toRefs, onMounted, reactive, ref, useId } from 'vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
+import WorkspacePage from '@/components/layout/WorkspacePage.vue'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import {
@@ -14,8 +18,21 @@ import {
 
 const users = ref<AccountUser[]>([])
 const total = ref(0)
-const page = ref(1)
-const query = ref('')
+const session = useListSessionsStore().get('account:users', () => ({ page: 1, query: '', applied: '', top: 0 }))
+const { page, query, applied } = toRefs(session)
+const table = ref<InstanceType<typeof WorkspaceTable>>()
+const reading = ref(false)
+let generation = 0
+const search = useListSearch(query, value => {
+  applied.value = value
+  go(1)
+})
+function go(next: number) {
+  page.value = next
+  session.top = 0
+  void load()
+}
+onBeforeUnmount(() => { generation++ })
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -40,10 +57,24 @@ const quotaPreview = computed(() => {
   return { target, delta: target - current }
 })
 
-async function load() {
-  const data = await listAccountUsers({ page: page.value, q: query.value })
-  users.value = data.items
-  total.value = data.total
+async function load(): Promise<void> {
+  const current = ++generation
+  reading.value = true
+  error.value = ''
+  try {
+    const data = await listAccountUsers({ page: page.value, q: applied.value })
+    if (current !== generation) return
+    const last = Math.max(1, Math.ceil(data.total / data.limit))
+    if (page.value > last) { go(last); return }
+    users.value = data.items
+    total.value = data.total
+    await nextTick()
+    if (current === generation) table.value?.restoreScroll()
+  } catch (cause) {
+    if (current === generation) error.value = cause instanceof Error ? cause.message : '读取用户列表失败'
+  } finally {
+    if (current === generation) reading.value = false
+  }
 }
 async function perform(action: () => Promise<unknown>, message = '') {
   if (busy.value) return
@@ -133,49 +164,55 @@ async function submitQuota() {
   }
 }
 onMounted(() => {
-  void perform(load)
+  void load()
 })
 </script>
 
 <template>
-  <main class="min-h-screen bg-accent-100 p-4 text-accent-950 dark:bg-dark-950 dark:text-white md:p-10">
-    <div class="mx-auto max-w-5xl space-y-6">
-      <PageHeader title="用户管理">
+  <WorkspacePage>
+    <template #header>
+      <PageHeader title="用户管理" fill-actions>
         <template #actions>
-          <RouterLink to="/account" class="btn btn-outline">个人账号</RouterLink>
-          <RouterLink to="/" class="btn btn-outline">返回工作台</RouterLink>
+          <form class="flex min-w-0 max-w-md flex-1 basis-64 items-center gap-2" @submit.prevent="search.submit()">
+            <input v-model="query" type="search" aria-label="按邮箱或名称查询" placeholder="按邮箱或名称查询" class="input flex-1" maxlength="200" v-on="search.events" />
+            <button class="btn btn-ghost shrink-0" type="button" @click="query ? query = '' : go(1)">重置</button>
+            <button type="button" class="btn btn-outline toolbar-icon" aria-label="刷新列表" title="刷新列表" :disabled="busy || reading" @click="load"><PhArrowsClockwise :size="17" :class="{ 'animate-spin': reading }" /></button>
+          </form>
           <button class="btn btn-primary" :aria-expanded="creating" :disabled="busy" @click="creating = !creating">{{ creating ? '收起表单' : '创建普通用户' }}</button>
         </template>
       </PageHeader>
+    </template>
+    <template #feedback>
       <p v-if="error" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ error }}</p>
       <p v-if="syncPending" role="status" class="text-sm text-warning-700 dark:text-warning-300">ERP 操作已完成；New API 会话或账号状态同步待重试。同步完成前，请勿假定 New API 已退出或停用。</p>
       <p v-if="notice" role="status" class="text-sm text-success-700 dark:text-success-300">{{ notice }}</p>
-      <form v-if="creating" class="space-y-4 card sm:p-6" @submit.prevent="create">
-        <h2 class="font-bold">创建普通用户</h2>
+    </template>
+    <template v-if="creating || resetUser" #toolbar>
+      <form v-if="creating" class="card-compact control-row grid gap-3 lg:grid-cols-3" @submit.prevent="create">
+        <h2 class="card-title col-span-full">创建普通用户</h2>
         <label class="block text-sm">显示名称<input v-model="form.display_name" required maxlength="80" autocomplete="off" class="input mt-2 w-full" :disabled="busy" /></label>
         <label class="block text-sm">登录邮箱<input v-model="form.email" type="email" required maxlength="254" autocomplete="off" class="input mt-2 w-full" :disabled="busy" /></label>
         <label class="block text-sm">密码<input v-model="form.password" type="password" required minlength="15" maxlength="128" autocomplete="new-password" class="input mt-2 w-full" :disabled="busy" /></label>
-        <p class="text-xs text-accent-500 dark:text-accent-300">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。</p>
-        <button type="submit" class="btn btn-primary" :disabled="busy">创建普通用户</button>
+        <p class="muted self-center lg:col-span-2">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。</p>
+        <button type="submit" class="btn btn-primary justify-self-end" :disabled="busy">创建普通用户</button>
       </form>
-      <form v-if="resetUser" class="space-y-4 card sm:p-6" @submit.prevent="reset">
-        <h2 class="font-bold">{{ `重置 ${resetUser.email} 的密码` }}</h2>
-        <label class="block text-sm">新密码<input v-model="resetPassword" type="password" required minlength="15" maxlength="128" autocomplete="new-password" class="input mt-2 w-full" :disabled="busy" /></label>
-        <p class="text-xs text-accent-500 dark:text-accent-300">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。 密码变更后，所有设备需要重新登录。</p>
+      <form v-if="resetUser" class="card-compact control-row space-y-3" @submit.prevent="reset">
+        <h2 class="card-title break-all">{{ `重置 ${resetUser.email} 的密码` }}</h2>
+        <label class="block max-w-md text-sm">新密码<input v-model="resetPassword" type="password" required minlength="15" maxlength="128" autocomplete="new-password" class="input mt-2 w-full" :disabled="busy" /></label>
+        <p class="muted">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。密码变更后，所有设备需要重新登录。</p>
         <button type="submit" class="btn btn-primary" :disabled="busy">重置密码</button>
         <button type="button" class="btn btn-outline ml-3" :disabled="busy" @click="resetUser = null; resetPassword = ''">取消</button>
       </form>
-      <form class="flex gap-3" @submit.prevent="page = 1; perform(load)">
-        <input v-model="query" aria-label="按邮箱或名称查询" placeholder="按邮箱或名称查询" class="input min-w-0 flex-1" maxlength="200" />
-        <button type="submit" class="btn btn-outline shrink-0" :disabled="busy">查询</button>
-      </form>
+    </template>
+    <template #default>
       <WorkspaceTable
+        ref="table" :position="session" sticky-header min-width="760px"
         caption="用户列表"
         :fixed="false"
-        :loading="busy"
+        :loading="reading"
         :empty="!users.length"
         :empty-colspan="showActions ? 6 : 5"
-        :empty-text="busy ? '正在加载…' : '没有匹配的用户。'"
+        :empty-text="reading ? '正在加载…' : error ? '读取失败，请刷新列表。' : applied ? '没有匹配的用户。' : '暂无用户。'"
       >
         <template #head>
           <tr>
@@ -187,7 +224,7 @@ onMounted(() => {
             <th v-if="showActions" scope="col" class="text-right">操作</th>
           </tr>
         </template>
-        <tr v-for="user in users" :key="user.id">
+        <tr v-for="user in users" :key="user.id" :data-row-key="user.id">
           <td>{{ user.display_name }}</td>
           <td>{{ user.email }}</td>
           <td class="whitespace-nowrap">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</td>
@@ -215,75 +252,76 @@ onMounted(() => {
         <template #footer>
           <span>共 {{ total }} 位用户</span>
           <div class="ws-table-actions">
-            <button class="ws-row-btn" :disabled="page <= 1 || busy" @click="page--; perform(load)">上一页</button>
+            <button class="ws-row-btn" :disabled="page <= 1 || busy" @click="go(page - 1)">上一页</button>
             <span class="px-2 tabular-nums">{{ page }}</span>
-            <button class="ws-row-btn" :disabled="page * 30 >= total || busy" @click="page++; perform(load)">下一页</button>
+            <button class="ws-row-btn" :disabled="page * 30 >= total || busy" @click="go(page + 1)">下一页</button>
           </div>
         </template>
       </WorkspaceTable>
-    </div>
-
-    <WorkspaceDialog
-      :open="Boolean(quotaUser)"
-      title="调整万邦调用额度"
-      width="30rem"
-      :close-disabled="busy"
-      @close="closeQuotaDialog"
-    >
-      <form v-if="quotaUser && quotaUser.onebound_quota" :id="quotaFormId" class="space-y-4" @submit.prevent="submitQuota">
-        <div class="space-y-1 rounded-xl border border-accent-200 bg-accent-50/70 p-3 text-sm dark:border-dark-700 dark:bg-dark-800/60">
-          <div>ERP 账号：<strong>{{ quotaUser.display_name }}</strong>（{{ quotaUser.email }}）</div>
-          <div>1688 买家：<strong>{{ quotaUser.onebound_quota.account_name || quotaUser.onebound_quota.member_id }}</strong>（{{ quotaUser.onebound_quota.member_id }}）</div>
-          <div class="tabular-nums">当前余额：<strong>{{ quotaUser.onebound_quota.balance }}</strong> 次</div>
-        </div>
-        <p
-          v-if="quotaUser.onebound_quota.shared_user_count > 1"
-          role="status"
-          class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
-        >
-          当前共有 {{ quotaUser.onebound_quota.shared_user_count }} 个 ERP 账号授权了同一个 1688 买家，本次调整将同步生效于这些账号。
-        </p>
-        <label class="block text-sm">
-          目标余额（次）
-          <input
-            v-model="quotaTarget"
-            data-testid="quota-target-input"
-            type="number"
-            min="0"
-            max="10000000"
-            step="1"
-            required
-            class="input mt-2 w-full tabular-nums"
-            :disabled="busy"
-          />
-        </label>
-        <p v-if="quotaPreview" class="text-xs text-accent-600 tabular-nums dark:text-accent-300">
-          <template v-if="quotaPreview.delta === 0">与当前余额一致，提交后不会写入新流水。</template>
-          <template v-else-if="quotaPreview.delta > 0">系统将自动记入 <strong>+{{ quotaPreview.delta }}</strong> 次调整流水。</template>
-          <template v-else>系统将自动记入 <strong>{{ quotaPreview.delta }}</strong> 次调整流水。</template>
-        </p>
-        <label class="block text-sm">
-          调整备注（可选）
-          <input
-            v-model="quotaNote"
-            data-testid="quota-note-input"
-            type="text"
-            maxlength="200"
-            placeholder="例如：手工补发初始采集额度"
-            class="input mt-2 w-full"
-            :disabled="busy"
-          />
-        </label>
-        <p v-if="quotaError" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ quotaError }}</p>
-      </form>
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="btn btn-outline" :disabled="busy" @click="closeQuotaDialog">取消</button>
-          <button type="submit" :form="quotaFormId" class="btn btn-primary" :disabled="busy || !quotaPreview">
-            {{ busy ? '保存中…' : '确认调整' }}
-          </button>
-        </div>
-      </template>
-    </WorkspaceDialog>
-  </main>
+    </template>
+    <template #overlays>
+      <WorkspaceDialog
+        :open="Boolean(quotaUser)"
+        title="调整万邦调用额度"
+        width="30rem"
+        :close-disabled="busy"
+        @close="closeQuotaDialog"
+      >
+        <form v-if="quotaUser && quotaUser.onebound_quota" :id="quotaFormId" class="space-y-4" @submit.prevent="submitQuota">
+          <div class="space-y-1 rounded-xl border border-accent-200 bg-accent-50/70 p-3 text-sm dark:border-dark-700 dark:bg-dark-800/60">
+            <div>ERP 账号：<strong>{{ quotaUser.display_name }}</strong>（{{ quotaUser.email }}）</div>
+            <div>1688 买家：<strong>{{ quotaUser.onebound_quota.account_name || quotaUser.onebound_quota.member_id }}</strong>（{{ quotaUser.onebound_quota.member_id }}）</div>
+            <div class="tabular-nums">当前余额：<strong>{{ quotaUser.onebound_quota.balance }}</strong> 次</div>
+          </div>
+          <p
+            v-if="quotaUser.onebound_quota.shared_user_count > 1"
+            role="status"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+          >
+            当前共有 {{ quotaUser.onebound_quota.shared_user_count }} 个 ERP 账号授权了同一个 1688 买家，本次调整将同步生效于这些账号。
+          </p>
+          <label class="block text-sm">
+            目标余额（次）
+            <input
+              v-model="quotaTarget"
+              data-testid="quota-target-input"
+              type="number"
+              min="0"
+              max="10000000"
+              step="1"
+              required
+              class="input mt-2 w-full tabular-nums"
+              :disabled="busy"
+            />
+          </label>
+          <p v-if="quotaPreview" class="text-xs text-accent-600 tabular-nums dark:text-accent-300">
+            <template v-if="quotaPreview.delta === 0">与当前余额一致，提交后不会写入新流水。</template>
+            <template v-else-if="quotaPreview.delta > 0">系统将自动记入 <strong>+{{ quotaPreview.delta }}</strong> 次调整流水。</template>
+            <template v-else>系统将自动记入 <strong>{{ quotaPreview.delta }}</strong> 次调整流水。</template>
+          </p>
+          <label class="block text-sm">
+            调整备注（可选）
+            <input
+              v-model="quotaNote"
+              data-testid="quota-note-input"
+              type="text"
+              maxlength="200"
+              placeholder="例如：手工补发初始采集额度"
+              class="input mt-2 w-full"
+              :disabled="busy"
+            />
+          </label>
+          <p v-if="quotaError" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ quotaError }}</p>
+        </form>
+        <template #footer>
+          <div class="flex justify-end gap-2">
+            <button type="button" class="btn btn-outline" :disabled="busy" @click="closeQuotaDialog">取消</button>
+            <button type="submit" :form="quotaFormId" class="btn btn-primary" :disabled="busy || !quotaPreview">
+              {{ busy ? '保存中…' : '确认调整' }}
+            </button>
+          </div>
+        </template>
+      </WorkspaceDialog>
+    </template>
+  </WorkspacePage>
 </template>

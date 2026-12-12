@@ -1,63 +1,49 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
-  PhArrowsClockwise,
   PhArrowsDownUp,
   PhBrowsers,
-  PhCheckCircle,
   PhLightning,
   PhListBullets,
-  PhMagnifyingGlass,
-  PhPlay,
   PhPlus,
-  PhSlidersHorizontal,
   PhSortAscending,
   PhSortDescending,
   PhSpinnerGap,
-  PhTrash,
-  PhX,
 } from '@phosphor-icons/vue'
 import { collectBatchStatusLabels } from '@/utils/collectQueue'
 import { formatDateTime } from '@/utils/format'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
-import type { CollectionLink, LinkMode } from '@/api/workflow/collectionLinks'
+import type { CollectionLink } from '@/api/workflow/collectionLinks'
 import type { CollectBatchStatus } from '@/types/workflow'
 
 const props = defineProps<{
+  position?: { top: number }
   rows: CollectionLink[]
   total: number
-  counts: Partial<Record<CollectBatchStatus, number>>
+  hasActiveFilters: boolean
   selectedId: string
   checkedIds: ReadonlySet<string>
   busy: boolean
   ready: boolean
 }>()
+const table = ref<InstanceType<typeof WorkspaceTable>>()
+onMounted(() => table.value?.restoreScroll())
+watch([() => props.rows, () => props.position], () => table.value?.restoreScroll(), { flush: 'post' })
 const emit = defineEmits<{
   select: [id: string]
   check: [id: string, checked: boolean]
   checkAll: [checked: boolean]
-  clearChecks: []
+  clearFilters: []
   run: [row: CollectionLink]
-  runBatch: [rows: CollectionLink[]]
-  changeModeChecked: []
-  removeChecked: []
   requestAdd: []
   openProduct: [id: string]
 }>()
-const search = defineModel<string>('search', { required: true })
-const status = defineModel<CollectBatchStatus | ''>('status', { required: true })
-const modeFilter = defineModel<LinkMode | ''>('modeFilter', { default: '' })
 const sort = defineModel<'none' | 'ascending' | 'descending'>('sort', { required: true })
 const timeSort = defineModel<'newest' | 'oldest'>('timeSort', { default: 'newest' })
 
-const matchCount = computed(() => Object.values(props.counts).reduce((sum, count) => sum + count, 0))
 const checkedRows = computed(() => props.rows.filter(row => props.checkedIds.has(row.id)))
 const checkedCount = computed(() => checkedRows.value.length)
 const allChecked = computed(() => checkedCount.value > 0 && checkedCount.value === props.rows.length)
-const checkedPendingRows = computed(() => checkedRows.value.filter(row => row.status === 'pending' || row.status === 'waiting_verification'))
-const checkedFailedRows = computed(() => checkedRows.value.filter(row => row.status === 'failed'))
-const checkedEditableCount = computed(() => checkedRows.value.filter(row => row.status !== 'running').length)
-const hasActiveFilters = computed(() => Boolean(search.value.trim() || status.value || modeFilter.value))
 
 function cycleSort() {
   sort.value = sort.value === 'none' ? 'ascending' : sort.value === 'ascending' ? 'descending' : 'none'
@@ -73,11 +59,6 @@ function toggleTimeSort() {
 function hostname(url: string) {
   try { return new URL(url).hostname } catch { return url }
 }
-function clearFilters() {
-  search.value = ''
-  status.value = ''
-  modeFilter.value = ''
-}
 function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' | 'info' | undefined {
   if (key === 'success') return 'success'
   if (key === 'failed') return 'danger'
@@ -88,111 +69,12 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
 </script>
 
 <template>
-  <section class="min-w-0">
-    <!-- 紧凑单层筛选与搜索栏（与草稿箱保持同一标签栏与控件规范，搜索框为组件内首个 input） -->
-    <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-accent-200/80 pb-2.5 dark:border-dark-700">
-      <nav class="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label="按状态筛选">
-        <button type="button" class="filter-tab" :aria-pressed="status === ''" @click="status = ''">
-          全部 <span class="tab-badge tabular-nums">{{ matchCount }}</span>
-        </button>
-        <button
-          v-for="(label, key) in collectBatchStatusLabels"
-          :key="key"
-          type="button"
-          class="filter-tab"
-          :aria-pressed="status === key"
-          @click="status = key"
-        >
-          {{ label }} <span class="tab-badge tabular-nums">{{ counts[key] || 0 }}</span>
-        </button>
-      </nav>
-
-      <div class="flex shrink-0 flex-wrap items-center gap-2">
-        <div class="relative w-48 sm:w-56">
-          <PhMagnifyingGlass aria-hidden="true" :size="15" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
-          <input
-            v-model="search"
-            type="search"
-            aria-label="搜索 URL 或商品名称"
-            placeholder="搜索 URL 或商品名称"
-            class="input h-8 !py-0 !pl-8 !pr-7 text-xs"
-          />
-          <button
-            v-if="search"
-            type="button"
-            aria-label="清空搜索"
-            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-accent-400 hover:bg-accent-100 hover:text-accent-700 dark:hover:bg-dark-800 dark:hover:text-accent-200"
-            @click="search = ''"
-          >
-            <PhX :size="12" aria-hidden="true" />
-          </button>
-        </div>
-        <select
-          v-model="modeFilter"
-          aria-label="按采集方式筛选"
-          class="input h-8 !w-auto !py-0 !pl-2.5 !pr-7 text-xs"
-        >
-          <option value="">全部方式</option>
-          <option value="browser">浏览器</option>
-          <option value="api">1688 API</option>
-        </select>
-      </div>
-    </div>
-
-    <!-- 勾选批量操作栏（统一仅作用于当前筛选中的勾选项） -->
-    <div
-      v-if="checkedIds.size"
-      class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200/80 bg-primary-50/70 px-3 py-2 text-xs dark:border-primary-500/25 dark:bg-primary-500/10"
-    >
-      <div class="flex items-center gap-2 font-medium text-primary-900 dark:text-primary-200">
-        <PhCheckCircle :size="15" weight="fill" class="text-primary-600 dark:text-primary-400" aria-hidden="true" />
-        <span class="tabular-nums">当前筛选已选 {{ checkedCount }} 条</span>
-        <span v-if="checkedCount !== checkedIds.size" class="text-primary-700/75 tabular-nums dark:text-primary-300/75">
-          （另 {{ checkedIds.size - checkedCount }} 条不在当前筛选中，不受批量操作影响）
-        </span>
-      </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <button
-          v-if="checkedPendingRows.length"
-          type="button"
-          class="ws-row-btn ws-row-btn--primary tabular-nums"
-          :disabled="busy"
-          @click="emit('runBatch', checkedPendingRows)"
-        >
-          <PhPlay :size="12" weight="fill" aria-hidden="true" />采集已选（{{ checkedPendingRows.length }}）
-        </button>
-        <button
-          v-if="checkedFailedRows.length"
-          type="button"
-          class="ws-row-btn tabular-nums"
-          :disabled="busy"
-          @click="emit('runBatch', checkedFailedRows)"
-        >
-          <PhArrowsClockwise :size="13" aria-hidden="true" />重试已选（{{ checkedFailedRows.length }}）
-        </button>
-        <button
-          type="button"
-          class="ws-row-btn"
-          :disabled="busy || !checkedEditableCount"
-          @click="emit('changeModeChecked')"
-        >
-          <PhSlidersHorizontal :size="13" aria-hidden="true" />改方式
-        </button>
-        <button
-          type="button"
-          class="ws-row-btn ws-row-btn--danger"
-          :disabled="busy || !checkedEditableCount"
-          @click="emit('removeChecked')"
-        >
-          <PhTrash :size="13" aria-hidden="true" />批量移除
-        </button>
-        <button type="button" class="ws-row-btn" @click="emit('clearChecks')">清空勾选</button>
-      </div>
-    </div>
-
+  <section class="collection-list min-w-0">
     <!-- 链接列表表格（与草稿箱保持一致的紧凑密度、12px 排版、单行时间与统一行内按钮） -->
     <WorkspaceTable
-      class="mt-3"
+      ref="table"
+      sticky-header
+      :position="position"
       caption="采集链接和状态"
       min-width="660px"
       :empty="!rows.length"
@@ -262,6 +144,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
       <tr
         v-for="row in rows"
         :key="row.id"
+        :data-row-key="row.id"
         class="group"
         data-clickable="true"
         :data-active="selectedId === row.id || undefined"
@@ -371,7 +254,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
               v-if="total && hasActiveFilters"
               type="button"
               class="btn btn-outline btn-sm"
-              @click="clearFilters"
+              @click="emit('clearFilters')"
             >
               清空筛选条件
             </button>
@@ -392,16 +275,9 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
 </template>
 
 <style scoped>
-.filter-tab {
-  @apply inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-accent-600 transition hover:bg-accent-100 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-white/5 dark:hover:text-white;
-}
-.filter-tab[aria-pressed='true'] {
-  @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
-}
-.tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
-}
-.filter-tab[aria-pressed='true'] .tab-badge {
-  @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;
+@media (height >= 560px) {
+  .collection-list { @apply flex h-full min-h-56 flex-col; }
+  .collection-list :deep(.ws-table-shell) { @apply flex min-h-32 flex-1 flex-col; }
+  .collection-list :deep(.ws-table-scroll) { @apply min-h-0 flex-1 overflow-auto; }
 }
 </style>

@@ -34,6 +34,7 @@ export const useOrderNotificationsStore = defineStore('order-notifications', () 
   const query = ref('')
   const filters = ref<OrderCenterFilters>({})
   const listActive = ref(false)
+  const position = ref({ top: 0 })
   let summaryGeneration = 0
   const platform = ref('')
   const state = ref('')
@@ -161,6 +162,7 @@ export const useOrderNotificationsStore = defineStore('order-notifications', () 
   }
   onScopeDispose(stop)
   async function filter(nextPlatform: string, nextState: string, nextOffset = 0) {
+    position.value = { top: 0 }
     platform.value = nextPlatform
     state.value = nextState
     offset.value = nextOffset
@@ -211,6 +213,7 @@ export const useOrderNotificationsStore = defineStore('order-notifications', () 
     query,
     filters,
     listActive,
+    position,
     integrations,
     platform,
     state,

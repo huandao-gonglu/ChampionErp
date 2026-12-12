@@ -92,39 +92,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
   }
 
   async function hydrateTab(key: string) {
-    if (key === 'dashboard') {
-      await combined.refreshProductsIndex()
-      return
-    }
-    if (key === 'library') {
-      if (combined.libraryLoaded.value) {
-        // 已有采集箱列表缓存时立即渲染，后台按短冷却窗口静默 SWR 校验（命中 304 零重绘）。
-        void combined.refreshProductsIndex('list', { silent: true, minIntervalMs: 3000 })
-        return
-      }
-      await combined.refreshProductsIndex('list')
-      return
-    }
-    if (key === 'drafts') {
-      if (combined.draftsLoaded.value) {
-        // 已有缓存列表时立即渲染，后台按短冷却窗口静默 SWR 校验（命中 304 零重绘）。
-        void combined.refreshDraftsIndex('all', { silent: true, minIntervalMs: 3000 })
-        return
-      }
-      await combined.refreshDraftsIndex('all')
-      return
-    }
     if (key === 'auth') await combined.loadAiConfig()
-  }
-
-  function prefetchDraftsIndex() {
-    if (combined.draftsLoaded.value) return
-    void combined.refreshDraftsIndex('all', { silent: true })
-  }
-
-  function prefetchLibraryRows() {
-    if (combined.libraryLoaded.value) return
-    void combined.refreshProductsIndex('list', { silent: true })
   }
 
   return {
@@ -137,8 +105,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
     collectDiagnostics: combined.collectDiagnostics,
     productsIndex: combined.productsIndex,
     draftsIndex: combined.draftsIndex,
-    selectedProductIds: combined.selectedProductIds,
-    selectedProducts: combined.selectedProducts,
     pricingInput: combined.pricingInput,
     pricingResult: combined.pricingResult,
     category: combined.category,
@@ -196,14 +162,6 @@ export const useWorkflowStore = defineStore('workflow', () => {
     cancelCollectionVerification: combined.cancelCollectionVerification,
     clearCollectedProduct: combined.clearCollectedProduct,
     saveCollectSettings: combined.saveCollectSettings,
-    productsRefreshing: combined.productsRefreshing,
-    libraryLoaded: combined.libraryLoaded,
-    draftsRefreshing: combined.draftsRefreshing,
-    draftsLoaded: combined.draftsLoaded,
-    refreshProductsIndex: combined.refreshProductsIndex,
-    refreshDraftsIndex: combined.refreshDraftsIndex,
-    prefetchDraftsIndex,
-    prefetchLibraryRows,
     loadProduct: combined.loadProduct,
     loadDraft: combined.loadDraft,
     acceptLoadedDraft: combined.acceptLoadedDraft,
@@ -221,11 +179,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     importProductsFromZip: combined.importProductsFromZip,
     exportSelectedDrafts: combined.exportSelectedDrafts,
     importDraftsFromZip: combined.importDraftsFromZip,
-    toggleProductSelection: combined.toggleProductSelection,
-    selectAllProducts: combined.selectAllProducts,
     claimProductsToDrafts: combined.claimProductsToDrafts,
-    generateCopyForSelectedProducts: combined.generateCopyForSelectedProducts,
-    enqueueSelectedProducts: combined.enqueueSelectedProducts,
     uploadReferenceImages: combined.uploadReferenceImages,
     clearSourceImages: combined.clearSourceImages,
     setMainImage: combined.setMainImage,

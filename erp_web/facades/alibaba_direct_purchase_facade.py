@@ -26,8 +26,8 @@ def create_service(context, *, client_factory=None) -> AlibabaDirectPurchaseServ
     )
 
 
-def state(*, context=None) -> dict:
-    return create_service(context or get_context()).state()
+def state(*, context=None, q="", payment="all", page=1, per_page=50) -> dict:
+    return create_service(context or get_context()).state(q=q, payment=payment, page=int(page), per_page=int(per_page))
 
 
 def addresses(*, refresh: bool = False, context=None) -> dict:

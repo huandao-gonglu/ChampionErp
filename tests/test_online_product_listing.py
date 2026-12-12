@@ -522,3 +522,19 @@ def test_yandex_price_edit_keeps_initial_published_at_and_local_publish_beats_pr
         assert service.store.get("yx-old").published_at_source == "price_updated"
     finally:
         service.close()
+
+
+def test_selection_is_intersection_across_pages_and_never_expands_group():
+    rows = [product(i, "A", raw_status="active" if i < 3 else "paused") for i in range(10)]
+    rows.extend(product(i, raw_status="active") for i in range(10, 40))
+    ids = tuple(row.id for row in rows[:10]) + ("id-39", "removed")
+    result = page(rows, selection_ids=ids, status="active")
+    assert result["groups"][0]["total_count"] == 10
+    assert result["groups"][0]["item_ids"] == list(ids[:3])
+    assert result["matched_ids"] == [*ids[:3], "id-39"]
+    assert result["hidden_ids"] == list(ids[3:10])
+    assert result["unavailable_ids"] == ["removed"]
+    assert all("snapshot" not in row for row in result["selected_items"])
+    reset = page(rows, page=99, clamp_page=True, selection_ids=tuple(result["matched_ids"]))
+    assert reset["page"] == 2
+    assert reset["matched_ids"] == result["matched_ids"]

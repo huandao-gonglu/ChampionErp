@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useListSessionsStore } from '@/stores/listSessions'
 import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import { useAppStore, type ThemePreference } from '@/stores/app'
 import { useAccountStore } from '@/stores/account'
 import PageHeader from '@/components/layout/PageHeader.vue'
+import ToolbarPopover from '@/components/layout/ToolbarPopover.vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import { providePageSaveAction, type PageSaveAction } from '@/composables/usePageSaveAction'
 import AboutSettingsPanel from '@/components/settings/AboutSettingsPanel.vue'
@@ -39,11 +41,19 @@ const tabs = computed(() => [
 ] as const)
 const section = ref<'general' | 'user_agents' | 'image_presets' | 'wechat' | 'watermark' | 'forbidden_categories' | 'tariffs' | 'managed' | 'yandex_warehouses' | 'about'>('general')
 const route = inject(routeLocationKey, undefined)
+const preference = useListSessionsStore().get('workflow:settings', () => ({ section: section.value }))
 watch(() => route?.query.settings_section, value => {
+  if (!value) value = preference.section
   if (value === 'managed') section.value = account.isAdmin ? 'managed' : 'general'
   else section.value = value === 'user_agents' || value === 'image_presets' || value === 'wechat' || value === 'about' || value === 'yandex_warehouses' || value === 'watermark' || value === 'forbidden_categories' || value === 'tariffs' ? value : 'general'
 }, { immediate: true })
 const activeTab = computed(() => tabs.value.find(tab => tab.key === section.value) || tabs.value[0])
+
+const sectionSearch = ref('')
+const matchingSections = computed(() => {
+  const query = sectionSearch.value.trim().toLowerCase()
+  return tabs.value.filter(tab => (tab.label + ' ' + tab.summary).toLowerCase().includes(query))
+})
 
 const hours = ref(5)
 const savedHours = ref<number | null>(null)
@@ -59,6 +69,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
     const clean = savedHours.value !== null && hours.value === savedHours.value
     return {
       label: saving.value ? '保存中…' : '保存设置',
+      dirty: savedHours.value !== null && !clean,
       disabled: loading.value || saving.value || savedHours.value === null || !valid.value || clean,
       busy: saving.value,
       title: saving.value ? '正在保存设置' : clean ? '当前没有未保存的修改' : undefined,
@@ -70,6 +81,16 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
   }
   return childSaveAction.value
 })
+const dirty = computed(() => (savedHours.value !== null && hours.value !== savedHours.value) || !!childSaveAction.value?.dirty)
+const busy = computed(() => saving.value || !!childSaveAction.value?.busy)
+const losesSection = computed(() => !!childSaveAction.value?.dirty)
+defineExpose({ dirty, busy, losesSection })
+function switchSection(next: typeof section.value) {
+  if (next === section.value || busy.value) return
+  if (losesSection.value && !window.confirm('当前设置尚未保存，切换后将放弃修改。继续切换？')) return
+  preference.section = next
+  section.value = next
+}
 async function load() {
   loading.value = true
   error.value = ''
@@ -81,7 +102,7 @@ async function load() {
   } finally { loading.value = false }
 }
 async function save() {
-  if (saving.value || savedHours.value === null || !valid.value) return
+  if (section.value !== 'general' || saving.value || savedHours.value === null || hours.value === savedHours.value || !valid.value) return
   saving.value = true
   error.value = message.value = ''
   try {
@@ -97,55 +118,72 @@ onMounted(load)
 
 <template>
   <section class="space-y-3">
-    <PageHeader sticky title="系统设置" :description="activeTab.summary">
+    <PageHeader sticky title="系统设置" :aria-description="activeTab.summary">
       <template v-if="pageSaveAction" #actions>
         <PageSaveButton :action="pageSaveAction" show-feedback />
       </template>
     </PageHeader>
-    <div class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
-      <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="系统设置分类" @keydown="focusTab">
+    <div class="min-w-0">
+      <nav class="list-tabs !mb-0 max-xl:!hidden border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="系统设置分类" @keydown="focusTab">
         <button
           v-for="tab in tabs"
           :id="`system-settings-tab-${tab.key}`"
           :key="tab.key"
           type="button"
-          class="max-w-full rounded-t-lg px-3 py-2 text-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
           :title="tab.summary"
-          :class="section === tab.key ? 'border border-primary-200 bg-white text-primary-700 shadow-sm dark:border-primary-500/40 dark:bg-dark-900 dark:text-primary-100' : 'border border-transparent text-accent-600 hover:bg-white/80 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-dark-900 dark:hover:text-white'"
           role="tab"
           v-bind="tabState(section === tab.key)"
           :aria-controls="`system-settings-panel-${tab.key}`"
-          @click="section = tab.key"
+          @click="switchSection(tab.key)"
         >
           <span class="font-semibold">{{ tab.label }}</span>
         </button>
       </nav>
-      <section v-if="section === 'user_agents'" id="system-settings-panel-user_agents" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-user_agents">
+      <div class="xl:hidden">
+        <ToolbarPopover :label="'选择分区 · ' + activeTab.label" :width="344" @update:open="sectionSearch = ''">
+          <template #trigger>{{ activeTab.label }}</template>
+          <template #default="{ close }">
+            <input v-model="sectionSearch" class="input mb-2" type="search" aria-label="搜索设置分区" placeholder="搜索设置分区" />
+            <button
+              v-for="tab in matchingSections" :key="tab.key" type="button"
+              class="block w-full rounded-md px-3 py-2 text-left hover:bg-accent-100 aria-current:bg-primary-50 dark:hover:bg-dark-700 dark:aria-current:bg-primary-900/30"
+              :aria-current="section === tab.key ? 'true' : undefined"
+              :disabled="busy"
+              @click="switchSection(tab.key); close()"
+            >
+              <span class="font-semibold">{{ tab.label }}</span>
+              <span class="muted block">{{ tab.summary }}</span>
+            </button>
+            <p v-if="!matchingSections.length" class="muted p-2">没有匹配的设置分区</p>
+          </template>
+        </ToolbarPopover>
+      </div>
+      <section v-if="section === 'user_agents'" id="system-settings-panel-user_agents" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-user_agents">
         <UserAgentsSettingsPanel />
       </section>
-      <section v-if="section === 'image_presets'" id="system-settings-panel-image_presets" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-image_presets">
+      <section v-if="section === 'image_presets'" id="system-settings-panel-image_presets" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-image_presets">
         <ImagePresetsSettingsPanel />
       </section>
-      <section v-if="section === 'wechat'" id="system-settings-panel-wechat" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-wechat">
+      <section v-if="section === 'wechat'" id="system-settings-panel-wechat" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-wechat">
         <WechatSettingsPanel />
       </section>
-      <section v-if="section === 'watermark'" id="system-settings-panel-watermark" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-watermark">
+      <section v-if="section === 'watermark'" id="system-settings-panel-watermark" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-watermark">
         <WatermarkSettingsPanel />
       </section>
-      <section v-if="section === 'forbidden_categories'" id="system-settings-panel-forbidden_categories" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-forbidden_categories">
+      <section v-if="section === 'forbidden_categories'" id="system-settings-panel-forbidden_categories" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-forbidden_categories">
         <ForbiddenCategoriesPanel :editable="account.isAdmin" />
       </section>
-      <section v-if="section === 'tariffs'" id="system-settings-panel-tariffs" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-tariffs">
+      <section v-if="section === 'tariffs'" id="system-settings-panel-tariffs" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-tariffs">
         <TariffSettingsPanel />
       </section>
       <section v-if="section === 'managed' && account.isAdmin" id="system-settings-panel-managed" class="mt-5 space-y-6" role="tabpanel" aria-labelledby="system-settings-tab-managed">
         <ManagedSettingsPanel />
         <ImageHostingSettingsPanel />
       </section>
-      <section v-if="section === 'about'" id="system-settings-panel-about" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-about">
+      <section v-if="section === 'about'" id="system-settings-panel-about" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-about">
         <AboutSettingsPanel />
       </section>
-      <section v-if="section === 'yandex_warehouses'" id="system-settings-panel-yandex_warehouses" class="mt-5" role="tabpanel" aria-labelledby="system-settings-tab-yandex_warehouses">
+      <section v-if="section === 'yandex_warehouses'" id="system-settings-panel-yandex_warehouses" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-yandex_warehouses">
         <YandexWarehouseSettings />
       </section>
       <section v-show="section === 'general'" id="system-settings-panel-general" class="mt-5 space-y-5" role="tabpanel" aria-labelledby="system-settings-tab-general">

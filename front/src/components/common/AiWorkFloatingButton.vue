@@ -7,10 +7,12 @@ import { workflowNavItems } from '@/constants/navigation'
 import { useFloatingDrag } from '@/composables/useFloatingDrag'
 import { useAiChatStore } from '@/stores'
 
+const props = defineProps<{ sidebarWidth?: number }>()
 const route = useRoute()
 const chatStore = useAiChatStore()
 const floatingElement = ref<HTMLElement | null>(null)
-const floatingDrag = useFloatingDrag(floatingElement)
+const floatingDrag = useFloatingDrag(floatingElement, computed(() => route.name === 'WorkflowHome' ? props.sidebarWidth || 0 : 0))
+const dockWidth = floatingDrag.dockWidth
 const pointerWithin = ref(false)
 const focusWithin = ref(false)
 const isPinned = ref(false)
@@ -104,7 +106,7 @@ onBeforeUnmount(() => {
     v-if="shouldRender"
     ref="floatingElement"
     data-testid="ai-work-floating"
-    class="fixed bottom-5 right-5 z-[70] size-14"
+    class="fixed z-[70] size-14"
     :style="floatingDrag.style.value"
     @mouseenter="handleMouseEnter"
     @mouseleave="handleMouseLeave"
@@ -192,8 +194,11 @@ onBeforeUnmount(() => {
       aria-controls="ai-work-floating-panel"
       :title="toggleTitle"
       data-testid="ai-work-floating-toggle"
-      class="relative flex size-14 shrink-0 touch-none select-none items-center justify-center rounded-full border border-white/60 bg-primary-600 text-white shadow-xl shadow-primary-950/25 transition-colors duration-200 hover:bg-primary-700 hover:shadow-2xl hover:shadow-primary-950/30 focus:outline-none focus-visible:ring-4 focus-visible:ring-primary-300 dark:border-primary-300/20"
-      :class="floatingDrag.dragging.value ? 'cursor-grabbing' : 'cursor-grab'"
+      class="relative flex size-full shrink-0 touch-none select-none items-center justify-center gap-2 border transition-colors focus-visible:ring-4 focus-visible:ring-primary-300"
+      :class="[
+        floatingDrag.dragging.value ? 'cursor-grabbing' : 'cursor-grab',
+        dockWidth ? 'rounded-lg border-primary-200 bg-primary-50 text-primary-800 hover:bg-primary-100 dark:border-primary-500/30 dark:bg-primary-500/10 dark:text-primary-300 dark:hover:bg-primary-500/20' : 'rounded-full border-white/60 bg-primary-600 text-white shadow-xl hover:bg-primary-700 dark:border-primary-300/20',
+      ]"
       @pointerdown="floatingDrag.start"
       @lostpointercapture="floatingDrag.cancel"
       @click.capture="floatingDrag.handleClick"
@@ -211,7 +216,7 @@ onBeforeUnmount(() => {
         aria-hidden="true"
         viewBox="0 0 24 24"
         fill="none"
-        class="size-7"
+        :class="dockWidth ? 'size-5' : 'size-7'"
         stroke="currentColor"
         stroke-width="1.8"
         stroke-linecap="round"
@@ -223,6 +228,7 @@ onBeforeUnmount(() => {
         <path d="M18.5 17.5v3" />
         <path d="M17 19h3" />
       </svg>
+      <span v-if="dockWidth > 40" class="text-sm font-semibold">AI 助手</span>
     </RouterLink>
   </div>
 </template>

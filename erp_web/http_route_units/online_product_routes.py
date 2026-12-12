@@ -30,6 +30,11 @@ def handle_change(handler):
     handler.send_json(result, status)
 
 
+def handle_selection(handler):
+    result, status = online_product_facade.mutate("selection", validate_request_payload(handler.read_body(), endpoint=handler.path))
+    handler.send_json(result, status)
+
+
 def handle_change_batch_preview(handler):
     result, status = online_product_facade.mutate("change-batch/preview", validate_request_payload(handler.read_body(), endpoint=handler.path))
     handler.send_json(result, status)
@@ -79,6 +84,7 @@ POST_HANDLERS = {
     "/api/online-products/refresh-detail": handle_refresh_detail,
     "/api/online-products/sync": handle_sync,
     "/api/online-products/change": handle_change,
+    "/api/online-products/selection": handle_selection,
     "/api/online-products/change-batch/preview": handle_change_batch_preview,
     "/api/online-products/change-batch": handle_change_batch,
     "/api/online-products/reconcile": handle_reconcile,

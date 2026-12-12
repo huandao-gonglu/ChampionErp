@@ -604,7 +604,7 @@ export function useDraftImageWorkbench(options: {
     }
   }
   return {
-    busy, checking, batch, skuInspection, notice, undoLabel, redoLabel, start, resumeTranslation, resumeImageSet, add, upload, confirmKeep, resetOriginal, planSet, generateSet,
+    busy, saving, checking, batch, skuInspection, notice, undoLabel, redoLabel, start, resumeTranslation, resumeImageSet, add, upload, confirmKeep, resetOriginal, planSet, generateSet,
     applySet: (refs: DraftImageRef[], skuPageKeys: string[] = []) => {
       const current = batch.value
       if (!current?.image_set || (!refs.length && !skuPageKeys.length)) return

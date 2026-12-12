@@ -17,7 +17,7 @@ import re
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -1682,6 +1682,7 @@ class ErpDatabase:
         draft_ids: Iterable[str],
         *,
         delete_products: bool = False,
+        verify=None,
     ) -> dict[str, list[str]]:
         """在单个写事务内批量删除草稿；可选一并删除严格 1 对 1 的在库采集商品，并清理孤儿商品。"""
         ordered_pairs: list[tuple[str, str]] = []
@@ -1708,6 +1709,11 @@ class ErpDatabase:
         with self._write_lock:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if verify:
+                    verify(conn)
+                states = self.draft_publish_states(slugs, connection=conn)
+                if any(state == "publishing" for state in states.values()):
+                    raise ValueError("草稿正在发布，无法删除。")
                 rows = conn.execute(
                     """
                     SELECT draft_id, product_id
@@ -2156,12 +2162,12 @@ class ErpDatabase:
             items.append(item)
         return items
 
-    def draft_publish_states(self, draft_ids: list[str]) -> dict[str, str]:
+    def draft_publish_states(self, draft_ids: list[str], *, connection=None) -> dict[str, str]:
         """批量查询指定草稿当前的真实发布态（unpublished / publishing / publish_failed / published）。"""
         unique_ids = list(dict.fromkeys(_slug(str(item or "").strip()) for item in draft_ids if str(item or "").strip()))
         if not unique_ids:
             return {}
-        with self._connect() as conn:
+        with nullcontext(connection) if connection is not None else self._connect() as conn:
             jobs_by_draft = self._load_draft_publish_jobs_map(conn, unique_ids)
             rows = conn.execute(
                 """
@@ -2223,7 +2229,7 @@ class ErpDatabase:
             )
             summaries[job_id] = summary
             updates.append((json_dumps(summary), job_id))
-        if updates:
+        if updates and not conn.in_transaction:
             try:
                 with self._write_lock:
                     with self._connect() as write_conn:
@@ -2333,8 +2339,8 @@ class ErpDatabase:
                 result.setdefault(row_draft_id, []).append((row_platform, status_val))
         return result
 
-    def list_product_records(self, limit: int = 2000, *, list_only: bool = False) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+    def list_product_records(self, limit: int | None = 2000, *, list_only: bool = False, connection=None, ids=None) -> list[dict[str, Any]]:
+        with nullcontext(connection) if connection is not None else self._connect() as conn:
             detail_column = "" if list_only else "p.product_json -> '$.publish_preview.mercadolibre.ok' AS precheck_json,"
             rows = conn.execute(
                 f"""
@@ -2348,10 +2354,11 @@ class ErpDatabase:
                        ) AS main_image
                 FROM products p
                 WHERE p.in_library != 0
-                ORDER BY p.updated_at DESC
+                {"AND p.product_id IN (SELECT value FROM json_each(?))" if ids is not None else ""}
+                ORDER BY p.updated_at DESC, p.product_id
                 LIMIT ?
                 """,
-                (max(1, int(limit or 2000)),),
+                (*([json_dumps(ids)] if ids is not None else []), -1 if limit is None else max(1, int(limit or 2000))),
             ).fetchall()
             if list_only:
                 product_ids = [row["product_id"] for row in rows]
@@ -2607,7 +2614,7 @@ class ErpDatabase:
             )
             summaries[draft_id] = summary
             updates.append((json_dumps(summary), draft_id))
-        if updates:
+        if updates and not conn.in_transaction:
             try:
                 with self._write_lock:
                     with self._connect() as write_conn:
@@ -2622,22 +2629,23 @@ class ErpDatabase:
                 pass
         return summaries
 
-    def list_draft_rows(self, scope: str = "active", limit: int = 2000) -> list[dict[str, Any]]:
+    def list_draft_rows(self, scope: str = "active", limit: int | None = 2000, *, connection=None, ids=None) -> list[dict[str, Any]]:
         """草稿箱仅读取轻量列与写时投影 list_summary_json，绝不扫描 draft_json 大字段。"""
-        resolved_limit = max(1, int(limit or 2000))
-        with self._connect() as conn:
-            jobs_by_draft = self._load_draft_publish_jobs_map(conn)
-            rows = conn.execute("""
+        resolved_limit = None if limit is None else max(1, int(limit or 2000))
+        with nullcontext(connection) if connection is not None else self._connect() as conn:
+            jobs_by_draft = self._load_draft_publish_jobs_map(conn, ids)
+            rows = conn.execute(f"""
                 SELECT d.draft_id, d.product_id, d.platform, d.site, d.status AS raw_status,
                        d.created_at, d.updated_at, d.list_summary_json,
                        coalesce(nullif(p.title, ''), json_extract(p.product_json, '$.name'), '') AS product_title,
-                       p.source_platform, p.source_url, p.in_library AS product_in_library,
+                       p.source_platform, p.source_url, p.in_library AS product_in_library, p.updated_at AS product_updated_at,
                        (SELECT coalesce(nullif(m.local_path, ''), nullif(m.preview_url, ''), m.url)
                         FROM media_assets m WHERE m.product_id = d.product_id
                         ORDER BY m.is_main DESC, m.sort_order, m.id LIMIT 1) AS main_image
                 FROM platform_drafts d JOIN products p ON p.product_id = d.product_id
+                {"WHERE d.product_id IN (SELECT product_id FROM platform_drafts WHERE draft_id IN (SELECT value FROM json_each(?)))" if ids is not None else ""}
                 ORDER BY d.created_at DESC, d.rowid DESC
-            """).fetchall()
+            """, (json_dumps(ids),) if ids is not None else ()).fetchall()
 
             draft_counts_by_product: dict[str, int] = {}
             parsed_summaries: dict[str, dict[str, Any]] = {}
@@ -2778,6 +2786,7 @@ class ErpDatabase:
                 "source_product_id": str(summary.get("source_product_id") or "").strip() or product_id,
                 "product_draft_count": draft_counts_by_product.get(product_id, 0),
                 "product_in_library": bool(row["product_in_library"]),
+                "product_updated_at": row["product_updated_at"],
                 "_progress_facts": {
                     "title": title_val.strip(),
                     "has_description": bool(summary.get("has_description")),
@@ -2792,7 +2801,7 @@ class ErpDatabase:
                 },
             }
             items.append(item)
-            if len(items) >= resolved_limit:
+            if resolved_limit is not None and len(items) >= resolved_limit:
                 break
         return items
 
@@ -2969,7 +2978,7 @@ class ErpDatabase:
             conn.commit()
             return cursor.rowcount > 0
 
-    def remove_products_from_library(self, product_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    def remove_products_from_library(self, product_ids: Iterable[str], *, verify=None) -> dict[str, dict[str, Any]]:
         """在单个写事务内批量移出采集箱商品：无关联草稿物理删除，有关联草稿仅置 in_library=false。"""
         ordered_ids: list[str] = []
         seen: set[str] = set()
@@ -2984,6 +2993,8 @@ class ErpDatabase:
         with self._write_lock:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if verify:
+                    verify(conn)
                 product_rows = conn.execute(
                     """
                     SELECT product_id, json_type(product_json, '$.in_library') AS in_library_type
@@ -4078,6 +4089,7 @@ class ErpDatabase:
     def list_pydantic_message_histories(
         self,
         limit: int = 50, *, chats_only: bool = False, offset: int = 0, pinned_ids=(),
+        query: str = "", title_matches=(), pinned_only: bool = False,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -4086,11 +4098,14 @@ class ErpDatabase:
                 FROM pydantic_message_histories
                 WHERE conversation_id NOT GLOB 'chat_reply_*'
                   AND (NOT ? OR conversation_id GLOB 'conversation_global_chat_*')
+                  AND (NOT ? OR conversation_id IN (SELECT value FROM json_each(?)))
+                  AND (? = '' OR instr(lower(conversation_id), lower(?)) OR conversation_id IN (SELECT value FROM json_each(?)))
                 ORDER BY conversation_id IN (SELECT value FROM json_each(?)) DESC,
                          updated_at DESC, conversation_id DESC
                 LIMIT ? OFFSET ?
                 """,
-                (chats_only, json.dumps(list(pinned_ids)), max(1, int(limit or 50)), offset),
+                (chats_only, pinned_only, json.dumps(list(pinned_ids)), query, query,
+                 json.dumps(list(title_matches)), json.dumps(list(pinned_ids)), max(1, int(limit or 50)), offset),
             ).fetchall()
         return [
             {

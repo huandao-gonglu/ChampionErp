@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListSessionsStore } from '@/stores/listSessions'
 import { focusTab, tabState } from '@/utils/tabNavigation'
 import { desktopOperationReason, hasLocalOperations, modelOperationReason } from '@/utils/desktop'
 import { formatDateTime } from '@/utils/format'
@@ -93,11 +94,14 @@ const isAdmin = computed(() => Boolean(accountStore?.isAdmin))
 type AuthSettingsTab = 'ai_models' | 'ai_bindings' | 'stores' | 'crossborderbus' | 'alibaba'
 const activeAuthSettingsTab = ref<AuthSettingsTab>('ai_models')
 const authRoute = inject(routeLocationKey, undefined)
+const preference = activePinia ? useListSessionsStore(activePinia).get('workflow:auth', () => ({ section: activeAuthSettingsTab.value })) : null
 const validAuthSections = new Set<AuthSettingsTab>(['ai_models', 'ai_bindings', 'stores', 'crossborderbus', 'alibaba'])
 watch(() => authRoute?.query.auth_section, section => {
   const value = Array.isArray(section) ? section[0] : section
   if (value && validAuthSections.has(value as AuthSettingsTab)) {
     activeAuthSettingsTab.value = value as AuthSettingsTab
+  } else {
+    activeAuthSettingsTab.value = preference?.section || 'ai_models'
   }
 }, { immediate: true })
 const selectedAiModelIndex = ref(0)
@@ -2060,14 +2064,15 @@ const savedBindingsSnapshot = computed(() => JSON.stringify(
   formatBindingPayload(normalizeUseCaseBindings(props.aiConfig.ai_use_case_bindings || props.appConfig.ai_use_case_bindings)),
 ))
 const aiBindingsDirty = computed(() => JSON.stringify(bindingPayload()) !== savedBindingsSnapshot.value)
-const selectedStoreDirty = computed(() => {
-  const current = selectedStorePlatform.value === 'mercadolibre'
+function storeChanged(platform: Marketplace) {
+  const current = platform === 'mercadolibre'
     ? JSON.stringify([form.mlAppId, form.mlClientSecret, form.mlRedirectUri])
-    : selectedStorePlatform.value === 'yandex'
+    : platform === 'yandex'
       ? JSON.stringify([form.yandexApiToken, form.yandexCampaignId])
       : JSON.stringify([form.ozonClientId, form.ozonApiKey])
-  return current !== (savedStoreFormSnapshot.value[selectedStorePlatform.value] ?? '')
-})
+  return current !== (savedStoreFormSnapshot.value[platform] ?? '')
+}
+const selectedStoreDirty = computed(() => storeChanged(selectedStorePlatform.value))
 const isStoreSaving = computed(() => (props.storeSaving !== undefined ? props.storeSaving : props.loading))
 watch(() => Boolean(props.modelsSaving), (saving, previous) => {
   if (previous && !saving && pendingSave.value && pendingSave.value.tab !== 'stores') {
@@ -2162,11 +2167,22 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
   }
   return null
 })
+const dirty = computed(() => aiModelsDirty.value || aiBindingsDirty.value || !!childSaveAction.value?.dirty ||
+  (['mercadolibre', 'yandex', 'ozon'] as Marketplace[]).some(storeChanged))
+const busy = computed(() => !!props.modelsSaving || isStoreSaving.value || !!childSaveAction.value?.busy)
+const losesSection = computed(() => !!childSaveAction.value?.dirty)
+defineExpose({ dirty, busy, losesSection })
+function switchSection(next: AuthSettingsTab) {
+  if (next === activeAuthSettingsTab.value || busy.value) return
+  if (losesSection.value && !window.confirm('当前授权设置尚未保存，切换后将放弃修改。继续切换？')) return
+  if (preference) preference.section = next
+  activeAuthSettingsTab.value = next
+}
 </script>
 
 <template>
   <div class="space-y-3">
-    <PageHeader sticky title="授权配置" :description="activeAuthSettingsTabMeta.summary">
+    <PageHeader sticky title="授权配置" :aria-description="activeAuthSettingsTabMeta.summary">
       <template v-if="pageSaveAction" #actions>
         <PageSaveButton :action="pageSaveAction" show-feedback />
       </template>
@@ -2201,19 +2217,17 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
       </template>
     </WorkspaceDialog>
 
-    <section class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
-      <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="授权配置分类" @keydown="focusTab">
+    <section class="min-w-0">
+      <nav class="list-tabs !mb-0 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="授权配置分类" @keydown="focusTab">
         <button
           v-for="tab in authSettingsTabs"
           :key="tab.key"
           type="button"
-          class="max-w-full rounded-t-lg px-3 py-2 text-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
           :title="tab.summary"
-          :class="activeAuthSettingsTab === tab.key ? 'border border-primary-200 bg-white text-primary-700 shadow-sm dark:border-primary-500/40 dark:bg-dark-900 dark:text-primary-100' : 'border border-transparent text-accent-600 hover:bg-white/80 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-dark-900 dark:hover:text-white'"
           role="tab"
           v-bind="tabState(activeAuthSettingsTab === tab.key)"
           :data-testid="`auth-settings-tab-${tab.key}`"
-          @click="activeAuthSettingsTab = tab.key"
+          @click="switchSection(tab.key)"
         >
           <span class="font-semibold">{{ tab.label }}</span>
           <span
@@ -2246,7 +2260,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
         </button>
       </div>
 
-      <div class="mt-5">
+      <div class="mt-3">
         <section v-show="activeAuthSettingsTab === 'ai_models'" class="relative rounded-lg border border-accent-200 bg-accent-50 p-4 dark:border-dark-700 dark:bg-dark-950/70">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>

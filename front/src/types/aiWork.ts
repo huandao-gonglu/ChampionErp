@@ -11,6 +11,7 @@ export interface PydanticConversationSummary {
 export interface PydanticConversationListResponse {
   ok: boolean
   conversations: PydanticConversationSummary[]
+  has_more?: boolean
 }
 
 export interface PydanticConversationDetailResponse {

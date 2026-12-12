@@ -13,6 +13,7 @@ import {
 
 export interface PageSaveAction {
   label: string
+  dirty?: boolean
   disabled?: boolean
   busy?: boolean
   title?: string

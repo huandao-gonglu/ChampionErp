@@ -232,7 +232,7 @@
   }
 
   .page-save-btn {
-    @apply !min-h-9 shrink-0 whitespace-nowrap !rounded-lg !px-3.5 !py-1.5 text-sm;
+    @apply !min-h-10 shrink-0 whitespace-nowrap !rounded-lg !px-3.5 !py-1.5 text-sm;
   }
 
   .page-save-btn[aria-busy='true'] {
@@ -645,3 +645,46 @@
     -webkit-text-fill-color: currentColor;
   }
 }
+
+/* 工作台仅约束列表正文；文档与短窗口按自然高度展开。 */
+.workspace-page { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 1rem; }
+.workspace-page > :not(.workspace-page__body) { flex-shrink: 0; }
+.workspace-page__body { min-width: 0; min-height: 0; }
+.workspace-page--list { flex: 1; }
+.workspace-page--list > .workspace-page__body { display: flex; flex: 1; flex-direction: column; min-height: 12rem; }
+.workspace-page--list > .workspace-page__body > .ws-table-shell { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.workspace-page--list > .workspace-page__body > .ws-table-shell > .ws-table-scroll { min-height: 0; flex: 1; overflow: auto; }
+.workspace-page--list .ws-table__footer { flex-shrink: 0; flex-wrap: wrap; gap: 0.5rem; }
+.workspace-page--document > .workspace-page__body { display: flex; flex-direction: column; gap: 1rem; }
+@media (height < 560px) {
+  .workspace-page--list > .workspace-page__body > .ws-table-shell > .ws-table-scroll { flex: none; }
+}
+
+/* 列表的状态和查询共用第二行。窄窗口先换行，再允许状态栏横向滚动。 */
+.workspace-page--list { gap: 10px; }
+.workspace-page--list > div:empty { display: none; }
+.list-tools {
+  @apply flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-accent-200 dark:border-dark-700;
+  padding-bottom: 8px;
+}
+.list-tabs {
+  @apply flex min-w-0 max-w-full items-center gap-4 overflow-x-auto;
+  margin-bottom: -9px;
+  scrollbar-width: thin;
+}
+.list-tabs > button {
+  @apply inline-flex h-12 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent pb-2 text-sm font-medium text-accent-600 transition-colors hover:text-accent-950 focus-visible:outline-offset-[-2px] disabled:opacity-60 dark:text-accent-300 dark:hover:text-white;
+}
+.list-tabs > button:is([aria-pressed=true], [aria-selected=true], [aria-current=page]) {
+  @apply border-primary-600 font-semibold text-primary-700 dark:border-primary-400 dark:text-primary-300;
+}
+.list-tabs .tab-badge {
+  @apply inline-flex min-w-5 items-center justify-center rounded-sm bg-accent-200/70 px-1.5 py-0.5 text-xs font-medium tabular-nums text-accent-600 dark:bg-dark-800 dark:text-accent-300;
+}
+.list-tabs > button:is([aria-pressed=true], [aria-selected=true], [aria-current=page]) .tab-badge {
+  @apply bg-primary-100 text-primary-800 dark:bg-primary-500/20 dark:text-primary-200;
+}
+.control-row .btn.toolbar-icon, .btn.toolbar-icon { @apply size-10 shrink-0 p-0; }
+.list-tools .btn { @apply whitespace-nowrap px-3; }
+.list-tools .control-row { @apply max-w-full; }
+.list-tools select { max-width: min(13rem,100%); }

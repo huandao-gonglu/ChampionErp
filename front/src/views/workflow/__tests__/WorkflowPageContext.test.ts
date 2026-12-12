@@ -1,3 +1,4 @@
+import * as pages from '@/api/workflow/catalogPage'
 import { shallowMount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -16,6 +17,7 @@ import { createEmptyDraftDetail, createEmptyProduct } from '@/constants/initialS
 import { useWorkflowStore } from '@/stores/workflow'
 import { useWorkflowCatalogStore } from '@/stores/workflow/catalog'
 import { useAiPageContextStore } from '@/stores/aiPageContext'
+import { useAccountStore } from '@/stores/account'
 import type { DraftIndexItem } from '@/types/workflow'
 
 beforeEach(() => {
@@ -27,7 +29,48 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-it('关闭任务详情时移除任务深链，保留当前任务队列及业务来源', async () => {
+it('账号和用户管理共用工作台导航，按角色提供入口，切回业务页时正常加载', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const account = useAccountStore()
+  account.user = { id: 'a', email: 'a@example.com', display_name: '管理员', role: 'admin', status: 'enabled', created_at: 0, updated_at: 0 }
+  const workflow = useWorkflowStore()
+  vi.spyOn(workflow, 'loadState').mockResolvedValue(undefined)
+  vi.spyOn(workflow, 'hydrateTab').mockResolvedValue(undefined)
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/', name: 'WorkflowHome', component: WorkflowView },
+  ] })
+  await router.push('/?tab=account')
+  const wrapper = shallowMount(WorkflowView, {
+    global: { plugins: [pinia, router], stubs: { AppSidebar: false } },
+  })
+  try {
+    const sidebar = wrapper.get('aside')
+    const mobile = wrapper.get('select[aria-label="工作区导航"]')
+    expect(sidebar.get('[aria-current="page"]').text()).toBe('管理员')
+    expect(wrapper.findComponent({ name: 'PersonalAccountView' }).exists()).toBe(true)
+    await sidebar.get('[aria-label="用户管理"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/?tab=adminUsers')
+    expect(sidebar.get('[aria-current="page"]').text()).toBe('用户管理')
+    expect((mobile.element as HTMLSelectElement).value).toBe('adminUsers')
+    expect(wrapper.findComponent({ name: 'AccountUsersView' }).exists()).toBe(true)
+    expect(useAiPageContextStore().current).toBeNull()
+    expect(workflow.loadState).not.toHaveBeenCalled()
+    await mobile.setValue('account')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/?tab=account')
+    account.user.role = 'user'
+    await wrapper.vm.$nextTick()
+    expect(sidebar.find('[aria-label="用户管理"]').exists()).toBe(false)
+    expect(mobile.find('option[value="adminUsers"]').exists()).toBe(false)
+    await sidebar.get('[aria-label="仪表盘"]').trigger('click')
+    await flushPromises()
+    expect(workflow.hydrateTab).toHaveBeenCalledWith('dashboard')
+  } finally { wrapper.unmount() }
+})
+
+it('关闭任务详情时移除任务深链，恢复进入前的任务队列', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const workflow = useWorkflowStore()
@@ -45,7 +88,7 @@ it('关闭任务详情时移除任务深链，保留当前任务队列及业务�
     expect(wrapper.getComponent(TaskQueuePanel).props('initialTaskId')).toBe('online:sync-1')
     wrapper.getComponent(TaskQueuePanel).vm.$emit('close-task')
     await flushPromises()
-    expect(router.currentRoute.value.query).toEqual({ tab: 'publish', source: 'online' })
+    expect(router.currentRoute.value.query).toEqual({ tab: 'publish' })
     expect(wrapper.getComponent(TaskQueuePanel).props('initialTaskId')).toBe('')
   } finally { wrapper.unmount() }
 })
@@ -57,22 +100,28 @@ it('直接进入草稿箱时并行读取配置和列表，列表刷新期间仍�
   const row = normalizeDraftMutation({ draftsIndex: [{ draft_id: 'd', platform: 'yandex' }] }).draftsIndex[0]
   workflow.draftsIndex = [row]
   let finishSettings!: () => void
-  let finishList!: (rows: DraftIndexItem[]) => void
+
   const settings = vi.spyOn(stateApi, 'fetchState').mockImplementationOnce(() => new Promise(resolve => {
     finishSettings = () => resolve({ schemaVersion: 1, appConfig: {}, storeConfig: {}, storeAuthSummary: {}, outputDir: '', platformOptions: [] })
   })).mockResolvedValue({ schemaVersion: 1, appConfig: {}, storeConfig: {}, storeAuthSummary: {}, outputDir: '',
     platformOptions: [], product: createEmptyProduct(), imagePool: [] })
-  const index = vi.spyOn(catalogApi, 'fetchDraftsIndex').mockImplementationOnce(() => new Promise(resolve => { finishList = resolve }))
+  const index = vi.spyOn(pages, 'readCatalogPage').mockResolvedValue({
+    items: [row], selected: [], ids: [], page: 1, total: 1, counts: {}, preparation: {}, sources: [],
+  })
   vi.spyOn(catalogApi, 'fetchProductsIndex').mockResolvedValue([])
   const detail = vi.spyOn(catalogApi, 'loadDraft').mockResolvedValue(normalizeDraftMutation({ draft: { draft_id: 'd', platform: 'yandex' } }))
   vi.spyOn(draftImagesApi, 'fetchDraftImageState').mockResolvedValue({ unchanged: true, batch: null })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
-  const wrapper = shallowMount(WorkflowView, { global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false, WorkspaceTable: false } } })
+  const wrapper = shallowMount(WorkflowView, { global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false, WorkspacePage: false, PageHeader: false, WorkspaceTable: false } } })
   try {
     expect(settings.mock.calls).toEqual([[true]])
     expect(index).toHaveBeenCalledOnce()
     expect(detail).not.toHaveBeenCalled()
+    await flushPromises()
+    index.mockReturnValueOnce(new Promise(() => {}))
+    await wrapper.get('header button:last-child').trigger('click')
+    await flushPromises()
     const edit = wrapper.findAll('button').find(button => button.text() === '编辑')!
     expect(edit.element.disabled).toBe(false)
     await edit.trigger('click')
@@ -80,16 +129,16 @@ it('直接进入草稿箱时并行读取配置和列表，列表刷新期间仍�
     expect(detail.mock.calls).toEqual([['d']])
     expect(workflow.draftsIndex).toEqual([row])
     finishSettings()
-    finishList([row])
+
     await flushPromises()
     wrapper.getComponent({ name: 'DraftWorkspacePanel' }).vm.$emit('close')
     await router.push('/?tab=library')
     await flushPromises()
     expect(settings.mock.calls).toEqual([[true]])
-    expect(catalogApi.fetchProductsIndex).toHaveBeenCalledWith('list')
+    expect(catalogApi.fetchProductsIndex).not.toHaveBeenCalled()
     await router.push('/')
     await flushPromises()
-    expect(settings.mock.calls).toEqual([[true], [false]])
+    expect(settings.mock.calls).toEqual([[true]])
   } finally { wrapper.unmount() }
 })
 
@@ -115,13 +164,15 @@ it('真实工作台先传勾选范围，打开和切换编辑草稿后优先传�
     mainImage: '', sourcePlatform: '1688', sourceUrl: '', categoryId: '', categoryPath: '',
     publishStatus: '', createdAt: '', updatedAt: '', productFilePath: '', raw: {},
   }))
-  catalog.draftsIndex = rows
+  vi.spyOn(pages, 'readCatalogPage').mockImplementation(async (_, __, ids) => ({
+    items: rows, selected: rows.filter(row => ids.includes(row.draftId)), ids, page: 1, total: rows.length, counts: {}, preparation: {}, sources: [],
+  }))
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', name: 'WorkflowHome', component: WorkflowView },
   ] })
   await router.push('/?tab=drafts')
   const wrapper = shallowMount(WorkflowView, {
-    global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false, WorkspaceTable: false } },
+    global: { plugins: [pinia, router], stubs: { DraftBoxPanel: false, WorkspacePage: false, PageHeader: false, WorkspaceTable: false } },
   })
   try {
     await flushPromises()
@@ -179,7 +230,7 @@ it('重新加载草稿后，图片编辑和 SKU 详情都使用该次返回的�
   ] })
   await router.push('/?tab=drafts')
   const wrapper = shallowMount(WorkflowView, { global: { plugins: [pinia, router], stubs: {
-    DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftSkuPanel: false,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftSkuPanel: false,
     SkuCollapsibleSection: false, SkuImagePicker: false, Teleport: true,
   } } })
   const button = (label: string) => wrapper.findAll('button').find(node => node.text() === label)!
@@ -219,7 +270,7 @@ it.each(['edit', 'translate'] as const)('仅恢复草稿图片 %s 确认框时�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const wrapper = shallowMount(WorkflowView, { global: { plugins: [pinia, router], stubs: {
-    DraftWorkspacePanel: false, DraftImageWorkbench: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, WorkspaceDialog: false, Teleport: true,
   } } })
   try {
     receivedDesktopHandoff.value = { requestId: 'draft-image-edit', target: '/?tab=drafts', state: { workflow: {
@@ -268,7 +319,7 @@ it('网页确认翻译后桌面等待任务状态再提交，重复唤起复用�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const mountView = () => shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    DraftWorkspacePanel: false, DraftImageWorkbench: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, WorkspaceDialog: false, Teleport: true,
   } } })
   let wrapper = mountView()
   try {
@@ -357,7 +408,7 @@ it('网页规划并编辑套图后交接桌面，桌面等待状态后打开套�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const mountView = () => shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
   } } })
   let wrapper = mountView()
   try {
@@ -453,7 +504,7 @@ it('套图交接期间草稿已更新时保留规划方案在抽屉中，核对�
   window.championDesktop = { localOperations: true, openLicenses: vi.fn() }
   setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: ['image.translate'], desktop_reason: '', blocked_use_cases: {} })
   const wrapper = shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
   } } })
   try {
     receivedDesktopHandoff.value = {
@@ -520,7 +571,7 @@ it('网页端套图结果页点击单页重做，桌面端等待原批次后按�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const mountView = () => shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
   } } })
   let wrapper = mountView()
   try {

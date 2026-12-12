@@ -145,9 +145,7 @@ export function createWorkflowRuntime() {
   const {
     product,
     productsIndex,
-    libraryRows,
     draftsIndex,
-    selectedProductIds,
     currentDraft,
     currentDraftServerSnapshot,
     currentDraftProductContext,
@@ -988,7 +986,7 @@ export function createWorkflowRuntime() {
 
   const imagePool = computed(() => product.value.source.imagePool)
   const selectedImages = computed(() => imagePool.value.filter((image) => image.selected))
-  const selectedProducts = computed(() => libraryRows.value.filter((item) => selectedProductIds.value.includes(item.productId)))
+
 
   function draftDetailFromProduct(platform: Marketplace, sourceProduct: Product = product.value): DraftDetail {
     const sourceDraft = sourceProduct.drafts[platform]
@@ -1014,7 +1012,7 @@ export function createWorkflowRuntime() {
 
   const workflowSteps = computed<WorkflowStep[]>(() => {
     const hasCollected = Boolean(product.value.source.title || product.value.name)
-    const hasLibrary = libraryRows.value.length > 0
+    const hasLibrary = productsIndex.value.length > 0
     const hasEdit = Boolean(product.value.productId && (product.value.sku || product.value.stock || product.value.upc || product.value.brand || product.value.model))
     const progressDraft = workflowProgressDraft(product.value, currentDraft.value, activeMarketplace.value)
     const hasCopy = Boolean(
@@ -1231,7 +1229,7 @@ export function createWorkflowRuntime() {
 
 
   return {
-    product, productsIndex, libraryRows, draftsIndex, selectedProductIds, currentDraft, currentDraftProductContext,
+    product, productsIndex, draftsIndex, currentDraft, currentDraftProductContext,
     imagePrompt, collectForm, collectDiagnostics, fillFormFromState,
     pricingInput, pricingResult, category, categoryQuery, categoryResults, categoryRecommendations,
     categoryAutoMatching, categoryAutoMatchMessage, categoryAutoMatchCurrent, categoryAutoMatchTotal, categoryAutoMatchProductName,
@@ -1244,7 +1242,7 @@ export function createWorkflowRuntime() {
     loadMercadoLibreChecklist, generateMercadoLibreAuthLink, openMercadoLibreAuth, refreshMercadoLibreAuthToken, runMercadoLibreAuthTest, exchangeMlCode,
     clearPlatformAuth, logs, loading, error, addLog, setError,
     requestSequence, currentStage, draft, currentPublishTargets, selectedPublishTarget, categoryAutoMatchTargetError,
-    imagePool, selectedImages, selectedProducts, workflowSteps, progressPercent, activeMarketplaceSite,
+    imagePool, selectedImages, workflowSteps, progressPercent, activeMarketplaceSite,
     targetKey, targetSiteKey, cloneAttributes, cloneValidationErrors, categoryRecommendationForTarget, applyCategoryRecommendationForTarget,
     setCategoryRecommendation, categoryPrecheckFromTarget, normalizeDraftTarget, mergeTargetDetails, updateDraftSitesToSell, persistActiveTargetListingFields, invalidateCategoryAttributeLoad,
     applyTargetListingToDraft, configuredTargetsForLanguage, configuredSelectedTargets, targetPlatforms, pricingTargetKey, platformSite,

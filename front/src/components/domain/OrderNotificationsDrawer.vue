@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import OrderSyncStatusPanel from './OrderSyncStatusPanel.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { useOrderNotificationsStore } from '@/stores/orderNotifications'
@@ -14,6 +15,13 @@ const processingNames = {
   failed: '同步失败',
   done: '已完成',
 }
+const search = ref('')
+const notifications = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return store.page.notifications.filter(event => !q ||
+    [orderPlatformNames[event.platform], processingNames[event.status], event.error,
+      event.topic === 'sync' ? '平台订单同步' : event.topic].some(value => value?.toLowerCase().includes(q)))
+})
 </script>
 <template>
   <WorkspaceDialog
@@ -41,7 +49,9 @@ const processingNames = {
     </div>
     <p v-if="store.commandError || store.error" class="order-error" role="alert">{{ store.commandError || store.error }}</p>
     <OrderSyncStatusPanel />
-    <article v-for="event in store.page.notifications" :key="event.id" class="order-section">
+    <input v-if="store.page.notifications.length" v-model="search" class="order-input w-full" type="search" aria-label="查找已加载通知" placeholder="查找已加载通知" />
+    <p v-if="search && !notifications.length" role="status">已加载通知中没有匹配项。</p>
+    <article v-for="event in notifications" :key="event.id" class="order-section">
       <div class="order-row">
         <h4 class="font-semibold">{{ orderPlatformNames[event.platform] }}</h4>
         <span

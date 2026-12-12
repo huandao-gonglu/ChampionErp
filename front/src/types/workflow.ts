@@ -932,6 +932,7 @@ export interface DraftIndexItem {
 }
 
 export interface DeleteDraftOptions {
+  confirmation?: import('@/api/workflow/catalogPage').Confirmation
   deleteProduct?: boolean
 }
 

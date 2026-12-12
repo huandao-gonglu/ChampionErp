@@ -58,6 +58,12 @@ const marginPresets = [
 
 let epoch = 0
 const downloadUrls = new Set<string>()
+const previewQuery = ref('')
+const previewRows = computed(() => {
+  const q = previewQuery.value.trim().toLowerCase()
+  return (preview.value?.rows || []).filter(row => !q || [row.seller_sku, row.fields.variant, row.fields.size_cm, row.title_before]
+    .some(value => String(value || '').toLowerCase().includes(q)))
+})
 const changedTitles = computed(() => preview.value?.rows.filter(row => row.title_changed) || [])
 const isRecalculate = computed(() => pricingMode.value === 'recalculate')
 const pricingSummary = computed(() => preview.value?.pricing || null)
@@ -155,6 +161,7 @@ function defaultPricingForm() {
 }
 
 function reset() {
+  previewQuery.value = ''
   epoch++
   step.value = 0
   busy.value = false
@@ -461,7 +468,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           data-testid="ozon-export-back"
-          class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+          class="btn btn-outline !min-h-10 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
           :disabled="busy"
           @click="emit('close')"
         >
@@ -762,9 +769,13 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-dark-700">
+        <div class="control-row flex flex-wrap items-center gap-3">
+          <input v-model="previewQuery" type="search" aria-label="查找导出预览" placeholder="查找 SKU、规格或标题" class="input" @keydown.enter.prevent />
+          <span role="status">预览显示 {{ previewRows.length }} 条 · 导出范围 {{ preview.rows.length }} 个 SKU</span>
+        </div>
+        <div class="max-h-[60dvh] overflow-auto rounded-lg border border-slate-200 dark:border-dark-700">
           <table class="w-full min-w-[880px] text-left text-sm">
-            <thead class="bg-slate-50 dark:bg-dark-800">
+            <thead class="sticky top-0 z-10 bg-slate-50 dark:bg-dark-800">
               <tr v-if="!isRecalculate">
                 <th class="p-3">SKU / 规格</th>
                 <th class="p-3">价格 CNY</th>
@@ -784,7 +795,7 @@ onBeforeUnmount(() => {
             </thead>
             <tbody>
               <tr
-                v-for="row in preview.rows"
+                v-for="row in previewRows"
                 :key="row.listing_id"
                 class="border-t border-slate-200 align-top dark:border-dark-700"
                 data-testid="ozon-export-row"

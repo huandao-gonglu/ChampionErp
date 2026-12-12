@@ -1,3 +1,4 @@
+import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { listAccountUsers, setAccountUserOneBoundQuota, type AccountUser } from '@/api/accounts'
@@ -29,9 +30,9 @@ beforeEach(() => {
   })
 })
 
-function mountView() {
+function mountView(pinia = createPinia()) {
   return mount(AccountUsersView, {
-    global: { stubs: { RouterLink: true, PageHeader: true, Teleport: true } },
+    global: { plugins: [pinia], stubs: { Teleport: true } },
   })
 }
 
@@ -110,4 +111,46 @@ it('管理员输入目标余额调整万邦额度并处理 409 冲突，遮罩�
   expect(wrapper.get('dialog [role="alert"]').text()).toContain('520 次')
   expect(wrapper.get('dialog').text()).toContain('当前余额：520 次')
   wrapper.unmount()
+})
+
+it('账号搜索等待 300 毫秒，重置取消尚未生效的搜索', async () => {
+  vi.useFakeTimers()
+  const wrapper = mountView()
+  try {
+    await flushPromises()
+    const input = wrapper.get('[aria-label="按邮箱或名称查询"]')
+    await input.setValue('测试')
+    await vi.advanceTimersByTimeAsync(299)
+    expect(listAccountUsers).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(listAccountUsers).toHaveBeenLastCalledWith({page: 1, q: '测试'})
+    await input.setValue('另一位')
+    await wrapper.findAll('button').find(button => button.text() === '重置')!.trigger('click')
+    await vi.advanceTimersByTimeAsync(301)
+    expect(listAccountUsers).toHaveBeenLastCalledWith({page: 1, q: ''})
+    expect(listAccountUsers).toHaveBeenCalledTimes(3)
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
+
+it('返回时沿用生效搜索，失败保留条件，刷新后显示无匹配', async () => {
+  const pinia = createPinia()
+  const first = mountView(pinia)
+  await flushPromises()
+  await first.get('[aria-label="按邮箱或名称查询"]').setValue('不存在')
+  await first.get('form').trigger('submit')
+  await flushPromises()
+  first.unmount()
+  vi.mocked(listAccountUsers).mockRejectedValueOnce(new Error('读取中断'))
+  const next = mountView(pinia)
+  await flushPromises()
+  expect(next.text()).toContain('读取中断')
+  vi.mocked(listAccountUsers).mockResolvedValueOnce({ items: [], page: 1, total: 0, limit: 30 })
+  await next.get('button[aria-label="刷新列表"]').trigger('click')
+  await flushPromises()
+  expect(listAccountUsers).toHaveBeenLastCalledWith({ page: 1, q: '不存在' })
+  expect(next.text()).toContain('没有匹配的用户')
+  next.unmount()
 })

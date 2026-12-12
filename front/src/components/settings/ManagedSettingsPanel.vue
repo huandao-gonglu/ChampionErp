@@ -33,6 +33,7 @@ const hasSecretInput = computed(() => Object.values(secrets.value).some(value =>
 const dirty = computed(() => Boolean(settings.value) && (hasSecretInput.value || editableSnapshot(settings.value!) !== savedSnapshot.value))
 const saveAction = computed<PageSaveAction>(() => ({
   label: operation.value === 'save' ? '保存中…' : '保存共享设置',
+  dirty: dirty.value,
   disabled: !settings.value || operation.value !== null || !dirty.value,
   busy: operation.value === 'save',
   title: operation.value === 'save' ? '正在保存共享设置' : !dirty.value && settings.value ? '当前没有未保存的修改' : undefined,

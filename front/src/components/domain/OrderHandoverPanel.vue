@@ -8,6 +8,10 @@ const props = withDefaults(defineProps<{ order: OrderSnapshot; compact?: boolean
 const emit = defineEmits<{ lock: [value: boolean] }>()
 const result = computed(() => props.order.handover)
 const notice = ref('')
+const keyword = ref('')
+const shipments = computed(() => result.value?.shipments.filter(row =>
+  String(row.shipment_id).toLowerCase().includes(keyword.value.trim().toLowerCase())))
+watch(() => props.order.id, () => { keyword.value = '' })
 const expanded = ref(!props.compact)
 const statuses: Record<string, string> = {
   OUTBOUND_CREATED: '批次准备中', OUTBOUND_READY_FOR_CONFIRMATION: '待确认',
@@ -69,7 +73,9 @@ watch(() => props.order.id, () => { notice.value = '' })
           <p v-if="result.message" class="order-muted mt-3">
             {{ result.message }}
           </p>
-          <article v-for="shipment in result.shipments" :key="shipment.shipment_id" class="handover-shipment">
+          <input v-if="result.shipments.length > 1" v-model="keyword" class="order-input" type="search" placeholder="查找发货单号" aria-label="查找发货单号" />
+          <p v-if="keyword && !shipments?.length" role="status">没有匹配的发货单。</p>
+          <article v-for="shipment in shipments" :key="shipment.shipment_id" class="handover-shipment">
             <div class="order-row">
               <strong>发货单 {{ shipment.shipment_id }}</strong>
               <span class="order-badge" :data-tone="['ERROR', 'ACCEPTED_WITH_DISCREPANCIES'].includes(shipment.status) ? 'red' : 'neutral'" :title="shipment.status">

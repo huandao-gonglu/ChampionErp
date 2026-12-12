@@ -160,7 +160,7 @@ onMounted(load)
   </div>
 
   <WorkspaceDialog :open="managerOpen" title="核价模板" variant="drawer" width="544px" :modal="false" :close-disabled="busy" @close="managerOpen = false">
-    <div class="my-5 flex gap-3"><input v-model="search" aria-label="搜索模板" class="pricing-input min-w-0 flex-1" type="search" placeholder="搜索模板" /><button type="button" class="pricing-button" :disabled="busy || disabled" @click="openSave()">新建模板</button></div>
+    <div class="control-row my-5 flex flex-wrap gap-3"><input v-model="search" aria-label="搜索模板" class="pricing-input min-w-0 flex-1" type="search" placeholder="搜索模板" /><button type="button" class="pricing-button" :disabled="busy || disabled" @click="openSave()">新建模板</button></div>
     <p v-if="error && !saveOpen" role="alert" class="pricing-inline-warning mb-4">{{ error }}</p>
     <article v-for="template in filtered" :key="template.id" class="pricing-template-card" :class="{ selected: currentId === template.id }">
       <div class="flex items-center gap-2"><PhStack :size="20" class="text-primary-600" /><h4 class="font-semibold">{{ template.name }}</h4><span v-if="template.id === settings.default_template_id" class="pricing-tag pricing-tag-green">默认</span><WorkspaceHint label="默认模板说明" content="默认模板在新草稿首次核价时自动填入；商品资料、官方佣金和自动运费重新获取。" /></div>

@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any
 
 from erp_web.context import get_context
+from erp_web.schemas.business_data import CatalogSelection
+from erp_web.services.catalog_selection import SelectionChanged, delete_checked, resolve
 from erp_web.runtime_units.draft_category_resolution import (
     resolve_draft_category_pairs as _resolve_draft_category_pairs,
 )
@@ -85,7 +87,7 @@ def duplicate_draft_payload(body: dict[str, Any]) -> ResponseWithStatus:
     if draft_ids is None:
         draft_ids = body.get("draftIds")
     if draft_ids is not None:
-        result, error, status = products.duplicate_drafts_from_index(draft_ids)
+        result, error, status = products.duplicate_drafts_from_index(draft_ids, include_indexes=body.get("include_indexes", True))
         return (error or result), status
     result, error, status = products.duplicate_draft_from_index(
         body.get("draft_id", "") or body.get("draftId", "")
@@ -110,6 +112,25 @@ def save_draft_payload(body: dict[str, Any]) -> ResponseWithStatus:
     return (error or result), status
 
 
+def catalog_selection_payload(body, *, preview=False):
+    try:
+        return resolve(get_context().products, CatalogSelection.model_validate(body), preview=preview), 200
+    except SelectionChanged as exc:
+        return {'ok': False, 'error': str(exc)}, 409
+    except ValueError as exc:
+        return {'ok': False, 'error': str(exc)}, 400
+
+
+def _delete_checked(products, kind, ids, body):
+    try:
+        result = delete_checked(products, kind, ids, body)
+        return result, 200 if result.get('ok') else 409
+    except SelectionChanged as exc:
+        return {'ok': False, 'error': str(exc), 'error_code': 'SELECTION_CHANGED'}, 409
+    except ValueError as exc:
+        return {'ok': False, 'error': str(exc)}, 400
+
+
 def delete_products_payload(body: dict[str, Any]) -> ResponseWithStatus:
     products = get_context().products
     product_ids = (
@@ -117,6 +138,8 @@ def delete_products_payload(body: dict[str, Any]) -> ResponseWithStatus:
         if isinstance(body.get("product_ids"), list)
         else []
     )
+    if 'confirmation' in body or 'list_action' in body:
+        return _delete_checked(products, 'products', product_ids, body)
     result = products.delete_products_from_index(product_ids)
     return result, 200 if result.get("ok") else 400
 
@@ -208,6 +231,8 @@ def delete_draft_payload(body: dict[str, Any]) -> ResponseWithStatus:
     if draft_ids is None:
         draft_ids = body.get("draft_id", "") or body.get("draftId", "")
     delete_product = bool(body.get("delete_product", False))
+    if 'confirmation' in body or 'list_action' in body:
+        return _delete_checked(products, 'drafts', draft_ids, body)
     result = products.delete_draft_from_index(draft_ids, delete_product=delete_product)
     return result, 200 if result.get("ok") else 404
 
@@ -227,6 +252,7 @@ def import_upcs_payload(body: dict[str, Any]) -> ResponseWithStatus:
 
 __all__ = [
     "assign_upc",
+    "catalog_selection_payload",
     "delete_draft_payload",
     "delete_products_payload",
     "duplicate_draft_payload",

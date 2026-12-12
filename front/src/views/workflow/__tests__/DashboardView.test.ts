@@ -166,17 +166,6 @@ const sampleAnalytics: DashboardAnalytics = {
 function mountDashboard() {
   return mount(DashboardView, {
     props: {
-      product: {
-        productId: '',
-        name: '',
-        source: { title: '', sourcePlatform: '', price: '', currency: '', imagePool: [] },
-      } as never,
-      productsIndex: [],
-      selectedIds: [],
-      progressPercent: 75,
-      authChecklist: null,
-      publishJob: null,
-      logs: [],
       loading: false,
       error: '',
     },

@@ -61,6 +61,16 @@ describe('AiWorkFloatingButton', () => {
     localStorage.removeItem(AI_CHAT_SELECTION_KEY)
   })
 
+  it('工作区助手随侧栏收展，收起后保留可访问名称', async () => {
+    const { wrapper } = await mountFloatingButton()
+    await wrapper.setProps({ sidebarWidth: 208 })
+    const toggle = wrapper.get('[data-testid="ai-work-floating-toggle"]')
+    expect(toggle.text()).toContain('AI 助手')
+    await wrapper.setProps({ sidebarWidth: 64 })
+    expect(toggle.text()).not.toContain('AI 助手')
+    expect(toggle.attributes('aria-label')).toContain('AI 助手')
+  })
+
   it('恢复失败显示重试，成功后继续原会话；只有新对话按钮清空选择', async () => {
     const id = `conversation_global_chat_${'ab'.repeat(16)}`
     const saved = new Map([[AI_CHAT_SELECTION_KEY, id]])

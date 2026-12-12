@@ -15,6 +15,7 @@ const warnings = ref<string[]>([])
 let disposed = false
 const saveAction = computed<PageSaveAction>(() => ({
   label: props.busy ? '保存中…' : '保存地址',
+  dirty: !!rawAddress.value.trim() || JSON.stringify(form.value) !== JSON.stringify(props.initial),
   disabled: props.busy || parsing.value,
   busy: props.busy,
   title: props.busy ? '正在保存收货地址' : parsing.value ? '正在解析地址' : undefined,

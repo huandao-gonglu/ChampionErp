@@ -456,6 +456,7 @@ def claim_products_to_platforms(
     platforms: list[str] | None = None,
     *,
     selected_markets: list[DraftClaimTarget] | None = None,
+    include_indexes: bool = True,
     context: AppContext | None = None,
 ) -> dict[str, Any]:
     active_context = context or get_context()
@@ -513,8 +514,10 @@ def claim_products_to_platforms(
         "claimed_count": sum(1 for item in items if item.get("ok")),
         "draft_count": sum(len(item.get("draft_ids", [])) for item in items),
         "items": items,
-        "productsIndex": products.load_products_index(),
-        "draftsIndex": products.load_draft_list_rows(scope="all"),
+        **({
+            "productsIndex": products.load_products_index(),
+            "draftsIndex": products.load_draft_list_rows(scope="all"),
+        } if include_indexes else {}),
     }
 
 

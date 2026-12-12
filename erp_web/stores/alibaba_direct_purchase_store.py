@@ -152,17 +152,43 @@ class AlibabaDirectPurchaseStore:
                 raise ValueError("预览已过期或授权账号已切换，请重新预览")
             return deepcopy(preview)
 
-    def list_records(self, account: str, *, limit: int = 50) -> list[dict]:
-        if not account:
-            return []
-        capped = max(1, min(200, int(limit)))
+    def record_page(self, account: str, *, q: str, payment: str, page: int, per_page: int) -> dict:
+        """只查当前个人账号，以同一读事务统计和取页，不读取其他页的收件资料。"""
+        if payment not in {"all", "paid", "unpaid"} or not 1 <= per_page <= 100 or page < 1 or len(q) > 200:
+            raise ValueError("直购查询参数无效")
+        source = """
+            WITH history AS (
+                SELECT id, created_at,
+                    CASE WHEN json_extract(payment, '$.state') IN ('succeeded','settled')
+                        OR json_extract(result, '$.order_status_code') IN
+                           ('waitsellersend','waitbuyerreceive','waitbuyerreceives','confirm_goods','success')
+                        THEN 'paid' WHEN state='created' THEN 'unpaid' ELSE 'other' END AS kind
+                FROM alibaba_direct_purchases
+                WHERE account=:account AND account <> '' AND (
+                    :q='' OR instr(lower(id), :q)
+                    OR instr(lower(json_extract(payload, '$.view.offer_id')), :q)
+                    OR instr(lower(json_extract(payload, '$.view.title')), :q)
+                    OR EXISTS (SELECT 1 FROM json_each(result,'$.order_numbers') WHERE instr(lower(value), :q))
+                    OR EXISTS (SELECT 1 FROM json_each(payload,'$.view.items')
+                               WHERE instr(lower(json_extract(value,'$.sku_id')), :q))
+                )
+            )
+        """
+        params = dict(account=account, q=q.strip().lower(), payment=payment, size=per_page)
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM alibaba_direct_purchases WHERE account=? "
-                "ORDER BY created_at DESC LIMIT ?",
-                (account, capped),
-            ).fetchall()
-        return [self.decode(row) for row in rows]
+            conn.execute("BEGIN")
+            counts = dict(conn.execute(source + "SELECT kind, count(*) FROM history GROUP BY kind", params))
+            counts["all"] = sum(counts.values())
+            total = counts.get(payment, 0)
+            page = max(1, min(page, (total + per_page - 1) // per_page))
+            rows = conn.execute(source + """
+                SELECT * FROM alibaba_direct_purchases WHERE account=:account AND id IN (
+                    SELECT id FROM history WHERE :payment='all' OR kind=:payment
+                    ORDER BY created_at DESC, id DESC LIMIT :size OFFSET :offset
+                ) ORDER BY created_at DESC, id DESC
+            """, dict(params, offset=(page - 1) * per_page)).fetchall()
+        return dict(records=[self.decode(row) for row in rows], page=page, per_page=per_page,
+                    total=total, record_count=counts["all"], unpaid_count=counts.get("unpaid", 0))
 
     def claim(self, ident: str, account: str, channel: str) -> tuple[dict, bool]:
         """下单意图先落库，事务提交成功后才允许外发建单请求。"""

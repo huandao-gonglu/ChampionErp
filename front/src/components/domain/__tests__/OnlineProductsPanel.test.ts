@@ -121,7 +121,7 @@ describe('在线商品页面',()=>{
     data.items = data.items.slice(0,2).map(row=>yandexItem({id:row.id,seller_sku:row.seller_sku}))
     data.groups = data.items.map((row,index)=>({...data.groups[0],id:`group-${index}`,item_ids:[row.id],total_count:2}))
     vi.mocked(fetchOnlineProducts).mockResolvedValue(data)
-    const all = Array.from({length:4},(_,index)=>({listing_id:`all-${index}`,version:'v1',seller_sku:`all-sku-${index}`,title:'商品',group_id:`group-${Math.floor(index/2)}`}))
+    const all = Array.from({length:2},(_,index)=>({listing_id:`variant-${index}`,version:'v1',seller_sku:`all-sku-${index}`,title:'商品',group_id:`group-${Math.floor(index/2)}`}))
     vi.mocked(previewOnlineBatch).mockResolvedValue({items:all,errors:[],product_count:2,scope:operation==='archive'?'商家账号全部店铺':'当前店铺'})
     const jobs: OnlineJob[] = all.map(row=>({id:row.listing_id,operation,platform:'yandex',status:'queued',target_id:row.listing_id,created_at:'',updated_at:'',request:{},result:{}}))
     vi.mocked(submitOnlineBatch).mockRejectedValueOnce(new Error('提交连接中断')).mockResolvedValueOnce(jobs)
@@ -129,11 +129,12 @@ describe('在线商品页面',()=>{
     if ('archived' in changes && !changes.archived) await selectCatalog('archived')
     for (const checkbox of wrapper!.findAll('[data-testid="select-online-group"]')) await checkbox.setValue(true)
     await wrapper!.get('[data-testid="online-actions"]').trigger('click'); await click(title)
-    expect(previewOnlineBatch).toHaveBeenCalledWith(expect.objectContaining({group_ids:['group-0','group-1'],listing_ids:['variant-0','variant-1'],operation,changes}))
+    expect(previewOnlineBatch).toHaveBeenCalledWith(expect.objectContaining({listing_ids:['variant-0','variant-1'],operation,changes}))
+    expect(vi.mocked(previewOnlineBatch).mock.calls[0][0]).not.toHaveProperty('group_ids')
     const dialog = () => wrapper!.get<HTMLDialogElement>('[data-testid="online-batch-dialog"]')
     expect(dialog().element.open).toBe(true)
-    expect(dialog().text()).toContain('2 个商品、4 个 SKU')
-    expect(dialog().text()).toContain('all-sku-3')
+    expect(dialog().text()).toContain('2 个商品、2 个 SKU')
+    expect(dialog().text()).toContain('all-sku-1')
     await click(`确认${title}`)
     expect(submitOnlineBatch).toHaveBeenCalledWith(expect.objectContaining({items:all.map(({listing_id,version})=>({listing_id,version})),operation,changes}))
     expect(dialog().get('[role="alert"]').text()).toBe('提交连接中断')
@@ -154,7 +155,7 @@ describe('在线商品页面',()=>{
     await wrapper!.get('[data-testid="toggle-group"]').trigger('click')
     await wrapper!.findAll('[data-testid="select-online-listing"]')[0].setValue(false)
     await wrapper!.get('[data-testid="online-actions"]').trigger('click'); await click('停售所选商品')
-    expect(previewOnlineBatch).toHaveBeenCalledWith(expect.objectContaining({group_ids:[],listing_ids:['variant-1']}))
+    expect(previewOnlineBatch).toHaveBeenCalledWith(expect.objectContaining({listing_ids:['variant-1']}))
   })
   it('预览列出不能处理的 SKU 并阻止提交，归档目录不提供停售', async () => {
     vi.mocked(fetchOnlineProducts).mockResolvedValue({...response(),items:[yandexItem()]})
@@ -178,6 +179,7 @@ describe('在线商品页面',()=>{
       await click('归档所选商品')
     }
     await open()
+    expect(vi.mocked(previewOnlineBatch).mock.calls[0][0]).not.toHaveProperty('group_ids')
     const dialog = () => wrapper!.get<HTMLDialogElement>('[data-testid="online-batch-dialog"]')
     const backdrop = () => wrapper!.findAll('[data-testid="workspace-dialog-backdrop"]').at(-1)!
     const pointer = {isPrimary:true,button:0,pointerId:1}
@@ -270,13 +272,13 @@ describe('在线商品页面',()=>{
     expect(wrapper!.findAll('button').some(button => button.text() === '确认提交')).toBe(false)
     expect(onlineAction).not.toHaveBeenCalled()
   })
-  it('仅在 Yandex 筛选栏提供操作菜单，单选后从统一入口导出', async () => {
+  it('仅在 Yandex 页头提供操作菜单，单选后从统一入口导出', async () => {
     vi.mocked(fetchOnlineProducts).mockResolvedValue({...response(),items:[{...item,platform:'yandex'}]})
     render(); await flushPromises()
     expect(wrapper!.find('[data-testid="online-actions"]').exists()).toBe(false)
     await click('Yandex Market')
     const action = wrapper!.get('[data-testid="online-actions"]')
-    expect(action.element.closest('form')).not.toBeNull()
+    expect(action.element.closest('header')).not.toBeNull()
     await action.trigger('click')
     expect(wrapper!.get('[data-testid="online-export-ozon"]').attributes('disabled')).toBeDefined()
     await action.trigger('click')
@@ -306,14 +308,69 @@ describe('在线商品页面',()=>{
     await wrapper!.get('[data-testid="online-export-ozon"]').trigger('click')
     expect(wrapper!.findComponent(OzonExportDialog).props('listingIds')).toEqual(['variant-1'])
   })
-  it('筛选或平台切换清除选择，避免把旧列表的商品带入导出', async () => {
+  it.each([false, true])('十个规格筛到三个再清空，父行保持部分选中，原先全选为 %s', async all => {
+    const rows = Array.from({ length: 10 }, (_, i) => yandexItem({ id: 'sku-' + i }))
+    const ids = rows.map(row => row.id)
+    const data = groupedResponse()
+    function listing(size: number) {
+      return { ...data, items: rows.slice(0, size), listing_total: size,
+        groups: [{ ...data.groups[0], item_ids: ids.slice(0, size), total_count: 10 }] }
+    }
+    render()
+    await flushPromises()
+    vi.mocked(fetchOnlineProducts).mockResolvedValue(listing(10))
+    await click('Yandex Market')
+    const parent = () => wrapper!.get<HTMLInputElement>('[data-testid="select-online-group"]')
+    if (all) await parent().setValue(true)
+    const selected = { matched_ids: ids.slice(0, 3), selected_items: rows.slice(0, 3), unavailable_ids: [] }
+    vi.mocked(fetchOnlineProducts).mockResolvedValueOnce({ ...listing(3), ...selected, hidden_ids: ids.slice(3) })
+    const input = wrapper!.get('[aria-label="搜索商品"]')
+    await input.setValue('命中')
+    await wrapper!.get('form').trigger('submit')
+    await flushPromises()
+    if (!all) await parent().setValue(true)
+    expect(parent().element.checked).toBe(true)
+    vi.mocked(fetchOnlineProducts).mockResolvedValueOnce({ ...listing(10), ...selected, hidden_ids: [] })
+    await input.setValue('')
+    await flushPromises()
+    expect(parent().element.indeterminate).toBe(true)
+    await wrapper!.get('[data-testid="online-actions"]').trigger('click')
+    await wrapper!.get('[data-testid="online-export-ozon"]').trigger('click')
+    expect(wrapper!.findComponent(OzonExportDialog).props('listingIds')).toEqual(ids.slice(0, 3))
+  })
+
+  it('切换条件停止旧页后续补查，首批去重并遵守一百项上限', async () => {
+    const due = Array.from({ length: 101 }, (_, i) => 'sku-' + i)
+    let finish!: () => void
+    vi.mocked(refreshOnlineSales).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ok:true}) }))
+    render()
+    await flushPromises()
+    vi.mocked(fetchOnlineProducts).mockResolvedValueOnce({ ...response(), sales_due_ids: [due[0], ...due] })
+    await click('Yandex Market')
+    expect(refreshOnlineSales).toHaveBeenCalledWith('shop-1', due.slice(0, 100))
+    await wrapper!.get('[aria-label="搜索商品"]').setValue('新条件')
+    await wrapper!.get('form').trigger('submit')
+    await flushPromises()
+    finish()
+    await flushPromises()
+    expect(refreshOnlineSales).toHaveBeenCalledTimes(1)
+  })
+
+  it('筛选核对保留命中 SKU，平台隔离并在返回时重新核对', async () => {
     render(); await flushPromises(); await click('Yandex Market')
     await wrapper!.get('[data-testid="select-online-listing"]').setValue(true)
+    vi.mocked(fetchOnlineProducts).mockResolvedValue({...response(),matched_ids:[item.id],selected_items:[item],hidden_ids:[],unavailable_ids:[]})
     await wrapper!.get('form').trigger('submit'); await flushPromises()
-    expect((wrapper!.get('[data-testid="select-online-listing"]').element as HTMLInputElement).checked).toBe(false)
-    await wrapper!.get('[data-testid="select-online-listing"]').setValue(true)
-    await click('Ozon'); await click('Yandex Market')
-    expect((wrapper!.get('[data-testid="select-online-listing"]').element as HTMLInputElement).checked).toBe(false)
+    const checked = () => (wrapper!.get('[data-testid="select-online-listing"]').element as HTMLInputElement).checked
+    expect(checked()).toBe(true)
+    await click('Ozon')
+    expect(wrapper!.find('[data-testid="select-online-listing"]').exists()).toBe(false)
+    expect(fetchOnlineProducts).toHaveBeenLastCalledWith(expect.objectContaining({platform:'ozon'}))
+    await click('Yandex Market')
+    expect(checked()).toBe(true)
+    vi.mocked(fetchOnlineProducts).mockResolvedValue({...response(),matched_ids:[],selected_items:[],hidden_ids:[item.id],unavailable_ids:[]})
+    await wrapper!.get('form').trigger('submit'); await flushPromises()
+    expect(checked()).toBe(false)
   })
   it('直接展示属性名称和平台反馈，刷新后清除已消失的警告且保持在售', async () => {
     const row: OnlineListing = {...item, platform:'yandex', raw_status:'PUBLISHED', raw_sub_status:['HAS_CARD_CAN_UPDATE_PROCESSING'],
@@ -782,7 +839,7 @@ describe('在线商品页面',()=>{
     vi.mocked(onlineAction).mockRejectedValueOnce(new Error('网络中断')).mockResolvedValue(job)
     render();await flushPromises();await click('Yandex Market')
     if (catalog==='archived') await selectCatalog('archived')
-    await click('↻ 同步商品')
+    await click('同步当前目录')
     const dialog = wrapper!.get('[aria-label="同步商品"]')
     expect(dialog.text()).toContain(catalog==='archived' ? '仅同步当前账号的归档商品' : '仅同步当前账号的普通商品')
     expect(dialog.text()).not.toContain('和归档记录')
@@ -804,6 +861,20 @@ describe('在线商品页面',()=>{
     expect(wrapper!.text()).toContain('最近同步 · 归档商品')
     await click('查看同步进度')
     expect(wrapper!.emitted('open-task')).toEqual([['archived-sync']])
+    expect(onlineAction).not.toHaveBeenCalled()
+  })
+  it('同步失效时可前往授权，查看说明和导航不重复执行平台操作', async () => {
+    const job: OnlineJob = {
+      id: 'sync-expired', operation: 'sync', platform: 'mercadolibre', status: 'failed',
+      created_at: '', updated_at: '', target_id: '*', request: {}, result: { error: '请重新授权' },
+    }
+    vi.mocked(fetchOnlineProducts).mockResolvedValue({ ...response(), latest_sync: job, jobs: [job] })
+    render()
+    await flushPromises()
+    await click('同步详情')
+    expect(wrapper!.get('[role="dialog"][aria-label="同步详情"]').text()).toContain('请重新授权')
+    await click('前往授权')
+    expect(wrapper!.emitted('open-auth')).toEqual([[]])
     expect(onlineAction).not.toHaveBeenCalled()
   })
   it('已有同步时直接查看阶段进度，不再次提交同步', async () => {
@@ -1112,7 +1183,10 @@ it('不混入发布动态卡片，普通/归档收归表格筛选栏并支持多
   // 顶栏不再放普通/归档标签，全部筛选维度集中在表格上方筛选区。
   expect(wrapper!.findAll('[role="tablist"]')).toHaveLength(1)
   const filterRow = wrapper!.get('[data-testid="online-filter-row"]')
-  expect(filterRow.find('[data-testid="filter-catalog"]').exists()).toBe(true)
+  expect(wrapper!.get('form [data-testid="filter-catalog"]').isVisible()).toBe(true)
+  expect(filterRow.isVisible()).toBe(false)
+  await wrapper!.get('button[aria-label="更多筛选"]').trigger('click')
+  expect(filterRow.isVisible()).toBe(true)
   expect(filterRow.find('[data-testid="filter-stock"]').exists()).toBe(true)
   expect(filterRow.find('[data-testid="filter-issue"]').exists()).toBe(true)
   expect(filterRow.find('[data-testid="filter-price"]').exists()).toBe(true)
@@ -1133,7 +1207,7 @@ it('不混入发布动态卡片，普通/归档收归表格筛选栏并支持多
   }))
 
   // 清空筛选一次恢复全部默认条件。
-  expect(wrapper!.get('[data-testid="reset-filters"]').text()).toContain('4')
+  expect(wrapper!.get('button[aria-label="更多筛选"]').text()).toContain('4')
   await wrapper!.get('[data-testid="reset-filters"]').trigger('click'); await flushPromises()
   const resetCall = vi.mocked(fetchOnlineProducts).mock.calls.at(-1)![0]
   expect(resetCall).toMatchObject({platform: 'yandex', catalog: 'current', status: ''})

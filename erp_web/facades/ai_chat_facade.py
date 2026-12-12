@@ -33,10 +33,13 @@ def build_global_chat_service(context=None):
     )
 
 
-def named_conversations(limit, offset, chats_only):
+def named_conversations(limit, offset, chats_only, query="", *, pinned_only=False):
     context = get_context()
     pins = context.conversation_titles.pinned_ids()
-    rows = context.db.list_pydantic_message_histories(limit=limit, chats_only=chats_only, offset=offset, pinned_ids=pins)
+    matches = context.conversation_titles.matching_ids(query) if query else ()
+    rows = context.db.list_pydantic_message_histories(limit=limit, chats_only=chats_only, offset=offset,
+                                                      pinned_ids=pins, query=query, title_matches=matches,
+                                                      pinned_only=pinned_only)
     titles = chat_titles(context, [row["conversation_id"] for row in rows])
     return [{**row, **titles.get(row["conversation_id"], {}), "pinned": row["conversation_id"] in pins} for row in rows]
 

@@ -1,3 +1,4 @@
+import { useListSessionsStore } from '@/stores/listSessions'
 import { setActivePinia, createPinia } from 'pinia'
 import { mount, flushPromises } from '@vue/test-utils'
 import DraftCategoryWorkspace from '@/views/workflow/DraftCategoryWorkspace.vue'
@@ -1280,22 +1281,9 @@ describe('workflow store live API flow', () => {
     expect(store.storeConfig).toEqual({})
   })
 
-  it('仪表盘加载商品数据', async () => {
-    vi.mocked(workflowApi.fetchProductsIndex).mockResolvedValue([])
-    const store = useWorkflowStore()
-    store.mercadolibreAuthChecklist = {
-      platform: 'mercadolibre',
-      readyForAuthLink: true,
-      tokenReady: true,
-      missingCodes: [],
-      fields: [],
-      nextAction: '',
-      copyText: '',
-      raw: {},
-    }
-    await store.hydrateTab('dashboard')
-
-    expect(workflowApi.fetchProductsIndex).toHaveBeenCalledOnce()
+  it('大屏仅使用独立统计，不拉取商品全量索引', async () => {
+    await useWorkflowStore().hydrateTab('dashboard')
+    expect(workflowApi.fetchProductsIndex).not.toHaveBeenCalled()
   })
 
   it('将手动文案生成绑定到普通对话', async () => {
@@ -2532,14 +2520,15 @@ describe('workflow store live API flow', () => {
   })
 
   it('批量推到草稿只使用传入的商品和市场，不受当前平台影响', async () => {
-    vi.mocked(workflowApi.claimProducts).mockResolvedValue({ claimedCount: 2, draftCount: 4, failures: [], productsIndex: [], draftsIndex: [] })
+    vi.mocked(workflowApi.claimProducts).mockResolvedValue({ claimedCount: 2, draftCount: 4, failures: [] })
     const targets = [
       { platform: 'mercadolibre', site: 'MLM', language: 'es', listingCurrency: '' },
       { platform: 'mercadolibre', site: 'MLC', language: 'es', listingCurrency: '' },
       { platform: 'ozon', site: 'global', language: 'ru-RU', listingCurrency: '' },
     ]
     const store = useWorkflowStore()
-    store.selectedProductIds = ['其他商品']
+    const selection = useListSessionsStore().get('workflow:products', () => ({ ids: [] as string[] }))
+    selection.ids = ['其他商品']
     store.setMarketplace('yandex')
 
     expect(await store.claimProductsToDrafts(['product-1', 'product-2'], targets)).toBe(true)
@@ -2549,11 +2538,12 @@ describe('workflow store live API flow', () => {
   })
 
   it('单行推送只创建该行商品的草稿，空选择不回退到当前商品或整库', async () => {
-    vi.mocked(workflowApi.claimProducts).mockResolvedValue({ claimedCount: 1, draftCount: 1, failures: [], productsIndex: [], draftsIndex: [] })
+    vi.mocked(workflowApi.claimProducts).mockResolvedValue({ claimedCount: 1, draftCount: 1, failures: [] })
     const targets = [{ platform: 'yandex', site: 'global', language: 'ru-RU', listingCurrency: '' }]
     const store = useWorkflowStore()
     store.product = collectedProduct()
-    store.selectedProductIds = ['其他商品']
+    const selection = useListSessionsStore().get('workflow:products', () => ({ ids: [] as string[] }))
+    selection.ids = ['其他商品']
 
     expect(await store.claimProductsToDrafts([], targets)).toBe(false)
     expect(await store.claimProductsToDrafts(['row-product'], [])).toBe(false)
@@ -2580,15 +2570,15 @@ describe('workflow store live API flow', () => {
     vi.mocked(workflowApi.claimProducts).mockResolvedValue({
       claimedCount: 1, draftCount: 2,
       failures: [{ productId: 'missing-product', error: '商品不存在' }],
-      productsIndex: [], draftsIndex: [],
     })
     const store = useWorkflowStore()
-    store.selectedProductIds = ['product-1', 'missing-product']
+    const selection = useListSessionsStore().get('workflow:products', () => ({ ids: [] as string[] }))
+    selection.ids = ['product-1', 'missing-product']
     const targets = [{ platform: 'ozon', site: 'global', language: 'ru-RU', listingCurrency: '' }]
 
     expect(await store.claimProductsToDrafts(['product-1', 'missing-product'], targets)).toBe(false)
     expect(store.error).toContain('已生成 2 份草稿；1 个商品失败')
-    expect(store.selectedProductIds).toEqual(['missing-product'])
+    expect(selection.ids).toEqual(['missing-product'])
   })
 
   it('duplicates a draft and replaces the draft index with the API result', async () => {
@@ -2673,10 +2663,10 @@ describe('workflow store live API flow', () => {
 
     const store = useWorkflowStore()
     store.draftsIndex = [sourceA, sourceB]
-    const notice = await store.duplicateDrafts([sourceA, sourceB, sourceA])
+    const notice = await store.duplicateDrafts([sourceA.draftId, sourceB.draftId, sourceA.draftId])
 
     expect(workflowApi.duplicateDrafts).toHaveBeenCalledWith(['draft-1', 'draft-2'])
-    expect(store.draftsIndex).toEqual([sourceA, sourceB, copyA, copyB])
+    expect(store.draftsIndex).toEqual([sourceA, sourceB])
     expect(notice).toBe('已批量复制 2 份草稿。')
     expect(store.logs[0]).toContain('已批量复制 2 份草稿。')
     expect(store.error).toBe('')
@@ -2691,7 +2681,7 @@ describe('workflow store live API flow', () => {
       draftsIndex: [sourceA, copyA],
       message: '已复制 1 份草稿；1 份失败。',
     })
-    const partialNotice = await store.duplicateDrafts([sourceA, sourceB])
+    const partialNotice = await store.duplicateDrafts([sourceA.draftId, sourceB.draftId])
     expect(partialNotice).toBe('')
     expect(store.error).toContain('draft-2：草稿不存在')
   })
@@ -3284,7 +3274,8 @@ describe('workflow store live API flow', () => {
     current.name = '最后一个商品'
     store.product = current
     store.productsIndex = [{ productId: 'prod-last', title: '最后一个商品' } as typeof store.productsIndex[number]]
-    store.selectedProductIds = ['prod-last']
+    const selection = useListSessionsStore().get('workflow:products', () => ({ ids: [] as string[] }))
+    selection.ids = ['prod-last']
 
     const targetDraft = normalizeDraftIndexItem({
       draft_id: 'draft-last',
@@ -3317,7 +3308,7 @@ describe('workflow store live API flow', () => {
 
     expect(workflowApi.deleteDraft).toHaveBeenCalledWith('draft-last', { deleteProduct: true })
     expect(store.productsIndex).toEqual([])
-    expect(store.selectedProductIds).toEqual([])
+    expect(selection.ids).toEqual([])
     expect(store.product.productId).toBe('')
     expect(workflowApi.loadProduct).not.toHaveBeenCalled()
   })

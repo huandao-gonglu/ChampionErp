@@ -147,13 +147,25 @@ def _matching_groups(records: list[OnlineListing], *, query: str, status: str, m
 
 def listing_page(records: list[OnlineListing], *, query: str, status: str, market: str,
                  page: int, per_page: int = 25, stock_state: str = "", issue_state: str = "",
-                 price_state: str = "", group_kind: str = "") -> dict[str, Any]:
+                 price_state: str = "", group_kind: str = "", selection_ids: tuple[str, ...] = (),
+                 clamp_page: bool = False) -> dict[str, Any]:
     matched_groups = _matching_groups(records, query=query, status=status, market=market,
                                       stock_state=stock_state, issue_state=issue_state,
                                       price_state=price_state, group_kind=group_kind)
-    page = max(1, page)
+    selection = {}
+    if selection_ids:
+        available = {row.id for row in records}
+        wanted = set(selection_ids)
+        by_id = {row.id: row for _, members in matched_groups for row in members if row.id in wanted}
+        matched = [key for key in selection_ids if key in by_id]
+        selection = dict(matched_ids=matched,
+                         hidden_ids=[key for key in selection_ids if key in available and key not in by_id],
+                         unavailable_ids=[key for key in selection_ids if key not in available],
+                         selected_items=[by_id[key].model_dump(exclude={"snapshot"}) for key in matched])
+    page = max(1, min(page, (len(matched_groups) + per_page - 1) // per_page) if clamp_page else page)
     selected = matched_groups[(page - 1) * per_page:page * per_page]
     return {
+        **selection,
         "items": [row.model_dump(exclude={"snapshot"}) for _, members in selected for row in members],
         "groups": [group.model_dump() for group, _ in selected],
         "total": len(matched_groups),

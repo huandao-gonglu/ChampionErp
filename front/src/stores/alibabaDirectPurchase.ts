@@ -136,15 +136,10 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     }
   })
 
-  const unpaidRecordCount = computed(() =>
-    (state.value?.records || []).filter(
-      (row) =>
-        row.state === 'created' &&
-        !PAID_STATUS_CODES.has(row.order_status_code) &&
-        row.payment?.state !== 'succeeded' &&
-        row.payment?.state !== 'settled',
-    ).length,
-  )
+  const unpaidRecordCount = computed(() => state.value?.unpaid_count || 0)
+  const skuFilters = reactive({ search: '', onlyPurchasable: false, position: { top: 0 } })
+  const history = reactive({ search: '', q: '', payment: 'all', page: 1 })
+  let generation = 0
 
   const selectedSavedAddress = computed(
     () => savedAddresses.value.find((item) => item.id === selectedAddressId.value) || null,
@@ -327,8 +322,9 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     actionNotice.value = ''
   }
 
-  function selectAllPurchasable() {
-    const ids = purchasableSkus.value.map((sku) => sku.sku_id)
+  function selectAllPurchasable(visibleIds: string[]) {
+    const visible = new Set(visibleIds)
+    const ids = purchasableSkus.value.filter(sku => visible.has(sku.sku_id)).map(sku => sku.sku_id)
     for (const id of ids) {
       const current = Number(skuQuantities[id])
       if (!Number.isInteger(current) || current < 1) skuQuantities[id] = 1
@@ -340,10 +336,8 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     selectedSkuIds.value = []
   }
 
-  function upsertRecord(record: DirectPurchaseRecord) {
-    if (!state.value || record.state === 'preview') return
-    const list = state.value.records.filter((row) => row.id !== record.id)
-    state.value = { ...state.value, records: [record, ...list] }
+  function refreshRecords() {
+    void loadState()
   }
 
   async function loadAddresses(refresh = false) {
@@ -375,11 +369,21 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     }
   }
 
-  async function loadState(loadAddressesToo = false) {
+  async function loadState(loadAddressesToo = false): Promise<void> {
+    const current = ++generation
     stateLoading.value = true
     stateError.value = ''
     try {
-      const nextState = await fetchDirectPurchaseState()
+      const nextState = await fetchDirectPurchaseState({ q: history.q, payment: history.payment, page: history.page })
+      if (current !== generation) return
+      if (state.value && state.value.member_id !== nextState.member_id) {
+        Object.assign(history, { search: '', q: '', payment: 'all', page: 1 })
+        activeRecord.value = null
+        state.value = null
+        await loadState(loadAddressesToo)
+        return
+      }
+      history.page = nextState.page
       state.value = nextState
       initialized.value = true
       if (nextState.blocked_reason) {
@@ -393,9 +397,10 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
         await loadAddresses()
       }
     } catch (exc) {
+      if (current !== generation) return
       stateError.value = exc instanceof Error ? exc.message : '直购状态读取失败，请重试'
     } finally {
-      stateLoading.value = false
+      if (current === generation) stateLoading.value = false
     }
   }
 
@@ -433,6 +438,7 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
     try {
       const result = await resolveDirectPurchaseProduct(urlInput.value.trim())
       for (const key of Object.keys(brokenImages)) delete brokenImages[key]
+      Object.assign(skuFilters, { search: '', onlyPurchasable: false, position: { top: 0 } })
       resolvedProduct.value = result
       selectedSkuIds.value = []
       for (const key of Object.keys(skuQuantities)) delete skuQuantities[key]
@@ -503,7 +509,7 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
       createConfirmed.value = false
       agreement.value = null
       payConfirmed.value = false
-      upsertRecord(record)
+      refreshRecords()
       if (record.state === 'created') {
         actionNotice.value = '1688 订单已创建，尚未自动扣款；可打开 1688 收银台付款或在手机 1688 App 完成支付。'
       }
@@ -525,7 +531,7 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
         activeRecord.value = updated
         submissionUncertain.value = false
       }
-      upsertRecord(updated)
+      refreshRecords()
       if (updated.quota_credited) {
         actionNotice.value = '已同步 1688 付款状态，并已为当前万邦买家计入对应调用额度。'
       }
@@ -575,7 +581,7 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
       const updated = await payDirectPurchase(rec.id, rec.preview.total_fen)
       activeRecord.value = updated
       payConfirmed.value = false
-      upsertRecord(updated)
+      refreshRecords()
       if (updated.quota_credited) {
         actionNotice.value = '免密支付成功，已同步计入当前万邦买家额度。'
       }
@@ -598,6 +604,8 @@ export const useAlibabaDirectPurchaseStore = defineStore('alibabaDirectPurchase'
   return {
     initialized,
     state,
+    history,
+    skuFilters,
     stateLoading,
     stateError,
     urlInput,

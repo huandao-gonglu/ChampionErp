@@ -37,7 +37,7 @@ describe('草稿工作台重新加载入口', () => {
       },
     })
     expect(wrapper.find('.page-header-sticky').exists()).toBe(true)
-    const headerButtons = () => wrapper.get('header').findAll('button').map(b => b.text())
+    const headerButtons = () => wrapper.get('header > div:first-child').findAll('button').map(b => b.text())
     expect(headerButtons()).toEqual(['返回草稿箱', '生成文案', '重新加载最新数据', '保存草稿'])
 
     await wrapper.setProps({ syncMessage: '远端已更新' })

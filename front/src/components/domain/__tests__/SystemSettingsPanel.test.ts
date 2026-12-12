@@ -7,6 +7,7 @@ import { useAppStore } from '@/stores/app'
 import { useAccountStore } from '@/stores/account'
 import SystemSettingsPanel from '../SystemSettingsPanel.vue'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
+import { workflowNavItems } from '@/constants/navigation'
 import { fetchSystemSettings, saveSystemSettings } from '@/api/systemSettings'
 import { fetchUserAgents, saveUserAgents } from '@/api/userAgents'
 vi.mock('@/api/userAgents', () => ({ fetchUserAgents: vi.fn(), saveUserAgents: vi.fn() }))
@@ -57,6 +58,34 @@ afterEach(() => {
 })
 const global = { stubs: { teleport: true } }
 describe('系统设置入口与同步间隔', () => {
+  it('窄屏分区可按说明搜索，切换后与宽屏页签共用选中状态', async () => {
+    const wrapper = mount(SystemSettingsPanel, { global })
+    await flushPromises()
+    await wrapper.get('button[aria-label="选择分区 · 通用设置"]').trigger('click')
+    const menu = wrapper.get('[role="dialog"][aria-label="选择分区 · 通用设置"]')
+    await menu.get('input').setValue('长期偏好')
+    expect(menu.findAll('button')).toHaveLength(1)
+    await menu.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#system-settings-tab-user_agents').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('button[aria-label="选择分区 · AI 自定义指令"]').attributes('aria-expanded')).toBe('false')
+    expect(saveSystemSettings).not.toHaveBeenCalled()
+  })
+
+  it('临时分区链接关闭后恢复主动选择的页签', async () => {
+    const route = reactive({ query: { settings_section: '' } })
+    const wrapper = mount(SystemSettingsPanel, { global: { ...global, provide: { [routeLocationKey as symbol]: route } } })
+    await flushPromises()
+    await wrapper.get('#system-settings-tab-about').trigger('click')
+    route.query.settings_section = 'user_agents'
+    await flushPromises()
+    expect(wrapper.get('#system-settings-tab-user_agents').attributes('aria-selected')).toBe('true')
+    route.query.settings_section = ''
+    await flushPromises()
+    expect(wrapper.get('#system-settings-tab-about').attributes('aria-selected')).toBe('true')
+    wrapper.unmount()
+  })
+
   it('用户自定义指令支持独立深链，进入后才读取', async () => {
     const route = reactive({ query: { settings_section: 'general' } })
     const wrapper = mount(SystemSettingsPanel, { global: { ...global, provide: { [routeLocationKey as symbol]: route } } })
@@ -92,8 +121,7 @@ describe('系统设置入口与同步间隔', () => {
   })
   it.each([false, true])('侧栏收起=%s 时底部入口仍可导航', async collapsed => {
     const wrapper = mount(AppSidebar, {
-      props: { items: [], activeKey: 'orders', collapsed },
-      global: { stubs: { RouterLink: true } },
+      props: { items: workflowNavItems, activeKey: 'orders', collapsed },
     })
     expect(wrapper.classes('workspace-sidebar--collapsed')).toBe(collapsed)
     const toggle = wrapper.get(`[aria-label="${collapsed ? '展开导航' : '收起导航'}"]`)
@@ -157,16 +185,16 @@ describe('系统设置入口与同步间隔', () => {
   })
   it('保存有效间隔，低于 5 小时不可提交，失败保留输入', async () => {
     const wrapper = mount(SystemSettingsPanel, { global }); await flushPromises()
-    await wrapper.get('input').setValue(4)
+    await wrapper.get('#orders-auto-sync-hours').setValue(4)
     await wrapper.get('form').trigger('submit'); expect(saveSystemSettings).not.toHaveBeenCalled()
-    await wrapper.get('input').setValue(12)
+    await wrapper.get('#orders-auto-sync-hours').setValue(12)
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(saveSystemSettings).toHaveBeenCalledWith({ orders_auto_sync_interval_hours: 12 })
     expect(wrapper.text()).toContain('设置已保存')
     vi.mocked(saveSystemSettings).mockRejectedValueOnce(new Error('保存失败'))
-    await wrapper.get('input').setValue(24); await wrapper.get('form').trigger('submit'); await flushPromises()
+    await wrapper.get('#orders-auto-sync-hours').setValue(24); await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(wrapper.text()).toContain('保存失败')
-    expect(wrapper.get('input').element).toHaveProperty('value', '24')
+    expect(wrapper.get('#orders-auto-sync-hours').element).toHaveProperty('value', '24')
   })
   it('管理员共享设置包含图片托管，仅管理员可见并按需加载', async () => {
     const account = useAccountStore()

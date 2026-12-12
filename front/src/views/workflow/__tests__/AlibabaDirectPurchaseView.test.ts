@@ -55,7 +55,7 @@ describe('AlibabaDirectPurchaseView', () => {
       member_id: 'b2b-user-1',
       account_name: '自购买家',
       blocked_reason: '',
-      records: [],
+      records: [], page: 1, per_page: 50, total: 0, record_count: 0, unpaid_count: 0,
     })
     vi.mocked(api.fetchDirectPurchaseAddresses).mockResolvedValue({
       ok: true,
@@ -85,6 +85,26 @@ describe('AlibabaDirectPurchaseView', () => {
         { sku_id: '5003', spec_id: '', specification: '颜色：缺标款', price: '18.00', stock: '5', image: '', purchasable: false, block_reason: '缺少 specId' },
       ],
     })
+  })
+
+  it('直购记录重试和返回沿用搜索条件，无匹配时显示筛选空态', async () => {
+    const wrapper = mount(AlibabaDirectPurchaseView, mountOpts)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('直购记录'))!.trigger('click')
+    const input = wrapper.get('[aria-label="搜索直购记录"]')
+    vi.mocked(api.fetchDirectPurchaseState).mockRejectedValueOnce(new Error('读取异常'))
+    await input.setValue('订单-51')
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('读取异常')
+    await wrapper.findAll('button').find(button => button.text() === '重试读取')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前筛选下暂无直购记录')
+    wrapper.unmount()
+    const next = mount(AlibabaDirectPurchaseView, mountOpts)
+    await flushPromises()
+    expect(api.fetchDirectPurchaseState).toHaveBeenLastCalledWith({ q: '订单-51', payment: 'all', page: 1 })
+    next.unmount()
   })
 
   it('支持复选多个 SKU、选取 1688 地址下单、打开收银台并刷新同步额度', async () => {
@@ -263,7 +283,7 @@ describe('AlibabaDirectPurchaseView', () => {
       member_id: '',
       account_name: '',
       blocked_reason: '请先在「平台授权 → 万邦 1688」完成个人 1688 买家自助授权',
-      records: [],
+      records: [], page: 1, per_page: 50, total: 0, record_count: 0, unpaid_count: 0,
     })
 
     const wrapper = mount(AlibabaDirectPurchaseView)
@@ -404,6 +424,11 @@ describe('AlibabaDirectPurchaseView', () => {
     const wrapper = mount(AlibabaDirectPurchaseView, mountOpts)
     await flushPromises()
 
+    const initial = await vi.mocked(api.fetchDirectPurchaseState).mock.results.at(-1)!.value
+    vi.mocked(api.fetchDirectPurchaseState).mockImplementation(async () => {
+      const records = await Promise.all(vi.mocked(api.createDirectPurchase).mock.results.map(call => call.value))
+      return { ...initial, records, total: records.length, record_count: records.length, unpaid_count: records.length }
+    })
     // 第一单
     await wrapper.get('input[aria-label="1688 商品链接或分享文案"]').setValue('https://detail.1688.com/offer/7788990011.html')
     await wrapper.findAll('button').find((b) => b.text().includes('解析商品'))!.trigger('click')
@@ -461,6 +486,28 @@ describe('AlibabaDirectPurchaseView', () => {
     await flushPromises()
     expect((wrapper.get('input[aria-label="1688 商品链接或分享文案"]').element as HTMLInputElement).value).toBe('')
     expect(wrapper.get('section[aria-label="直购预览与订单结果"]').text()).toContain('实时结算台')
+  })
+
+  it('全选可购仅作用于筛选命中，返回不丢输入，清除条件不恢复已取消目标', async () => {
+    const wrapper = mount(AlibabaDirectPurchaseView, mountOpts)
+    await flushPromises()
+    await wrapper.get('input[aria-label="1688 商品链接或分享文案"]').setValue('https://detail.1688.com/offer/7788990011.html')
+    await wrapper.findAll('button').find(b => b.text().includes('解析商品'))!.trigger('click')
+    await flushPromises()
+    const input = wrapper.get('[aria-label="筛选规格"]')
+    await input.setValue('白色')
+    await wrapper.findAll('button').find(b => b.text().includes('全选可购规格'))!.trigger('click')
+    expect(wrapper.findAll('tbody input[type="checkbox"]:checked')).toHaveLength(1)
+    wrapper.unmount()
+    const next = mount(AlibabaDirectPurchaseView, mountOpts)
+    await flushPromises()
+    const restored = next.get<HTMLInputElement>('[aria-label="筛选规格"]')
+    expect(restored.element.value).toBe('白色')
+    await restored.setValue('无匹配规格')
+    expect(next.text()).toContain('已取消 1 项')
+    await restored.setValue('')
+    expect(next.findAll('tbody input[type="checkbox"]:checked')).toHaveLength(0)
+    next.unmount()
   })
 
   it('支持规格搜索、仅看可购筛选以及加减步进器调整数量与实时参考合计', async () => {

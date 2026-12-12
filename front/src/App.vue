@@ -6,10 +6,12 @@ import AiWorkFloatingButton from '@/components/common/AiWorkFloatingButton.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import Toast from '@/components/common/Toast.vue'
 import DesktopHandoffNotice from '@/components/common/DesktopHandoffNotice.vue'
+import { useAppStore } from '@/stores/app'
 import { useAccountStore } from '@/stores/account'
 import { onMounted, onUnmounted, watch } from 'vue'
 import { refreshOperationAvailability, resetOperationAvailability } from '@/api/operationAvailability'
 import { OPERATION_AVAILABILITY_CHANGED } from '@/utils/desktop'
+const app = useAppStore()
 const account = useAccountStore()
 function refresh() {
   if (account.user) void refreshOperationAvailability()
@@ -48,7 +50,7 @@ onUnmounted(() => {
       :key="String(route.name)"
     />
   </RouterView>
-  <AiWorkFloatingButton v-if="account.user" />
+  <AiWorkFloatingButton v-if="account.user" :sidebar-width="app.sidebarCollapsed ? 64 : 208" />
   <ChatResumeDialog v-if="account.user" />
   <Toast />
   <DesktopHandoffNotice />

@@ -30,11 +30,28 @@ class ProductDataParameters(DataModel):
     product_id: str = Field(min_length=1, max_length=160)
 
 
-class ProductIndexParameters(DataModel):
+class CatalogParameters(DataModel):
+    page: int | None = Field(default=None, ge=1)
+    per_page: int = Field(default=50, ge=1, le=200)
+    q: str = Field(default='', max_length=500)
+    platform: str = Field(default='', max_length=80)
+    sort: Literal['updated', 'created', 'title'] | None = None
+    direction: Literal['asc', 'desc'] | None = None
+
+    def for_catalog_read(self):
+        # 目录已有 offset/limit，保留筛选，取消 HTTP 视图的切片。
+        return self.model_copy(update={'page': None}) if self.view == 'list' else self
+
+
+class ProductIndexParameters(CatalogParameters):
+    stage: Literal['all', 'unclaimed', 'claimed', 'published'] = 'all'
+    collect: Literal['all', 'collected', 'not_collected'] = 'all'
     view: Literal['full', 'list'] = 'full'
 
 
-class DraftIndexParameters(ProductIndexParameters):
+class DraftIndexParameters(CatalogParameters):
+    view: Literal['full', 'list'] = 'full'
+    prep: Literal['all', 'category_forbidden', 'ready_to_publish', 'preparing', 'needs_confirmation', 'not_ready', 'pending'] = 'all'
     scope: Literal['active', 'unpublished', 'publishing', 'publish_failed', 'published', 'archived', 'all'] = 'active'
 
 
@@ -92,3 +109,15 @@ class DataReadResult(DataModel):
 
 __all__ = ['DashboardAnalyticsParameters', 'DataCatalogRequest', 'DataCatalogResult', 'DataReadRequest', 'DataReadResult', 'DataResourceInfo',
            'DraftDataParameters', 'DraftImageSetParameters', 'DraftIndexParameters', 'NoDataParameters', 'PricingDataParameters', 'ProductDataParameters', 'ProductIndexParameters']
+
+
+class CatalogSelection(DataModel):
+    kind: Literal['products', 'drafts']
+    ids: list[str] = Field(min_length=1, max_length=5000)
+    query: dict[str, JsonValue]
+    delete_product: bool = False
+
+
+class CatalogConfirmation(DataModel):
+    query: dict[str, JsonValue]
+    version: str = Field(min_length=64, max_length=64)

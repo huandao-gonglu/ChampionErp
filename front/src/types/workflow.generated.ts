@@ -508,6 +508,11 @@ export interface BackendDirectPurchaseState {
   account_name: string
   blocked_reason: string
   records: Array<BackendDirectPurchaseRecord>
+  page: number
+  per_page: number
+  total: number
+  record_count: number
+  unpaid_count: number
 }
 
 export interface BackendAlibabaOrderStatus {

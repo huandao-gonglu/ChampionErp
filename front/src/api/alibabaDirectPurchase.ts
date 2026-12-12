@@ -21,8 +21,8 @@ export type DirectPurchaseAddressPayload =
   | { address_id: string }
   | { address: DirectPurchaseAddressFields; address_confirmed: true }
 
-export async function fetchDirectPurchaseState(): Promise<DirectPurchaseState> {
-  return (await apiClient.get<DirectPurchaseState>('/api/alibaba/direct-purchase/state')).data
+export async function fetchDirectPurchaseState(params?: { q: string; payment: string; page: number }): Promise<DirectPurchaseState> {
+  return (await apiClient.get<DirectPurchaseState>('/api/alibaba/direct-purchase/state', { params })).data
 }
 
 export async function fetchDirectPurchaseAddresses(refresh = false): Promise<DirectPurchaseAddresses> {

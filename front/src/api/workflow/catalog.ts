@@ -89,7 +89,7 @@ export interface DuplicateDraftsResult {
 }
 
 export async function duplicateDrafts(draftIds: string[]): Promise<DuplicateDraftsResult> {
-  const response = await apiClient.post('/api/duplicate-draft', { draft_ids: draftIds })
+  const response = await apiClient.post('/api/duplicate-draft', { draft_ids: draftIds, include_indexes: false })
   const data = asRecord(response.data)
   ensureOk(data, '批量复制草稿失败')
   const duplicatedDraftIds = Array.isArray(data.duplicatedDraftIds)
@@ -181,16 +181,16 @@ export async function saveDraftBundleSku(payload: SaveDraftBundleSkuPayload): Pr
 
 export async function deleteDraft(
   draftIds: string | string[],
-  options: { deleteProduct?: boolean } = {},
+  options: import('@/types/workflow').DeleteDraftOptions = {},
 ): Promise<ProductMutationResponse> {
   const basePayload = Array.isArray(draftIds) ? { draft_ids: draftIds } : { draft_id: draftIds }
   const payload = options.deleteProduct ? { ...basePayload, delete_product: true } : basePayload
-  const response = await apiClient.post('/api/delete-draft', payload)
+  const response = await apiClient.post('/api/delete-draft', options.confirmation ? { ...payload, list_action: true, confirmation: options.confirmation } : payload)
   return normalizeProductMutation(response.data)
 }
 
-export async function deleteProducts(productIds: string[]): Promise<DeleteProductsResult> {
-  const response = await apiClient.post('/api/delete-products', { product_ids: productIds })
+export async function deleteProducts(productIds: string[], confirmation?: import('./catalogPage').Confirmation): Promise<DeleteProductsResult> {
+  const response = await apiClient.post('/api/delete-products', { product_ids: productIds, ...(confirmation ? { list_action: true, confirmation } : {}) })
   return normalizeDeleteProductsResult(response.data)
 }
 
@@ -388,13 +388,12 @@ export interface ClaimProductsResult {
   claimedCount: number
   draftCount: number
   failures: { productId: string; error: string }[]
-  productsIndex: ProductIndexItem[]
-  draftsIndex: DraftIndexItem[]
 }
 
 export async function claimProducts(productIds: string[], targets: MarketplaceTargetSite[]): Promise<ClaimProductsResult> {
   const response = await apiClient.post('/api/claim-products', {
     product_ids: productIds,
+    include_indexes: false,
     targets: targets.map(({ platform, site, language }) => ({ platform, site, language })),
   })
   const data = asRecord(response.data)
@@ -409,8 +408,6 @@ export async function claimProducts(productIds: string[], targets: MarketplaceTa
     failures: (Array.isArray(data.items) ? data.items : []).map(asRecord)
       .filter((item) => !item.ok)
       .map((item) => ({ productId: getString(item, ['product_id']), error: getString(item, ['error'], '推到草稿箱失败') })),
-    productsIndex: normalizeProductsIndex(data.productsIndex),
-    draftsIndex: normalizeDraftsIndex(data.draftsIndex),
   }
 }
 

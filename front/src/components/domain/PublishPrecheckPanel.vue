@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { publishPrecheckPassed } from '@/utils/publishReadiness'
 import { groupPrecheckIssues, precheckIssueIdentity as issueIdentity } from '@/utils/precheckIssues'
 import PublishPrecheckAffectedCount from './PublishPrecheckAffectedCount.vue'
@@ -191,6 +191,14 @@ function targetLabel(target: MarketplaceTargetSite) {
   return `${platformLabel} - ${siteLabel}（${target.site || site?.code || '-'} / ${language || '-'} / ${currency || '-'}）`
 }
 
+const issueQuery = ref('')
+function matchingIssues<T extends PrecheckIssue>(issues: T[]) {
+  const q = issueQuery.value.trim().toLowerCase()
+  return q ? issues.filter(issue => [issueMessage(issue), issueNextAction(issue), issueIdentity(issue)]
+    .some(value => String(value || '').toLowerCase().includes(q))) : issues
+}
+const shownIssues = computed(() => matchingIssues(topLevelBlockingIssues.value).length + matchingIssues(topLevelWarningIssues.value).length +
+  scopeCards.value.reduce((count, scope) => count + matchingIssues(scope.errors).length + matchingIssues(scope.warnings).length, 0))
 </script>
 
 <template>
@@ -198,6 +206,10 @@ function targetLabel(target: MarketplaceTargetSite) {
     <div>
       <h3 class="card-title">{{ targetLabel(props.target) }}</h3>
       <p class="muted mt-1">该市场的检查结果与发布摘要。</p>
+      <div v-if="blockingIssueCount || warningIssueCount" class="control-row mt-3 flex flex-wrap items-center gap-2">
+        <input v-model="issueQuery" class="input" type="search" aria-label="查找预检问题" placeholder="查找问题或处理建议" @keydown.enter.prevent />
+        <span v-if="issueQuery" role="status">匹配 {{ shownIssues }} 组问题，发布检查仍覆盖全部项目。</span>
+      </div>
     </div>
 
     <div class="mt-5 grid min-w-0 gap-6" :class="props.columnLayout ? '' : 'xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]'">
@@ -242,7 +254,7 @@ function targetLabel(target: MarketplaceTargetSite) {
                 <span :class="scopeStatusClass(scope)">{{ scopeStatusLabel(scope) }}</span>
               </div>
               <ul v-if="scope.errors.length" class="mt-3 space-y-1.5 text-xs text-rose-700 dark:text-rose-200">
-                <li v-for="issue in scope.errors" :key="issueIdentity(issue)" class="space-y-1">
+                <li v-for="issue in matchingIssues(scope.errors)" :key="issueIdentity(issue)" class="space-y-1">
                   <p><span class="font-semibold">原因：</span>{{ issueMessage(issue) }}</p>
                   <p v-if="issueNextAction(issue)" class="text-rose-600 dark:text-rose-300"><span class="font-semibold">处理建议：</span>{{ issueNextAction(issue) }}</p>
                   <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
@@ -250,7 +262,7 @@ function targetLabel(target: MarketplaceTargetSite) {
                 </li>
               </ul>
               <ul v-if="scope.warnings.length" class="mt-3 space-y-1.5 text-xs text-amber-700 dark:text-amber-200">
-                <li v-for="issue in scope.warnings" :key="issueIdentity(issue)" class="space-y-1">
+                <li v-for="issue in matchingIssues(scope.warnings)" :key="issueIdentity(issue)" class="space-y-1">
                   <p><span class="font-semibold">提醒：</span>{{ issueMessage(issue) }}</p>
                   <p v-if="issueNextAction(issue)" class="text-amber-600 dark:text-amber-300"><span class="font-semibold">处理建议：</span>{{ issueNextAction(issue) }}</p>
                   <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
@@ -270,7 +282,7 @@ function targetLabel(target: MarketplaceTargetSite) {
         >
           <h4 v-if="scopeCards.length" class="mb-2 text-sm font-semibold text-rose-700 dark:text-rose-200">其他发布条件</h4>
           <ul class="space-y-2 text-sm text-rose-700 dark:text-rose-200">
-            <li v-for="issue in topLevelBlockingIssues" :key="issueIdentity(issue)" class="rounded-lg bg-white/70 p-3 ring-1 ring-rose-100 dark:bg-rose-500/10 dark:ring-rose-500/20">
+            <li v-for="issue in matchingIssues(topLevelBlockingIssues)" :key="issueIdentity(issue)" class="rounded-lg bg-white/70 p-3 ring-1 ring-rose-100 dark:bg-rose-500/10 dark:ring-rose-500/20">
               <div class="font-semibold">原因：{{ issueMessage(issue) }}</div>
               <div v-if="issueNextAction(issue)" class="mt-1 text-rose-600 dark:text-rose-300">处理建议：{{ issueNextAction(issue) }}</div>
               <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />
@@ -285,7 +297,7 @@ function targetLabel(target: MarketplaceTargetSite) {
         >
           <h4 v-if="scopeCards.length" class="mb-2 text-sm font-semibold text-amber-700 dark:text-amber-200">其他提醒</h4>
           <ul class="space-y-2 text-sm text-amber-700 dark:text-amber-200">
-            <li v-for="issue in topLevelWarningIssues" :key="issueIdentity(issue)" class="rounded-lg bg-white/70 p-3 ring-1 ring-amber-100 dark:bg-amber-500/10 dark:ring-amber-500/20">
+            <li v-for="issue in matchingIssues(topLevelWarningIssues)" :key="issueIdentity(issue)" class="rounded-lg bg-white/70 p-3 ring-1 ring-amber-100 dark:bg-amber-500/10 dark:ring-amber-500/20">
               <div class="font-semibold">提醒：{{ issueMessage(issue) }}</div>
               <div v-if="issueNextAction(issue)" class="mt-1 text-amber-600 dark:text-amber-300">处理建议：{{ issueNextAction(issue) }}</div>
               <PublishPrecheckRelatedIssues :issues="issue.relatedIssues" />

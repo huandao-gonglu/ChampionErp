@@ -73,7 +73,7 @@ it('切换链接时结果与日志归属于所选 URL，API 直接执行，浏�
     await wrapper.get('input[type=search]').setValue('example.com')
     expect(wrapper.get('aside').text()).not.toContain('资料不完整')
     expect(wrapper.get('aside a').attributes('href')).toBe(browser.url)
-    expect(btn('重试失败').attributes('disabled')).toBeDefined()
+    expect(btn('重试失败')).toBeUndefined()
   } finally { wrapper.unmount() }
 })
 
@@ -169,7 +169,7 @@ it.each([1366, 1440, 1920, 2560])('%i px 视口使用嵌入式详情，关闭时
     expect(wrapper.get('.collection-panes').classes()).toContain('collection-panes--split')
     expect(wrapper.get('[aria-label="采集链接列表"]').isVisible()).toBe(true)
     expect(wrapper.get('[aria-label="链接详情"]').isVisible()).toBe(true)
-    expect(wrapper.get('header').text()).toContain('开始待采集')
+    expect(wrapper.get('.collection-page').text()).toContain('开始待采集')
     await wrapper.get('[aria-label="关闭详情"]').trigger('click')
     expect(wrapper.get('.collection-panes').classes()).not.toContain('collection-panes--split')
     expect(wrapper.find('aside').exists()).toBe(false)
@@ -189,7 +189,7 @@ it('窄窗口返回列表时恢复筛选、排序、勾选、当前条目和滚�
   try {
     await flushPromises()
     expect(wrapper.find('aside').exists()).toBe(false)
-    await list().get('input[type=search]').setValue('detail.1688.com')
+    await wrapper.get('input[type=search]').setValue('detail.1688.com')
     await btn('失败 2').trigger('click')
     await wrapper.get('[aria-label="按商品名称或 URL 排序"]').trigger('click')
     await list().get('input[aria-label="选择 B 扳手"]').setValue(true)
@@ -198,6 +198,7 @@ it('窄窗口返回列表时恢复筛选、排序、勾选、当前条目和滚�
     await btn('A 积木').trigger('click')
     await flushPromises()
     expect(list().isVisible()).toBe(false)
+    expect(wrapper.get('input[type=search]').isVisible()).toBe(false)
     expect(wrapper.get('aside a').attributes('href')).toBe(second.url)
     expect(wrapper.find('dialog').exists()).toBe(false)
     expect(document.activeElement).toBe(btn('返回列表').element)
@@ -207,7 +208,7 @@ it('窄窗口返回列表时恢复筛选、排序、勾选、当前条目和滚�
     await flushPromises()
     expect(list().isVisible()).toBe(true)
     expect(wrapper.find('aside').exists()).toBe(false)
-    expect(list().get<HTMLInputElement>('input[type=search]').element.value).toBe('detail.1688.com')
+    expect(wrapper.get<HTMLInputElement>('input[type=search]').element.value).toBe('detail.1688.com')
     expect(btn('失败 2').attributes('aria-pressed')).toBe('true')
     expect(list().get('th[aria-sort]').attributes('aria-sort')).toBe('ascending')
     expect(titles()).toEqual(['A 积木', 'B 扳手'])

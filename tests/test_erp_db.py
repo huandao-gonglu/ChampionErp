@@ -244,6 +244,28 @@ class ErpDbTests(unittest.TestCase):
                 product_id,
             )
 
+    def test_conversation_title_and_id_filter_before_paging(self) -> None:
+        from erp_web.stores.conversation_titles import ConversationTitles
+        with tempfile.TemporaryDirectory() as tmp:
+            database = self._db(Path(tmp))
+            titles = ConversationTitles(Path(tmp) / "titles.db")
+            for i in range(105):
+                key = f"conversation_global_chat_{i:03}"
+                database.replace_pydantic_message_history(key, b"[]", now="2026-08-14T00:00:00Z")
+            titles.rename("conversation_global_chat_000", "采购对账")
+            matches = titles.matching_ids("采购")
+            result = database.list_pydantic_message_histories(1, chats_only=True, query="采购", title_matches=matches)
+            self.assertEqual(result[0]["conversation_id"], "conversation_global_chat_000")
+            self.assertEqual(database.list_pydantic_message_histories(1, offset=100)[0]["conversation_id"], "conversation_global_chat_004")
+            self.assertEqual(database.list_pydantic_message_histories(1, query="CHAT_000"), result)
+            pinned = {"conversation_global_chat_000", "conversation_global_chat_002"}
+            self.assertEqual(database.list_pydantic_message_histories(
+                1, chats_only=True, pinned_ids=pinned, pinned_only=True, offset=1,
+            ), result)
+            self.assertFalse(database.list_pydantic_message_histories(
+                1, chats_only=True, pinned_ids=pinned, pinned_only=True, query="CHAT_004",
+            ))
+
     def test_pydantic_message_history_crud_preserves_created_at(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = self._db(Path(tmp))

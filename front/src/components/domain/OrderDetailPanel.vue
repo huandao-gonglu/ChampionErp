@@ -23,7 +23,7 @@ import type { OrderDetailTab } from './orderPresentation'
 const props = withDefaults(defineProps<{ orderId: string; tab?: OrderDetailTab }>(), { tab: 'procurement' })
 const activeTab = ref<OrderDetailTab>(props.tab)
 const fulfillmentLocked = ref(false)
-const emit = defineEmits<{ back: []; updated: []; tabChange: [tab: OrderDetailTab] }>()
+const emit = defineEmits<{ back: []; unavailable: []; updated: []; tabChange: [tab: OrderDetailTab] }>()
 const detail = ref<OrderDetail | null>(null)
 useAiPageContext(() => ({ page: 'orders', order_id: props.orderId }), 10)
 const error = ref('')
@@ -108,7 +108,9 @@ async function load(quiet = false) {
     detail.value = result
     error.value = ''
   } catch (exc) {
-    if (!disposed && current === generation && !quiet) error.value = exc instanceof Error ? exc.message : '订单详情读取失败'
+    if (disposed || current !== generation) return
+    if ([403, 404].includes((exc as { status?: number })?.status || 0)) emit('unavailable')
+    else if (!quiet) error.value = exc instanceof Error ? exc.message : '订单详情读取失败'
   } finally {
     reading = false
     loading.value = false
@@ -146,7 +148,7 @@ onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
             <button
               type="button"
               data-testid="order-detail-back"
-              class="btn btn-outline !min-h-9 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
+              class="btn btn-outline !min-h-10 shrink-0 !rounded-xl !px-3 !py-1.5 text-sm"
               aria-label="返回订单列表"
               :disabled="locked"
               @click="$emit('back')"
@@ -192,15 +194,13 @@ onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
         </header>
         <div class="order-detail-toolbar">
           <nav
-            class="detail-tabs"
+            class="list-tabs !mb-0 border-b border-accent-200 px-4 dark:border-dark-700"
             aria-label="订单详情内容"
             role="tablist"
             @keydown="navigateTabs"
           >
             <button
               id="order-procurement-tab"
-              class="order-tab"
-              :class="{ 'order-primary': activeTab === 'procurement' }"
               role="tab"
               :tabindex="activeTab === 'procurement' ? 0 : -1"
               :aria-selected="activeTab === 'procurement'"
@@ -212,8 +212,6 @@ onBeforeUnmount(() => { disposed = true; generation++; clearTimeout(poll) })
             </button>
             <button
               id="order-fulfillment-tab"
-              class="order-tab"
-              :class="{ 'order-primary': activeTab === 'fulfillment' }"
               role="tab"
               :tabindex="activeTab === 'fulfillment' ? 0 : -1"
               :aria-selected="activeTab === 'fulfillment'"
@@ -494,10 +492,6 @@ h2 { font-size: 1.25rem; font-weight: 700; overflow-wrap: anywhere; }
 .detail-deadline { display: flex; align-items: center; gap: 8px; padding-right: 14px; border-right: 1px solid var(--order-border); }
 .detail-deadline strong { font-size: 0.875rem; font-weight: 500; }
 .detail-deadline[data-urgent='true'] strong { color: var(--order-warning); }
-.detail-tabs { display: flex; align-items: stretch; gap: 24px; padding: 0 24px; border-bottom: 1px solid var(--order-border); }
-.order-tab { padding: 10px 12px 8px; border-bottom: 3px solid transparent; color: var(--order-muted); font-size: 0.875rem; background: transparent; }
-.order-tab.order-primary { border-color: var(--order-positive); color: var(--order-text); font-weight: 600; background: transparent; }
-.order-tab.order-primary:hover { background: transparent; }
 .detail-task { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-height: 48px; padding: 10px 20px; border-bottom: 1px solid var(--order-border); background: var(--order-soft); }
 .detail-task > svg { color: var(--order-positive); flex-shrink: 0; }
 .detail-task[data-tone='amber'] > svg { color: var(--order-warning); }
@@ -544,7 +538,6 @@ h4 { font-weight: 600; overflow-wrap: anywhere; }
   .detail-header-actions { flex-wrap: wrap; gap: 4px; }
   .detail-identity { gap: 8px 12px; }
   .detail-deadline { display: flex; align-items: center; gap: 8px; }
-  .detail-tabs { gap: 16px; padding: 0 16px; }
   .detail-task { padding: 12px 16px; }
   .detail-task .order-muted { flex-basis: 100%; }
   .product-heading { align-items: flex-start; }

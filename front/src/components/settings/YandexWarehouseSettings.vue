@@ -22,11 +22,13 @@ const warehouses = computed(() => {
 function missingMode(item: YandexWarehouseBinding) {
   return !!item.shipping_mode && !settings.value?.modes.some(m => m.value === item.shipping_mode && m.carrier === item.carrier)
 }
-const canSave = computed(() => editing.value && bindings.value.every(b => !b.enabled || (b.shipping_mode && !missingMode(b))))
+const dirty = computed(() => editing.value && JSON.stringify(bindings.value) !== JSON.stringify(settings.value?.bindings))
+const canSave = computed(() => dirty.value && bindings.value.every(b => !b.enabled || (b.shipping_mode && !missingMode(b))))
 const saveAction = computed<PageSaveAction | null>(() => (
   settings.value && (warehouses.value.length || editing.value)
     ? {
         label: saving.value ? '保存中…' : '保存发布仓库配置',
+        dirty: dirty.value,
         disabled: busy.value || !canSave.value,
         busy: saving.value,
         title: saving.value

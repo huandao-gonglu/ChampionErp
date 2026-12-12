@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import ValidationError
 from erp_web.context import get_context
 from erp_web.marketplaces.publisher import PublishAdapterError
-from erp_web.schemas.online_products import OnlineConflictResponse, OnlineAttributeQuery, RefreshDetailRequest, RefreshStatusRequest
+from erp_web.schemas.online_products import ListingSelection, OnlineConflictResponse, OnlineAttributeQuery, RefreshDetailRequest, RefreshStatusRequest
 from erp_web.stores.online_product_store import OnlineConflict
 
 
@@ -80,6 +80,13 @@ def mutate(action: str, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     try:
         if action == "sync":
             result = service.sync(body["platform"], body["idempotency_key"], catalog=body.get("catalog", "current"), mode=body.get("mode", "full"))
+        elif action == "selection":
+            selection = ListingSelection.model_validate(body)
+            options = selection.query.model_dump()
+            options["query"] = options.pop("q")
+            result = service.list(**options,
+                                  list_only=True, selection_account=selection.account_id,
+                                  selection_ids=tuple(dict.fromkeys(selection.listing_ids)))
         elif action == "change":
             result = service.change(body)
         elif action == "change-batch/preview":

@@ -3,7 +3,7 @@ import {
   PhBrowsers, PhCaretDoubleLeft, PhCaretDoubleRight, PhFileText, PhGearSix, PhGridFour, PhKey,
   PhListBullets, PhPackage, PhReceipt, PhShoppingCart, PhTray, PhUser, PhUsers,
 } from '@phosphor-icons/vue'
-import type { Component } from 'vue'
+import { computed, type Component } from 'vue'
 import { APP_LOGO, APP_NAME, APP_VERSION } from '@/constants/branding'
 import type { WorkflowNavItem } from '@/constants/navigation'
 import { useAccountStore } from '@/stores/account'
@@ -19,6 +19,10 @@ const emit = defineEmits<{
   navigate: [key: string]
   toggleCollapse: []
 }>()
+const groups = computed(() => [
+  { label: '工作区导航', items: props.items.filter(item => !item.group), settings: false },
+  { label: '账号和设置', items: props.items.filter(item => item.group === 'settings'), settings: true },
+])
 const navigationIcons: Partial<Record<string, Component>> = {
   dashboard: PhGridFour,
   orders: PhReceipt,
@@ -29,6 +33,9 @@ const navigationIcons: Partial<Record<string, Component>> = {
   onlineProducts: PhPackage,
   directPurchase: PhShoppingCart,
   auth: PhKey,
+  account: PhUser,
+  adminUsers: PhUsers,
+  systemSettings: PhGearSix,
 }
 </script>
 
@@ -45,44 +52,29 @@ const navigationIcons: Partial<Record<string, Component>> = {
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 py-2">
-      <nav class="space-y-1" aria-label="工作区导航">
+      <nav
+        v-for="group in groups"
+        :key="group.label"
+        class="space-y-1"
+        :class="{ 'mt-3 border-t border-accent-200 pt-3 dark:border-dark-700': group.settings }"
+        :aria-label="group.label"
+      >
         <button
-          v-for="item in props.items.filter(item => item.key !== 'systemSettings')"
+          v-for="item in group.items"
           :key="item.key"
           type="button"
           class="sidebar-item"
           :aria-current="item.key === props.activeKey ? 'page' : undefined"
           :aria-label="item.title"
-          :title="props.collapsed ? item.title : undefined"
+          :title="props.collapsed || group.settings ? item.title : undefined"
           :disabled="item.disabled"
           @click="emit('navigate', item.key)"
         >
           <component :is="navigationIcons[item.key] || PhListBullets" aria-hidden="true" :size="18" class="shrink-0" />
-          <span v-if="!props.collapsed" class="truncate">{{ item.title }}</span>
-        </button>
-      </nav>
-
-      <nav class="mt-3 space-y-1 border-t border-accent-200 pt-3 dark:border-dark-700" aria-label="账号和设置">
-        <RouterLink to="/account" class="sidebar-item" :aria-label="account.user?.display_name || '个人账号'" title="个人账号">
-          <PhUser aria-hidden="true" :size="18" class="shrink-0" />
-          <span v-if="!props.collapsed" class="truncate">{{ account.user?.display_name || '个人账号' }}</span>
-        </RouterLink>
-        <RouterLink v-if="account.isAdmin" to="/admin/users" class="sidebar-item" aria-label="用户管理" title="用户管理">
-          <PhUsers aria-hidden="true" :size="18" class="shrink-0" />
-          <span v-if="!props.collapsed">用户管理</span>
-        </RouterLink>
-        <button
-          type="button"
-          class="sidebar-item"
-          :aria-current="props.activeKey === 'systemSettings' ? 'page' : undefined"
-          aria-label="系统设置"
-          title="系统设置"
-          @click="emit('navigate', 'systemSettings')"
-        >
-          <PhGearSix aria-hidden="true" :size="18" class="shrink-0" />
-          <span v-if="!props.collapsed">系统设置</span>
+          <span v-if="!props.collapsed" class="truncate">{{ item.key === 'account' ? account.user?.display_name || item.title : item.title }}</span>
         </button>
         <button
+          v-if="group.settings"
           type="button"
           class="sidebar-item"
           :aria-label="props.collapsed ? '展开导航' : '收起导航'"
@@ -95,6 +87,8 @@ const navigationIcons: Partial<Record<string, Component>> = {
         </button>
       </nav>
     </div>
+    <!-- 为全局 AI 入口留出固定空间，导航较长时单独滚动。 -->
+    <div class="h-16 shrink-0" aria-hidden="true" />
   </aside>
 </template>
 

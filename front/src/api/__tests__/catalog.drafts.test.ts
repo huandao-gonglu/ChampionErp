@@ -38,7 +38,7 @@ describe('草稿箱列表加载', () => {
 
     const result = await duplicateDrafts(['draft-1', 'draft-2', 'draft-missing'])
     expect(apiClient.post).toHaveBeenCalledWith('/api/duplicate-draft', {
-      draft_ids: ['draft-1', 'draft-2', 'draft-missing'],
+      draft_ids: ['draft-1', 'draft-2', 'draft-missing'], include_indexes: false,
     })
     expect(result.duplicated).toBe(2)
     expect(result.duplicatedDraftIds).toEqual(['copy-1', 'copy-2'])

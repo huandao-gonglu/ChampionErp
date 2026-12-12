@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import TariffRulesDrawer from '../TariffRulesDrawer.vue'
@@ -16,6 +17,7 @@ const saved: TariffRules = { ok: true, platform: 'yandex', source: 'shared', ver
   rules: Array.from({ length: 21 }, (_, index) => ({ ...rule, id: String(index), name: index === 20 ? 'GUOO Economy Extra Small' : rule.name, carrier: index === 20 ? 'GUOO' : 'CEL' })), calculation_notes: [], warnings: ['规则来源说明'] }
 const open = () => mount(TariffRulesDrawer, { props: { platform: 'yandex', scope: 'effective' }, global: { stubs: { teleport: true } } })
 beforeEach(() => {
+  setActivePinia(createPinia())
   vi.clearAllMocks()
   vi.mocked(fetchTariffRules).mockResolvedValue(structuredClone(saved))
 })

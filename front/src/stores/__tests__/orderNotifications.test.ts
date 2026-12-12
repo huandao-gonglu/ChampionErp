@@ -163,6 +163,29 @@ describe('订单通知状态', () => {
 })
 
 describe('订单通知页面', () => {
+  it('订单翻页与刷新使用已提交条件，返回保留待提交输入且不调用同步', async () => {
+    const store = useOrderNotificationsStore()
+    const render = () => mount(OrderCenterPanel, {
+      global: { stubs: { teleport: true, RouterLink: { template: '<a><slot /></a>' } } },
+    })
+    vi.mocked(fetchOrders).mockResolvedValue(page({ total: 200 }))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('input[type="search"]').setValue('已提交')
+    await wrapper.get('[aria-label="订单搜索与筛选"]').trigger('submit')
+    await flushPromises()
+    await wrapper.get('input[type="search"]').setValue('待提交')
+    await store.filter('', '', 50)
+    expect(fetchOrders).toHaveBeenLastCalledWith(expect.objectContaining({ q: '已提交', offset: 50 }))
+    wrapper.unmount()
+    const next = render()
+    await flushPromises()
+    expect(next.get<HTMLInputElement>('input[type="search"]').element.value).toBe('待提交')
+    expect(fetchOrders).toHaveBeenLastCalledWith(expect.objectContaining({ q: '已提交', offset: 50 }))
+    expect(orderCommand).not.toHaveBeenCalled()
+    next.unmount()
+  })
+
   it('展示三平台、服务端总数、未知状态和失败重试入口', async () => {
     const store = useOrderNotificationsStore()
     store.page = page({

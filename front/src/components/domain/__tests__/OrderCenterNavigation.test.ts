@@ -76,6 +76,34 @@ async function render() {
   return { wrapper, router }
 }
 describe('紧凑订单列表', () => {
+  it('在吸顶表头上方打开更多菜单，选择通知与同步记录后收起菜单并打开抽屉', async () => {
+    const { wrapper } = await render()
+    const trigger = wrapper.get('button[aria-label="更多"]')
+    await trigger.trigger('click')
+    const panel = wrapper.get('[role="dialog"][aria-label="更多"]')
+    expect(panel.isVisible()).toBe(true)
+    expect(panel.classes()).toEqual(expect.arrayContaining(['fixed', 'z-40']))
+    await panel.findAll('button').find(button => button.text() === '通知与同步记录')!.trigger('click')
+    await flushPromises()
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('dialog').text()).toContain('通知与同步')
+    expect(orderCommand).not.toHaveBeenCalled()
+  })
+
+  it.each([403, 404])('失效链接 %i 移除详情参数，继续使用原有条件且不重复同步', async status => {
+    const store = useOrderNotificationsStore()
+    store.query = '原有条件'
+    const { router, wrapper } = await render()
+    vi.mocked(fetchOrderDetail).mockRejectedValueOnce(Object.assign(new Error('不可访问'), { status }))
+    await router.push({ query: { tab: 'orders', order: '失效编号', orderTab: 'fulfillment' } })
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ tab: 'orders' })
+    expect(wrapper.text()).toContain('订单已失效或无权访问')
+    expect(store.query).toBe('原有条件')
+    expect(fetchOrders).toHaveBeenCalledTimes(1)
+    expect(orderCommand).not.toHaveBeenCalled()
+  })
+
   it('默认查看全部店铺，切换店铺后搜索和分页保留范围，切换平台清除店铺', async () => {
     const store = useOrderNotificationsStore()
     vi.mocked(fetchOrders).mockResolvedValue({
@@ -248,7 +276,7 @@ describe('紧凑订单列表', () => {
     expect(link.attributes('aria-label')).toContain(targetLabel)
     await link.trigger('click'); await flushPromises()
     expect(router.currentRoute.value.query).toMatchObject({ order: order.id, orderTab: target })
-    expect(wrapper.get('nav[aria-label="订单详情内容"] .order-primary').text()).toBe(targetLabel)
+    expect(wrapper.get('nav[aria-label="订单详情内容"] [aria-selected="true"]').text()).toBe(targetLabel)
     expect(wrapper.find('order-fulfillment-panel-stub').exists()).toBe(target === 'fulfillment')
     const otherTab = target === 'fulfillment' ? '商品与采购' : '跨境履约'
     await wrapper.findAll('nav[aria-label="订单详情内容"] button').find(button => button.text() === otherTab)!.trigger('click')
@@ -257,10 +285,10 @@ describe('紧凑订单列表', () => {
     await wrapper.get('button[aria-label="返回订单列表"]').trigger('click'); await flushPromises()
     expect(router.currentRoute.value.query).toEqual({ tab: 'orders' })
     await link.trigger('click'); await flushPromises()
-    expect(wrapper.get('nav[aria-label="订单详情内容"] .order-primary').text()).toBe(targetLabel)
+    expect(wrapper.get('nav[aria-label="订单详情内容"] [aria-selected="true"]').text()).toBe(targetLabel)
     await wrapper.get('button[aria-label="返回订单列表"]').trigger('click'); await flushPromises()
     await wrapper.get('a[aria-label="查看订单 0"]').trigger('click'); await flushPromises()
-    expect(wrapper.get('nav[aria-label="订单详情内容"] .order-primary').text()).toBe('商品与采购')
+    expect(wrapper.get('nav[aria-label="订单详情内容"] [aria-selected="true"]').text()).toBe('商品与采购')
   })
   it('输入未提交的搜索词不影响轮询，提交后回到第一页', async () => {
     const store = useOrderNotificationsStore()
@@ -293,7 +321,7 @@ describe('紧凑订单列表', () => {
     expect(fetchOrders).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 9, has_waybill: 'yes', deadline_status: 'tomorrow' }))
     await store.refresh()
     expect(store.filters.domestic_carrier).toBe('圆通')
-    expect(wrapper.text()).toContain('已筛选 5 项')
+    expect(wrapper.get('button[aria-label="更多筛选"]').text()).toContain('（5）')
     await wrapper.findAll('button').find(button => button.text() === '清空筛选')!.trigger('click'); await flushPromises()
     expect(store.filters).toEqual({})
     expect(fetchOrders).toHaveBeenLastCalledWith({ platform: '', state: '', offset: 0, q: '' })
