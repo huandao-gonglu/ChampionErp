@@ -61,6 +61,6 @@ onMounted(load)
 </template>
 <style scoped>
 .account-card { padding: 24px; border-radius: var(--radius-card); background: var(--order-surface); border: 1px solid var(--order-border); }
-h3 { font-size: 18px; font-weight: 600; }
+h3 { font-size: 1.125rem; font-weight: 600; }
 .account-card.order-form { width: 100%; }
 </style>

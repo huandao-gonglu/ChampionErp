@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
   PhBrowsers, PhCaretDoubleLeft, PhCaretDoubleRight, PhFileText, PhGearSix, PhGridFour, PhKey,
-  PhListBullets, PhMagnifyingGlass, PhPackage, PhReceipt, PhShoppingCart, PhTray, PhUser, PhUsers,
+  PhListBullets, PhPackage, PhReceipt, PhShoppingCart, PhTray, PhUser, PhUsers,
 } from '@phosphor-icons/vue'
 import type { Component } from 'vue'
 import { APP_LOGO, APP_NAME, APP_VERSION } from '@/constants/branding'
@@ -22,7 +22,6 @@ const emit = defineEmits<{
 const navigationIcons: Partial<Record<string, Component>> = {
   dashboard: PhGridFour,
   orders: PhReceipt,
-  research: PhMagnifyingGlass,
   collect: PhListBullets,
   library: PhTray,
   drafts: PhFileText,
@@ -41,7 +40,7 @@ const navigationIcons: Partial<Record<string, Component>> = {
       </div>
       <div v-if="!props.collapsed" class="min-w-0">
         <p class="truncate text-base font-bold text-accent-950 dark:text-white">{{ APP_NAME }}</p>
-        <span class="rounded-md bg-primary-50 px-1.5 py-0.5 text-xs font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">{{ APP_VERSION }}</span>
+        <span class="rounded-md text-xs font-medium tabular-nums text-accent-500">{{ APP_VERSION }}</span>
       </div>
     </div>
 
@@ -101,18 +100,18 @@ const navigationIcons: Partial<Record<string, Component>> = {
 
 <style scoped>
 .workspace-sidebar {
-  inline-size: 208px;
+  inline-size: 13rem;
   block-size: 100dvh;
-  @apply flex flex-col border-r border-accent-200 bg-white text-accent-700 dark:border-dark-700 dark:bg-dark-950/35 dark:text-accent-200;
+  @apply flex flex-col border-r border-accent-200 bg-white text-accent-700 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-200;
 }
 .workspace-sidebar--collapsed {
-  inline-size: 64px;
+  inline-size: 4rem;
 }
 .sidebar-item {
   @apply flex min-h-10 w-full items-center gap-3 rounded-lg border-l-[3px] border-transparent px-3 text-left text-sm font-medium hover:bg-accent-100 hover:text-accent-950 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-500 disabled:opacity-50 dark:hover:bg-white/5 dark:hover:text-white;
 }
 .sidebar-item[aria-current='page'] {
-  @apply border-primary-500 bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/10 dark:text-primary-300;
+  @apply border-primary-600 bg-primary-50 font-semibold dark:border-primary-400 text-primary-700 dark:bg-primary-500/10 dark:text-primary-300;
 }
 .workspace-sidebar--collapsed .sidebar-item {
   @apply justify-center gap-0 px-0 pr-[3px];

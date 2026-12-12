@@ -115,6 +115,7 @@ function setupView() {
 describe('AiWorkView 对话与历史', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    vi.stubGlobal('matchMedia', (media: string) => Object.assign(new EventTarget(), { media, matches: false }))
     mocks.replaceRoute.mockResolvedValue(undefined)
     const saved = new Map<string, string>()
     vi.spyOn(localStorage, 'getItem').mockImplementation(key => saved.get(key) ?? null)
@@ -525,6 +526,23 @@ describe('AiWorkView 对话与历史', () => {
     expect(wrapper.get('[data-testid="ai-work-live-chat"]').text()).toContain('AI 匹配类目')
     expect(wrapper.find('[data-testid="ai-chat-input"]').exists()).toBe(true)
     expect(mocks.fetchConversations).toHaveBeenCalledWith(100, 'chats')
+  })
+
+  it('窄屏下选择历史对话后回到对话区，避免侧栏挤压正文', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => Object.assign(new EventTarget(), {
+      media, matches: media.includes('max-width'),
+    }))
+    const { mountNow } = setupView()
+    const wrapper = mountNow()
+    await flushPromises()
+    const sidebar = '[data-testid="ai-work-sidebar"]'
+    expect(wrapper.find(sidebar).exists()).toBe(false)
+    await wrapper.get('[aria-label="展开历史侧栏"]').trigger('click')
+    expect(wrapper.get(sidebar).isVisible()).toBe(true)
+    await wrapper.get('[data-testid="ai-work-conversation-conversation-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find(sidebar).exists()).toBe(false)
+    expect(wrapper.get('[aria-label="展开历史侧栏"]').isVisible()).toBe(true)
   })
 
   it('左侧栏支持搜索过滤与一键收起/展开，收起后仍保留返回工作台与新对话入口', async () => {

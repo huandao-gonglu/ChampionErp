@@ -280,7 +280,7 @@ const deerMotion = computed(() => {
         >· {{ duration }}</span>
         <span
           v-if="liveStepBadge"
-          class="ml-auto shrink-0 tabular-nums text-[11px] text-slate-400 dark:text-accent-500"
+          class="ml-auto shrink-0 tabular-nums text-caption text-slate-400 dark:text-accent-500"
           data-testid="ai-turn-step-count"
         >{{ liveStepBadge }}</span>
       </div>

@@ -50,6 +50,7 @@ const chartData = computed<ChartData<'doughnut'>>(() => ({
 
 const chartOptions = computed<ChartOptions<'doughnut'>>(() => ({
   responsive: true,
+  animation: false,
   maintainAspectRatio: false,
   cutout: '72%',
   plugins: {
@@ -69,18 +70,25 @@ const chartOptions = computed<ChartOptions<'doughnut'>>(() => ({
 </script>
 
 <template>
-  <div class="relative mx-auto h-44 w-44 shrink-0">
-    <Doughnut :data="chartData" :options="chartOptions" />
+  <div class="order-donut relative mx-auto shrink-0">
+    <Doughnut aria-hidden="true" :data="chartData" :options="chartOptions" />
     <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-      <span class="text-[11px] font-semibold uppercase tracking-[0.14em] text-accent-500 dark:text-slate-400">
+      <span class="text-caption font-semibold text-accent-500 dark:text-slate-400">
         履约率
       </span>
-      <span class="mt-0.5 text-2xl font-black tabular-nums text-accent-950 dark:text-white">
+      <span class="mt-0.5 text-xl font-semibold tabular-nums text-accent-950 dark:text-white">
         {{ fulfillmentRate }}%
       </span>
-      <span class="text-[11px] tabular-nums text-accent-500 dark:text-primary-300/80">
+      <span class="text-caption tabular-nums text-accent-500 dark:text-primary-300/80">
         共 {{ total }} 单
       </span>
     </div>
   </div>
 </template>
+
+<style scoped>
+.order-donut {
+  width: clamp(8rem, min(16cqw, 23dvh), 18rem);
+  aspect-ratio: 1;
+}
+</style>

@@ -171,7 +171,6 @@ def test_app_context_owns_stateful_services(tmp_path) -> None:
     try:
         assert first.products._db is first.db
         assert first.config._db is first.db
-        assert first.research._db is first.db
         assert first.exchange_rates._db is first.db
         assert first_bus.store is first.db
         assert second_bus.store is second.db
@@ -179,6 +178,17 @@ def test_app_context_owns_stateful_services(tmp_path) -> None:
     finally:
         first.close()
         second.close()
+
+
+def test_retired_research_has_no_page_api_or_agent_entry() -> None:
+    from erp_web.ai_capability_composition import APPLICATION_CAPABILITY_CATALOG
+    from erp_web.business_query_composition import BUSINESS_QUERIES
+    from erp_web.http_routes import FRONTEND_PAGE_ROUTES, GET_API_ROUTES, POST_API_ROUTES
+
+    assert "/research" not in FRONTEND_PAGE_ROUTES
+    assert not any(path.startswith("/api/v1/product-research/") for path in GET_API_ROUTES | POST_API_ROUTES)
+    assert "settings.product_research" not in {query.name for query in BUSINESS_QUERIES.definitions}
+    assert {"research_hot_products_search", "research_run_status_query"}.isdisjoint(APPLICATION_CAPABILITY_CATALOG.tools)
 
 
 def test_retired_agent_engine_and_endpoints_are_absent() -> None:

@@ -180,7 +180,7 @@ onBeforeUnmount(() => {
         :disabled="props.disabled"
         :aria-label="`${step.label}：${step.summary}`"
         :title="`${step.label}：${step.summary}`"
-        class="inline-flex h-[22px] min-w-[24px] items-center justify-center rounded-md border px-1.5 text-[11px] font-semibold leading-none transition hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-60"
+        class="inline-flex h-[22px] min-w-[24px] items-center justify-center rounded-md border px-1.5 text-caption font-semibold leading-none transition hover:-translate-y-px disabled:cursor-not-allowed disabled:opacity-60"
         :class="stepPillClass(step.state)"
         @mouseenter="showHint(step.key)"
         @focus="showHint(step.key)"
@@ -199,10 +199,10 @@ onBeforeUnmount(() => {
         class="pointer-events-none fixed z-50 rounded-xl border border-accent-200 bg-white p-3 text-left text-xs text-accent-800 shadow-xl dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100"
       >
         <div class="flex items-center justify-between gap-2 border-b border-accent-100 pb-2 dark:border-dark-800">
-          <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="toneBadgeClass(progress.statusTone)">
+          <span class="inline-flex items-center rounded-full px-2 py-0.5 text-caption font-semibold" :class="toneBadgeClass(progress.statusTone)">
             {{ progress.statusLabel }}
           </span>
-          <span class="tabular-nums text-[11px] text-accent-500 dark:text-accent-400">
+          <span class="tabular-nums text-caption text-accent-500 dark:text-accent-400">
             已完成 {{ progress.completedSteps }}/{{ progress.totalSteps }} 步
           </span>
         </div>
@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
         <div
           v-if="progress.alert"
           data-testid="draft-status-hint-alert"
-          class="mt-2 whitespace-normal break-words rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed"
+          class="mt-2 whitespace-normal break-words rounded-lg border px-2.5 py-1.5 text-caption leading-relaxed"
           :class="progress.statusTone === 'warning'
             ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200'
             : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'"
@@ -219,15 +219,15 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="progress.markets.length" class="mt-2 space-y-1">
-          <div class="text-[11px] font-semibold text-accent-500 dark:text-accent-400">市场明细</div>
+          <div class="text-caption font-semibold text-accent-500 dark:text-accent-400">市场明细</div>
           <div
             v-for="market in progress.markets"
             :key="`${market.platform}:${market.site}`"
-            class="flex items-start justify-between gap-2 rounded-lg bg-accent-50 px-2 py-1 text-[11px] dark:bg-dark-950/70"
+            class="flex items-start justify-between gap-2 rounded-lg bg-accent-50 px-2 py-1 text-caption dark:bg-dark-950/70"
           >
             <div class="flex shrink-0 items-center gap-1.5">
               <span class="font-semibold text-accent-900 dark:text-white">{{ market.label }}</span>
-              <span class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none" :class="toneBadgeClass(market.tone)">
+              <span class="rounded-full px-1.5 py-0.5 text-caption font-semibold leading-none" :class="toneBadgeClass(market.tone)">
                 {{ market.statusLabel }}
               </span>
             </div>
@@ -241,7 +241,7 @@ onBeforeUnmount(() => {
           <div
             v-for="step in progress.steps"
             :key="step.key"
-            class="flex items-start justify-between gap-2 rounded-md px-1.5 py-0.5 text-[11px]"
+            class="flex items-start justify-between gap-2 rounded-md px-1.5 py-0.5 text-caption"
             :class="hoveredStepKey === step.key ? 'bg-primary-50/80 dark:bg-primary-500/15' : ''"
           >
             <span class="inline-flex shrink-0 items-center gap-1.5 font-medium text-accent-700 dark:text-accent-200">
@@ -254,7 +254,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="!showPublishBadgeOnly && hasSteps" class="mt-2 border-t border-accent-100 pt-1.5 text-[10px] text-accent-400 dark:border-dark-800 dark:text-accent-500">
+        <div v-if="!showPublishBadgeOnly && hasSteps" class="mt-2 border-t border-accent-100 pt-1.5 text-caption text-accent-400 dark:border-dark-800 dark:text-accent-500">
           点击任意步骤可直接进入对应编辑页
         </div>
       </div>

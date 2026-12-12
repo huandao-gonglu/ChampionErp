@@ -21,7 +21,6 @@ const workflowRoutes: RouteRecordRaw[] = [
 
 const legacyWorkflowEntries = [
   { path: '/collect', tab: 'collect', title: '采集' },
-  { path: '/research', tab: 'research', title: '选品调研' },
   { path: '/library', tab: 'library', title: '采集箱' },
   { path: '/drafts', tab: 'drafts', title: '草稿箱' },
   { path: '/online-products', tab: 'onlineProducts', title: '在线商品' },

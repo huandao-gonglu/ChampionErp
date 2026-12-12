@@ -6,20 +6,13 @@ import * as dashboardApi from '@/api/dashboard'
 import type { DashboardAnalytics } from '@/api/dashboard'
 import { useAppStore } from '@/stores/app'
 
-vi.mock('@/components/dashboard/DashboardTrendChart.vue', () => ({
-  default: {
-    name: 'DashboardTrendChart',
-    props: ['trends', 'mode', 'dark'],
-    template: '<div data-testid="trend-chart-stub">{{ mode }}:{{ trends.length }}</div>',
+// 只替换需要画布的图表库，保留面板布局和每日数据切换逻辑。
+vi.mock('vue-chartjs', () => ({
+  Line: {
+    props: ['data'],
+    template: '<div data-testid="trend-chart-stub">{{ data.datasets[0].label }}:{{ data.labels.length }}</div>',
   },
-}))
-
-vi.mock('@/components/dashboard/DashboardOrderDonut.vue', () => ({
-  default: {
-    name: 'DashboardOrderDonut',
-    props: ['counts', 'total', 'fulfillmentRate', 'dark'],
-    template: '<div data-testid="order-donut-stub">{{ fulfillmentRate }}%</div>',
-  },
+  Doughnut: { template: '<div data-testid="order-donut-stub" />' },
 }))
 
 const sampleAnalytics: DashboardAnalytics = {
@@ -202,9 +195,7 @@ describe('DashboardView', () => {
   enableAutoUnmount(afterEach)
   beforeEach(() => {
     setActivePinia(createPinia())
-    const appStore = useAppStore()
-    appStore.darkMode = true
-    appStore.applyTheme()
+    useAppStore().setTheme('dark')
     vi.clearAllMocks()
   })
 
@@ -218,17 +209,38 @@ describe('DashboardView', () => {
     expect(wrapper.text()).toContain('128,500')
     expect(wrapper.text()).toContain('44')
     expect(wrapper.text()).toContain('订单履约与平台分布')
-    expect(wrapper.find('[data-testid="trend-chart-stub"]').text()).toBe('orders:2')
+    expect(wrapper.find('[data-testid="trend-chart-stub"]').text()).toBe('总订单:2')
 
     // Switch trend mode to catalog
     await wrapper.findAll('[role="tab"]')[1].trigger('click')
-    expect(wrapper.find('[data-testid="trend-chart-stub"]').text()).toBe('catalog:2')
+    expect(wrapper.find('[data-testid="trend-chart-stub"]').text()).toBe('新增采集:2')
 
     // Switch time window to 30 days
     const thirtyBtn = wrapper.findAll('button').find((btn) => btn.text() === '近 30 天')
     await thirtyBtn!.trigger('click')
     await flushPromises()
     expect(fetchSpy).toHaveBeenLastCalledWith(30)
+  })
+
+  it('全屏时每日数据与趋势图共用空间，切换维度及退出全屏时保留当前视图', async () => {
+    vi.spyOn(dashboardApi, 'fetchDashboardAnalytics').mockResolvedValue(sampleAnalytics)
+    const wrapper = mountDashboard()
+    await flushPromises()
+    const fullscreen = wrapper.get('[data-testid="dashboard-fullscreen-toggle"]')
+    await fullscreen.trigger('click')
+    const view = wrapper.get('.trend-view')
+    const switchView = view.get('button')
+    await switchView.trigger('click')
+    expect(view.find('[data-testid="trend-chart-stub"]').exists()).toBe(false)
+    expect(view.get('.ws-table-scroll').attributes('style')).toContain('max-height: 100%')
+    expect(view.get('tbody tr td').text()).toBe('8')
+    await wrapper.findAll('[role="tab"]')[1].trigger('click')
+    expect(view.get('tbody tr td').text()).toBe('6')
+    await fullscreen.trigger('click')
+    expect(view.get('caption').text()).toBe('每日趋势数据')
+    await switchView.trigger('click')
+    expect(view.find('table').exists()).toBe(false)
+    expect(view.get('[data-testid="trend-chart-stub"]').text()).toBe('新增采集:2')
   })
 
   it('toggles fullscreen immersive mode and exits on Escape', async () => {

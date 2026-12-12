@@ -4,15 +4,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Champion 图片编辑</title>
 <style>
-  :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+  :root { color-scheme: light dark; font: 1rem/1.6 system-ui, sans-serif; }
   body { max-width: 720px; margin: 40px auto; padding: 0 24px; }
-  h1 { font-size: 28px; margin-bottom: 8px; }
+  h1 { font-size: 1.75rem; margin-bottom: 8px; }
   label { display: block; margin-top: 20px; font-weight: 600; }
   input, textarea, button { box-sizing: border-box; font: inherit; }
   input, textarea { width: 100%; margin-top: 8px; }
   textarea { min-height: 110px; padding: 12px; border-radius: 8px; }
-  button { margin-top: 20px; padding: 10px 24px; cursor: pointer; }
-  button:disabled { cursor: wait; }
+  button { margin-top: 20px; padding: 10px 24px; cursor: pointer; border: 0; border-radius: 6px; background: #11763e; color: white; font-weight: 600; }
+  button:hover:not(:disabled) { background: #0f6334; }
+  button:disabled { cursor: wait; opacity: 0.65; }
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
   img { display: block; max-width: 100%; margin-top: 24px; border-radius: 8px; }
   #status { min-height: 26px; }
   #download { display: inline-block; margin-top: 12px; }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, onMounted, ref } from 'vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import { fetchImagePresets, saveImagePresets, type ImageStylePreset } from '@/api/imagePresets'
@@ -454,8 +455,8 @@ onMounted(load)
             >
               <div class="flex flex-wrap items-center gap-2">
                 <span class="w-5 text-center font-mono text-xs text-accent-500 dark:text-accent-400">{{ idx + 1 }}</span>
-                <input v-model="slot.title" type="text" class="input min-w-36 flex-1 text-xs font-medium" maxlength="100" :disabled="saving" placeholder="槽位标题" @input="notice = ''" />
-                <select v-model="slot.role" class="input w-44 text-xs" :disabled="saving || idx === 0" @change="notice = ''">
+                <input v-model="slot.title" :aria-label="`第 ${idx + 1} 张图片的标题`" type="text" class="input min-w-36 flex-1 text-xs font-medium" maxlength="100" :disabled="saving" placeholder="槽位标题" @input="notice = ''" />
+                <select v-model="slot.role" :aria-label="`第 ${idx + 1} 张图片的用途`" class="input w-44 text-xs" :disabled="saving || idx === 0" @change="notice = ''">
                   <option v-for="role in ROLE_OPTIONS" :key="role.value" :value="role.value" :disabled="idx > 0 && role.value === 'main'">{{ role.label }}</option>
                 </select>
                 <div class="flex items-center gap-1">
@@ -466,7 +467,9 @@ onMounted(load)
                     :aria-label="`上移槽位 ${slot.title}`"
                     title="上移槽位顺序"
                     @click="moveSlot(idx, -1)"
-                  >↑</button>
+                  >
+                    ↑
+                  </button>
                   <button
                     type="button"
                     class="btn btn-outline btn-xs px-2"
@@ -474,7 +477,9 @@ onMounted(load)
                     :aria-label="`下移槽位 ${slot.title}`"
                     title="下移槽位顺序"
                     @click="moveSlot(idx, 1)"
-                  >↓</button>
+                  >
+                    ↓
+                  </button>
                   <button
                     v-if="idx > 0"
                     type="button"
@@ -482,11 +487,13 @@ onMounted(load)
                     :disabled="saving || selected.slots.length <= 2"
                     :aria-label="`删除槽位 ${slot.title}`"
                     @click="removeSlot(idx)"
-                  >删除</button>
+                  >
+                    删除
+                  </button>
                   <span v-else class="status-badge">固定首图</span>
                 </div>
               </div>
-              <textarea v-model="slot.prompt" class="input text-xs" rows="2" maxlength="2000" :disabled="saving" placeholder="该槽位的构图与表达要求" @input="notice = ''" />
+              <textarea v-model="slot.prompt" :aria-label="`第 ${idx + 1} 张图片的构图与表达要求`" class="input text-xs" rows="2" maxlength="2000" :disabled="saving" placeholder="该槽位的构图与表达要求" @input="notice = ''" />
             </div>
           </div>
         </div>
@@ -495,13 +502,13 @@ onMounted(load)
         <div class="space-y-2.5 border-t border-accent-200 pt-4 dark:border-dark-700">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-xs font-semibold text-accent-950 dark:text-white">SKU 与 1 对 1 换风模板</h4>
-            <div class="inline-flex flex-wrap gap-0.5 rounded-lg border border-accent-200 bg-accent-50 p-0.5 dark:border-dark-700 dark:bg-dark-800" role="tablist" aria-label="分场景生图模板">
+            <div class="inline-flex flex-wrap gap-0.5 rounded-lg border border-accent-200 bg-accent-50 p-0.5 dark:border-dark-700 dark:bg-dark-800" role="tablist" aria-label="分场景生图模板" @keydown="focusTab">
               <button
                 v-for="tab in TEMPLATE_TABS"
                 :key="tab.key"
                 type="button"
                 role="tab"
-                :aria-selected="templateTab === tab.key"
+                v-bind="tabState(templateTab === tab.key)"
                 class="rounded-md px-2.5 py-1 text-xs transition"
                 :class="templateTab === tab.key ? 'bg-white font-semibold text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
                 @click="templateTab = tab.key"

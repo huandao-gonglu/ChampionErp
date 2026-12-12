@@ -59,7 +59,7 @@ const actionDisabled = computed(() => Boolean(props.submitting) || (!props.reply
           <summary class="cursor-pointer select-none py-0.5 text-slate-500 transition-colors hover:text-slate-700 dark:text-accent-400 dark:hover:text-accent-200">
             展开调用参数
           </summary>
-          <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-white p-2.5 font-mono text-[11px] leading-5 text-slate-600 dark:bg-dark-900 dark:text-accent-200">{{ JSON.stringify(approval.input, null, 2) }}</pre>
+          <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-white p-2.5 font-mono text-caption leading-5 text-slate-600 dark:bg-dark-900 dark:text-accent-200">{{ JSON.stringify(approval.input, null, 2) }}</pre>
         </details>
       </div>
 

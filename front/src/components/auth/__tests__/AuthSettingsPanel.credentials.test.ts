@@ -46,7 +46,6 @@ function mountPanel(aiConfig = {}, platformOptions = defaultPlatformOptions, sto
     },
     global: {
       stubs: {
-        ProductResearchSettingsPanel: true,
         AlibabaSettingsPanel: true,
         OrderIntegrationSettings: true,
         teleport: true,

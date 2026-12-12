@@ -106,7 +106,7 @@ onBeforeUnmount(() => {
     <div
       v-if="open && !modal"
       data-testid="workspace-dialog-backdrop"
-      class="fixed inset-0 z-50 bg-slate-950/70"
+      class="fixed inset-0 z-50 bg-slate-950/40 dark:bg-black/60"
       :style="backdropStyle"
       @pointerdown="recordBackdropPointer"
       @pointerup="dismissFromBackdrop"
@@ -120,7 +120,7 @@ onBeforeUnmount(() => {
       :class="{ 'z-50': !modal }"
       :data-variant="variant"
       :style="dialogStyle"
-      class="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-4xl rounded-3xl border border-accent-200 bg-white p-0 text-accent-950 shadow-xl backdrop:bg-slate-950/60 open:flex open:flex-col dark:border-dark-700 dark:bg-dark-900 dark:text-white"
+      class="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-4xl rounded-3xl border border-accent-200 bg-white p-0 text-accent-950 shadow-xl backdrop:bg-slate-950/40 dark:backdrop:bg-black/60 open:flex open:flex-col dark:border-dark-700 dark:bg-dark-900 dark:text-white"
       @cancel.prevent="requestClose"
       @keydown.esc="handleEscape"
       @pointerdown="modal ? recordBackdropPointer($event) : resetBackdropPointer()"
@@ -128,15 +128,15 @@ onBeforeUnmount(() => {
       @pointercancel="resetBackdropPointer"
     >
       <header
-        class="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-dark-700"
+        class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-accent-200 p-3 sm:px-5 sm:py-4 dark:border-dark-700"
       >
         <slot name="header" :title-id="titleId">
-          <h3 :id="titleId" class="text-lg font-bold">{{ title }}</h3>
+          <h3 :id="titleId" class="min-w-0 flex-1 break-words text-base font-semibold">{{ title }}</h3>
         </slot>
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           <button
             type="button"
-            class="btn btn-outline"
+            class="btn btn-ghost btn-sm"
             :disabled="closeDisabled"
             :aria-label="`关闭${title}`"
             autofocus
@@ -148,10 +148,10 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <section v-if="$slots.toolbar" class="workspace-dialog-toolbar shrink-0"><slot name="toolbar" /></section>
-      <div data-workspace-dialog-body class="min-h-0 overflow-y-auto overscroll-contain p-5"><slot /></div>
+      <div data-workspace-dialog-body class="min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-5"><slot /></div>
       <footer
         v-if="$slots.footer"
-        class="shrink-0 border-t border-slate-200 px-5 py-4 dark:border-dark-700"
+        class="shrink-0 border-t border-accent-200 p-3 sm:px-5 sm:py-4 dark:border-dark-700"
       >
         <slot name="footer" />
       </footer>

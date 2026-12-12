@@ -68,8 +68,8 @@ async function submit() {
 </script>
 
 <template>
-  <main class="flex min-h-screen items-center justify-center bg-accent-50 p-6 text-accent-950 dark:bg-dark-950 dark:text-white">
-    <section class="w-full max-w-md rounded-2xl border border-accent-200 bg-white p-8 shadow-card dark:border-white/10 dark:bg-dark-900">
+  <main class="flex min-h-screen items-center justify-center bg-accent-50 p-4 text-accent-950 sm:p-6 dark:bg-dark-950 dark:text-white">
+    <section class="w-full max-w-md rounded-2xl border border-accent-200 bg-white p-5 shadow-sm sm:p-8 dark:border-white/10 dark:bg-dark-900">
       <img :src="APP_LOGO" :alt="APP_NAME" class="mb-6 size-12" />
       <h1 class="text-2xl font-bold">{{ (registering ? '创建个人账号' : `登录 ${APP_NAME}`) }}</h1>
       <p class="mt-2 text-sm text-accent-500 dark:text-accent-300">管理你的商品、店铺和业务。</p>

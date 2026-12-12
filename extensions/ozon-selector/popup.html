@@ -5,19 +5,21 @@
   <title>gongluErp · Ozon 选品 &amp; 1688 采集助手</title>
   <style>
     :root {
+      color-scheme: light dark;
       --primary-50: #f0fdf4;
       --primary-100: #dcfce7;
       --primary-200: #bbf7d0;
       --primary-500: #22c55e;
-      --primary-600: #16a34a;
-      --primary-700: #15803d;
+      --primary-600: #11763e;
+      --primary-hover: #0f6334;
+      --primary-700: #0f6334;
       --primary-800: #166534;
       --surface-page: #f4f4f5;
       --surface-card: #ffffff;
       --surface-subtle: #fafafa;
       --text-primary: #09090b;
       --text-secondary: #3f3f46;
-      --text-muted: #71717a;
+      --text-muted: #60616a;
       --border-default: #e4e4e7;
       --border-strong: #d4d4d8;
       --warn-bg: #fffbeb;
@@ -30,9 +32,30 @@
       --radius-panel: 7px;
       --radius-card: 8px;
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --primary-50: #112e20;
+        --primary-100: #153923;
+        --primary-200: #255938;
+        --primary-700: #86efac;
+        --primary-800: #bbf7d0;
+        --surface-page: #09090b;
+        --surface-card: #18181b;
+        --surface-subtle: #27272a;
+        --text-primary: #f4f4f5;
+        --text-secondary: #e4e4e7;
+        --text-muted: #afafb9;
+        --border-default: #3f3f46;
+        --border-strong: #52525b;
+        --warn-bg: #39270d;
+        --warn-text: #fde68a;
+        --warn-border: #805012;
+        --danger-text: #fda4af;
+      }
+    }
     * {
       box-sizing: border-box;
-      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     body {
       margin: 0;
@@ -74,7 +97,7 @@
     .ver-badge {
       padding: 0 5px;
       border-radius: var(--radius-badge);
-      font-size: 10px;
+      font-size: 11px;
       font-weight: 600;
       line-height: 1.5;
       background: var(--surface-page);
@@ -140,7 +163,7 @@
       font-weight: 600;
       cursor: pointer;
     }
-    .mode-seg button.active {
+    .mode-seg button[aria-pressed="true"] {
       background: var(--primary-600);
       color: #ffffff;
     }
@@ -188,8 +211,8 @@
       color: #ffffff;
     }
     .btn.primary:hover:not(:disabled), .btn.green:hover:not(:disabled), .btn.orange:hover:not(:disabled) {
-      background: var(--primary-700);
-      border-color: var(--primary-700);
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
       color: #ffffff;
     }
     .btn.soft {
@@ -205,7 +228,7 @@
       border-radius: var(--radius-control);
       padding: 6px 8px;
     }
-    .kv span { display: block; font-size: 10.5px; color: var(--text-muted); }
+    .kv span { display: block; font-size: 11px; color: var(--text-muted); }
     .kv b { font-size: 12.5px; color: var(--text-primary); }
     .msg { font-size: 11.5px; min-height: 16px; color: var(--text-secondary); line-height: 1.4; padding: 0 2px; }
     .msg.err { color: var(--danger-text); }
@@ -234,7 +257,7 @@
       user-select: none;
     }
     .switch-item strong { font-size: 12px; color: var(--text-primary); }
-    .switch-item small { display: block; font-size: 10px; color: var(--primary-800); }
+    .switch-item small { display: block; font-size: 11px; color: var(--primary-800); }
     .switch {
       position: relative;
       display: inline-block;
@@ -265,6 +288,15 @@
     .switch input:checked + .slider { background: var(--primary-600); }
     .switch input:checked + .slider:before { transform: translateX(14px); }
     .switch input:disabled + .slider { opacity: 0.5; }
+    button { min-height: 28px; }
+    button:active:not(:disabled) { filter: brightness(0.9); }
+    button:focus-visible, input:focus-visible, .switch input:focus-visible + .slider {
+      outline: 2px solid var(--primary-700);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before { transition: none !important; }
+    }
   </style>
 </head>
 <body>
@@ -326,7 +358,7 @@
       </div>
 
       <div id="direct-section" style="display:none;flex-direction:column;gap:8px;">
-        <div class="label">gongluErp 后端地址</div>
+        <label class="label" for="erp-url">gongluErp 后端地址</label>
         <input id="erp-url" type="text" placeholder="http://127.0.0.1:5050" />
         <div class="chips">
           <button type="button" class="chip" data-preset="http://127.0.0.1:5050">127.0.0.1:5050</button>
@@ -342,8 +374,8 @@
 
     <div class="card" id="login-card" style="display:none;">
       <div class="label">直连模式登录 gongluErp</div>
-      <input id="login-email" type="email" placeholder="gongluErp 登录邮箱" />
-      <input id="login-password" type="password" placeholder="密码" />
+      <input id="login-email" aria-label="登录邮箱" autocomplete="username" type="email" placeholder="gongluErp 登录邮箱" />
+      <input id="login-password" aria-label="密码" autocomplete="current-password" type="password" placeholder="密码" />
       <button type="button" id="login-btn" class="btn primary">登录 gongluErp</button>
     </div>
 
@@ -361,7 +393,7 @@
       </div>
     </div>
 
-    <div id="msg" class="msg"></div>
+    <div id="msg" class="msg" role="status"></div>
   </div>
   <script type="module" src="popup.js"></script>
 </body>

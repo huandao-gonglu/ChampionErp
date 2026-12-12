@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMediaQuery } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import {
@@ -65,7 +66,16 @@ const searchInput = ref<HTMLInputElement>()
 const name = ref('')
 const searchQuery = ref('')
 const sidebarFilter = ref<'all' | 'pinned'>('all')
-const sidebarCollapsed = ref(false)
+const compact = useMediaQuery('(max-width: 767px)')
+const desktopCollapsed = ref(false)
+const historyOpen = ref(false)
+const sidebarCollapsed = computed({
+  get: () => compact.value ? !historyOpen.value : desktopCollapsed.value,
+  set: (collapsed: boolean) => {
+    if (compact.value) historyOpen.value = !collapsed
+    else desktopCollapsed.value = collapsed
+  },
+})
 const saving = ref(false)
 const actionError = ref<{ id: string; message: string }>()
 
@@ -229,12 +239,21 @@ const selectedMetaCompact = computed(() => {
   return parts.join(' · ')
 })
 
+function openFromHistory(id: string) {
+  historyOpen.value = false
+  void selectConversation(id)
+}
+
 function startNewChat(): void {
+  historyOpen.value = false
   chatStore.startConversation()
   chatStore.input = ''
 }
 
 function handleGlobalShortcut(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && compact.value && !editor.value && !event.defaultPrevented) {
+    historyOpen.value = false
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     if (sidebarCollapsed.value) sidebarCollapsed.value = false
@@ -515,17 +534,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-screen overflow-hidden bg-white text-accent-950 dark:bg-dark-900 dark:text-accent-100">
+  <div class="flex h-dvh overflow-hidden bg-white text-accent-950 dark:bg-dark-900 dark:text-accent-100">
     <!-- 左侧精简侧栏（整合返回工作台 + 新对话 + 搜索 + 分组单行历史，可一键收起） -->
     <aside
       v-if="!sidebarCollapsed"
-      class="flex w-[264px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/90 dark:border-dark-800 dark:bg-dark-950/90"
+      class="flex w-full shrink-0 flex-col md:w-[264px] border-r border-slate-200 bg-slate-50/90 dark:border-dark-800 dark:bg-dark-950/90"
+      aria-label="历史对话"
       data-testid="ai-work-sidebar"
     >
       <div class="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 px-3 dark:border-dark-800">
         <RouterLink
           :to="workspaceReturnRoute"
-          class="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold text-primary-600 transition hover:text-primary-500 dark:text-primary-300"
+          class="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold text-primary-600 transition hover:text-primary-700 dark:text-primary-300"
           data-testid="ai-work-back"
         >
           <PhArrowLeft :size="14" class="shrink-0" aria-hidden="true" />
@@ -534,7 +554,7 @@ onBeforeUnmount(() => {
         <div class="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2 py-1 text-xs font-semibold text-white transition hover:bg-primary-500"
+            class="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2 py-1 text-xs font-semibold text-white transition hover:bg-primary-700"
             data-testid="ai-work-new-chat"
             @click="startNewChat"
           >
@@ -577,11 +597,12 @@ onBeforeUnmount(() => {
             <PhX :size="12" aria-hidden="true" />
           </button>
         </div>
-        <div v-if="pinnedCount || loadingList" class="flex items-center justify-between gap-1 text-[11px]">
+        <div v-if="pinnedCount || loadingList" class="flex items-center justify-between gap-1 text-caption">
           <div v-if="pinnedCount" class="flex items-center gap-1">
             <button
               type="button"
-              class="rounded-md px-2 py-0.5 font-medium transition"
+              class="min-h-7 rounded-md px-2 py-0.5 font-medium transition"
+              :aria-pressed="sidebarFilter === 'all'"
               :class="sidebarFilter === 'all'
                 ? 'bg-primary-500/15 text-primary-700 dark:text-primary-300'
                 : 'text-slate-500 hover:text-slate-700 dark:text-accent-400 dark:hover:text-accent-200'"
@@ -591,7 +612,8 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="rounded-md px-2 py-0.5 font-medium transition"
+              class="min-h-7 rounded-md px-2 py-0.5 font-medium transition"
+              :aria-pressed="sidebarFilter === 'pinned'"
               :class="sidebarFilter === 'pinned'
                 ? 'bg-primary-500/15 text-primary-700 dark:text-primary-300'
                 : 'text-slate-500 hover:text-slate-700 dark:text-accent-400 dark:hover:text-accent-200'"
@@ -600,7 +622,7 @@ onBeforeUnmount(() => {
               已置顶 ({{ pinnedCount }})
             </button>
           </div>
-          <span v-if="loadingList" class="ml-auto text-[11px] text-slate-400 dark:text-accent-500">同步中…</span>
+          <span v-if="loadingList" class="ml-auto text-caption text-slate-400 dark:text-accent-500">同步中…</span>
         </div>
       </div>
 
@@ -614,7 +636,7 @@ onBeforeUnmount(() => {
 
       <div v-if="!displayConversations.length && !loadingList && !listError" class="px-5 py-8 text-center">
         <p class="text-xs font-bold text-slate-700 dark:text-accent-200">暂无对话记录</p>
-        <p class="mt-1.5 text-[11px] leading-5 text-slate-500 dark:text-accent-400">
+        <p class="mt-1.5 text-caption leading-5 text-slate-500 dark:text-accent-400">
           发送第一条消息后会自动保存在这里。
         </p>
       </div>
@@ -625,7 +647,7 @@ onBeforeUnmount(() => {
 
       <div v-else class="ai-work-conversation-list flex-1 overflow-y-auto px-2 py-2">
         <div v-for="group in groupedConversations" :key="group.key" class="mb-2.5 last:mb-0">
-          <p class="px-2 pb-1 text-[11px] font-medium text-slate-400 dark:text-accent-500">
+          <p class="px-2 pb-1 text-caption font-medium text-slate-400 dark:text-accent-500">
             {{ group.label }}
           </p>
           <ul class="space-y-0.5">
@@ -662,7 +684,8 @@ onBeforeUnmount(() => {
                   :data-testid="conversation.temporary
                     ? 'ai-work-conversation-temporary'
                     : `ai-work-conversation-${conversation.conversation_id}`"
-                  @click="selectConversation(conversation.conversation_id)"
+                  :aria-current="selectedId === conversation.conversation_id || undefined"
+                  @click="openFromHistory(conversation.conversation_id)"
                 >
                   <span
                     v-if="isConversationRunning(conversation)"
@@ -670,7 +693,7 @@ onBeforeUnmount(() => {
                     aria-hidden="true"
                   />
                   <span
-                    class="min-w-0 flex-1 truncate text-[13px] leading-5"
+                    class="min-w-0 flex-1 truncate text-compact leading-5"
                     :class="selectedId === conversation.conversation_id
                       ? 'font-semibold text-slate-900 dark:text-white'
                       : 'text-slate-700 dark:text-accent-200'"
@@ -679,13 +702,13 @@ onBeforeUnmount(() => {
                   </span>
                   <span
                     v-if="conversation.temporary"
-                    class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                    class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-caption font-medium text-amber-700 dark:text-amber-300"
                   >
                     进行中
                   </span>
                   <span
                     v-else
-                    class="shrink-0 text-[11px] tabular-nums text-slate-400 dark:text-accent-500"
+                    class="shrink-0 text-caption tabular-nums text-slate-400 dark:text-accent-500"
                     :class="conversation.conversation_id.startsWith(GLOBAL_CHAT_CONVERSATION_PREFIX)
                       ? 'group-hover/row:hidden group-focus-within/row:hidden'
                       : ''"
@@ -792,9 +815,9 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <!-- 右侧无外框对话主区（仅保留一条 44px 单行顶栏，最大化内容视口） -->
-    <section class="flex min-w-0 flex-1 flex-col bg-white dark:bg-dark-900">
-      <header class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 px-4 dark:border-dark-800">
+    <!-- 窄窗口在历史列表与对话间切换，保留当前消息和输入状态。 -->
+    <section v-show="!compact || sidebarCollapsed" class="flex min-w-0 flex-1 flex-col bg-white dark:bg-dark-900">
+      <header class="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-3 py-1.5 dark:border-dark-800">
         <div class="flex min-w-0 items-center gap-2">
           <template v-if="sidebarCollapsed">
             <button
@@ -809,7 +832,7 @@ onBeforeUnmount(() => {
             </button>
             <RouterLink
               :to="workspaceReturnRoute"
-              class="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-primary-600 hover:text-primary-500 dark:text-primary-300"
+              class="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-primary-600 hover:text-primary-700 dark:text-primary-300"
               data-testid="ai-work-back"
             >
               <PhArrowLeft :size="14" aria-hidden="true" />
@@ -830,16 +853,16 @@ onBeforeUnmount(() => {
           </h1>
           <span
             v-if="selectedIsActive && chatStore.isRunning"
-            class="shrink-0 rounded-full bg-primary-500/15 px-2 py-0.5 text-[10px] font-semibold text-primary-700 dark:text-primary-300"
+            class="shrink-0 rounded-full bg-primary-500/15 px-2 py-0.5 text-caption font-semibold text-primary-700 dark:text-primary-300"
           >
             运行中
           </span>
         </div>
 
-        <div class="flex shrink-0 items-center gap-2 text-xs">
+        <div class="ml-auto flex flex-wrap items-center gap-2 text-xs">
           <span
             v-if="selectedId && selectedMetaCompact"
-            class="hidden text-slate-400 dark:text-accent-500 md:inline"
+            class="hidden text-slate-400 dark:text-accent-500 xl:inline"
             :title="selectedMetaTooltip"
           >
             {{ selectedMetaCompact }}
@@ -847,7 +870,7 @@ onBeforeUnmount(() => {
           <button
             v-if="sidebarCollapsed"
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-primary-500"
+            class="inline-flex items-center gap-1 rounded-lg bg-primary-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-primary-700"
             data-testid="ai-work-new-chat"
             @click="startNewChat"
           >
@@ -864,7 +887,7 @@ onBeforeUnmount(() => {
             上下文
             <span
               v-if="selectedIsActive && chatStore.contextUsage"
-              class="rounded bg-primary-500/10 px-1 text-[10px] font-semibold tabular-nums text-primary-700 dark:text-primary-300"
+              class="rounded bg-primary-500/10 px-1 text-caption font-semibold tabular-nums text-primary-700 dark:text-primary-300"
             >
               {{ Math.round(chatStore.contextUsage.fraction * 100) }}%
             </span>

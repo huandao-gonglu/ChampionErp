@@ -29,7 +29,6 @@ ACTION_TITLES = {
     "image_plan": "AI 规划套图",
     "image_set": "AI 生成套图",
     "image_continue": "继续 AI 图片处理",
-    "research": "AI 选品调研",
     "model_test": "测试 AI 模型",
 }
 
@@ -47,7 +46,7 @@ _SCOPE_FIELDS = ("product_id", "draft_id", "platform", "site", "category_id", "l
 
 def _scope(body: dict[str, Any]) -> dict[str, Any]:
     scope = {key: body[key][:300] for key in _SCOPE_FIELDS if isinstance(body.get(key), str) and body[key]}
-    for key in ("product_ids", "selected_image_ids", "source_image_ids", "sku_ids", "keywords"):
+    for key in ("product_ids", "selected_image_ids", "source_image_ids", "sku_ids"):
         if isinstance(values := body.get(key), list):
             scope[key] = [value[:300] for value in values[:200] if isinstance(value, str)]
     if isinstance(body.get("targets"), list):
@@ -57,8 +56,6 @@ def _scope(body: dict[str, Any]) -> dict[str, Any]:
         ]
     if isinstance(body.get("prompt"), str) and body["prompt"]:
         scope["prompt"] = body["prompt"][:4000]
-    if isinstance(markets := body.get("markets"), dict) and isinstance(ids := markets.get("target_markets"), list):
-        scope["target_markets"] = [value[:300] for value in ids[:100] if isinstance(value, str)]
     return scope
 
 
@@ -90,8 +87,6 @@ def action_receipt(action: str, body: dict[str, Any], result: dict[str, Any], st
     if action == "image_continue" and (preparation := result.get("image_preparation")):
         if preparation["batch_id"] and preparation["status"] == "queued":
             job = {"kind": "image_preparation", "id": preparation["batch_id"]}
-    if action == "research" and isinstance(run := result.get("run"), dict) and run.get("run_id"):
-        job = {"kind": "research", "id": run["run_id"]}
     error = result.get("failure") or result.get("error") or result.get("error_message")
     if isinstance(error, dict):
         error = error.get("message")
@@ -241,13 +236,4 @@ def manual_action_with_progress(receipt: dict, *, include_image_status: bool = T
             state = {"queued": "waiting", "failed": "failed", "needs_selection": "needs_input",
                      "needs_confirmation": "needs_input"}.get(result.status, "completed")
             return {**receipt, "state": state, "message": result.message}
-    if job["kind"] == "research":
-        run = context.research.get(job["id"])
-        if run is not None:
-            state = run.get("status")
-            items = run.get("items") or []
-            return {**receipt, "state": state if state in ("completed", "failed") else "waiting",
-                    "message": run.get("progress_description") or run.get("description") or receipt["message"],
-                    "result": {"items": _result_value(items[:20])}}
-        return {**receipt, "state": "unknown", "message": "暂时未找到本次选品调研的运行记录。"}
     return receipt

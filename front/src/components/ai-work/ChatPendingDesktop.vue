@@ -58,7 +58,7 @@ async function cancel(scope: string, callIds: string[]) {
           <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500 dark:bg-amber-400" aria-hidden="true" />
           <span class="truncate">{{ isDesktop ? '正在绑定当前桌面端执行' : '正在启动桌面端继续执行' }} · {{ group.summary }}</span>
         </div>
-        <p class="text-[11px] leading-4 text-amber-800/90 dark:text-amber-200/90">
+        <p class="text-caption leading-4 text-amber-800/90 dark:text-amber-200/90">
           {{ isDesktop ? '正在连接本机执行器，若长时间未开始可点击立即执行。' : '桌面端连接后将自动继续；若浏览器弹出确认请点击允许，启动失败或超时后会自动汇报给 AI。' }}
         </p>
       </div>

@@ -228,7 +228,7 @@ watch(() => props.images, () => {
           <!-- 右上角主图徽标 -->
           <span
             v-if="image.isMain"
-            class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-primary-600/95 px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm"
+            class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-primary-600/95 px-2 py-0.5 text-caption font-semibold text-white shadow-sm"
           >
             <PhStar :size="10" weight="fill" aria-hidden="true" />默认主图
           </span>
@@ -236,7 +236,7 @@ watch(() => props.images, () => {
           <!-- 右下角尺寸角标 -->
           <span
             v-if="image.width && image.height"
-            class="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white"
+            class="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-caption font-medium tabular-nums text-white"
           >
             {{ image.width }}×{{ image.height }}
           </span>
@@ -246,11 +246,11 @@ watch(() => props.images, () => {
           <div>
             <div class="flex items-center justify-between gap-1 text-xs">
               <span class="truncate font-semibold text-accent-900 dark:text-accent-100" :title="image.id">{{ label(image) }}</span>
-              <span class="shrink-0 text-[11px] text-accent-500 dark:text-accent-400">{{ imageUsageLabel(image) }}<span v-if="image.targetLanguage"> · {{ image.targetLanguage }}</span></span>
+              <span class="shrink-0 text-caption text-accent-500 dark:text-accent-400">{{ imageUsageLabel(image) }}<span v-if="image.targetLanguage"> · {{ image.targetLanguage }}</span></span>
             </div>
             <p
               v-if="assignmentsByImage.get(image.id)?.length"
-              class="mt-1 line-clamp-1 text-[11px] font-medium text-primary-700 dark:text-primary-300"
+              class="mt-1 line-clamp-1 text-caption font-medium text-primary-700 dark:text-primary-300"
               :title="assignmentsByImage.get(image.id)?.map(sku => sku.name).join('、')"
             >
               SKU：{{ assignmentsByImage.get(image.id)?.map(sku => sku.name).join('、') }}
@@ -261,7 +261,7 @@ watch(() => props.images, () => {
             <button
               v-if="skuAssignments?.length"
               type="button"
-              class="btn btn-outline !min-h-7 flex-1 !rounded-lg !px-2 !py-1 text-[11px]"
+              class="btn btn-outline !min-h-7 flex-1 !rounded-lg !px-2 !py-1 text-caption"
               :disabled="loading"
               @click="assignmentImage = image"
             >
@@ -269,7 +269,7 @@ watch(() => props.images, () => {
             </button>
             <button
               type="button"
-              class="btn btn-outline !min-h-7 !rounded-lg !px-2 !py-1 text-[11px]"
+              class="btn btn-outline !min-h-7 !rounded-lg !px-2 !py-1 text-caption"
               :class="skuAssignments?.length ? '' : 'w-full'"
               :disabled="loading || image.isMain"
               @click="emit('setMain', image.id)"

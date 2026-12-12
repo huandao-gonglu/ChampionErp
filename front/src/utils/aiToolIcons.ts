@@ -22,8 +22,8 @@ const groups: [Component, string[]][] = [
     'online_products_read', 'online_products_refresh_status', 'conversation_facts_query',
     'category_search', 'category_attributes_query', 'category_attribute_values_query',
     'drafts_query', 'products_index_query', 'platform_orders_query', 'publish_logs_query',
-    'publish_jobs_query', 'publish_job_status_query', 'research_hot_products_search',
-    'research_run_status_query', 'order_alibaba_preview', 'order_alibaba_batch_preview',
+    'publish_jobs_query', 'publish_job_status_query',
+    'order_alibaba_preview', 'order_alibaba_batch_preview',
     'draft_pricing_preview',
   ]],
   [PhPencilSimple, [

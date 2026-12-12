@@ -179,7 +179,7 @@ watch(() => props.product.productId, () => {
             <PhInfo :size="16" class="mt-0.5 shrink-0 text-accent-500 dark:text-accent-400" aria-hidden="true" />
             <div>
               <h3 class="text-xs font-bold text-accent-800 dark:text-accent-100">来源参考尺寸与重量（仅作参考）</h3>
-              <p class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">
+              <p class="mt-0.5 text-caption text-accent-500 dark:text-accent-400">
                 核价与发布以「规格与 SKU」中各 SKU 的独立包装尺寸和重量为准；如所有规格一致，可一键填入空白 SKU。
               </p>
             </div>

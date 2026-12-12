@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { modelOperationReason } from '@/utils/desktop'
 import type { DesktopImageSetAction } from '@/utils/desktopHandoff'
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -773,7 +774,7 @@ defineExpose({ restoreAction })
               @click="globalOriginalPreview = asset"
             >
               <img :src="imageThumbUrl(asset)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="`原图 ${idx + 1}`" class="h-full w-full object-contain transition-transform group-hover:scale-105" @error="handleImageFallback($event, imageFallbackUrl(asset, 'thumb'))" />
-              <span class="pointer-events-none absolute left-1 top-1 rounded-sm bg-accent-950/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white">
+              <span class="pointer-events-none absolute left-1 top-1 rounded-sm bg-accent-950/75 px-1 py-0.5 text-caption font-semibold leading-none text-white">
                 {{ idx === 0 ? '原图 #1' : `#${idx + 1}` }}
               </span>
             </button>
@@ -788,13 +789,14 @@ defineExpose({ restoreAction })
             class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-accent-200 bg-accent-50 p-0.5 text-xs dark:border-dark-700 dark:bg-dark-800"
             role="tablist"
             aria-label="套图结果分类筛选"
+            @keydown="focusTab"
           >
             <button
               v-for="tab in resultFilterTabs"
               :key="tab.value"
               type="button"
               role="tab"
-              :aria-selected="resultFilter === tab.value"
+              v-bind="tabState(resultFilter === tab.value)"
               class="rounded-md px-2.5 py-1 transition"
               :class="resultFilter === tab.value
                 ? 'bg-primary-600 font-semibold text-white shadow-sm'
@@ -892,7 +894,7 @@ defineExpose({ restoreAction })
                   </label>
                   <span
                     v-if="result.page.scope !== 'sku' && commonOrder.includes(result.page.key)"
-                    class="rounded-sm px-1.5 py-0.5 text-[11px] font-semibold leading-tight shadow-sm"
+                    class="rounded-sm px-1.5 py-0.5 text-caption font-semibold leading-tight shadow-sm"
                     :class="commonOrder.indexOf(result.page.key) === 0 ? 'bg-primary-600 text-white' : 'bg-accent-950/70 text-white'"
                   >
                     {{ commonOrder.indexOf(result.page.key) === 0 ? '主图 #1' : `#${commonOrder.indexOf(result.page.key) + 1}` }}
@@ -903,7 +905,7 @@ defineExpose({ restoreAction })
                 <span
                   v-if="result.asset && result.isOneToOne && isHoldingOriginal(result.page.key) && result.refAsset"
                   data-testid="holding-original-badge"
-                  class="pointer-events-none absolute right-2 top-2 rounded-sm bg-accent-950/85 px-2 py-0.5 text-[11px] font-semibold text-white shadow-sm"
+                  class="pointer-events-none absolute right-2 top-2 rounded-sm bg-accent-950/85 px-2 py-0.5 text-caption font-semibold text-white shadow-sm"
                 >
                   原图
                 </span>
@@ -936,7 +938,7 @@ defineExpose({ restoreAction })
                     class="h-full w-full object-contain"
                     @error="handleImageFallback($event, imageFallbackUrl(result.refAsset, 'thumb'))"
                   />
-                  <span class="pointer-events-none absolute inset-x-0 bottom-0 bg-warning-600/90 text-center text-[9px] font-semibold leading-tight text-white">
+                  <span class="pointer-events-none absolute inset-x-0 bottom-0 bg-warning-800 text-center text-caption font-semibold leading-tight text-white">
                     参考基准
                   </span>
                 </button>
@@ -946,11 +948,11 @@ defineExpose({ restoreAction })
               <div class="space-y-1.5 p-2.5">
                 <div class="min-w-0">
                   <p class="truncate text-xs font-semibold text-accent-950 dark:text-white" :title="result.page.title">{{ result.page.title }}</p>
-                  <p class="mt-0.5 truncate text-[11px] text-accent-500 dark:text-accent-400" :title="targetLabel(result.page)">{{ targetLabel(result.page) }}</p>
+                  <p class="mt-0.5 truncate text-caption text-accent-500 dark:text-accent-400" :title="targetLabel(result.page)">{{ targetLabel(result.page) }}</p>
                 </div>
                 <p
                   v-if="result.page.sku_source_mode === 'synthesized' && result.page.visual_description"
-                  class="line-clamp-2 rounded-md border border-warning-200/80 bg-warning-50/75 px-2 py-1 text-[11px] text-accent-700 dark:border-warning-500/30 dark:bg-warning-500/10 dark:text-accent-200"
+                  class="line-clamp-2 rounded-md border border-warning-200/80 bg-warning-50/75 px-2 py-1 text-caption text-accent-700 dark:border-warning-500/30 dark:bg-warning-500/10 dark:text-accent-200"
                   :title="`依据事实：${result.page.visual_description}`"
                 >
                   依据事实：{{ result.page.visual_description }}
@@ -1046,10 +1048,10 @@ defineExpose({ restoreAction })
                 />
               </button>
               <div class="min-w-0 max-w-24">
-                <p class="text-[11px] font-bold leading-tight" :class="index === 0 ? 'text-primary-700 dark:text-primary-300' : 'text-accent-600 dark:text-accent-300'">
+                <p class="text-caption font-bold leading-tight" :class="index === 0 ? 'text-primary-700 dark:text-primary-300' : 'text-accent-600 dark:text-accent-300'">
                   {{ index === 0 ? '主图 #1' : `#${index + 1}` }}
                 </p>
-                <p class="truncate text-[11px] text-accent-700 dark:text-accent-200" :title="item.page.title">{{ item.page.title }}</p>
+                <p class="truncate text-caption text-accent-700 dark:text-accent-200" :title="item.page.title">{{ item.page.title }}</p>
               </div>
               <div class="flex items-center gap-0.5 pl-0.5">
                 <button
@@ -1075,7 +1077,7 @@ defineExpose({ restoreAction })
               </div>
             </div>
           </div>
-          <p class="muted text-[11px]">请核对商品颜色、结构和文案是否准确，是否适用于当前各 SKU。</p>
+          <p class="muted text-caption">请核对商品颜色、结构和文案是否准确，是否适用于当前各 SKU。</p>
         </div>
         <p v-if="selectedSkuKeys.length" class="muted text-xs">采用 {{ selectedSkuKeys.length }} 张 SKU 图，更新对应规格；未采用或生成失败的规格继续使用当前图片。</p>
       </template>
@@ -1331,7 +1333,7 @@ defineExpose({ restoreAction })
                   <img v-if="group.image" :src="imageThumbUrl(group.image)" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="SKU 原图" class="h-12 w-12 shrink-0 rounded border border-accent-200 bg-white object-contain dark:border-dark-700 dark:bg-dark-900" @error="handleImageFallback($event, imageFallbackUrl(group.image, 'thumb'))" />
                   <span class="min-w-0 flex-1 font-medium text-accent-900 dark:text-white">
                     <span class="line-clamp-2">{{ group.skus.map(sku => sku.name).join('、') }}</span>
-                    <span v-if="group.isBundle" class="mt-0.5 inline-block rounded bg-primary-50 px-1 py-0.5 text-[10px] font-medium text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">组合 SKU</span>
+                    <span v-if="group.isBundle" class="mt-0.5 inline-block rounded bg-primary-50 px-1 py-0.5 text-caption font-medium text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">组合 SKU</span>
                     <span v-if="!group.image" class="block text-danger-600">素材缺失</span>
                   </span>
                 </label>
@@ -1391,7 +1393,7 @@ defineExpose({ restoreAction })
                         <img :src="imageThumbUrl(asset)" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="`基准参考图 ${asset.id}`" class="aspect-square w-full rounded object-contain" @error="handleImageFallback($event, imageFallbackUrl(asset, 'thumb'))" />
                         <span
                           v-if="ambiguousRefId[group.group_key] === asset.id"
-                          class="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-[10px] font-bold text-white"
+                          class="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-caption font-bold text-white"
                           aria-hidden="true"
                         >✓</span>
                       </button>
@@ -1543,7 +1545,7 @@ defineExpose({ restoreAction })
               :key="refItem.id"
               type="button"
               :aria-pressed="compareRefIndex === rIdx"
-              class="flex items-center gap-1.5 rounded-lg border p-1 pr-2 text-[11px] transition"
+              class="flex items-center gap-1.5 rounded-lg border p-1 pr-2 text-caption transition"
               :class="compareRefIndex === rIdx
                 ? 'border-primary-500 bg-primary-50 font-semibold text-primary-700 dark:border-primary-400 dark:bg-primary-500/20 dark:text-primary-200'
                 : 'border-accent-200 bg-white text-accent-600 hover:border-accent-300 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-300'"

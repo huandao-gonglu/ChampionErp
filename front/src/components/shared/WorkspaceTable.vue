@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed, ref, useSlots, useTemplateRef } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 
 export type WorkspaceTableDensity = 'compact' | 'comfortable'
 export type WorkspaceTableOverflow = 'auto' | 'visible'
@@ -59,6 +60,16 @@ const showInlineEmptyRow = computed(
 )
 const showBlockEmpty = computed(() => props.empty && !showInlineEmptyRow.value)
 
+// 只有实际需要滚动时才增加 Tab 停靠点，避免每个短表多停一次。
+const viewport = useTemplateRef<HTMLDivElement>('viewport')
+const table = useTemplateRef<HTMLTableElement>('table')
+const overflowing = ref(false)
+const scrollable = computed(() => (props.overflow === 'auto' || !!props.maxHeight) && overflowing.value)
+useResizeObserver([viewport, table], () => {
+  const el = viewport.value
+  overflowing.value = !!el && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+})
+
 const scrollStyle = computed(() => (props.maxHeight ? { maxHeight: props.maxHeight } : undefined))
 const tableStyle = computed(() => (props.minWidth ? { minWidth: props.minWidth } : undefined))
 </script>
@@ -72,15 +83,20 @@ const tableStyle = computed(() => (props.minWidth ? { minWidth: props.minWidth }
     ]"
   >
     <div
+      ref="viewport"
       class="ws-table-scroll"
       :class="[
         overflow === 'visible' && !maxHeight ? 'ws-table-scroll--visible' : 'ws-table-scroll--auto',
         maxHeight ? 'overflow-y-auto' : '',
       ]"
       :style="scrollStyle"
+      :tabindex="scrollable ? 0 : undefined"
+      :role="caption && scrollable ? 'region' : undefined"
+      :aria-label="scrollable && caption || undefined"
       :aria-busy="loading || undefined"
     >
       <table
+        ref="table"
         class="ws-table"
         :class="[
           fixed ? 'ws-table--fixed' : '',

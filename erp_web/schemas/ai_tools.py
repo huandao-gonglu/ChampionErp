@@ -917,10 +917,6 @@ class JobReferenceResult(BaseModel):
     summary: str = Field(default="", max_length=2000)
 
 
-# 领域无关的 Job 类别常量；Job Status Reader 注册表按它们解析读取器。
-PRODUCT_RESEARCH_JOB_TYPE = "product_research"
-
-
 ApprovalTier = Literal["local", "high_impact"]
 
 
@@ -1005,7 +1001,6 @@ __all__ = [
     "AiToolSchemaError",
     "AiToolSideEffect",
     "JobReferenceResult",
-    "PRODUCT_RESEARCH_JOB_TYPE",
     "TOOL_APPROVAL_REQUIRED",
     "TOOL_INPUT_REQUIRED",
     "ToolApprovalSnapshot",

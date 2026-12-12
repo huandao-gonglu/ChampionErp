@@ -132,7 +132,7 @@ onBeforeUnmount(() => {
             <p class="text-xs font-black uppercase tracking-[0.14em] text-primary-600 dark:text-primary-300">
               AI 助手
             </p>
-            <p class="mt-0.5 truncate text-[11px] text-slate-500 dark:text-accent-300">
+            <p class="mt-0.5 truncate text-caption text-slate-500 dark:text-accent-300">
               {{ chatStore.restoring ? '正在恢复上次对话…' : chatStore.restoreError ? '上次对话暂时无法读取' : chatStore.activeTitle }}
             </p>
           </div>
@@ -192,7 +192,7 @@ onBeforeUnmount(() => {
       aria-controls="ai-work-floating-panel"
       :title="toggleTitle"
       data-testid="ai-work-floating-toggle"
-      class="relative flex size-14 shrink-0 touch-none select-none items-center justify-center rounded-full border border-white/60 bg-primary-600 text-white shadow-xl shadow-primary-950/25 transition-colors duration-200 hover:bg-primary-500 hover:shadow-2xl hover:shadow-primary-950/30 focus:outline-none focus-visible:ring-4 focus-visible:ring-primary-300 dark:border-primary-300/20 dark:bg-primary-500 dark:hover:bg-primary-400"
+      class="relative flex size-14 shrink-0 touch-none select-none items-center justify-center rounded-full border border-white/60 bg-primary-600 text-white shadow-xl shadow-primary-950/25 transition-colors duration-200 hover:bg-primary-700 hover:shadow-2xl hover:shadow-primary-950/30 focus:outline-none focus-visible:ring-4 focus-visible:ring-primary-300 dark:border-primary-300/20"
       :class="floatingDrag.dragging.value ? 'cursor-grabbing' : 'cursor-grab'"
       @pointerdown="floatingDrag.start"
       @lostpointercapture="floatingDrag.cancel"
@@ -202,7 +202,7 @@ onBeforeUnmount(() => {
       <span
         v-if="pendingBadgeText"
         data-testid="ai-work-floating-badge"
-        class="pointer-events-none absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[11px] font-bold leading-none text-white shadow-sm ring-2 ring-white dark:ring-dark-900"
+        class="pointer-events-none absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-700 px-1 text-caption font-bold leading-none text-white shadow-sm ring-2 ring-white dark:ring-dark-900"
         aria-hidden="true"
       >
         {{ pendingBadgeText }}

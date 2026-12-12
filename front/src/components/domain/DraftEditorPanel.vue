@@ -215,13 +215,13 @@ function clearSkuTitle(row: DraftSku) {
           >
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span v-if="item.isBundle" class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">
+                <span v-if="item.isBundle" class="rounded bg-primary-100 px-1.5 py-0.5 text-caption font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">
                   组合 · {{ item.totalUnits }} 件
                 </span>
                 <span class="truncate font-medium text-slate-800 dark:text-accent-100">
                   {{ item.isBundle ? item.bundleSummary : (item.sku.name || item.row.sku || item.row.sku_id) }}
                 </span>
-                <span v-if="item.isBundle && item.sku.name && item.sku.name !== item.bundleSummary" class="truncate text-[11px] text-accent-500 dark:text-accent-400">
+                <span v-if="item.isBundle && item.sku.name && item.sku.name !== item.bundleSummary" class="truncate text-caption text-accent-500 dark:text-accent-400">
                   （内部备注：{{ item.sku.name }}）
                 </span>
               </div>

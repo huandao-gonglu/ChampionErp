@@ -6,7 +6,6 @@
   :root {
     color-scheme: light;
     font-family:
-      Inter,
       system-ui,
       -apple-system,
       BlinkMacSystemFont,
@@ -29,10 +28,10 @@
     --color-primary-300: 134 239 172;
     --color-primary-400: 74 222 128;
     --color-primary-500: 34 197 94;
-    --color-primary-600: 22 163 74;
-    --color-primary-700: 21 128 61;
-    --color-primary-800: 22 101 52;
-    --color-primary-900: 20 83 45;
+    --color-primary-600: 17 118 62;
+    --color-primary-700: 15 99 52;
+    --color-primary-800: 14 84 45;
+    --color-primary-900: 13 70 39;
     --color-primary-950: 5 46 22;
     --color-accent-50: 250 250 250;
     --color-accent-100: 244 244 245;
@@ -101,7 +100,12 @@
     --surface-subtle: rgb(var(--color-accent-50));
     --text-primary: rgb(var(--color-accent-950));
     --text-secondary: rgb(var(--color-accent-700));
-    --text-muted: rgb(var(--color-accent-500));
+    --muted-ink: 96 97 106;
+    --danger-ink: var(--color-danger-700);
+    --warning-ink: var(--color-warning-800);
+    --action-ink: var(--color-primary-600);
+    --text-muted: rgb(var(--muted-ink));
+    --focus-color: rgb(var(--color-primary-600));
     --border-default: rgb(var(--color-accent-200));
     --border-strong: rgb(var(--color-accent-300));
     --tone-success-text: rgb(var(--color-success-700));
@@ -125,7 +129,7 @@
     --color-primary-300: 134 239 172;
     --color-primary-400: 74 222 128;
     --color-primary-500: 34 197 94;
-    --color-primary-600: 22 163 74;
+    --color-primary-600: 17 118 62;
     --color-accent-50: 250 250 250;
     --color-accent-100: 244 244 245;
     --color-accent-200: 228 228 231;
@@ -142,7 +146,12 @@
     --surface-subtle: rgb(var(--color-dark-800));
     --text-primary: rgb(var(--color-accent-100));
     --text-secondary: rgb(var(--color-accent-200));
-    --text-muted: rgb(var(--color-accent-300));
+    --muted-ink: 175 175 185;
+    --danger-ink: var(--color-danger-300);
+    --warning-ink: var(--color-warning-300);
+    --action-ink: var(--color-primary-300);
+    --text-muted: rgb(var(--muted-ink));
+    --focus-color: rgb(var(--color-primary-400));
     --border-default: rgb(var(--color-dark-700));
     --border-strong: rgb(var(--color-dark-600));
     --tone-success-text: rgb(var(--color-success-200));
@@ -171,6 +180,12 @@
     font: inherit;
   }
 
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
+  }
+
   ::selection {
     @apply bg-primary-500/20 text-primary-900 dark:text-primary-100;
   }
@@ -184,7 +199,7 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    @apply rounded-full bg-transparent transition-colors;
+    @apply rounded-full bg-accent-300/60 transition-colors dark:bg-dark-600/60;
   }
 
   *:hover::-webkit-scrollbar-thumb {
@@ -210,7 +225,10 @@
     padding-inline: var(--workflow-content-px, 0px);
     padding-block-start: var(--workflow-content-pt, 0px);
     padding-block-end: 12px;
-    @apply bg-accent-100/95 backdrop-blur-sm dark:bg-dark-900/95;
+    background: var(--surface-page);
+    background: color-mix(in srgb, var(--surface-page) 94%, transparent);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 1px var(--border-default);
   }
 
   .page-save-btn {
@@ -226,11 +244,11 @@
   }
 
   .card {
-    @apply rounded-2xl border border-accent-200 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-900/70;
+    @apply rounded-2xl border border-accent-200 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-900;
   }
 
   .card-compact {
-    @apply rounded-2xl border border-accent-200 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-900/70;
+    @apply rounded-2xl border border-accent-200 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-900;
   }
 
   .card-title {
@@ -242,7 +260,11 @@
   }
 
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus-visible:ring-offset-dark-950;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  :is(.btn, .ws-row-btn):enabled:active {
+    filter: brightness(0.9);
   }
 
   .btn-sm {
@@ -274,7 +296,16 @@
   }
 
   .input {
-    @apply w-full rounded-md border border-accent-300 bg-white px-3 py-2 text-sm text-accent-950 outline-none transition focus:border-primary-500 focus:ring-2 focus:ring-primary-100 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:focus:ring-primary-500/20;
+    @apply w-full rounded-md border border-accent-300 bg-white px-3 py-2 text-sm text-accent-950 outline-none transition focus:border-primary-600 focus:ring-2 focus:ring-primary-100 dark:focus:border-primary-400 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:focus:ring-primary-500/20;
+  }
+
+  /* 单行控件独立定高，避免被同排的标签、提示文字或原生日期按钮撑高。 */
+  .control-row :is(input.input, select.input) {
+    @apply h-10 min-w-0 py-0;
+  }
+
+  .control-row .btn {
+    @apply min-h-10;
   }
 
   .field-label {
@@ -375,7 +406,7 @@
   }
 
   .ws-table {
-    @apply w-full border-collapse text-left text-xs;
+    @apply w-full border-collapse text-left text-xs tabular-nums;
     color: var(--text-primary);
   }
 
@@ -387,11 +418,7 @@
     @apply text-xs font-medium;
     border-bottom: 1px solid var(--border-default);
     background: var(--surface-subtle);
-    color: var(--text-muted);
-  }
-
-  .dark .ws-table__head {
-    background: rgb(var(--color-dark-950) / 0.7);
+    color: var(--text-secondary);
   }
 
   .ws-table--sticky .ws-table__head {
@@ -399,7 +426,7 @@
   }
 
   .ws-table__head th {
-    @apply whitespace-nowrap font-medium;
+    @apply whitespace-nowrap font-semibold;
   }
 
   .ws-table[data-density='compact'] .ws-table__head th {
@@ -438,10 +465,6 @@
     @apply cursor-pointer;
   }
 
-  .ws-table__body > tr[data-selected='true'] {
-    @apply bg-primary-50/60 dark:bg-primary-500/10;
-  }
-
   .ws-table__body > tr[data-active='true'],
   .ws-table__body > tr[data-active='true']:hover {
     @apply bg-primary-50/85 dark:bg-primary-500/15;
@@ -463,6 +486,15 @@
     @apply bg-accent-50/35 dark:bg-dark-950/35;
   }
 
+  .ws-table__body > tr[data-selected='true'],
+  .ws-table__body > tr[data-selected='true']:hover {
+    @apply bg-primary-50 dark:bg-primary-500/15;
+  }
+
+  .ws-table__body > tr:focus-within:not([data-active='true']) > td:first-child {
+    box-shadow: inset 3px 0 0 var(--focus-color);
+  }
+
   .ws-table__empty {
     @apply px-6 py-8 text-center text-xs;
     color: var(--text-muted);
@@ -480,7 +512,7 @@
   }
 
   .ws-table-thumb--empty {
-    @apply grid size-9 shrink-0 place-items-center rounded-md border border-accent-200/80 bg-accent-100/80 text-[10px] font-medium text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-400;
+    @apply grid size-9 shrink-0 place-items-center rounded-md border border-accent-200/80 bg-accent-100/80 text-caption font-medium text-accent-400 dark:border-dark-700 dark:bg-dark-800 dark:text-accent-400;
   }
 
   .ws-table-actions {
@@ -488,11 +520,11 @@
   }
 
   .ws-row-btn {
-    @apply inline-flex min-h-[26px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-accent-200 bg-white px-2 py-0.5 text-xs font-medium text-accent-700 transition-colors hover:border-accent-300 hover:bg-accent-50 hover:text-accent-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-800 dark:text-accent-200 dark:hover:bg-dark-700 dark:hover:text-white;
+    @apply inline-flex min-h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-accent-200 bg-white px-2 py-0.5 text-xs font-medium text-accent-700 transition-colors hover:border-accent-300 hover:bg-accent-50 hover:text-accent-950 disabled:cursor-not-allowed disabled:opacity-45 dark:border-dark-600 dark:bg-dark-800 dark:text-accent-200 dark:hover:bg-dark-700 dark:hover:text-white;
   }
 
   .ws-row-btn--primary {
-    @apply border-primary-600 bg-primary-600 font-semibold text-white hover:border-primary-700 hover:bg-primary-700 hover:text-white dark:border-primary-600 dark:bg-primary-600 dark:text-white dark:hover:border-primary-500 dark:hover:bg-primary-500;
+    @apply border-primary-600 bg-primary-600 font-semibold text-white hover:border-primary-700 hover:bg-primary-700 hover:text-white;
   }
 
   .ws-row-btn--soft {
@@ -504,7 +536,7 @@
   }
 
   .ws-row-btn--icon {
-    @apply grid size-[26px] min-h-0 px-0 py-0 place-items-center text-accent-500 hover:border-danger-200 hover:bg-danger-50 hover:text-danger-700 dark:text-accent-400 dark:hover:border-danger-500/30 dark:hover:bg-danger-500/10 dark:hover:text-danger-300;
+    @apply grid size-7 min-h-0 px-0 py-0 place-items-center text-accent-500 hover:border-danger-200 hover:bg-danger-50 hover:text-danger-700 dark:text-accent-400 dark:hover:border-danger-500/30 dark:hover:bg-danger-500/10 dark:hover:text-danger-300;
   }
 
   .ai-shimmer-text {
@@ -542,7 +574,71 @@
   }
 }
 
+/* 覆盖局部 outline-none。键盘焦点在深浅两种表面都应可见。 */
+:root :is(a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]):focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+
+:root [role='tab']:focus-visible,
+:root .ws-table-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .btn, .ws-row-btn, .order-ui .order-button, [role='tab'] {
+    min-block-size: 2.5rem;
+    min-inline-size: 2.5rem;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root, :root.dark {
+    --border-default: var(--text-muted);
+    --border-strong: var(--text-secondary);
+    --text-muted: var(--text-secondary);
+    --muted-ink: var(--color-accent-700);
+  }
+
+  :root.dark {
+    --muted-ink: var(--color-accent-200);
+  }
+
+  :is(.input, .btn, .ws-row-btn, .order-input, .pricing-input) {
+    border-color: currentColor;
+  }
+
+  .ws-table__body > tr > td {
+    border-bottom: 1px solid var(--border-default);
+  }
+}
+
+@media (forced-colors: active) {
+  :root, :root.dark { --focus-color: Highlight; }
+  .sidebar-item[aria-current='page'], [aria-selected='true'], [aria-pressed='true'] {
+    text-decoration: underline;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root .page-header-sticky, :root [class*='backdrop-blur'] {
+    backdrop-filter: none;
+    background-color: var(--surface-card);
+  }
+
+  :root [class*='backdrop-blur'][class~='text-white'] {
+    background-color: rgb(var(--color-accent-950));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
   .ai-shimmer-text {
     animation: none;
     background-image: none;

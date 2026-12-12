@@ -391,7 +391,7 @@ describe('AiWorkFloatingButton', () => {
     await wrapper.vm.$nextTick()
     const badge = wrapper.get('[data-testid="ai-work-floating-badge"]')
     expect(badge.text()).toBe('1')
-    expect(badge.classes()).toContain('bg-rose-500')
+    expect(badge.classes()).toContain('bg-rose-700')
     expect(toggle.attributes('aria-label')).toBe('打开 AI 助手（1 条待处理）')
 
     // 并行回复也有待确认项时累计数量。

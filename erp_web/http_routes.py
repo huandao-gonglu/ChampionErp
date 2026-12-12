@@ -27,7 +27,6 @@ from .http_route_units import (
     order_routes,
     fulfillment_routes,
     product_routes,
-    product_research_routes,
     pricing_workspace_routes,
     publish_routes,
     online_product_routes,
@@ -54,7 +53,6 @@ GET_ROUTE_UNITS = (
     product_routes,
     ai_work_routes,
     category_routes,
-    product_research_routes,
 )
 GET_API_ROUTES = frozenset(
     path
@@ -78,7 +76,6 @@ POST_ROUTE_UNITS = (
     auth_config_routes,
     category_routes,
     product_routes,
-    product_research_routes,
     order_routes,
     publish_routes,
     online_product_routes,

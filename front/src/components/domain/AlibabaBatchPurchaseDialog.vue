@@ -220,7 +220,7 @@ onMounted(() => run(load))
           <div class="min-w-0 flex-1 text-sm">
             <div class="flex flex-wrap items-center gap-1.5">
               <b>{{ line.title }}</b>
-              <span v-if="line.is_bundle" class="rounded bg-primary-50 px-1.5 py-0.5 text-[11px] font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">组合子件 · 每套×{{ line.unit_quantity || 1 }}</span>
+              <span v-if="line.is_bundle" class="rounded bg-primary-50 px-1.5 py-0.5 text-caption font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300">组合子件 · 每套×{{ line.unit_quantity || 1 }}</span>
             </div>
             <p>{{ line.sku }} · {{ line.options.candidates[0]?.specification }}</p>
             <p>{{ line.supplier || '供应商以预览分组为准' }}</p>

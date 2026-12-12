@@ -388,7 +388,7 @@ function onKeydown(event: KeyboardEvent) {
             </WorkspaceHint>
           </div>
           <div class="flex items-center gap-1.5">
-            <span class="mr-1 hidden text-[11px] text-slate-400 dark:text-accent-500 sm:inline">
+            <span class="mr-1 hidden text-caption text-slate-400 dark:text-accent-500 sm:inline">
               ai也会犯错，重要内容请仔细核对
             </span>
             <button

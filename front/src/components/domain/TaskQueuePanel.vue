@@ -225,19 +225,73 @@ const statusLabels: Record<string, string> = {
 <template>
   <section class="space-y-6">
     <PageHeader title="任务队列" description="集中查看发布、商品同步和修改的进度与结果。">
-      <template #actions><button class="btn btn-outline" :disabled="loading || checking" @click="load()">刷新列表</button></template>
+      <template #actions><button class="btn btn-outline min-h-10" :disabled="loading || checking" @click="load()">刷新列表</button></template>
     </PageHeader>
     <p v-if="error && !selectedId" role="alert" class="text-sm text-red-700 dark:text-red-300">{{ error }}</p>
-    <div class="grid gap-3 sm:grid-cols-3 xl:grid-cols-5">
-      <input v-model="filters.q" class="input" placeholder="搜索任务号或商品" aria-label="搜索任务号或商品" />
-      <select v-model="filters.source" class="input" aria-label="业务来源"><option value="">全部来源</option><option value="publish">商品发布</option><option value="online">在线商品</option></select>
-      <select v-model="filters.origin" class="input" aria-label="发起方式"><option value="">全部发起方式</option><option value="page">页面</option><option value="ai">AI</option><option value="unknown">历史记录</option></select>
-      <select v-model="filters.status" class="input" aria-label="状态"><option value="">全部状态</option><option v-for="status in statuses" :key="status" :value="status">{{ statusLabels[status] }}</option></select>
-      <select v-model="filters.platform" class="input" aria-label="平台"><option value="">全部平台</option><option value="ozon">Ozon</option><option value="yandex">Yandex</option><option value="mercadolibre">Mercado Libre</option></select>
-      <select v-model="filters.operation" class="input" aria-label="操作类型"><option value="">全部操作</option><option v-for="operation in operations" :key="operation" :value="operation">{{ operationLabels[operation] }}</option></select>
-      <select v-model="filters.account_id" class="input" aria-label="店铺"><option value="">全部店铺</option><option v-for="account in accounts" :key="account" :value="account">{{ account }}</option></select>
-      <label class="text-xs text-accent-500">开始日期<input v-model="filters.since" type="date" class="input mt-1" /></label>
-      <label class="text-xs text-accent-500">结束日期<input v-model="filters.until" type="date" class="input mt-1" /></label>
+    <div
+      role="group"
+      aria-label="任务筛选"
+      class="control-row grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+    >
+      <label class="grid min-w-0 gap-1 sm:col-span-2 lg:col-span-1 xl:col-span-2">
+        <span class="field-label">任务号或商品</span>
+        <input v-model="filters.q" class="input" placeholder="搜索任务号或商品" aria-label="搜索任务号或商品" />
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">业务来源</span>
+        <select v-model="filters.source" class="input" aria-label="业务来源">
+          <option value="">全部来源</option>
+          <option value="publish">商品发布</option>
+          <option value="online">在线商品</option>
+        </select>
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">发起方式</span>
+        <select v-model="filters.origin" class="input" aria-label="发起方式">
+          <option value="">全部发起方式</option>
+          <option value="page">页面</option>
+          <option value="ai">AI</option>
+          <option value="unknown">历史记录</option>
+        </select>
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">状态</span>
+        <select v-model="filters.status" class="input" aria-label="状态">
+          <option value="">全部状态</option>
+          <option v-for="status in statuses" :key="status" :value="status">{{ statusLabels[status] }}</option>
+        </select>
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">平台</span>
+        <select v-model="filters.platform" class="input" aria-label="平台">
+          <option value="">全部平台</option>
+          <option value="ozon">Ozon</option>
+          <option value="yandex">Yandex</option>
+          <option value="mercadolibre">Mercado Libre</option>
+        </select>
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">操作类型</span>
+        <select v-model="filters.operation" class="input" aria-label="操作类型">
+          <option value="">全部操作</option>
+          <option v-for="operation in operations" :key="operation" :value="operation">{{ operationLabels[operation] }}</option>
+        </select>
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">店铺</span>
+        <select v-model="filters.account_id" class="input" aria-label="店铺">
+          <option value="">全部店铺</option>
+          <option v-for="account in accounts" :key="account" :value="account">{{ account }}</option>
+        </select>
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">开始日期</span>
+        <input v-model="filters.since" type="date" class="input" />
+      </label>
+      <label class="grid min-w-0 gap-1">
+        <span class="field-label">结束日期</span>
+        <input v-model="filters.until" type="date" class="input" />
+      </label>
     </div>
     <WorkspaceTable
       :fixed="false"
@@ -261,11 +315,11 @@ const statusLabels: Record<string, string> = {
       <tr v-for="task in tasks" :key="task.id" :data-active="task.id === selectedId || undefined">
         <td class="min-w-0">
           <button class="block max-w-full truncate text-left font-semibold text-accent-950 hover:underline dark:text-white" :disabled="checking" @click="select(task)">{{ task.title }}</button>
-          <p class="mt-0.5 truncate font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ task.job_id }} · {{ operationLabels[task.operation] }}</p>
+          <p class="mt-0.5 truncate font-mono text-caption text-accent-500 dark:text-accent-400">{{ task.job_id }} · {{ operationLabels[task.operation] }}</p>
         </td>
         <td>
           <span class="font-medium text-accent-800 dark:text-accent-100">{{ sourceLabels[task.source === 'publish' ? 'publish' : 'online'] }}</span>
-          <p class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">{{ task.origin === 'ai' ? 'AI' : sourceLabels[task.origin === 'page' ? 'page' : 'unknown'] }}</p>
+          <p class="mt-0.5 text-caption text-accent-500 dark:text-accent-400">{{ task.origin === 'ai' ? 'AI' : sourceLabels[task.origin === 'page' ? 'page' : 'unknown'] }}</p>
         </td>
         <td class="text-accent-700 dark:text-accent-200">{{ task.platform }}</td>
         <td><span :class="badge(task.status)">{{ statusLabel(task.status) }}</span></td>

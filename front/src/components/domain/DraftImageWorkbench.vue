@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import type { DesktopImageAction, DesktopImageSetAction } from '@/utils/desktopHandoff'
 import { vDesktop } from '@/utils/desktopHandoffDirective'
 import { modelOperationReason } from '@/utils/desktop'
@@ -464,11 +465,12 @@ watch(busy, value => { if (value) dragging.value = '' })
           class="inline-flex rounded-lg border border-accent-200 bg-accent-50 p-0.5 text-xs dark:border-dark-700 dark:bg-dark-800"
           role="tablist"
           aria-label="SKU 图片筛选"
+          @keydown="focusTab"
         >
           <button
             type="button"
             role="tab"
-            :aria-selected="skuFilter === 'all'"
+            v-bind="tabState(skuFilter === 'all')"
             class="rounded-md px-2.5 py-1 transition"
             :class="skuFilter === 'all' ? 'bg-white font-semibold text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
             @click="skuFilter = 'all'"
@@ -478,7 +480,7 @@ watch(busy, value => { if (value) dragging.value = '' })
           <button
             type="button"
             role="tab"
-            :aria-selected="skuFilter === 'bound'"
+            v-bind="tabState(skuFilter === 'bound')"
             class="rounded-md px-2.5 py-1 transition"
             :class="skuFilter === 'bound' ? 'bg-white font-semibold text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
             @click="skuFilter = 'bound'"
@@ -488,7 +490,7 @@ watch(busy, value => { if (value) dragging.value = '' })
           <button
             type="button"
             role="tab"
-            :aria-selected="skuFilter === 'missing'"
+            v-bind="tabState(skuFilter === 'missing')"
             class="rounded-md px-2.5 py-1 transition"
             :class="skuFilter === 'missing' ? 'bg-white font-semibold text-warning-700 shadow-sm dark:bg-dark-900 dark:text-warning-200' : 'text-warning-700 dark:text-warning-300'"
             @click="skuFilter = 'missing'"
@@ -558,14 +560,14 @@ watch(busy, value => { if (value) dragging.value = '' })
               <span
                 v-if="region.id === 'common'"
                 data-testid="common-order-badge"
-                class="rounded-sm px-1.5 py-0.5 text-[11px] font-semibold leading-tight shadow-sm"
+                class="rounded-sm px-1.5 py-0.5 text-caption font-semibold leading-tight shadow-sm"
                 :class="idx === 0 ? 'bg-primary-600 text-white' : 'bg-accent-950/70 text-white'"
               >
                 {{ orderBadge(idx) }}
               </span>
               <span
                 v-else-if="skuCountByImage.get(id)"
-                class="rounded-sm border border-accent-200/90 bg-white/95 px-1.5 py-0.5 text-[11px] font-semibold leading-tight text-accent-700 shadow-sm dark:border-dark-600 dark:bg-dark-900/90 dark:text-accent-200"
+                class="rounded-sm border border-accent-200/90 bg-white/95 px-1.5 py-0.5 text-caption font-semibold leading-tight text-accent-700 shadow-sm dark:border-dark-600 dark:bg-dark-900/90 dark:text-accent-200"
               >
                 {{ skuCountByImage.get(id) }} 个 SKU
               </span>
@@ -574,7 +576,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             <!-- 右上角：来源/语言微标 -->
             <span
               v-if="byId.has(id) && byId.get(id)?.targetLanguage"
-              class="pointer-events-none absolute right-2 top-2 rounded-sm bg-accent-950/65 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white"
+              class="pointer-events-none absolute right-2 top-2 rounded-sm bg-accent-950/65 px-1.5 py-0.5 text-caption font-semibold uppercase tracking-wide text-white"
             >
               {{ byId.get(id)?.targetLanguage }}
             </span>
@@ -582,7 +584,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             <!-- 处理状态条（优先于悬停快操） -->
             <span
               v-if="byId.has(id) && status(id)"
-              class="absolute inset-x-0 bottom-0 truncate px-2 py-1 text-[11px] font-medium text-white"
+              class="absolute inset-x-0 bottom-0 truncate px-2 py-1 text-caption font-medium text-white"
               :class="statusTone(id) === 'danger' ? 'bg-danger-600/90' : statusTone(id) === 'warning' ? 'bg-warning-600/90' : statusTone(id) === 'info' ? 'bg-info-600/90' : 'bg-primary-600/90'"
               :title="status(id)"
             >
@@ -592,7 +594,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             <!-- 共用主图悬停快捷操作条 -->
             <div
               v-else-if="region.id === 'common' && byId.has(id)"
-              class="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1 rounded-lg bg-accent-950/80 px-1.5 py-1 text-[11px] text-white opacity-0 backdrop-blur-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
+              class="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1 rounded-lg bg-accent-950/80 px-1.5 py-1 text-caption text-white opacity-0 backdrop-blur-sm transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
             >
               <button
                 type="button"
@@ -613,7 +615,7 @@ watch(busy, value => { if (value) dragging.value = '' })
               >
                 <PhStar :size="11" weight="fill" aria-hidden="true" />设主图
               </button>
-              <span v-else class="px-1 text-[10px] font-semibold text-primary-300">当前首图</span>
+              <span v-else class="px-1 text-caption font-semibold text-primary-300">当前首图</span>
               <div class="flex items-center gap-0.5">
                 <button
                   type="button"
@@ -641,7 +643,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             <!-- SKU 卡片右下角分辨率微标 -->
             <span
               v-else-if="byId.has(id) && resolutionLabel(byId.get(id)!)"
-              class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-sm bg-accent-950/60 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white"
+              class="pointer-events-none absolute bottom-1.5 right-1.5 rounded-sm bg-accent-950/60 px-1.5 py-0.5 text-caption font-medium tabular-nums text-white"
             >
               {{ resolutionLabel(byId.get(id)!) }}
             </span>
@@ -668,20 +670,20 @@ watch(busy, value => { if (value) dragging.value = '' })
               </button>
             </div>
 
-            <div v-if="byId.has(id)" class="flex items-center justify-between gap-1 text-[11px] text-accent-500 dark:text-accent-400">
+            <div v-if="byId.has(id)" class="flex items-center justify-between gap-1 text-caption text-accent-500 dark:text-accent-400">
               <span class="truncate">{{ metaTag(byId.get(id)!) }}</span>
               <span v-if="region.id === 'common' && resolutionLabel(byId.get(id)!)" class="shrink-0 tabular-nums">{{ resolutionLabel(byId.get(id)!) }}</span>
             </div>
 
             <p
               v-if="skuNamesByImage.has(id)"
-              class="line-clamp-2 text-[11px] text-accent-600 dark:text-accent-300"
+              class="line-clamp-2 text-caption text-accent-600 dark:text-accent-300"
               :title="`关联 SKU：${skuNamesByImage.get(id)}`"
             >
               关联 SKU：{{ skuNamesByImage.get(id) }}
             </p>
             <div v-if="region.id === 'sku' && commonIds.includes(id)" class="pt-0.5">
-              <span class="status-badge !text-[10px]" data-tone="info">同时用于共用区 · 同一张图片</span>
+              <span class="status-badge !text-caption" data-tone="info">同时用于共用区 · 同一张图片</span>
             </div>
           </div>
         </article>
@@ -697,7 +699,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             <div class="flex aspect-square flex-col items-center justify-center gap-2 border-b border-dashed border-success-200 bg-white/75 p-3 text-center dark:border-success-500/30 dark:bg-dark-900/60">
               <PhImageSquare :size="24" class="text-success-600 dark:text-success-300" aria-hidden="true" />
               <span class="status-badge" data-tone="success"><span class="status-dot" aria-hidden="true" />缺图 · 可自动合成</span>
-              <p class="line-clamp-2 text-[11px] text-accent-500 dark:text-accent-300">{{ group.auto_description || '将按预设基于基准图合成' }}</p>
+              <p class="line-clamp-2 text-caption text-accent-500 dark:text-accent-300">{{ group.auto_description || '将按预设基于基准图合成' }}</p>
             </div>
             <div class="flex flex-1 flex-col justify-between gap-2 p-2.5">
               <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white" :title="group.names.join('、')">{{ group.names.join('、') }}</p>
@@ -714,7 +716,7 @@ watch(busy, value => { if (value) dragging.value = '' })
             <div class="flex aspect-square flex-col items-center justify-center gap-2 border-b border-dashed border-warning-200 bg-white/75 p-3 text-center dark:border-warning-500/30 dark:bg-dark-900/60">
               <PhWarningCircle :size="24" class="text-warning-600 dark:text-warning-300" aria-hidden="true" />
               <span class="status-badge" data-tone="warning"><span class="status-dot" aria-hidden="true" />缺图 · 需补外观描述</span>
-              <p class="line-clamp-2 text-[11px] text-accent-500 dark:text-accent-300">选定基准图并填写外观事实后可合成</p>
+              <p class="line-clamp-2 text-caption text-accent-500 dark:text-accent-300">选定基准图并填写外观事实后可合成</p>
             </div>
             <div class="flex flex-1 flex-col justify-between gap-2 p-2.5">
               <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white" :title="group.names.join('、')">{{ group.names.join('、') }}</p>

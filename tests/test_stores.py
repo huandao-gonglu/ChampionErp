@@ -400,6 +400,23 @@ def test_config_store_app_config_roundtrip_and_whitelist_merge() -> None:
     assert config_store.load_app_config()["alibaba_cookie"] == "cookie-abc"
 
 
+def test_retired_research_settings_are_ignored_on_upgrade() -> None:
+    context = get_context()
+    store = context.config
+    config = store.default_app_config()
+    assert "product_research" not in config
+    config["product_research"] = {"search_providers": [{"id": "old"}]}
+    config["pricing_defaults"]["target_margin_percent"] = "37"
+    path = context.paths.app_config_path
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    loaded = store.load_app_config()
+    assert "product_research" not in loaded
+    assert loaded["pricing_defaults"]["target_margin_percent"] == "37"
+    store.save_app_config(loaded)
+    assert "product_research" not in json.loads(path.read_text(encoding="utf-8"))
+
+
 def test_load_app_config_rejects_plaintext_secrets_without_mutation() -> None:
     context = get_context()
     store = context.config
@@ -734,8 +751,8 @@ def test_app_runtime_secrets_route_nested_naming_styles_to_sqlite() -> None:
     context = get_context()
     store = context.config
     config = store.default_app_config()
-    source = config["product_research"]["source_registry"][0]
-    source["config_json"].update(
+    source = config["ai_models"][0]
+    source.setdefault("extra", {}).update(
         {
             "vendorApiKey": "vendor-key-private",
             "clientSecret": "client-secret-private",
@@ -760,13 +777,13 @@ def test_app_runtime_secrets_route_nested_naming_styles_to_sqlite() -> None:
     restored = store.load_app_config()
     restored_source = next(
         item
-        for item in restored["product_research"]["source_registry"]
+        for item in restored["ai_models"]
         if item["id"] == source["id"]
     )
-    assert restored_source["config_json"]["vendorApiKey"] == "vendor-key-private"
-    assert restored_source["config_json"]["clientSecret"] == "client-secret-private"
-    assert restored_source["config_json"]["access-token"] == "access-token-private"
-    assert restored_source["config_json"]["privateKey"] == "private-key-private"
+    assert restored_source["extra"]["vendorApiKey"] == "vendor-key-private"
+    assert restored_source["extra"]["clientSecret"] == "client-secret-private"
+    assert restored_source["extra"]["access-token"] == "access-token-private"
+    assert restored_source["extra"]["privateKey"] == "private-key-private"
 
 
 def test_product_schema_rejects_future_and_filters_unknown_write_fields() -> None:

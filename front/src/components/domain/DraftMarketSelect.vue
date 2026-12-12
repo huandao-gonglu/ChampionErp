@@ -261,16 +261,16 @@ watch(() => props.language, cancelEdit)
       @click="toggleOpen"
     >
       <span class="min-w-0 truncate">{{ selectedLabels }}</span>
-      <span class="shrink-0 text-[11px] text-accent-400 dark:text-accent-500">{{ selectedTargets.length }}/{{ availableTargets.length }}</span>
+      <span class="shrink-0 text-caption text-accent-400 dark:text-accent-500">{{ selectedTargets.length }}/{{ availableTargets.length }}</span>
     </button>
     <div v-if="open" class="absolute left-0 z-20 mt-1 w-80 rounded-lg border border-accent-200 bg-white p-2 text-xs shadow-sm dark:border-dark-700 dark:bg-dark-900">
-      <div class="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-accent-500 dark:text-accent-400">
+      <div class="mb-2 flex items-center justify-between gap-2 text-caption font-semibold text-accent-500 dark:text-accent-400">
         <span>市场列表</span>
         <span>{{ props.language || '-' }} · 已选 {{ editingTargetKeys.length }}</span>
       </div>
       <div class="mb-2 flex gap-1.5">
-        <button data-testid="draft-market-select-all" type="button" class="btn btn-outline px-2 py-1 text-[11px]" :disabled="props.loading || !availableTargets.length" @click="selectAllTargets">全选当前语言</button>
-        <button data-testid="draft-market-select-clear" type="button" class="btn btn-outline px-2 py-1 text-[11px]" :disabled="props.loading || !editingTargetKeys.length" @click="clearTargets">清空</button>
+        <button data-testid="draft-market-select-all" type="button" class="btn btn-outline px-2 py-1 text-caption" :disabled="props.loading || !availableTargets.length" @click="selectAllTargets">全选当前语言</button>
+        <button data-testid="draft-market-select-clear" type="button" class="btn btn-outline px-2 py-1 text-caption" :disabled="props.loading || !editingTargetKeys.length" @click="clearTargets">清空</button>
       </div>
       <div class="max-h-64 space-y-1 overflow-y-auto pr-1">
         <div
@@ -289,7 +289,7 @@ watch(() => props.language, cancelEdit)
             />
             <span class="min-w-0">
               <span class="block truncate font-semibold text-accent-800 dark:text-accent-100">{{ draftTargetLabel(props.platformOptions, target) }}</span>
-              <span class="block truncate text-[11px] text-accent-500 dark:text-accent-400">{{ targetMeta(target) }}</span>
+              <span class="block truncate text-caption text-accent-500 dark:text-accent-400">{{ targetMeta(target) }}</span>
             </span>
           </label>
           <div
@@ -300,7 +300,7 @@ watch(() => props.language, cancelEdit)
             <label
               v-for="binding in bindingsForTarget(target)"
               :key="mercadoLibreDestinationKey(binding.siteId, binding.logisticType)"
-              class="flex cursor-pointer items-center gap-1.5 text-[11px] text-accent-600 dark:text-accent-300"
+              class="flex cursor-pointer items-center gap-1.5 text-caption text-accent-600 dark:text-accent-300"
             >
               <input
                 data-testid="draft-market-operation-radio"
@@ -319,10 +319,10 @@ watch(() => props.language, cancelEdit)
           {{ marketAvailabilityError || '当前语言没有配置可选市场。' }}
         </p>
       </div>
-      <p v-if="targetEditError" class="mt-2 text-[11px] font-semibold text-rose-600 dark:text-rose-200">{{ targetEditError }}</p>
+      <p v-if="targetEditError" class="mt-2 text-caption font-semibold text-rose-600 dark:text-rose-200">{{ targetEditError }}</p>
       <div class="mt-2 flex gap-1.5">
-        <button data-testid="draft-market-select-save" class="btn btn-primary px-2 py-1 text-[11px]" :disabled="props.loading" @click="saveTargets">保存</button>
-        <button class="btn btn-outline px-2 py-1 text-[11px]" :disabled="props.loading" @click="cancelEdit">取消</button>
+        <button data-testid="draft-market-select-save" class="btn btn-primary px-2 py-1 text-caption" :disabled="props.loading" @click="saveTargets">保存</button>
+        <button class="btn btn-outline px-2 py-1 text-caption" :disabled="props.loading" @click="cancelEdit">取消</button>
       </div>
     </div>
   </div>

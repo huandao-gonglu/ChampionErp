@@ -71,22 +71,19 @@ from erp_web.runtime_units.product_write_capabilities import (
 )
 from erp_web.runtime_units.publish_bus import load_publish_logs
 from erp_web.runtime_units.publish_capabilities import PublishCapabilityScope
-from erp_web.runtime_units.research_capabilities import ResearchCapabilityScope
 from erp_web.runtime_units.source_collect_workflows import (
     collect_1688_payload_service,
     collect_batch_products,
     collect_source_product,
 )
+from erp_web.runtime_units.domain_job_readers import DraftImageJobStatusReader
 from erp_web.runtime_units.store_auth_capabilities import StoreAuthCapabilityScope
 from erp_web.runtime_units.store_credentials import test_store_auth
-from erp_web.schemas.ai_tools import (
-    PRODUCT_RESEARCH_JOB_TYPE,
-)
 from erp_web.ai_capability_composition import (
     application_capability_permissions,
     bind_global_chat_toolset as bind_chat_capabilities,
 )
-from erp_web.services import ai_model_config, product_research_service
+from erp_web.services import ai_model_config
 from erp_web.services.ai_code_mode import iter_message_parts
 from erp_web.services.ai_tool_catalog import AiToolBindingScope
 from erp_web.services.ai_tool_registry import AiToolSet
@@ -98,11 +95,6 @@ from erp_web.services.operation_availability import model_platform_reason
 from pydantic_ai.messages import ToolReturnPart
 
 
-from erp_web.runtime_units.domain_job_readers import (
-    DraftImageJobStatusReader,
-    ResearchJobStatusReader,
-)
-
 ResponseWithStatus = tuple[dict[str, Any], int]
 logger = logging.getLogger(__name__)
 
@@ -113,20 +105,6 @@ def global_chat_permissions() -> frozenset[str]:
     """主 Agent Execution Profile 的可信权限集合。"""
 
     return application_capability_permissions()
-
-
-def _create_research_run(
-    context: AppContext,
-    body: dict[str, Any],
-) -> dict[str, Any]:
-    app_config = context.config.load_app_config()
-    run = product_research_service.create_hot_product_run_async(
-        context.paths.app_dir,
-        body,
-        app_config.get("product_research", {}),
-        app_config,
-    )
-    return product_research_service.build_run_response(run)
 
 
 def _read_product_images_in_conversation(
@@ -310,11 +288,6 @@ def build_capability_binding_scope(
                     )
                 ),
             ),
-            ResearchCapabilityScope: ResearchCapabilityScope(
-                run_creator=lambda body: _create_research_run(context, body),
-                run_loader=product_research_service.get_hot_product_run,
-                active_run_loader=(product_research_service.get_active_hot_product_run),
-            ),
         }
     )
 
@@ -337,7 +310,6 @@ def build_job_status_readers(
 
     return {
         ONLINE_PRODUCT_JOB_TYPE: OnlineProductJobReader(OnlineProductCapabilityScope(lambda: active_context.online_products).job),
-        PRODUCT_RESEARCH_JOB_TYPE: ResearchJobStatusReader(),
         DRAFT_IMAGE_JOB_TYPE: DraftImageJobStatusReader(
             lambda key: active_context.image_batches.preparation(key),
             lambda key: active_context.image_batches.get(key),

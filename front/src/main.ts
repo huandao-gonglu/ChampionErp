@@ -7,19 +7,12 @@ import '@/style.css'
 import { useAccountStore } from '@/stores/account'
 import { SESSION_EXPIRED_EVENT } from '@/utils/accountTransport'
 
-function initThemeClass() {
-  const savedTheme = localStorage.getItem('theme')
-  const shouldUseDark = savedTheme === 'dark' || (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  document.documentElement.classList.toggle('dark', shouldUseDark)
-}
-
 async function bootstrap() {
-  initThemeClass()
-
   const app = createApp(App)
   const pinia = createPinia()
 
   app.use(pinia)
+  useAppStore()
   const account = useAccountStore()
   let leaving = false
   window.addEventListener(SESSION_EXPIRED_EVENT, () => {
@@ -37,9 +30,6 @@ async function bootstrap() {
       if (previous && previous !== account.user?.id) account.signedOut()
     }).catch(() => {})
   })
-
-  const appStore = useAppStore()
-  appStore.applyTheme()
 
   app.use(router)
 

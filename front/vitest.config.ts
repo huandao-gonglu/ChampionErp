@@ -12,6 +12,8 @@ export default defineConfig({
   test: {
     include: ['src/**/*.{test,spec}.{ts,tsx,js,jsx}'],
     environment: 'jsdom',
+    // 仅在用例显式请求内联样式时编译工作台主题，供控件尺寸回归使用。
+    css: { include: [/\/src\/style\.css\?inline$/] },
     setupFiles: ['./src/__tests__/setup.ts'],
     globals: true,
     coverage: {

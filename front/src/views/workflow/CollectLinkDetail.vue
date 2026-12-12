@@ -123,16 +123,16 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
       <!-- 身份标签与状态（统一全局 3px 微圆角矩形状态标签） -->
       <div class="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
         <span
-          class="max-w-full rounded-sm border border-primary-300/60 bg-primary-50/70 px-2 py-0.5 text-[11px] font-semibold text-primary-800 [overflow-wrap:anywhere] dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
+          class="max-w-full rounded-sm border border-primary-300/60 bg-primary-50/70 px-2 py-0.5 text-caption font-semibold text-primary-800 [overflow-wrap:anywhere] dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
         >
           {{ row.platform === 'generic' ? hostname(row.url) : row.platform }}
         </span>
-        <span class="inline-flex items-center gap-1 rounded-sm bg-accent-100 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
+        <span class="inline-flex items-center gap-1 rounded-sm bg-accent-100 px-2 py-0.5 text-caption font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
           <PhLightning v-if="row.mode === 'api'" :size="12" aria-hidden="true" />
           <PhBrowsers v-else :size="12" aria-hidden="true" />
           {{ row.mode === 'api' ? 'API 采集' : '浏览器采集' }}
         </span>
-        <span class="status-badge !text-[11px]" :data-tone="statusTone(row.status)">
+        <span class="status-badge !text-caption" :data-tone="statusTone(row.status)">
           <span
             class="status-dot"
             :class="{ 'animate-pulse': row.status === 'running' || row.status === 'waiting_verification' }"
@@ -166,7 +166,7 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
             <PhCopy v-else :size="14" aria-hidden="true" />
           </button>
         </div>
-        <div v-if="row.createdAt || row.updatedAt" class="mt-2 space-y-0.5 border-t border-accent-100 pt-2 text-[11px] tabular-nums text-accent-500 dark:border-dark-700/80 dark:text-accent-400">
+        <div v-if="row.createdAt || row.updatedAt" class="mt-2 space-y-0.5 border-t border-accent-100 pt-2 text-caption tabular-nums text-accent-500 dark:border-dark-700/80 dark:text-accent-400">
           <div v-if="row.createdAt" class="flex items-center justify-between gap-2">
             <span class="inline-flex items-center gap-1"><PhClock :size="11" aria-hidden="true" />添加时间</span>
             <span>{{ formatDateTime(row.createdAt) }}</span>
@@ -244,6 +244,7 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
             target="_blank"
             rel="noopener noreferrer"
             title="点击查看商品主图"
+            :aria-label="`查看商品主图（${row.title || row.url}）`"
             class="shrink-0 overflow-hidden rounded-md border border-accent-200/80 transition hover:opacity-90 dark:border-dark-600"
           >
             <img :src="row.image" referrerpolicy="no-referrer" alt="采集商品" class="size-16 object-cover" />
@@ -252,7 +253,7 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
             <h3 class="break-words text-xs font-semibold leading-snug text-accent-950 dark:text-white">{{ row.title || hostname(row.url) }}</h3>
             <span
               v-if="row.partial"
-              class="mt-1.5 inline-flex items-center rounded-sm bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+              class="mt-1.5 inline-flex items-center rounded-sm bg-amber-100 px-1.5 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
             >
               已取得部分商品资料
             </span>
@@ -324,7 +325,7 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
             <PhXCircle :size="16" weight="fill" class="mt-0.5 shrink-0 text-rose-500 dark:text-rose-400" aria-hidden="true" />
             <p class="min-w-0 break-words leading-relaxed">{{ row.error }}</p>
           </div>
-          <code v-if="row.errorCode" class="inline-block rounded-sm bg-rose-100/90 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-200">
+          <code v-if="row.errorCode" class="inline-block rounded-sm bg-rose-100/90 px-2 py-0.5 text-caption font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-200">
             {{ row.errorCode }}
           </code>
         </div>
@@ -356,10 +357,10 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
               aria-hidden="true"
             />
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="status-badge !text-[11px]" :data-tone="statusTone(event.status)">
+              <span class="status-badge !text-caption" :data-tone="statusTone(event.status)">
                 {{ collectBatchStatusLabels[event.status] }}
               </span>
-              <time class="text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+              <time class="text-caption tabular-nums text-accent-500 dark:text-accent-400">
                 {{ new Date(event.at).toLocaleString('zh-CN') }}
               </time>
             </div>
@@ -368,7 +369,7 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
             </p>
             <code
               v-if="event.code"
-              class="mt-1.5 inline-block break-all rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] text-accent-600 dark:bg-dark-950 dark:text-accent-300"
+              class="mt-1.5 inline-block break-all rounded-sm bg-accent-100 px-1.5 py-0.5 text-caption text-accent-600 dark:bg-dark-950 dark:text-accent-300"
             >
               {{ event.code }}
             </code>
@@ -414,7 +415,7 @@ function statusTone(status: CollectBatchStatus): 'success' | 'danger' | 'warning
   @apply rounded-lg border border-accent-200 bg-white px-3 py-2 dark:border-dark-700 dark:bg-dark-900/70;
 }
 .metric-label {
-  @apply flex items-center gap-1 text-[11px] font-medium text-accent-500 dark:text-accent-400;
+  @apply flex items-center gap-1 text-caption font-medium text-accent-500 dark:text-accent-400;
 }
 .metric-value {
   @apply mt-0.5 truncate text-xs font-bold text-accent-950 dark:text-white;

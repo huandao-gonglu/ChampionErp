@@ -187,5 +187,5 @@ export interface ManualAiAction {
   message?: string
   scope?: Record<string, unknown>
   result?: Record<string, unknown>
-  job?: { kind: 'image_batch' | 'image_preparation' | 'research'; id: string }
+  job?: { kind: 'image_batch' | 'image_preparation'; id: string }
 }

@@ -22,8 +22,6 @@ def pages():
         'settings.image_hosting': {'image_hosting': {'default_profile_id': 'main', 'profiles': [{'id': 'main'}]}},
         'settings.models': {'models': [{'id': 'api', 'enabled': True}, {'id': 'disabled', 'enabled': False}]},
         'settings.model_bindings': {'global.chat': {'model_id': 'api'}},
-        'settings.product_research': {'search_defaults': {'search_mode': 'target_only', 'target_markets': ['amazon-us']},
-                                     'search_providers': [{'id': 'source', 'enabled': True}]},
     }
 
 

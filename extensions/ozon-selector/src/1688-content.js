@@ -140,6 +140,10 @@
 
   const IS_MAC = /mac|iphone|ipad|ipod/i.test(String(navigator.platform || navigator.userAgent || ""));
   const AUTO_IMG_GUARD_KEY = "gonglu1688AutoImgSearchGuard";
+  const HOOK_1688_PING_TYPE = "CHAMPION_1688_HOOK_PING";
+  const HOOK_1688_PONG_TYPE = "CHAMPION_1688_HOOK_PONG";
+  const HOOK_1688_UPLOAD_REQ_TYPE = "CHAMPION_1688_MTOP_UPLOAD_REQ";
+  const HOOK_1688_UPLOAD_RES_TYPE = "CHAMPION_1688_MTOP_UPLOAD_RES";
 
   function dataUrlToBlob(dataUrl) {
     const raw = String(dataUrl || "");
@@ -177,6 +181,106 @@
     }
   }
 
+  async function build1688MtopBase64FromBlob(blob) {
+    // 对齐 1688 pc-image-search 前端 el() 规格：双边均超过 360px 时按短边 360px 等比缩放，JPEG 0.8 输出纯 Base64
+    const bitmap = await createImageBitmap(blob);
+    try {
+      let w = Math.max(1, bitmap.width || 1);
+      let h = Math.max(1, bitmap.height || 1);
+      if (w > 360 && h > 360) {
+        if (w < h) {
+          h = Math.max(1, Math.round((360 / w) * h));
+          w = 360;
+        } else {
+          w = Math.max(1, Math.round((360 / h) * w));
+          h = 360;
+        }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+      const base64 = dataUrl.replace(/^data:[^;]+;base64,/i, "").trim();
+      return base64 || "";
+    } finally {
+      bitmap.close?.();
+    }
+  }
+
+  function ping1688MainHook(timeoutMs = 1200) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("message", onMsg);
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const onMsg = (event) => {
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        if (event.data && event.data.type === HOOK_1688_PONG_TYPE) {
+          finish(true);
+        }
+      };
+      window.addEventListener("message", onMsg);
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      try {
+        window.postMessage({ type: HOOK_1688_PING_TYPE }, window.location.origin);
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  async function uploadImageVia1688Mtop(base64NoPrefix, timeoutMs = 15000) {
+    const clean = String(base64NoPrefix || "").trim();
+    if (!clean) return { ok: false, imageId: "", error: "图片 Base64 为空" };
+    const alive = await ping1688MainHook(1200);
+    if (!alive) {
+      return { ok: false, imageId: "", error: "1688 主环境桥接未挂载" };
+    }
+    const requestId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("message", onMsg);
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const onMsg = (event) => {
+        if (event.source !== window || event.origin !== window.location.origin) return;
+        const msg = event.data;
+        if (!msg || msg.type !== HOOK_1688_UPLOAD_RES_TYPE || String(msg.requestId) !== requestId) return;
+        finish({
+          ok: Boolean(msg.ok && msg.imageId),
+          imageId: String(msg.imageId || "").trim(),
+          channel: String(msg.channel || ""),
+          error: String(msg.error || ""),
+        });
+      };
+      window.addEventListener("message", onMsg);
+      const timer = setTimeout(
+        () => finish({ ok: false, imageId: "", error: "1688 mtop 传图超时" }),
+        timeoutMs
+      );
+      try {
+        window.postMessage(
+          { type: HOOK_1688_UPLOAD_REQ_TYPE, requestId, imageBase64: clean },
+          window.location.origin
+        );
+      } catch (err) {
+        finish({ ok: false, imageId: "", error: err?.message || "发送传图消息失败" });
+      }
+    });
+  }
+
   async function resolveOzonImageBlob({ imageDataUrl = "", imageUrl = "" } = {}) {
     if (imageDataUrl && imageDataUrl.startsWith("data:image/")) {
       try {
@@ -196,10 +300,13 @@
     return { ok: true, blob: new Blob([bytes], { type: fetched.contentType || "image/jpeg" }) };
   }
 
-  async function buildCleanJpegFile({ imageDataUrl = "", imageUrl = "", sku = "" } = {}) {
-    const resolved = await resolveOzonImageBlob({ imageDataUrl, imageUrl });
-    if (!resolved.ok) return resolved;
-    let finalBlob = resolved.blob;
+  async function buildCleanJpegFile({ blob = null, imageDataUrl = "", imageUrl = "", sku = "" } = {}) {
+    let finalBlob = blob;
+    if (!finalBlob) {
+      const resolved = await resolveOzonImageBlob({ imageDataUrl, imageUrl });
+      if (!resolved.ok) return resolved;
+      finalBlob = resolved.blob;
+    }
     let ext = "jpg";
     let mime = "image/jpeg";
     // 若非预转码的 JPEG（如 Ozon CDN 返回 WebP/AVIF），统一经 canvas 转为标准 JPEG，避免 1688 拒收
@@ -346,6 +453,27 @@
     };
   }
 
+  function find1688PreviewSearchButton(root = document, visited = new Set()) {
+    if (!root || visited.has(root)) return null;
+    visited.add(root);
+    try {
+      const direct =
+        root.querySelector?.(".copy-image-container .search-btn") ||
+        root.querySelector?.('[data-tracker="pasteImagePreview"].search-btn');
+      if (direct && !direct.closest?.("[data-champion-1688-host]")) {
+        return direct;
+      }
+      for (const el of root.querySelectorAll?.("*") || []) {
+        if (el.matches?.("[data-champion-1688-host], [data-champion-1688-badge]")) continue;
+        if (el.shadowRoot) {
+          const nested = find1688PreviewSearchButton(el.shadowRoot, visited);
+          if (nested) return nested;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   function hasImageSearchProgressed(baseline) {
     const curUrl = window.location.href;
     if (curUrl !== baseline.url && Parser.has1688ImageSearchResultId(curUrl)) return true;
@@ -358,11 +486,26 @@
     return false;
   }
 
-  async function waitForImageSearchProgress(baseline, timeoutMs = 3500) {
+  async function waitAndConfirm1688Upload(baseline, timeoutMs = 7000) {
+    // 1688 新版 pc-image-search 通过 #img-search-upload / paste 传图拿到 imageId 后，
+    // 默认会先弹出 .copy-image-container 预览浮窗，需点击其中的 .search-btn（「搜索图片」）才跳转结果页。
     const deadline = Date.now() + timeoutMs;
+    let clickedConfirmAt = 0;
     while (Date.now() < deadline) {
       if (hasImageSearchProgressed(baseline)) return true;
-      await new Promise((r) => setTimeout(r, 250));
+      const confirmBtn = find1688PreviewSearchButton(document);
+      if (confirmBtn) {
+        const label = Parser.cleanSpaces(confirmBtn.textContent || "");
+        const stillUploading = /(?:上传中|uploading|loading|请稍候)/i.test(label);
+        if (!stillUploading && (!clickedConfirmAt || Date.now() - clickedConfirmAt > 1800)) {
+          clickedConfirmAt = Date.now();
+          setImageSearchStatus("uploading", "1688 已接收图片，正在自动确认搜索同款...", true);
+          try {
+            confirmBtn.click();
+          } catch {}
+        }
+      }
+      await new Promise((r) => setTimeout(r, 220));
     }
     return hasImageSearchProgressed(baseline);
   }
@@ -469,9 +612,40 @@
     showToast("正在自动上传 Ozon 主图到 1688 搜图...", "info");
 
     try {
-      const built = await buildCleanJpegFile({ imageDataUrl, imageUrl, sku });
+      const resolved = await resolveOzonImageBlob({ imageDataUrl, imageUrl });
+      if (!resolved.ok || !resolved.blob) {
+        const errMsg = resolved.error || "读取 Ozon 主图失败";
+        try { sessionStorage.removeItem(AUTO_IMG_GUARD_KEY); } catch {}
+        setImageSearchStatus("error", `主图读取失败：${errMsg}`, false);
+        showToast(`主图读取失败：${errMsg}`, "error");
+        return;
+      }
+
+      // 优先路线（方案 2）：复用 1688 图搜页原生 lib.mtop 直接换取 imageId 并直跳结果页，不依赖上传浮窗交互
+      let mtopBase64 = "";
+      try {
+        mtopBase64 = await build1688MtopBase64FromBlob(resolved.blob);
+      } catch {}
+
+      if (mtopBase64) {
+        setImageSearchStatus("uploading", "正在直传 Ozon 主图到 1688 获取同款...", true);
+        const mtopRes = await uploadImageVia1688Mtop(mtopBase64, 15000);
+        if (mtopRes?.ok && mtopRes.imageId) {
+          const targetUrl = Parser.build1688ImageSearchResultUrl(mtopRes.imageId, window.location.href);
+          if (targetUrl) {
+            setImageSearchStatus("done", "已获取 1688 图搜凭证，正在打开同款结果 ✓", false);
+            showToast("1688 图搜已提交，正在加载同款结果", "success");
+            window.location.href = targetUrl;
+            return;
+          }
+        }
+      }
+
+      // 兜底路线（方案 1）：注入 #img-search-upload 并自动点击 1688 预览浮窗的「搜索图片」按钮
+      const built = await buildCleanJpegFile({ blob: resolved.blob, imageDataUrl, imageUrl, sku });
       if (!built.ok || !built.file) {
         const errMsg = built.error || "读取 Ozon 主图失败";
+        try { sessionStorage.removeItem(AUTO_IMG_GUARD_KEY); } catch {}
         setImageSearchStatus("error", `主图读取失败：${errMsg}`, false);
         showToast(`主图读取失败：${errMsg}`, "error");
         return;
@@ -503,7 +677,7 @@
         } catch {
           continue;
         }
-        const ok = await waitForImageSearchProgress(baseline, 3500);
+        const ok = await waitAndConfirm1688Upload(baseline, 7000);
         if (ok) {
           setImageSearchStatus("done", "已自动上传 Ozon 主图，正在加载 1688 同款 ✓", false);
           showToast("已自动上传主图到 1688，正在加载同款结果", "success");
@@ -514,7 +688,7 @@
       // 兜底尝试拖拽到「上传图片」区域
       const dropZone = findDropZoneDeep(document);
       if (dropZone && dispatchFileDrop(dropZone, built.file)) {
-        const ok = await waitForImageSearchProgress(baseline, 2500);
+        const ok = await waitAndConfirm1688Upload(baseline, 4000);
         if (ok) {
           setImageSearchStatus("done", "已自动上传 Ozon 主图，正在加载 1688 同款 ✓", false);
           showToast("已自动上传主图到 1688，正在加载同款结果", "success");
@@ -522,9 +696,9 @@
         }
       }
 
-      // 最后尝试派发 paste 事件
-      if (dispatchFilePaste(dropZone || document.body || document, built.file)) {
-        const ok = await waitForImageSearchProgress(baseline, 2000);
+      // 最后尝试派发 paste 事件（1688 监听在 window 上，需同时派发并自动点确认按钮）
+      if (dispatchFilePaste(window, built.file) || dispatchFilePaste(dropZone || document.body || document, built.file)) {
+        const ok = await waitAndConfirm1688Upload(baseline, 4000);
         if (ok) {
           setImageSearchStatus("done", "已自动粘贴 Ozon 主图，正在加载 1688 同款 ✓", false);
           showToast("已自动提交主图到 1688 搜图", "success");
@@ -532,15 +706,17 @@
         }
       }
 
+      try { sessionStorage.removeItem(AUTO_IMG_GUARD_KEY); } catch {}
       const shortcut = IS_MAC ? "Cmd+V" : "Ctrl+V";
       const reasonTip = ranked.length === 0 ? "未检测到上传输入框" : "1688 未响应自动上传";
       setImageSearchStatus(
         "fallback",
-        `${reasonTip}：请先确认已登录 1688，可点「重试搜图」，或点「复制主图」按 ${shortcut} 粘贴 /「下载主图」拖入左侧上传框。`,
+        `${reasonTip}：请先确认已登录 1688，可点「重试图搜」，或点「复制主图」按 ${shortcut} 粘贴 /「下载主图」拖入左侧上传框。`,
         false
       );
       showToast(`自动上传未触发，可点右侧「复制主图」后 ${shortcut} 或「下载主图」上传`, "warn");
     } catch (err) {
+      try { sessionStorage.removeItem(AUTO_IMG_GUARD_KEY); } catch {}
       const msg = err?.message || "自动上传主图异常";
       setImageSearchStatus("error", msg, false);
       showToast(msg, "error");
@@ -804,7 +980,7 @@
     const ids = new Set();
     const selfId = Parser.extractOfferIdFromElement(container);
     if (selfId) ids.add(selfId);
-    const nodes = container.querySelectorAll('a[href*="/offer/"], a[href*="offerId="], a[href*="offer_id="], [data-offer-id], [data-offerid]');
+    const nodes = container.querySelectorAll('a[href*="/offer/"], a[href*="offerId="], a[href*="offer_id="], [data-offer-id], [data-offerid], [data-renderkey][data-tracker="offer"]');
     for (const node of nodes) {
       if (node.closest("[data-champion-1688-badge]")) continue;
       const id = Parser.extractOfferIdFromElement(node);
@@ -836,7 +1012,7 @@
 
   function discoverOfferCards() {
     const seeds = document.querySelectorAll(
-      'a[href*="/offer/"], a[href*="offerId="], a[href*="offer_id="], [data-offer-id], [data-offerid]'
+      'a[href*="/offer/"], a[href*="offerId="], a[href*="offer_id="], [data-offer-id], [data-offerid], [data-renderkey][data-tracker="offer"]'
     );
     const seenEl = new Set();
     const byOfferId = new Map();
@@ -965,15 +1141,15 @@
           --ce-primary-100: #dcfce7;
           --ce-primary-200: #bbf7d0;
           --ce-primary-500: #22c55e;
-          --ce-primary-600: #16a34a;
-          --ce-primary-700: #15803d;
+          --ce-primary-600: #11763e;
+          --ce-primary-700: #0f6334;
           --ce-primary-800: #166534;
           --ce-surface-page: #f4f4f5;
           --ce-surface-card: #ffffff;
           --ce-surface-subtle: #fafafa;
           --ce-text-primary: #09090b;
           --ce-text-secondary: #3f3f46;
-          --ce-text-muted: #71717a;
+          --ce-text-muted: #60616a;
           --ce-border: #e4e4e7;
           --ce-border-strong: #d4d4d8;
           --ce-warn-bg: #fffbeb;
@@ -984,7 +1160,7 @@
         }
         * {
           box-sizing: border-box;
-          font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+          font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
         }
         .ce-fab {
           display: none;
@@ -1005,7 +1181,7 @@
         .ce-fab-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ce-primary-500); }
 
         .ce-panel {
-          width: 320px;
+          width: min(320px, 100vw - 28px);
           max-height: calc(100vh - 136px);
           display: flex;
           flex-direction: column;
@@ -1080,7 +1256,7 @@
           flex: 0 0 auto;
         }
         .ce-ver-badge {
-          font-size: 10px;
+          font-size: 11px;
           font-weight: 600;
           line-height: 1.4;
           padding: 0 5px;
@@ -1150,7 +1326,7 @@
           border-radius: 6px;
           padding: 5px 7px;
         }
-        .ce-kv span { display: block; font-size: 10px; color: var(--ce-text-muted); }
+        .ce-kv span { display: block; font-size: 11px; color: var(--ce-text-muted); }
         .ce-kv b { font-size: 11.5px; color: var(--ce-text-primary); }
         .ce-btn {
           padding: 5px 9px;
@@ -1180,7 +1356,7 @@
           color: var(--ce-text-primary);
         }
         .ce-input:focus { border-color: var(--ce-primary-500); box-shadow: 0 0 0 2px var(--ce-primary-100); }
-        .ce-note { font-size: 10.5px; color: var(--ce-text-muted); line-height: 1.45; }
+        .ce-note { font-size: 11px; color: var(--ce-text-muted); line-height: 1.45; }
         .ce-banner {
           padding: 7px 8px;
           border-radius: 6px;
@@ -1241,6 +1417,13 @@
         .ce-toast.success { background: var(--ce-primary-700); }
         .ce-toast.warn { background: #b45309; }
         .ce-toast.error { background: #be123c; }
+        :is(input, select, textarea, button, a):focus-visible {
+          outline: 2px solid var(--ce-primary-600);
+          outline-offset: 2px;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after { transition: none !important; animation: none !important; }
+        }
       </style>
 
       <button type="button" id="ce1688-fab" class="ce-fab" title="${escapeHtml(VERSION_LABEL ? `gongluErp 采集 ${VERSION_LABEL}` : "gongluErp 采集")}">
@@ -1728,7 +1911,8 @@
   async function init() {
     await loadPersistedState();
     mountPanel();
-    await Promise.all([syncErpContext(false), syncTabOzonRef()]);
+    void syncErpContext(false);
+    await syncTabOzonRef();
     scanPage();
     startWatchers();
     void checkPendingImageSearch();

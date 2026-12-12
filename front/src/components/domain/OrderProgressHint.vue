@@ -52,7 +52,7 @@ onBeforeUnmount(() => { keep(); window.removeEventListener('scroll', viewportCha
 </template>
 <style scoped>
 .progress-hint-anchor { display: inline-flex; }
-.order-progress-hint { position: fixed; z-index: 1000; box-sizing: border-box; padding: 12px; border: 1px solid var(--order-border); border-radius: var(--radius-card); background: var(--order-surface); color: var(--order-text); box-shadow: 0 8px 24px rgb(0 0 0 / 16%); overflow-y: auto; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.order-progress-hint { position: fixed; z-index: 1000; box-sizing: border-box; padding: 12px; border: 1px solid var(--order-border); border-radius: var(--radius-card); background: var(--order-surface); color: var(--order-text); box-shadow: 0 8px 24px rgb(0 0 0 / 16%); overflow-y: auto; font-size: 0.75rem; line-height: 1.6; overflow-wrap: anywhere; }
 article { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--order-border); }
 p { margin: 2px 0; }
 .progress-muted { color: var(--order-muted); }

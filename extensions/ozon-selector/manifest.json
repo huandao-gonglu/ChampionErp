@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "gongluErp · Ozon 选品 & 1688 采集助手",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "在 Ozon 页面筛选中国馆/俄区本土商品，支持本地收藏与 1688 图搜/标题搜索；在 1688 页面直接采集商品入 gongluErp 采集箱。",
   "icons": {
     "16": "icons/icon16.png",
@@ -81,6 +81,18 @@
         "src/content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://air.1688.com/kapp/1688-search/pc-image-search*",
+        "https://pre-air.1688.com/kapp/1688-search/pc-image-search*",
+        "https://s.1688.com/youyuan/*"
+      ],
+      "js": [
+        "1688-page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     },
     {
       "matches": [

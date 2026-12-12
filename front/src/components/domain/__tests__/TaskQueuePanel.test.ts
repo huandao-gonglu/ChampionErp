@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TaskQueuePanel from '../TaskQueuePanel.vue'
+import styles from '@/style.css?inline'
 import { checkTask, fetchTask, fetchTasks, retryPublishTask } from '@/api/taskQueue'
 import { onlineAction, type OnlineJob } from '@/api/onlineProducts'
 import type { BackendQueueTask } from '@/types/workflow.generated'
@@ -17,8 +18,8 @@ const task: BackendQueueTask = {
   },
 }
 const detail = { ok: true, task, detail: { status: 'pending_confirmation', result: { task_id: 'remote-1' } } }
-function render(props: { initialTaskId?: string; initialSource?: string } = {}) {
-  return mount(TaskQueuePanel, { props, global: { stubs: { teleport: true, OnlineOperationRecovery: true } } })
+function render(props: { initialTaskId?: string; initialSource?: string } = {}, attachTo?: HTMLElement) {
+  return mount(TaskQueuePanel, { props, attachTo, global: { stubs: { teleport: true, OnlineOperationRecovery: true } } })
 }
 let wrapper: ReturnType<typeof render>
 beforeEach(() => {
@@ -31,6 +32,43 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('统一任务队列', () => {
+  it('同排的搜索、下拉和日期控件保持等高，日期标签不拉伸相邻控件', async () => {
+    const style = document.createElement('style')
+    style.textContent = styles
+    document.head.append(style)
+    try {
+      wrapper = render({}, document.body)
+      await flushPromises()
+      const group = wrapper.get('[aria-label="任务筛选"]')
+      const fields = group.findAll('input, select')
+      expect(getComputedStyle(group.element).alignItems).toBe('flex-end')
+      expect(fields).toHaveLength(9)
+      expect(group.findAll('label > .field-label')).toHaveLength(fields.length)
+      expect(getComputedStyle(wrapper.get('header button').element).minHeight).toBe('2.5rem')
+      for (const field of fields) {
+        const css = getComputedStyle(field.element)
+        expect(css.height).toBe('2.5rem')
+        expect(css.boxSizing).toBe('border-box')
+      }
+    } finally {
+      style.remove()
+    }
+  })
+
+  it('操作、店铺和起止日期可组合筛选，保留原有查询条件', async () => {
+    wrapper = render()
+    await flushPromises()
+    await wrapper.get('[aria-label="操作类型"]').setValue('publish')
+    await wrapper.get('[aria-label="店铺"]').setValue('store-1')
+    const [start, end] = wrapper.findAll('input[type="date"]')
+    await start.setValue('2026-10-01')
+    await end.setValue('2026-10-31')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({
+      operation: 'publish', account_id: 'store-1', since: '2026-10-01', until: '2026-10-31',
+    }))
+  })
+
   it('通过任务链接进入时，列表返回晚于详情也只读取一次详情', async () => {
     let finish!: (value: Awaited<ReturnType<typeof fetchTasks>>) => void
     vi.mocked(fetchTasks).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

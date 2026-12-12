@@ -12,11 +12,6 @@ from erp_web.schemas.image_presets import ImagePresetsConfiguration
 from erp_web.schemas.pricing_templates import PricingTemplateSettings
 from erp_web.schemas.yandex_warehouses import YandexWarehouseConfiguration
 
-from .product_research_config import (
-    default_product_research_config,
-    normalize_product_research_config,
-)
-
 
 DEFAULT_EXCHANGE_RATE_API_URL = "https://open.er-api.com/v6/latest/USD"
 PRESERVED_APP_CONFIG_KEYS = {"auto_ai_recognition", "alibaba_cookie"}
@@ -82,7 +77,6 @@ def default_app_config() -> dict[str, Any]:
         },
         "pricing_templates": PricingTemplateSettings().model_dump(),
         "yandex_warehouses": YandexWarehouseConfiguration().model_dump(),
-        "product_research": default_product_research_config(),
     }
 
 
@@ -99,7 +93,8 @@ def normalize_app_config(config: dict[str, Any]) -> dict[str, Any]:
             + ", ".join(retired_ai_keys)
             + "；请仅使用 ai_models"
         )
-    allowed_top_level = set(defaults) | PRESERVED_APP_CONFIG_KEYS | {"ai_use_case_prompts"}
+    # 旧配置允许读取，已退役的段不进入运行时配置或后续保存。
+    allowed_top_level = set(defaults) | PRESERVED_APP_CONFIG_KEYS | {"ai_use_case_prompts", "product_research"}
     unknown_top_level = sorted(set(incoming) - allowed_top_level)
     if unknown_top_level:
         raise ValueError(
@@ -177,9 +172,6 @@ def normalize_app_config(config: dict[str, Any]) -> dict[str, Any]:
     canonical["pricing_defaults"] = pricing_defaults
     canonical["pricing_templates"] = PricingTemplateSettings.model_validate(incoming.get("pricing_templates", {})).model_dump(exclude_none=True)
     canonical["yandex_warehouses"] = YandexWarehouseConfiguration.model_validate(incoming.get("yandex_warehouses", {})).model_dump()
-    canonical["product_research"] = normalize_product_research_config(
-        incoming.get("product_research")
-    )
     ai_model_config.validate_ai_use_case_generation_bindings(canonical)
     ai_model_config.validate_ai_model_request_overrides(canonical)
     return canonical

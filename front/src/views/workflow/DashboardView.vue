@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   PhArrowsIn,
@@ -10,10 +11,10 @@ import {
   PhMoon,
   PhPackage,
   PhPlusCircle,
-  PhPulse,
   PhSun,
   PhWarningCircle,
 } from '@phosphor-icons/vue'
+import PageHeader from '@/components/layout/PageHeader.vue'
 import DashboardTrendChart from '@/components/dashboard/DashboardTrendChart.vue'
 import DashboardOrderDonut from '@/components/dashboard/DashboardOrderDonut.vue'
 import {
@@ -340,7 +341,7 @@ function platformAccent(platform: OrderPlatform) {
 
 function syncStatusMeta(status: string) {
   if (status === 'done') return { label: '已同步', dot: 'bg-primary-400', text: 'text-primary-600 dark:text-primary-300' }
-  if (status === 'running' || status === 'queued') return { label: '同步中', dot: 'bg-cyan-400 animate-pulse', text: 'text-cyan-600 dark:text-cyan-300' }
+  if (status === 'running' || status === 'queued') return { label: '同步中', dot: 'bg-cyan-400 animate-pulse', text: 'text-cyan-700 dark:text-cyan-300' }
   if (status === 'failed' || status === 'retry' || status === 'blocked') return { label: '异常', dot: 'bg-rose-500 animate-pulse', text: 'text-rose-600 dark:text-rose-300' }
   return { label: '空闲', dot: 'bg-slate-400 dark:bg-slate-500', text: 'text-accent-500 dark:text-slate-400' }
 }
@@ -354,506 +355,466 @@ function platformSharePercent(total: number) {
 <template>
   <div
     data-testid="dashboard-command-center"
-    class="dashboard-stage relative rounded-2xl transition-all"
-    :class="[
-      isFullscreen
-        ? 'fixed inset-0 z-[80] overflow-y-auto rounded-none p-4 sm:p-6'
-        : 'p-4 sm:p-5',
-      { 'dashboard-stage--dark': appStore.darkMode },
-    ]"
+    class="dashboard-stage"
+    :class="{
+      'dashboard-stage--fullscreen fixed inset-0 z-[80]': isFullscreen,
+      'dashboard-stage--dark': appStore.darkMode,
+    }"
   >
-    <!-- Ambient Tech-Dark Grid & Emerald Radial Aura (dark mode only) -->
-    <div aria-hidden="true" class="dashboard-grid-overlay pointer-events-none absolute inset-0 rounded-[inherit]" />
-    <div aria-hidden="true" class="dashboard-aura pointer-events-none absolute inset-x-0 top-0 h-56 rounded-t-[inherit]" />
+    <PageHeader title="跨境运营指挥大屏">
+      <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-accent-500">
+        <span>上次更新 {{ lastUpdatedLabel }}</span>
+        <span class="hidden sm:inline">·</span>
+        <span
+          v-for="item in platformBreakdown"
+          :key="item.platform"
+          class="inline-flex items-center gap-1.5"
+        >
+          <span class="size-1.5 rounded-full" :class="syncStatusMeta(item.sync_status.status).dot" />
+          <span class="font-medium text-accent-700 dark:text-slate-300">{{ orderPlatformNames[item.platform] }}</span>
+          <span :class="syncStatusMeta(item.sync_status.status).text">{{ syncStatusMeta(item.sync_status.status).label }}</span>
+        </span>
+      </div>
+      <template #actions>
+        <div
+          role="group"
+          aria-label="统计周期"
+          class="inline-flex items-center rounded-xl border border-accent-200 bg-accent-100/80 p-1 dark:border-white/10 dark:bg-white/[0.04]"
+        >
+          <button
+            v-for="opt in windowOptions"
+            :key="opt.value"
+            type="button"
+            :aria-pressed="windowDays === opt.value"
+            class="min-h-7 rounded-lg px-2.5 py-1 text-xs font-semibold transition"
+            :class="windowDays === opt.value
+              ? 'bg-white font-bold text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-200'
+              : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
+            @click="windowDays = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
 
-    <div class="relative z-10 space-y-4">
-      <!-- Top Command Header Bar -->
-      <header class="telemetry-panel flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
-        <div class="flex min-w-0 items-center gap-3.5">
-          <div class="relative flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary-500/30 bg-primary-500/10 text-primary-600 dark:text-primary-400">
-            <PhPulse :size="22" weight="duotone" />
-            <span class="absolute -right-0.5 -top-0.5 flex size-2.5">
-              <span class="absolute inline-flex size-full animate-ping rounded-full bg-primary-400 opacity-75" />
-              <span class="relative inline-flex size-2.5 rounded-full bg-primary-500" />
-            </span>
-          </div>
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2.5">
-              <h1 class="text-lg font-black tracking-tight text-accent-950 dark:text-white sm:text-xl">
-                跨境运营指挥大屏
-              </h1>
-              <span class="inline-flex items-center gap-1.5 rounded-full border border-primary-500/30 bg-primary-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
-                <span class="size-1.5 rounded-full bg-primary-500" />
-                实时监控
-              </span>
-            </div>
-            <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-accent-500 dark:text-slate-400">
-              <span>上次更新 {{ lastUpdatedLabel }}</span>
-              <span class="hidden sm:inline">·</span>
-              <span
-                v-for="item in platformBreakdown"
-                :key="item.platform"
-                class="inline-flex items-center gap-1.5"
-              >
-                <span class="size-1.5 rounded-full" :class="syncStatusMeta(item.sync_status.status).dot" />
-                <span class="font-medium text-accent-700 dark:text-slate-300">{{ orderPlatformNames[item.platform] }}</span>
-                <span :class="syncStatusMeta(item.sync_status.status).text">{{ syncStatusMeta(item.sync_status.status).label }}</span>
-              </span>
-            </div>
+        <div class="dashboard-clock items-center gap-2 rounded-xl border border-accent-200 bg-white/80 px-3 py-1.5 dark:border-white/10 dark:bg-white/[0.03]">
+          <PhClock :size="15" class="text-primary-600 dark:text-primary-400" />
+          <div class="leading-tight">
+            <p class="font-mono text-sm font-bold tabular-nums text-accent-950 dark:text-white">{{ nowText }}</p>
+            <p class="text-caption text-accent-500 dark:text-slate-400">{{ dateText }}</p>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2.5">
-          <!-- Time Window Switcher -->
-          <div
-            role="group"
-            aria-label="统计周期"
-            class="inline-flex items-center rounded-xl border border-accent-200 bg-accent-100/80 p-1 dark:border-white/10 dark:bg-white/[0.04]"
-          >
-            <button
-              v-for="opt in windowOptions"
-              :key="opt.value"
-              type="button"
-              :aria-pressed="windowDays === opt.value"
-              class="rounded-lg px-2.5 py-1 text-xs font-semibold transition"
-              :class="windowDays === opt.value
-                ? 'bg-primary-500 text-white shadow-sm shadow-primary-500/30'
-                : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
-              @click="windowDays = opt.value"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
+        <button
+          type="button"
+          class="btn btn-sm btn-primary"
+          :disabled="loading"
+          @click="emit('collect')"
+        >
+          <PhPlusCircle :size="15" />
+          <span>采集商品</span>
+        </button>
 
-          <!-- Digital Clock -->
-          <div class="hidden items-center gap-2 rounded-xl border border-accent-200 bg-white/80 px-3 py-1.5 dark:border-white/10 dark:bg-white/[0.03] lg:flex">
-            <PhClock :size="15" class="text-primary-600 dark:text-primary-400" />
-            <div class="leading-tight">
-              <p class="font-mono text-sm font-bold tabular-nums text-accent-950 dark:text-white">{{ nowText }}</p>
-              <p class="text-[10px] text-accent-500 dark:text-slate-400">{{ dateText }}</p>
-            </div>
-          </div>
+        <button
+          type="button"
+          class="btn btn-sm btn-outline"
+          :disabled="loading || analyticsLoading"
+          aria-label="刷新大屏数据"
+          title="刷新大屏数据"
+          @click="handleManualRefresh"
+        >
+          <PhArrowsClockwise :size="15" :class="{ 'animate-spin': loading || analyticsLoading }" />
+          <span class="hidden sm:inline">刷新</span>
+        </button>
 
-          <!-- Quick Actions -->
-          <button
-            type="button"
-            class="cmd-btn cmd-btn--primary"
-            :disabled="loading"
-            @click="emit('collect')"
-          >
-            <PhPlusCircle :size="15" />
-            <span>采集商品</span>
-          </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-outline"
+          :title="appStore.darkMode ? '切换浅色模式' : '切换深色模式'"
+          :aria-label="appStore.darkMode ? '切换浅色模式' : '切换深色模式'"
+          @click="appStore.toggleTheme()"
+        >
+          <PhSun v-if="appStore.darkMode" :size="15" />
+          <PhMoon v-else :size="15" />
+        </button>
 
-          <button
-            type="button"
-            class="cmd-btn"
-            :disabled="loading || analyticsLoading"
-            title="刷新大屏数据"
-            @click="handleManualRefresh"
-          >
-            <PhArrowsClockwise :size="15" :class="{ 'animate-spin': loading || analyticsLoading }" />
-            <span class="hidden sm:inline">刷新</span>
-          </button>
+        <button
+          type="button"
+          data-testid="dashboard-fullscreen-toggle"
+          class="btn btn-sm btn-outline"
+          :class="isFullscreen ? 'border-primary-500/50 bg-primary-500/15 text-primary-700 dark:text-primary-300' : ''"
+          @click="toggleFullscreen"
+        >
+          <PhArrowsIn v-if="isFullscreen" :size="15" />
+          <PhArrowsOut v-else :size="15" />
+          <span>{{ isFullscreen ? '退出大屏' : '全屏' }}</span>
+        </button>
+      </template>
+    </PageHeader>
 
-          <button
-            type="button"
-            class="cmd-btn"
-            :title="appStore.darkMode ? '切换浅色模式' : '切换科技暗黑模式'"
-            :aria-label="appStore.darkMode ? '切换浅色模式' : '切换科技暗黑模式'"
-            @click="appStore.toggleTheme()"
-          >
-            <PhSun v-if="appStore.darkMode" :size="15" />
-            <PhMoon v-else :size="15" />
-          </button>
+    <div
+      v-if="error || analyticsError || orderStore.summaryError"
+      role="alert"
+      class="flex items-center gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-700 dark:text-rose-200"
+    >
+      <PhWarningCircle :size="18" class="shrink-0" />
+      <span>{{ error || analyticsError || orderStore.summaryError }}</span>
+    </div>
 
-          <button
-            type="button"
-            data-testid="dashboard-fullscreen-toggle"
-            class="cmd-btn"
-            :class="isFullscreen ? 'border-primary-500/50 bg-primary-500/15 text-primary-700 dark:text-primary-300' : ''"
-            @click="toggleFullscreen"
-          >
-            <PhArrowsIn v-if="isFullscreen" :size="15" />
-            <PhArrowsOut v-else :size="15" />
-            <span>{{ isFullscreen ? '退出大屏' : '大屏全屏' }}</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- Error Notice -->
-      <div
-        v-if="error || analyticsError || orderStore.summaryError"
-        role="alert"
-        class="flex items-center gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-700 dark:text-rose-200"
+    <section aria-label="核心运营指标" class="dashboard-metrics grid sm:grid-cols-2 lg:grid-cols-3">
+      <button
+        type="button"
+        class="telemetry-card group text-left"
+        @click="emit('navigate', 'orders')"
       >
-        <PhWarningCircle :size="18" class="shrink-0" />
-        <span>{{ error || analyticsError || orderStore.summaryError }}</span>
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">待发货订单</span>
+          <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-caption font-semibold text-amber-700 dark:text-amber-300">
+            <span v-if="orderSummary.pending_shipment > 0" class="size-1.5 rounded-full bg-amber-400" />
+            {{ orderSummary.overdue_count > 0 ? `${orderSummary.overdue_count} 逾期` : orderSummary.urgent_count > 0 ? `${orderSummary.urgent_count} 急单` : '无急单' }}
+          </span>
+        </div>
+        <p class="metric-value">
+          {{ orderSummary.pending_shipment }}
+        </p>
+        <div class="flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
+          <span>处理中 {{ orderSummary.processing }} 单</span>
+          <span class="font-semibold text-amber-800 transition group-hover:translate-x-0.5 dark:text-amber-300">进入订单中心 →</span>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        class="telemetry-card group text-left"
+        @click="emit('navigate', 'orders')"
+      >
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">近 {{ windowDays }} 天订单</span>
+          <span
+            class="rounded-full bg-accent-100 px-2 py-0.5 text-caption font-bold tabular-nums dark:bg-white/[0.06]"
+            :class="formatDelta(orderSummary.window_orders_delta_pct).tone"
+          >
+            较上周期 {{ formatDelta(orderSummary.window_orders_delta_pct).text }}
+          </span>
+        </div>
+        <p class="metric-value">
+          {{ orderSummary.window_orders }}
+        </p>
+        <div class="flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
+          <span>累计总单 {{ orderSummary.total }}</span>
+          <span class="font-semibold text-primary-600 dark:text-primary-400">履约率 {{ orderSummary.fulfillment_rate }}%</span>
+        </div>
+      </button>
+
+      <article class="telemetry-card">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">近 {{ windowDays }} 天成交额</span>
+          <PhChartLineUp :size="16" class="text-cyan-700 dark:text-cyan-400" />
+        </div>
+        <p class="metric-value" :title="windowGmvFormatted.primary">
+          {{ windowGmvFormatted.primary }}
+        </p>
+        <div class="flex flex-wrap items-center justify-between gap-1 text-xs text-accent-500 dark:text-slate-400">
+          <span v-if="windowGmvFormatted.secondary.length" class="truncate tabular-nums">
+            {{ windowGmvFormatted.secondary.join(' · ') }}
+          </span>
+          <span v-else class="truncate tabular-nums">
+            累计 {{ totalGmvFormatted.primary }}
+          </span>
+          <span class="text-caption text-cyan-700 dark:text-cyan-300">不含取消单</span>
+        </div>
+      </article>
+
+      <button
+        type="button"
+        class="telemetry-card group text-left"
+        @click="emit('navigate', 'onlineProducts')"
+      >
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">在线商品在售</span>
+          <PhPackage :size="16" class="text-blue-600 dark:text-blue-400" />
+        </div>
+        <div class="flex items-baseline gap-2">
+          <p class="metric-value">
+            {{ onlineSummary.active }}
+          </p>
+          <span class="text-xs font-semibold tabular-nums text-accent-500 dark:text-slate-400">/ {{ onlineSummary.total }} 总刊登</span>
+        </div>
+        <div class="flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
+          <span>暂停 {{ onlineSummary.paused }}</span>
+          <span
+            class="font-semibold"
+            :class="onlineSummary.attention > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-primary-600 dark:text-primary-400'"
+          >
+            {{ onlineSummary.attention > 0 ? `${onlineSummary.attention} 需关注` : '状态正常' }}
+          </span>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        class="telemetry-card group text-left"
+        @click="emit('navigate', 'drafts')"
+      >
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">商品库 / 可发布</span>
+          <PhCube :size="16" class="text-primary-600 dark:text-primary-400" />
+        </div>
+        <div class="flex items-baseline gap-2">
+          <p class="metric-value">
+            {{ productsTotalCount }}
+          </p>
+          <span class="text-xs font-semibold tabular-nums text-primary-600 dark:text-primary-400">
+            {{ readyToPublishCount }} 可发
+          </span>
+        </div>
+        <div class="flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
+          <span>草稿 {{ catalogSummary.drafts_total }} · 近{{ windowDays }}天+{{ catalogSummary.window_collected }}</span>
+          <span class="font-semibold text-primary-600 transition group-hover:translate-x-0.5 dark:text-primary-400">草稿箱 →</span>
+        </div>
+      </button>
+    </section>
+
+    <section class="dashboard-panels">
+      <div class="telemetry-panel">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-accent-950 dark:text-white">
+              {{ trendMode === 'orders' ? '三平台订单时间趋势' : '商品采集与刊登产出趋势' }}
+            </h2>
+            <p class="mt-0.5 text-xs text-accent-500 dark:text-slate-400">
+              {{ trendMode === 'orders' ? `近 ${windowDays} 天按日聚合订单走势（含 Yandex / Ozon / Mercado Libre 分平台曲线）` : `近 ${windowDays} 天每日新增采集商品、创建草稿与已发布草稿数量` }}
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="趋势维度切换"
+              class="inline-flex rounded-xl border border-accent-200 bg-accent-100/80 p-1 dark:border-white/10 dark:bg-white/[0.04]"
+              @keydown="focusTab"
+            >
+              <button
+                type="button"
+                role="tab"
+                v-bind="tabState(trendMode === 'orders')"
+                class="min-h-7 rounded-lg px-3 py-1 text-xs font-semibold transition"
+                :class="trendMode === 'orders'
+                  ? 'bg-white font-bold text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-200'
+                  : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
+                @click="trendMode = 'orders'"
+              >
+                订单趋势
+              </button>
+              <button
+                type="button"
+                role="tab"
+                v-bind="tabState(trendMode === 'catalog')"
+                class="min-h-7 rounded-lg px-3 py-1 text-xs font-semibold transition"
+                :class="trendMode === 'catalog'
+                  ? 'bg-white font-bold text-primary-700 shadow-sm dark:bg-dark-700 dark:text-primary-200'
+                  : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
+                @click="trendMode = 'catalog'"
+              >
+                商品产出
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="trend-stats grid gap-2.5 sm:grid-cols-3">
+          <div class="rounded-xl border border-accent-200/80 bg-accent-50/70 px-3.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.025]">
+            <p class="text-caption font-medium text-accent-500 dark:text-slate-400">周期总计</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums text-accent-950 dark:text-white">{{ trendStats.total }}</p>
+          </div>
+          <div class="rounded-xl border border-accent-200/80 bg-accent-50/70 px-3.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.025]">
+            <p class="text-caption font-medium text-accent-500 dark:text-slate-400">日均产出</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums text-primary-600 dark:text-primary-400">{{ trendStats.avg }}</p>
+          </div>
+          <div class="rounded-xl border border-accent-200/80 bg-accent-50/70 px-3.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.025]">
+            <p class="text-caption font-medium text-accent-500 dark:text-slate-400">单日峰值 ({{ trendStats.peakLabel }})</p>
+            <p class="mt-0.5 text-lg font-semibold tabular-nums text-cyan-700 dark:text-cyan-400">{{ trendStats.peak }}</p>
+          </div>
+        </div>
+
+        <DashboardTrendChart :trends="trends" :mode="trendMode" :dark="appStore.darkMode" />
       </div>
 
-      <!-- Tier 1: Hero KPI Telemetry Strip -->
-      <section aria-label="核心运营指标" class="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-5">
-        <!-- KPI 1: Pending Shipment -->
-        <button
-          type="button"
-          class="telemetry-card telemetry-card--amber group text-left"
-          @click="emit('navigate', 'orders')"
-        >
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">待发货订单</span>
-            <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-              <span v-if="orderSummary.pending_shipment > 0" class="size-1.5 animate-pulse rounded-full bg-amber-400" />
-              {{ orderSummary.overdue_count > 0 ? `${orderSummary.overdue_count} 逾期` : orderSummary.urgent_count > 0 ? `${orderSummary.urgent_count} 急单` : '实时履约' }}
-            </span>
+      <div class="telemetry-panel justify-between">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-base font-bold text-accent-950 dark:text-white">订单履约与平台分布</h2>
+            <p class="mt-0.5 text-xs text-accent-500 dark:text-slate-400">各平台订单状态与占比</p>
           </div>
-          <p class="mt-2.5 text-3xl font-black tabular-nums tracking-tight text-accent-950 dark:text-white xl:text-4xl">
-            {{ orderSummary.pending_shipment }}
-          </p>
-          <div class="mt-2 flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
-            <span>处理中 {{ orderSummary.processing }} 单</span>
-            <span class="font-semibold text-amber-600 transition group-hover:translate-x-0.5 dark:text-amber-300">进入订单中心 →</span>
-          </div>
-        </button>
-
-        <!-- KPI 2: Window Orders -->
-        <button
-          type="button"
-          class="telemetry-card telemetry-card--emerald group text-left"
-          @click="emit('navigate', 'orders')"
-        >
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">近 {{ windowDays }} 天订单</span>
-            <span
-              class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-bold tabular-nums dark:bg-white/[0.06]"
-              :class="formatDelta(orderSummary.window_orders_delta_pct).tone"
-            >
-              较上周期 {{ formatDelta(orderSummary.window_orders_delta_pct).text }}
-            </span>
-          </div>
-          <p class="mt-2.5 text-3xl font-black tabular-nums tracking-tight text-accent-950 dark:text-white xl:text-4xl">
-            {{ orderSummary.window_orders }}
-          </p>
-          <div class="mt-2 flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
-            <span>累计总单 {{ orderSummary.total }}</span>
-            <span class="font-semibold text-primary-600 dark:text-primary-400">履约率 {{ orderSummary.fulfillment_rate }}%</span>
-          </div>
-        </button>
-
-        <!-- KPI 3: Window GMV -->
-        <article class="telemetry-card telemetry-card--cyan">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">近 {{ windowDays }} 天成交额</span>
-            <PhChartLineUp :size="16" class="text-cyan-600 dark:text-cyan-400" />
-          </div>
-          <p class="mt-2.5 truncate text-3xl font-black tabular-nums tracking-tight text-accent-950 dark:text-white xl:text-4xl" :title="windowGmvFormatted.primary">
-            {{ windowGmvFormatted.primary }}
-          </p>
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-1 text-xs text-accent-500 dark:text-slate-400">
-            <span v-if="windowGmvFormatted.secondary.length" class="truncate tabular-nums">
-              {{ windowGmvFormatted.secondary.join(' · ') }}
-            </span>
-            <span v-else class="truncate tabular-nums">
-              累计 {{ totalGmvFormatted.primary }}
-            </span>
-            <span class="text-[11px] text-cyan-600 dark:text-cyan-300">不含取消单</span>
-          </div>
-        </article>
-
-        <!-- KPI 4: Online Products Health -->
-        <button
-          type="button"
-          class="telemetry-card telemetry-card--blue group text-left"
-          @click="emit('navigate', 'onlineProducts')"
-        >
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">在线商品在售</span>
-            <PhPackage :size="16" class="text-blue-600 dark:text-blue-400" />
-          </div>
-          <div class="mt-2.5 flex items-baseline gap-2">
-            <p class="text-3xl font-black tabular-nums tracking-tight text-accent-950 dark:text-white xl:text-4xl">
-              {{ onlineSummary.active }}
-            </p>
-            <span class="text-xs font-semibold tabular-nums text-accent-500 dark:text-slate-400">/ {{ onlineSummary.total }} 总刊登</span>
-          </div>
-          <div class="mt-2 flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
-            <span>暂停 {{ onlineSummary.paused }}</span>
-            <span
-              class="font-semibold"
-              :class="onlineSummary.attention > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-primary-600 dark:text-primary-400'"
-            >
-              {{ onlineSummary.attention > 0 ? `${onlineSummary.attention} 需关注` : '状态正常' }}
-            </span>
-          </div>
-        </button>
-
-        <!-- KPI 5: Catalog & Ready -->
-        <button
-          type="button"
-          class="telemetry-card telemetry-card--emerald group text-left"
-          @click="emit('navigate', 'drafts')"
-        >
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold tracking-wide text-accent-600 dark:text-slate-300">商品库 / 可发布</span>
-            <PhCube :size="16" class="text-primary-600 dark:text-primary-400" />
-          </div>
-          <div class="mt-2.5 flex items-baseline gap-2">
-            <p class="text-3xl font-black tabular-nums tracking-tight text-accent-950 dark:text-white xl:text-4xl">
-              {{ productsTotalCount }}
-            </p>
-            <span class="text-xs font-semibold tabular-nums text-primary-600 dark:text-primary-400">
-              {{ readyToPublishCount }} 可发
-            </span>
-          </div>
-          <div class="mt-2 flex items-center justify-between text-xs text-accent-500 dark:text-slate-400">
-            <span>草稿 {{ catalogSummary.drafts_total }} · 近{{ windowDays }}天+{{ catalogSummary.window_collected }}</span>
-            <span class="font-semibold text-primary-600 transition group-hover:translate-x-0.5 dark:text-primary-400">草稿箱 →</span>
-          </div>
-        </button>
-      </section>
-
-      <!-- Tier 2: Main Analytical Stage (Trend Chart + Platform & Fulfillment Matrix) -->
-      <section class="grid gap-4 xl:grid-cols-12">
-        <!-- Left 8 cols: Time-Series Trend Analysis -->
-        <div class="telemetry-panel flex flex-col justify-between p-5 xl:col-span-8">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 class="text-base font-bold text-accent-950 dark:text-white">
-                {{ trendMode === 'orders' ? '三平台订单时间趋势' : '商品采集与刊登产出趋势' }}
-              </h2>
-              <p class="mt-0.5 text-xs text-accent-500 dark:text-slate-400">
-                {{ trendMode === 'orders' ? `近 ${windowDays} 天按日聚合订单走势（含 Yandex / Ozon / Mercado Libre 分平台曲线）` : `近 ${windowDays} 天每日新增采集商品、创建草稿与已发布草稿数量` }}
-              </p>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-              <div
-                role="tablist"
-                aria-label="趋势维度切换"
-                class="inline-flex rounded-xl border border-accent-200 bg-accent-100/80 p-1 dark:border-white/10 dark:bg-white/[0.04]"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  :aria-selected="trendMode === 'orders'"
-                  class="rounded-lg px-3 py-1 text-xs font-semibold transition"
-                  :class="trendMode === 'orders'
-                    ? 'bg-primary-500 text-white shadow-sm shadow-primary-500/30'
-                    : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
-                  @click="trendMode = 'orders'"
-                >
-                  订单趋势
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  :aria-selected="trendMode === 'catalog'"
-                  class="rounded-lg px-3 py-1 text-xs font-semibold transition"
-                  :class="trendMode === 'catalog'
-                    ? 'bg-primary-500 text-white shadow-sm shadow-primary-500/30'
-                    : 'text-accent-600 hover:text-accent-950 dark:text-slate-300 dark:hover:text-white'"
-                  @click="trendMode = 'catalog'"
-                >
-                  商品产出
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Trend Summary Telemetry Chips -->
-          <div class="mt-3.5 grid grid-cols-3 gap-2.5">
-            <div class="rounded-xl border border-accent-200/80 bg-accent-50/70 px-3.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.025]">
-              <p class="text-[11px] font-medium text-accent-500 dark:text-slate-400">周期总计</p>
-              <p class="mt-0.5 text-lg font-black tabular-nums text-accent-950 dark:text-white">{{ trendStats.total }}</p>
-            </div>
-            <div class="rounded-xl border border-accent-200/80 bg-accent-50/70 px-3.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.025]">
-              <p class="text-[11px] font-medium text-accent-500 dark:text-slate-400">日均产出</p>
-              <p class="mt-0.5 text-lg font-black tabular-nums text-primary-600 dark:text-primary-400">{{ trendStats.avg }}</p>
-            </div>
-            <div class="rounded-xl border border-accent-200/80 bg-accent-50/70 px-3.5 py-2 dark:border-white/[0.06] dark:bg-white/[0.025]">
-              <p class="text-[11px] font-medium text-accent-500 dark:text-slate-400">单日峰值 ({{ trendStats.peakLabel }})</p>
-              <p class="mt-0.5 text-lg font-black tabular-nums text-cyan-600 dark:text-cyan-400">{{ trendStats.peak }}</p>
-            </div>
-          </div>
-
-          <div class="mt-4">
-            <DashboardTrendChart :trends="trends" :mode="trendMode" :dark="appStore.darkMode" />
-          </div>
+          <span
+            v-if="orderSummary.attention_count > 0"
+            class="rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-caption font-bold text-rose-600 dark:text-rose-300"
+          >
+            {{ orderSummary.attention_count }} 同步异常
+          </span>
         </div>
 
-        <!-- Right 4 cols: Order Status Donut + 3-Platform Matrix -->
-        <div class="telemetry-panel flex flex-col justify-between p-5 xl:col-span-4">
-          <div class="flex items-center justify-between">
-            <div>
-              <h2 class="text-base font-bold text-accent-950 dark:text-white">订单履约与平台分布</h2>
-              <p class="mt-0.5 text-xs text-accent-500 dark:text-slate-400">三平台实时订单状态与占比</p>
-            </div>
-            <span
-              v-if="orderSummary.attention_count > 0"
-              class="rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-bold text-rose-600 dark:text-rose-300"
-            >
-              {{ orderSummary.attention_count }} 同步异常
-            </span>
-          </div>
-
-          <!-- Donut + Legend -->
-          <div class="mt-4 flex flex-col items-center gap-4 sm:flex-row">
-            <DashboardOrderDonut
-              :counts="orderSummary.counts"
-              :total="orderSummary.total"
-              :fulfillment-rate="orderSummary.fulfillment_rate"
-              :dark="appStore.darkMode"
-            />
-            <div class="grid w-full flex-1 grid-cols-2 gap-2 sm:grid-cols-1">
-              <div
-                v-for="row in orderStateLegend"
-                :key="row.key"
-                class="flex items-center justify-between rounded-lg border border-accent-200/70 bg-accent-50/60 px-2.5 py-1.5 text-xs dark:border-white/[0.06] dark:bg-white/[0.025]"
-              >
-                <span class="flex items-center gap-2 font-medium text-accent-700 dark:text-slate-300">
-                  <span class="size-2 rounded-full" :class="row.dot" />
-                  {{ row.label }}
-                </span>
-                <span class="font-bold tabular-nums text-accent-950 dark:text-white">{{ row.count }}</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- 3-Platform Breakdown Bars -->
-          <div class="mt-4 space-y-2.5 border-t border-accent-200/80 pt-3.5 dark:border-white/[0.08]">
+        <div class="order-chart flex flex-wrap items-center">
+          <DashboardOrderDonut
+            :counts="orderSummary.counts"
+            :total="orderSummary.total"
+            :fulfillment-rate="orderSummary.fulfillment_rate"
+            :dark="appStore.darkMode"
+          />
+          <div class="order-legend grid min-w-32 flex-1">
             <div
-              v-for="plat in platformBreakdown"
-              :key="plat.platform"
-              class="space-y-1.5"
+              v-for="row in orderStateLegend"
+              :key="row.key"
+              class="flex items-center justify-between rounded-lg border border-accent-200/70 bg-accent-50/60 px-2.5 py-1.5 text-xs dark:border-white/[0.06] dark:bg-white/[0.025]"
             >
-              <div class="flex items-center justify-between text-xs">
-                <div class="flex items-center gap-2">
-                  <span class="size-2 rounded-full" :class="platformAccent(plat.platform).dot" />
-                  <span class="font-semibold text-accent-900 dark:text-white">{{ orderPlatformNames[plat.platform] }}</span>
-                  <span
-                    v-if="plat.pending_shipment > 0"
-                    class="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
-                  >
-                    待发 {{ plat.pending_shipment }}
-                  </span>
-                </div>
-                <div class="flex items-center gap-2 tabular-nums">
-                  <span v-if="Object.keys(plat.gmv_by_currency).length" class="text-[11px] text-accent-500 dark:text-slate-400">
-                    {{ formatGmvMap(plat.gmv_by_currency).primary }}
-                  </span>
-                  <span class="font-bold text-accent-950 dark:text-white">{{ plat.total }} 单</span>
-                </div>
-              </div>
-              <div class="h-1.5 overflow-hidden rounded-full bg-accent-200/80 dark:bg-white/[0.07]">
-                <div
-                  class="h-full rounded-full bg-gradient-to-r transition-all duration-500"
-                  :class="platformAccent(plat.platform).bar"
-                  :style="{ width: `${platformSharePercent(plat.total)}%` }"
-                />
-              </div>
+              <span class="flex items-center gap-2 font-medium text-accent-700 dark:text-slate-300">
+                <span class="size-2 rounded-full" :class="row.dot" />
+                {{ row.label }}
+              </span>
+              <span class="font-bold tabular-nums text-accent-950 dark:text-white">{{ row.count }}</span>
             </div>
           </div>
         </div>
-      </section>
-    </div>
+
+        <div class="platform-list grid border-t border-accent-200/80 dark:border-white/[0.08]">
+          <div
+            v-for="plat in platformBreakdown"
+            :key="plat.platform"
+            class="space-y-1.5"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-1 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="size-2 rounded-full" :class="platformAccent(plat.platform).dot" />
+                <span class="font-semibold text-accent-900 dark:text-white">{{ orderPlatformNames[plat.platform] }}</span>
+                <span
+                  v-if="plat.pending_shipment > 0"
+                  class="rounded bg-amber-500/15 px-1.5 py-0.5 text-caption font-bold text-amber-700 dark:text-amber-300"
+                >
+                  待发 {{ plat.pending_shipment }}
+                </span>
+              </div>
+              <div class="flex items-center gap-2 tabular-nums">
+                <span v-if="Object.keys(plat.gmv_by_currency).length" class="text-caption text-accent-500 dark:text-slate-400">
+                  {{ formatGmvMap(plat.gmv_by_currency).primary }}
+                </span>
+                <span class="font-bold text-accent-950 dark:text-white">{{ plat.total }} 单</span>
+              </div>
+            </div>
+            <div class="h-1.5 overflow-hidden rounded-full bg-accent-200/80 dark:bg-white/[0.07]">
+              <div
+                class="h-full rounded-full bg-gradient-to-r transition-all duration-500"
+                :class="platformAccent(plat.platform).bar"
+                :style="{ width: `${platformSharePercent(plat.total)}%` }"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <style scoped>
+/* 工作台扣除外层留白，全屏直接占据视口。常规尺寸让图表吸收剩余高度。 */
 .dashboard-stage {
-  @apply bg-accent-100/70 text-accent-950;
+  --panel-gap: clamp(0.5rem, 1.5dvh, 1.25rem);
+  --panel-padding: clamp(0.625rem, 1.8dvh, 1.5rem);
+  --metric-gap: clamp(0.25rem, 0.85dvh, 0.875rem);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+  min-block-size: calc(100dvh - 2 * var(--workflow-content-pt, 0px) - var(--workflow-mobile-nav-height, 0px));
+  background: var(--surface-page);
+  color: var(--text-primary);
 }
-
-.dashboard-stage--dark {
-  background: radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.14), transparent 52%), #05080d;
-  color: #f8fafc;
+/* 原生全屏被拒绝时仍支持覆盖式大屏，防止滚动穿透到工作台。 */
+:global(html:has(.dashboard-stage--fullscreen)) {
+  overflow: hidden;
 }
-
-.dashboard-grid-overlay {
-  opacity: 0;
+.dashboard-stage--fullscreen {
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--panel-padding);
 }
-
-.dashboard-stage--dark .dashboard-grid-overlay {
-  opacity: 1;
-  background-image:
-    linear-gradient(rgba(34, 197, 94, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(34, 197, 94, 0.045) 1px, transparent 1px);
-  background-size: 36px 36px;
+.dashboard-stage > * {
+  flex-shrink: 0;
 }
-
-.dashboard-aura {
-  opacity: 0;
+.dashboard-clock {
+  display: none;
 }
-
-.dashboard-stage--dark .dashboard-aura {
-  opacity: 1;
-  background: radial-gradient(ellipse 68% 85% at 50% -18%, rgba(34, 197, 94, 0.2), transparent 72%);
+.dashboard-metrics, .dashboard-panels, .order-chart {
+  gap: var(--panel-gap);
 }
-
+.dashboard-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex-grow: 1;
+}
 .telemetry-panel {
-  @apply relative rounded-2xl border border-accent-200/90 bg-white/95 shadow-card backdrop-blur-md;
+  display: flex;
+  flex-direction: column;
+  gap: var(--panel-gap);
+  padding: var(--panel-padding);
 }
-
-.dashboard-stage--dark .telemetry-panel {
-  border-color: rgba(148, 163, 184, 0.15);
-  background: linear-gradient(180deg, rgba(15, 23, 35, 0.9), rgba(9, 14, 22, 0.94));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 12px 32px rgba(0, 0, 0, 0.48);
+.metric-value {
+  @apply break-all font-semibold tabular-nums tracking-tight;
+  font-size: clamp(1.375rem, min(2.2cqw, 4dvh), 2.75rem);
+  line-height: 1.2;
 }
-
+.order-legend {
+  gap: var(--metric-gap);
+}
+.platform-list {
+  gap: var(--panel-gap);
+  padding-top: var(--panel-gap);
+}
+@container (min-width: 48rem) {
+  .dashboard-metrics {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .dashboard-panels {
+    grid-template-columns: minmax(0, 1.75fr) minmax(21rem, 1fr);
+  }
+}
+@container (min-width: 48rem) and (max-width: 60rem) {
+  .dashboard-panels, .dashboard-metrics {
+    --panel-padding: 0.625rem;
+    --panel-gap: 0.5rem;
+    --metric-gap: 0.25rem;
+  }
+}
+@container (min-width: 70rem) {
+  .dashboard-clock {
+    display: flex;
+  }
+}
+@media (max-height: 48rem) {
+  .order-legend > div, .trend-stats > div {
+    padding-block: 0.25rem;
+  }
+  .platform-list {
+    gap: var(--metric-gap);
+    padding-top: var(--metric-gap);
+  }
+}
+.dashboard-stage--dark {
+  color-scheme: dark;
+}
+.telemetry-panel, .telemetry-card {
+  @apply min-w-0 rounded-2xl border shadow-sm;
+  background: var(--surface-card);
+  border-color: var(--border-default);
+}
 .telemetry-card {
-  @apply relative overflow-hidden rounded-2xl border border-accent-200/90 bg-white/95 p-4 shadow-card transition duration-200 hover:-translate-y-0.5 hover:border-primary-300;
+  @apply flex flex-col justify-between;
+  padding: var(--panel-padding);
+  gap: var(--metric-gap);
 }
-
-.dashboard-stage--dark .telemetry-card {
-  border-color: rgba(148, 163, 184, 0.16);
-  background: linear-gradient(160deg, rgba(16, 24, 38, 0.92), rgba(9, 14, 22, 0.96));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 10px 28px rgba(0, 0, 0, 0.45);
+.telemetry-card > div {
+  @apply flex-wrap gap-x-2 gap-y-1;
 }
-
-.telemetry-card::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 2px;
-  opacity: 0.85;
-}
-
-.telemetry-card--emerald::before {
-  background: linear-gradient(90deg, transparent, #22c55e, transparent);
-}
-
-.telemetry-card--amber::before {
-  background: linear-gradient(90deg, transparent, #f59e0b, transparent);
-}
-
-.telemetry-card--cyan::before {
-  background: linear-gradient(90deg, transparent, #06b6d4, transparent);
-}
-
-.telemetry-card--blue::before {
-  background: linear-gradient(90deg, transparent, #3b82f6, transparent);
-}
-
-.dashboard-stage--dark .telemetry-card:hover {
-  border-color: rgba(34, 197, 94, 0.45);
-  box-shadow:
-    inset 0 1px 0 rgba(74, 222, 128, 0.18),
-    0 0 28px rgba(34, 197, 94, 0.14),
-    0 14px 34px rgba(0, 0, 0, 0.55);
-}
-
-.cmd-btn {
-  @apply inline-flex items-center gap-1.5 rounded-xl border border-accent-200 bg-white px-3 py-1.5 text-xs font-semibold text-accent-700 transition hover:border-primary-300 hover:bg-accent-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200 dark:hover:border-primary-500/40 dark:hover:bg-white/[0.08] dark:hover:text-white;
-}
-
-.cmd-btn--primary {
-  @apply border-transparent bg-gradient-to-r from-primary-500 to-primary-600 text-white shadow-sm shadow-primary-500/25 hover:from-primary-600 hover:to-primary-700 dark:border-primary-400/30 dark:text-white;
-}
-
-.cmd-chip {
-  @apply rounded-lg border border-accent-200 bg-accent-50 px-2.5 py-1 text-xs font-semibold text-accent-700 transition hover:border-primary-300 hover:text-primary-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-primary-500/40 dark:hover:text-primary-300;
+button.telemetry-card {
+  @apply transition-colors hover:border-primary-600 active:bg-primary-50 dark:hover:border-primary-400 dark:active:bg-dark-800;
 }
 </style>

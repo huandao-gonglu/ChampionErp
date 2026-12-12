@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { PhLightning } from '@phosphor-icons/vue'
@@ -160,13 +161,13 @@ useAiPageContext(() => {
       v-if="targetEditors.length > 1"
       class="flex flex-wrap items-center justify-between gap-2.5"
     >
-      <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="目标平台">
+      <div class="flex flex-wrap items-center gap-2" role="tablist" aria-label="目标平台" @keydown="focusTab">
         <button
           v-for="editor in targetEditors"
           :key="`tab-${editor.key}`"
           type="button"
           role="tab"
-          :aria-selected="editor.key === activeTargetKey"
+          v-bind="tabState(editor.key === activeTargetKey)"
           :data-testid="`platform-tab-${editor.key}`"
           class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition"
           :class="editor.key === activeTargetKey
@@ -186,7 +187,7 @@ useAiPageContext(() => {
           />
           <span class="font-semibold">{{ platformTabTitle(editor.target) }}</span>
           <span
-            class="text-[11px] font-normal"
+            class="text-caption font-normal"
             :class="{
               'text-primary-700 dark:text-primary-300': targetTabStatus(editor).tone === 'busy',
               'text-emerald-700 dark:text-emerald-300': targetTabStatus(editor).tone === 'ready' && editor.key === activeTargetKey,

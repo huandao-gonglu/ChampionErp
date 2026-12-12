@@ -130,7 +130,7 @@ defineExpose({ open })
 <style scoped>
 .receiving-card { padding: 20px; border: 1px solid var(--order-border); border-radius: var(--radius-card); background: var(--order-soft); }
 .receiving-card.compact { padding: 0 0 14px; border: 0; border-bottom: 1px solid var(--order-border); border-radius: 0; background: transparent; }
-h3 { font-size: 16px; font-weight: 600; }
+h3 { font-size: 1rem; font-weight: 600; }
 .order-badge { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .warehouse-name { font-weight: 500; margin-top: 12px; overflow-wrap: anywhere; }
 .address-summary { margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

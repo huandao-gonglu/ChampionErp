@@ -172,44 +172,44 @@ const donutSegments = computed(() => {
         <!-- 总览卡片 -->
         <section class="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="ai-context-debug-summary">
           <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
-            <div class="text-[11px] text-slate-500 dark:text-accent-400">
+            <div class="text-caption text-slate-500 dark:text-accent-400">
               窗口占用{{ displayUsage?.live ? '（实时）' : '' }}
             </div>
             <div class="mt-1 text-base font-bold tabular-nums text-slate-900 dark:text-white">
               {{ displayUsage ? formatPercent(displayUsage.fraction) : '-' }}
             </div>
-            <div class="mt-0.5 tabular-nums text-[11px] text-slate-500 dark:text-accent-400">
+            <div class="mt-0.5 tabular-nums text-caption text-slate-500 dark:text-accent-400">
               {{ displayUsage ? `${formatTokens(displayUsage.used)} / ${formatTokens(displayUsage.window)}` : '-' }}
               <span v-if="displayUsage && !displayUsage.resolved">（估算窗口）</span>
             </div>
           </div>
 
           <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
-            <div class="text-[11px] text-slate-500 dark:text-accent-400">缓存命中率</div>
+            <div class="text-caption text-slate-500 dark:text-accent-400">缓存命中率</div>
             <div class="mt-1 text-base font-bold tabular-nums text-slate-900 dark:text-white">
               {{ formatPercent(diagnostics.summary.overall_cache_hit_rate) }}
             </div>
-            <div class="mt-0.5 tabular-nums text-[11px] text-slate-500 dark:text-accent-400">
+            <div class="mt-0.5 tabular-nums text-caption text-slate-500 dark:text-accent-400">
               最近：{{ formatPercent(diagnostics.summary.latest_cache_hit_rate) }}
             </div>
           </div>
 
           <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
-            <div class="text-[11px] text-slate-500 dark:text-accent-400">累计 Token</div>
+            <div class="text-caption text-slate-500 dark:text-accent-400">累计 Token</div>
             <div class="mt-1 text-base font-bold tabular-nums text-slate-900 dark:text-white">
               {{ formatTokens(diagnostics.summary.total_input_tokens) }}
             </div>
-            <div class="mt-0.5 tabular-nums text-[11px] text-slate-500 dark:text-accent-400">
+            <div class="mt-0.5 tabular-nums text-caption text-slate-500 dark:text-accent-400">
               输出 {{ formatTokens(diagnostics.summary.total_output_tokens) }} · {{ diagnostics.summary.request_count }} 轮
             </div>
           </div>
 
           <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
-            <div class="text-[11px] text-slate-500 dark:text-accent-400">模型与压缩</div>
+            <div class="text-caption text-slate-500 dark:text-accent-400">模型与压缩</div>
             <div class="mt-1 truncate text-sm font-bold text-slate-900 dark:text-white" :title="diagnostics.summary.model_name">
               {{ diagnostics.summary.model_name || '-' }}
             </div>
-            <div class="mt-0.5 tabular-nums text-[11px] text-slate-500 dark:text-accent-400">
+            <div class="mt-0.5 tabular-nums text-caption text-slate-500 dark:text-accent-400">
               压缩 {{ diagnostics.summary.compaction_count }} 次 · {{ diagnostics.summary.message_count }} 条消息
             </div>
           </div>
@@ -219,7 +219,7 @@ const donutSegments = computed(() => {
         <section class="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-dark-700" data-testid="ai-context-debug-breakdown">
           <div class="flex items-center justify-between">
             <h4 class="text-sm font-semibold text-slate-900 dark:text-white">当前上下文构成</h4>
-            <span class="tabular-nums text-[11px] text-slate-400 dark:text-accent-400">
+            <span class="tabular-nums text-caption text-slate-400 dark:text-accent-400">
               按字符占比分摊 · 合计 {{ diagnostics.summary.history_chars.toLocaleString() }} 字符
             </span>
           </div>
@@ -279,7 +279,7 @@ const donutSegments = computed(() => {
             <li v-for="(item, idx) in diagnostics.compactions" :key="`${item.timestamp}-${idx}`" class="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
               <div class="min-w-0">
                 <span class="font-semibold text-slate-800 dark:text-white">{{ item.tier }}</span>
-                <span v-if="item.stage" class="ml-1.5 rounded bg-primary-500/10 px-1.5 py-0.5 text-[11px] text-primary-700 dark:text-primary-300">
+                <span v-if="item.stage" class="ml-1.5 rounded bg-primary-500/10 px-1.5 py-0.5 text-caption text-primary-700 dark:text-primary-300">
                   {{ item.stage }}
                 </span>
                 <span class="ml-1.5 text-slate-500 dark:text-accent-400">{{ item.detail || item.strategy }}</span>
@@ -298,7 +298,7 @@ const donutSegments = computed(() => {
           <h4 class="text-sm font-semibold text-slate-900 dark:text-white">逐请求时间线</h4>
           <div v-if="diagnostics.timeline.length" class="max-h-72 overflow-auto">
             <table class="w-full border-collapse text-left tabular-nums">
-              <thead class="sticky top-0 bg-slate-50 text-[11px] text-slate-500 dark:bg-dark-800 dark:text-accent-400">
+              <thead class="sticky top-0 bg-slate-50 text-caption text-slate-500 dark:bg-dark-800 dark:text-accent-400">
                 <tr>
                   <th class="px-2 py-1.5 font-semibold">#</th>
                   <th class="px-2 py-1.5 font-semibold">时间</th>

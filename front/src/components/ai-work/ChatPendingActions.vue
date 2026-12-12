@@ -271,9 +271,9 @@ function onTextareaKeydown(event: KeyboardEvent, item: PendingItem) {
             >
               <span class="flex min-w-0 items-center gap-2.5">
                 <span
-                  class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold"
+                  class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-caption font-semibold"
                   :class="isOptionSelected(activeItem, option)
-                    ? 'border-primary-500 bg-primary-500 text-white'
+                    ? 'border-primary-600 bg-primary-600 text-white'
                     : 'border-slate-300 text-slate-400 dark:border-dark-500 dark:text-accent-400'"
                   aria-hidden="true"
                 >
@@ -284,7 +284,7 @@ function onTextareaKeydown(event: KeyboardEvent, item: PendingItem) {
               </span>
               <span
                 v-if="isOptionSelected(activeItem, option)"
-                class="shrink-0 text-[11px] font-medium text-primary-600 dark:text-primary-300"
+                class="shrink-0 text-caption font-medium text-primary-600 dark:text-primary-300"
               >已选</span>
             </button>
 
@@ -292,7 +292,7 @@ function onTextareaKeydown(event: KeyboardEvent, item: PendingItem) {
               v-if="customOpen[activeItem.key]"
               class="rounded-lg border border-primary-500/50 bg-white p-2 dark:border-primary-500/40 dark:bg-dark-800"
             >
-              <div class="mb-1 flex items-center justify-between text-[11px] text-slate-400 dark:text-accent-400">
+              <div class="mb-1 flex items-center justify-between text-caption text-slate-400 dark:text-accent-400">
                 <span>自定义回复</span>
                 <button
                   type="button"

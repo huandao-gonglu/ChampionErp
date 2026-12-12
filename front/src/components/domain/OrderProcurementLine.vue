@@ -131,7 +131,7 @@ defineExpose({ showSource: () => { expanded.value = true } })
           <span
             v-if="bundleComponents.length"
             data-testid="order-line-bundle-badge"
-            class="inline-flex items-center rounded bg-primary-50 px-1.5 py-0.5 text-[11px] font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300"
+            class="inline-flex items-center rounded bg-primary-50 px-1.5 py-0.5 text-caption font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300"
           >组合 SKU</span>
         </div>
         <span class="order-muted" :title="item.line.sku">
@@ -410,6 +410,6 @@ h5 { font-weight: 600; }
   .procurement-sku-row { grid-template-columns: 1fr 1fr; gap: 12px; padding: 16px 0; }
   .sku-specification { grid-column: 1 / -1; }
   .sku-number { display: flex; gap: 10px; text-align: left; }
-  .sku-number::before { content: attr(data-label); color: var(--order-muted); font-size: 14px; }
+  .sku-number::before { content: attr(data-label); color: var(--order-muted); font-size: 0.875rem; }
 }
 </style>

@@ -175,7 +175,7 @@ const pageCount = computed(() => Math.max(1, Math.ceil(props.page.total / ORDER_
 .order-progress-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 :deep(.order-table) p {
   margin: 0;
-  line-height: 17px;
+  line-height: 1.42;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -184,8 +184,8 @@ const pageCount = computed(() => Math.max(1, Math.ceil(props.page.total / ORDER_
   display: flex;
   align-items: baseline;
   gap: 8px;
-  line-height: 18px;
-  font-size: 11px;
+  line-height: 1.5;
+  font-size: 0.6875rem;
 }
 .order-product-cell { display: flex; align-items: center; gap: 8px; }
 .order-product-copy { min-width: 0; flex: 1; }
@@ -210,17 +210,17 @@ const pageCount = computed(() => Math.max(1, Math.ceil(props.page.total / ORDER_
   align-items: center;
   min-height: 20px;
   padding: 1px 7px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 0.6875rem;
+  line-height: 1.45;
   vertical-align: top;
 }
-:deep(.order-table) td > p.order-muted { margin-top: 2px; font-size: 11px; line-height: 16px; }
+:deep(.order-table) td > p.order-muted { margin-top: 2px; font-size: 0.6875rem; line-height: 1.45; }
 :deep(.order-table) p.order-cell-primary,
-:deep(.order-table) p.order-money { font-size: 12px; line-height: 18px; }
-:deep(.order-table) p.order-title { margin-top: 2px; font-size: 12px; line-height: 17px; }
-.order-item-meta > span:first-child { flex-shrink: 0; font-size: 12px; font-weight: 600; }
+:deep(.order-table) p.order-money { font-size: 0.75rem; line-height: 1.5; }
+:deep(.order-table) p.order-title { margin-top: 2px; font-size: 0.75rem; line-height: 1.42; }
+.order-item-meta > span:first-child { flex-shrink: 0; font-size: 0.75rem; font-weight: 600; }
 .order-urgent {
-  color: #b45309;
+  color: var(--order-warning);
 }
 .order-empty {
   padding: 48px 16px;

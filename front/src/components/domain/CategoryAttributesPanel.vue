@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import {
@@ -473,7 +474,7 @@ async function focusAttribute(attrId: string) {
   }
   await nextTick()
   const input = attributeInputRefs.value[attrId]
-  input?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  input?.scrollIntoView({ block: 'center' })
   input?.focus({ preventScroll: true })
   if (input instanceof HTMLInputElement) input.select()
 }
@@ -536,31 +537,31 @@ function categoryForbiddenReason(item: CategorySearchResult) {
             <span class="text-xs font-semibold text-accent-800 dark:text-accent-100">
               {{ targetPlatformInfo.title }}
             </span>
-            <span v-if="targetPlatformInfo.meta" class="text-[11px] text-accent-400 dark:text-accent-500">
+            <span v-if="targetPlatformInfo.meta" class="text-caption text-accent-400 dark:text-accent-500">
               {{ targetPlatformInfo.meta }}
             </span>
             <span
               v-if="hasSelectedCategory"
-              class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30"
+              class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-caption font-semibold text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30"
             >
               <PhCheck :size="11" weight="bold" aria-hidden="true" />已选类目
             </span>
             <span
               v-else
-              class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
+              class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-caption font-semibold text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
             >
               待选类目
             </span>
             <span
               v-if="hasSelectedCategory"
-              class="inline-flex items-center rounded-md border border-accent-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-accent-600 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-300"
+              class="inline-flex items-center rounded-md border border-accent-200 bg-white px-1.5 py-0.5 font-mono text-caption text-accent-600 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-300"
               data-testid="selected-category-id"
             >
               ID {{ props.draft.categoryId }}
             </span>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-accent-500 transition hover:bg-accent-200/60 hover:text-accent-800 dark:text-accent-400 dark:hover:bg-dark-800 dark:hover:text-accent-100"
+              class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-medium text-accent-500 transition hover:bg-accent-200/60 hover:text-accent-800 dark:text-accent-400 dark:hover:bg-dark-800 dark:hover:text-accent-100"
               data-testid="toggle-manual-category-edit"
               @click="manualEditOpen = !manualEditOpen"
             >
@@ -575,7 +576,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
             </span>
             <span
               v-if="props.categoryAttributeTranslating || props.categoryResultTranslating"
-              class="text-[11px] text-primary-600 dark:text-primary-400"
+              class="text-caption text-primary-600 dark:text-primary-400"
             >
               正在补全中文参考…
             </span>
@@ -659,7 +660,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         class="mt-3 grid gap-2.5 border-t border-accent-200/80 pt-3 dark:border-dark-700 sm:grid-cols-[minmax(0,220px)_minmax(0,1fr)_auto]"
       >
         <label class="block">
-          <span class="text-[11px] font-semibold text-accent-500 dark:text-accent-400">
+          <span class="text-caption font-semibold text-accent-500 dark:text-accent-400">
             {{ usesSharedMercadoLibreCbtCategory ? '共享 CBT 类目 ID' : '类目 ID' }}
           </span>
           <input
@@ -670,7 +671,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
           />
         </label>
         <label class="block">
-          <span class="text-[11px] font-semibold text-accent-500 dark:text-accent-400">
+          <span class="text-caption font-semibold text-accent-500 dark:text-accent-400">
             {{ usesSharedMercadoLibreCbtCategory ? '共享 CBT 类目路径' : '类目路径' }}
           </span>
           <input
@@ -703,7 +704,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         </p>
       </div>
       <div class="flex shrink-0 items-center gap-2">
-        <span v-if="props.categoryAttributeTranslating" class="text-[11px] text-primary-600 dark:text-primary-400">正在补全中文参考…</span>
+        <span v-if="props.categoryAttributeTranslating" class="text-caption text-primary-600 dark:text-primary-400">正在补全中文参考…</span>
         <button
           type="button"
           class="btn btn-outline !rounded-lg !px-2.5 !py-1.5 text-xs"
@@ -739,12 +740,12 @@ function categoryForbiddenReason(item: CategorySearchResult) {
             类目检索与候选
             <span v-if="props.categoryResults.length" class="ml-1 text-xs font-normal text-accent-400">({{ props.categoryResults.length }})</span>
           </h3>
-          <span class="rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-300">
+          <span class="rounded-full bg-primary-50 px-2 py-0.5 text-caption font-medium text-primary-700 dark:bg-primary-950/40 dark:text-primary-300">
             支持中文 / 平台原文 / 类目 ID
           </span>
           <span
             v-if="props.categoryAutoMatchProductName"
-            class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] text-accent-600 dark:bg-dark-800 dark:text-accent-300"
+            class="rounded-full bg-accent-100 px-2 py-0.5 text-caption text-accent-600 dark:bg-dark-800 dark:text-accent-300"
           >
             AI 识别主体：{{ props.categoryAutoMatchProductName }}
           </span>
@@ -759,12 +760,13 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         </button>
       </div>
 
-      <div class="mt-3 flex gap-2">
+      <div class="control-row mt-3 flex items-center gap-2">
         <div class="relative min-w-0 flex-1">
           <input
             ref="categorySearchInputRef"
+            aria-label="搜索商品类目"
             :value="props.categoryQuery"
-            class="input !rounded-xl !py-2 text-sm"
+            class="input !rounded-xl"
             placeholder="输入中文、平台原文关键词或类目 ID"
             @input="emit('updateCategoryQuery', ($event.target as HTMLInputElement).value)"
             @keyup.enter="emit('searchCategory')"
@@ -772,7 +774,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         </div>
         <button
           type="button"
-          class="btn btn-primary shrink-0 !rounded-xl !px-4 !py-2 text-xs"
+          class="btn btn-primary shrink-0 !rounded-xl"
           :disabled="props.loading || !hasCurrentDraft"
           @click="emit('searchCategory')"
         >
@@ -821,7 +823,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
           @click="handleSelectCategory(item)"
         >
           <div class="flex items-start justify-between gap-2">
-            <span class="text-[13px] font-semibold text-accent-950 dark:text-white">
+            <span class="text-compact font-semibold text-accent-950 dark:text-white">
               {{ categoryResultDisplay(item).leaf }}
             </span>
             <span v-if="isCategoryForbidden(item)" class="badge-danger shrink-0 !py-0.5 text-[10.5px]">禁售</span>
@@ -836,7 +838,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
           <p v-if="categoryResultDisplay(item).parent" class="text-xs text-accent-600 dark:text-accent-300">
             {{ categoryResultDisplay(item).parent }}
           </p>
-          <p class="truncate text-[11px] text-accent-400 dark:text-accent-500" :title="categoryResultDisplay(item).orig">
+          <p class="truncate text-caption text-accent-400 dark:text-accent-500" :title="categoryResultDisplay(item).orig">
             {{ categoryResultDisplay(item).orig }}
           </p>
           <p v-if="isCategoryForbidden(item)" class="text-xs font-medium text-rose-700 dark:text-rose-300">
@@ -845,11 +847,11 @@ function categoryForbiddenReason(item: CategorySearchResult) {
           <p
             v-for="(reason, index) in (item.raw.matchEvidence as string[] || [])"
             :key="index"
-            class="text-[11px] text-accent-500 dark:text-accent-400"
+            class="text-caption text-accent-500 dark:text-accent-400"
           >
             {{ reason }}
           </p>
-          <div class="mt-auto flex items-center justify-between pt-1 text-[11px] text-accent-400 dark:text-accent-500">
+          <div class="mt-auto flex items-center justify-between pt-1 text-caption text-accent-400 dark:text-accent-500">
             <span class="font-mono">ID {{ item.id }}</span>
             <span v-if="item.raw.site || item.raw.source">{{ item.raw.site || '' }}{{ item.raw.source ? ` / ${item.raw.source}` : '' }}</span>
           </div>
@@ -933,7 +935,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
           </button>
         </span>
       </div>
-      <span class="hidden text-[11px] text-accent-400 dark:text-accent-500 lg:inline">
+      <span class="hidden text-caption text-accent-400 dark:text-accent-500 lg:inline">
         属性自动中文化展示 · 保存平台原文/ID
       </span>
     </div>
@@ -972,6 +974,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
             class="inline-flex rounded-xl border border-accent-200 bg-accent-50 p-0.5 dark:border-dark-700 dark:bg-dark-950"
             role="tablist"
             aria-label="属性筛选"
+            @keydown="focusTab"
           >
             <button
               v-for="tab in ([
@@ -983,10 +986,10 @@ function categoryForbiddenReason(item: CategorySearchResult) {
               :key="tab[0]"
               type="button"
               role="tab"
-              :aria-selected="attributeFilter === tab[0]"
+              v-bind="tabState(attributeFilter === tab[0])"
               class="rounded-lg px-2.5 py-1 text-xs font-medium transition"
               :class="attributeFilter === tab[0]
-                ? 'bg-primary-500 font-semibold text-white shadow-sm dark:text-dark-950'
+                ? 'bg-primary-600 font-semibold text-white shadow-sm'
                 : 'text-accent-600 hover:text-accent-950 dark:text-accent-300 dark:hover:text-white'"
               @click="attributeFilter = tab[0]"
             >
@@ -998,6 +1001,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         <div v-if="totalEditableAttributeCount > 0" class="w-full sm:w-64">
           <input
             v-model="attributeSearchQuery"
+            aria-label="搜索类目属性"
             type="search"
             class="input !rounded-xl !py-1.5 text-xs"
             placeholder="搜索属性（中文 / 原文 / ID）"
@@ -1041,7 +1045,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         >
           <span class="inline-flex items-center gap-1.5">
             <span>必填属性 {{ filteredRequiredFields.length }} 个</span>
-            <span class="text-[11px] font-normal text-accent-400">已完成 {{ completedRequiredCount }} / {{ requiredAttributeFields.length }}</span>
+            <span class="text-caption font-normal text-accent-400">已完成 {{ completedRequiredCount }} / {{ requiredAttributeFields.length }}</span>
           </span>
           <span class="inline-flex items-center gap-1 text-accent-500 dark:text-accent-400">
             {{ showRequiredAttributes ? '收起' : '展开' }}
@@ -1094,7 +1098,7 @@ function categoryForbiddenReason(item: CategorySearchResult) {
         >
           <span class="inline-flex items-center gap-1.5">
             <span>可选属性 {{ filteredOptionalFields.length }} 个</span>
-            <span v-if="completedOptionalCount" class="text-[11px] font-normal text-primary-600 dark:text-primary-400">已填 {{ completedOptionalCount }}</span>
+            <span v-if="completedOptionalCount" class="text-caption font-normal text-primary-600 dark:text-primary-400">已填 {{ completedOptionalCount }}</span>
           </span>
           <span class="inline-flex items-center gap-1 text-accent-500 dark:text-accent-400">
             {{ showOptionalAttributes ? '收起' : '展开' }}

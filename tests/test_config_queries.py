@@ -32,7 +32,7 @@ def test_settings_reads_share_the_page_payload_and_never_invoke_network(monkeypa
     monkeypatch.setattr(desktop_connection_service, 'call_desktop', lambda *a, **k: pytest.fail('配置元数据不得连接桌面'))
     catalog = build_business_data_catalog(app)
     for name in ('settings.system', 'settings.forbidden_categories', 'settings.image_hosting', 'settings.models',
-                 'settings.model_bindings', 'settings.product_research', 'settings.store', 'settings.collection',
+                 'settings.model_bindings', 'settings.store', 'settings.collection',
                  'settings.pricing_defaults', 'settings.approval'):
         page, status = business_query_payload(name)
         assert status == 200, page
@@ -46,12 +46,11 @@ def test_public_config_metadata_excludes_secrets_urls_and_local_commands():
     app['1688_api'].update(app_secret=secret, access_token=secret)
     app['alibaba_cookie'] = secret
     app['pricing_defaults']['exchange_rate_api_url'] = 'https://example.com/?token=' + secret
-    app['product_research']['search_providers'][0]['config_json']['api_key'] = secret
     app['ai_models'][0].update(api_key=secret, cli_command=secret, base_url='https://example.com/?token='+secret)
     store = {'yandex': {'api_token': secret, 'shop_name': '测试店铺', 'auth_error_message': secret}}
     fake = SimpleNamespace(config=SimpleNamespace(load_app_config=lambda: app, load_store_config=lambda: store))
     catalog = build_business_data_catalog(fake)
-    for name in ('settings.models', 'settings.model_bindings', 'settings.product_research', 'settings.store',
+    for name in ('settings.models', 'settings.model_bindings', 'settings.store',
                  'settings.collection', 'settings.pricing_defaults'):
         value = catalog.load(name)
         assert secret not in json.dumps(value, ensure_ascii=False)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { desktopOperationReason, hasLocalOperations, modelOperationReason } from '@/utils/desktop'
 import { formatDateTime } from '@/utils/format'
 import { vDesktop } from '@/utils/desktopHandoffDirective'
@@ -13,7 +14,6 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { providePageSaveAction, type PageSaveAction } from '@/composables/usePageSaveAction'
-import ProductResearchSettingsPanel from '@/components/auth/ProductResearchSettingsPanel.vue'
 import AlibabaSettingsPanel from '@/components/auth/AlibabaSettingsPanel.vue'
 import CrossborderBusSettingsPanel from '@/components/auth/CrossborderBusSettingsPanel.vue'
 import OrderIntegrationSettings from '@/components/domain/OrderIntegrationSettings.vue'
@@ -90,10 +90,10 @@ const selectedStorePlatform = ref<Marketplace>('mercadolibre')
 const activePinia = getActivePinia()
 const accountStore = activePinia ? useAccountStore(activePinia) : null
 const isAdmin = computed(() => Boolean(accountStore?.isAdmin))
-type AuthSettingsTab = 'ai_models' | 'ai_bindings' | 'stores' | 'research' | 'crossborderbus' | 'alibaba'
+type AuthSettingsTab = 'ai_models' | 'ai_bindings' | 'stores' | 'crossborderbus' | 'alibaba'
 const activeAuthSettingsTab = ref<AuthSettingsTab>('ai_models')
 const authRoute = inject(routeLocationKey, undefined)
-const validAuthSections = new Set<AuthSettingsTab>(['ai_models', 'ai_bindings', 'stores', 'research', 'crossborderbus', 'alibaba'])
+const validAuthSections = new Set<AuthSettingsTab>(['ai_models', 'ai_bindings', 'stores', 'crossborderbus', 'alibaba'])
 watch(() => authRoute?.query.auth_section, section => {
   const value = Array.isArray(section) ? section[0] : section
   if (value && validAuthSections.has(value as AuthSettingsTab)) {
@@ -169,7 +169,6 @@ const authSettingsTabs: Array<{ key: AuthSettingsTab; label: string; summary: st
   { key: 'ai_bindings', label: '功能绑定', summary: '模型和功能 Prompt' },
   { key: 'stores', label: '店铺授权', summary: '按一级平台保存，子站点共用凭证' },
   { key: 'alibaba', label: '1688 授权', summary: '采购订单、物流查询与商品采集' },
-  { key: 'research', label: '调研来源', summary: '选品调研搜索手段和市场' },
   { key: 'crossborderbus', label: '跨境巴士', summary: '账号授权与物流收货地址' },
 ]
 
@@ -2158,7 +2157,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
       onClick: () => saveSelectedStore(),
     }
   }
-  if (activeAuthSettingsTab.value === 'research' || activeAuthSettingsTab.value === 'crossborderbus') {
+  if (activeAuthSettingsTab.value === 'crossborderbus') {
     return childSaveAction.value
   }
   return null
@@ -2203,7 +2202,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
     </WorkspaceDialog>
 
     <section class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
-      <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="授权配置分类">
+      <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="授权配置分类" @keydown="focusTab">
         <button
           v-for="tab in authSettingsTabs"
           :key="tab.key"
@@ -2212,7 +2211,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
           :title="tab.summary"
           :class="activeAuthSettingsTab === tab.key ? 'border border-primary-200 bg-white text-primary-700 shadow-sm dark:border-primary-500/40 dark:bg-dark-900 dark:text-primary-100' : 'border border-transparent text-accent-600 hover:bg-white/80 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-dark-900 dark:hover:text-white'"
           role="tab"
-          :aria-selected="activeAuthSettingsTab === tab.key"
+          v-bind="tabState(activeAuthSettingsTab === tab.key)"
           :data-testid="`auth-settings-tab-${tab.key}`"
           @click="activeAuthSettingsTab = tab.key"
         >
@@ -2220,7 +2219,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
           <span
             v-if="tab.key === 'ai_models' && expiredCanvasAccounts.length"
             data-testid="auth-tab-canvas-expired-badge"
-            class="ml-1.5 inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
+            class="ml-1.5 inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-caption font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
           >
             {{ expiredCanvasAccounts.length }} 个过期
           </span>
@@ -2820,7 +2819,7 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
               <p class="mt-1 text-sm text-accent-500 dark:text-accent-400">选择一个平台，只显示该平台的授权配置和检测结果。</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              <select v-model="selectedStorePlatform" data-testid="store-platform-select" class="input w-64">
+              <select v-model="selectedStorePlatform" aria-label="店铺平台" data-testid="store-platform-select" class="input w-64">
                 <option v-for="platform in storePlatforms" :key="platform.key" :value="platform.key">{{ platform.label }}</option>
               </select>
             </div>
@@ -2841,11 +2840,26 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
             </div>
 
             <template v-if="selectedStorePlatform === 'mercadolibre'">
-              <input v-model="form.mlAppId" class="input mt-3" placeholder="App ID" />
-              <input v-model="form.mlClientSecret" type="password" class="input mt-2" placeholder="Client Secret" />
-              <input v-model="form.mlRedirectUri" class="input mt-2" placeholder="Redirect URI" />
-              <input v-model="form.mlCode" class="input mt-2" placeholder="回跳 URL 或 code=TG-xxxx" />
-              <input v-model="form.mlCategoryId" class="input mt-2" placeholder="真实类目 ID，可用于 07D 类目测试" />
+              <label class="mt-3 block">
+                <span class="field-label">App ID</span>
+                <input v-model="form.mlAppId" class="input mt-1" placeholder="App ID" />
+              </label>
+              <label class="mt-3 block">
+                <span class="field-label">Client Secret</span>
+                <input v-model="form.mlClientSecret" type="password" class="input mt-1" placeholder="Client Secret" />
+              </label>
+              <label class="mt-3 block">
+                <span class="field-label">回调地址</span>
+                <input v-model="form.mlRedirectUri" class="input mt-1" placeholder="Redirect URI" />
+              </label>
+              <label class="mt-3 block">
+                <span class="field-label">授权回调地址或授权码</span>
+                <input v-model="form.mlCode" class="input mt-1" placeholder="回跳 URL 或 code=TG-xxxx" />
+              </label>
+              <label class="mt-3 block">
+                <span class="field-label">测试类目 ID</span>
+                <input v-model="form.mlCategoryId" class="input mt-1" placeholder="真实类目 ID，可用于 07D 类目测试" />
+              </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button class="btn btn-outline py-1.5" :disabled="props.loading" @click="emit('refreshChecklist')">刷新清单</button>
                 <button class="btn btn-outline py-1.5" :disabled="props.loading || !mlCanGenerateLink" title="需要 App ID 和 https:// Redirect URI" @click="emit('generateMlLink', form.mlAppId, form.mlRedirectUri)">生成授权链接</button>
@@ -2911,8 +2925,14 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
             </template>
 
             <template v-else-if="selectedStorePlatform === 'yandex'">
-              <input v-model="form.yandexApiToken" data-testid="yandex-api-token" type="password" class="input mt-3" placeholder="Yandex API-Key Token" autocomplete="off" />
-              <input v-model="form.yandexCampaignId" data-testid="yandex-campaign-id" class="input mt-2" placeholder="Campaign ID，例如 123456" />
+              <label class="mt-3 block">
+                <span class="field-label">Yandex API-Key Token</span>
+                <input v-model="form.yandexApiToken" data-testid="yandex-api-token" type="password" class="input mt-1" placeholder="Yandex API-Key Token" autocomplete="off" />
+              </label>
+              <label class="mt-3 block">
+                <span class="field-label">Campaign ID（店铺 ID）</span>
+                <input v-model="form.yandexCampaignId" data-testid="yandex-campaign-id" class="input mt-1" placeholder="Campaign ID，例如 123456" />
+              </label>
               <p data-testid="yandex-campaign-id-hint" class="mt-1 text-xs text-accent-500 dark:text-accent-400">请填写 Campaign ID（店铺 ID），不要填写 Business ID（柜台 ID）。可在 Yandex 卖家后台 → 设置 → API 和模块中查看。</p>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button data-testid="test-yandex-auth" class="btn btn-outline py-1.5" :disabled="props.loading" @click="testYandexAuth()">测试授权并读取发布货币</button>
@@ -2938,8 +2958,14 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
             </template>
 
             <template v-else>
-              <input v-model="form.ozonClientId" data-testid="ozon-client-id" class="input mt-3" placeholder="Client ID" />
-              <input v-model="form.ozonApiKey" data-testid="ozon-api-key" type="password" class="input mt-2" placeholder="API Key" />
+              <label class="mt-3 block">
+                <span class="field-label">Ozon Client ID</span>
+                <input v-model="form.ozonClientId" data-testid="ozon-client-id" class="input mt-1" placeholder="Client ID" />
+              </label>
+              <label class="mt-3 block">
+                <span class="field-label">Ozon API Key</span>
+                <input v-model="form.ozonApiKey" data-testid="ozon-api-key" type="password" class="input mt-1" placeholder="API Key" />
+              </label>
               <div class="mt-3 flex flex-wrap gap-2">
                 <button data-testid="test-ozon-auth" class="btn btn-outline py-1.5" :disabled="props.loading" @click="testOzonAuth()">测试授权并读取发布货币</button>
                 <button data-testid="test-ozon-category-auth" class="btn btn-outline py-1.5" :disabled="props.loading" @click="testOzonAuth('category')">读取类目测试</button>
@@ -2969,18 +2995,18 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
                 <button data-testid="store-currency-retry" class="btn btn-outline ml-2 py-1 text-xs" :disabled="props.loading" @click="retryStoreCurrency()">重新验证授权并读取币种</button>
               </div>
 
-              <div v-else-if="storeCurrencyState.mode === 'selectable'" class="mt-2 flex flex-wrap items-center gap-2">
-                <select v-model="currencySelection" data-testid="store-currency-select" class="input w-48" :disabled="props.loading">
+              <div v-else-if="storeCurrencyState.mode === 'selectable'" class="control-row mt-2 flex flex-wrap items-center gap-2">
+                <select v-model="currencySelection" aria-label="发布货币" data-testid="store-currency-select" class="input w-48" :disabled="props.loading">
                   <option value="" disabled>请选择发布货币</option>
                   <option v-for="code in storeCurrencyState.allowedCurrencies" :key="code" :value="code">{{ code }}</option>
                 </select>
-                <button data-testid="store-currency-save" class="btn btn-outline py-1.5 text-xs" :disabled="props.loading || !currencySelection" @click="saveCurrencySelection()">保存选择</button>
+                <button data-testid="store-currency-save" class="btn btn-outline" :disabled="props.loading || !currencySelection" @click="saveCurrencySelection()">保存选择</button>
                 <span v-if="storeCurrencyState.status === 'selection_required'" class="text-xs text-amber-700 dark:text-amber-300">必须从允许币种中选择后才能核价与发布。</span>
               </div>
 
-              <div v-else-if="storeCurrencyState.mode === 'manual'" class="mt-2 flex flex-wrap items-center gap-2">
-                <input v-model="currencySelection" data-testid="store-currency-manual" class="input w-56" placeholder="ISO 4217 三位代码，例如 USD" :disabled="props.loading" />
-                <button data-testid="store-currency-save" class="btn btn-outline py-1.5 text-xs" :disabled="props.loading || !currencySelection.trim()" @click="saveCurrencySelection()">保存发布货币</button>
+              <div v-else-if="storeCurrencyState.mode === 'manual'" class="control-row mt-2 flex flex-wrap items-center gap-2">
+                <input v-model="currencySelection" aria-label="发布货币代码" data-testid="store-currency-manual" class="input w-56" placeholder="ISO 4217 三位代码，例如 USD" :disabled="props.loading" />
+                <button data-testid="store-currency-save" class="btn btn-outline" :disabled="props.loading || !currencySelection.trim()" @click="saveCurrencySelection()">保存发布货币</button>
                 <span v-if="storeCurrencyState.status === 'ready'" class="text-xs text-accent-500 dark:text-accent-400">修改后旧核价将失效，需要重新核价。</span>
                 <span v-else class="text-xs text-accent-500 dark:text-accent-400">平台不提供币种查询能力，请人工填写。</span>
               </div>
@@ -3015,9 +3041,6 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
           </div>
         </template>
 
-        <section v-show="activeAuthSettingsTab === 'research'">
-          <ProductResearchSettingsPanel embedded :active="activeAuthSettingsTab === 'research'" />
-        </section>
         <CrossborderBusSettingsPanel v-if="activeAuthSettingsTab === 'crossborderbus'" />
       </div>
     </section>

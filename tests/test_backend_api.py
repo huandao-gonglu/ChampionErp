@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 import json
-import time
 
 
 def post_json(base_url: str, path: str, payload: dict, expected_status: int = 200) -> dict:
@@ -301,58 +300,3 @@ def test_duplicate_draft_api_creates_an_independent_draft(
         expected_status=400,
     )
     assert batch_empty["ok"] is False
-
-
-def test_product_research_hot_product_api_returns_candidates(backend_server: str) -> None:
-    data = post_json(
-        backend_server,
-        "/api/v1/product-research/hot-products/search",
-        {
-            "search_mode": "target_only",
-            "keywords": ["kitchen organizer"],
-            "markets": {
-                "target_markets": ["amazon-us"],
-                "reference_markets": [],
-            },
-            "result_options": {
-                "limit": 5,
-                "sort_by": "rank",
-            },
-        },
-    )
-
-    assert data["ok"] is True
-    assert data["run"]["run_id"].startswith("prr_")
-    assert data["run"]["description"]
-    for _ in range(25):
-        if data["run"]["status"] in {"completed", "failed"}:
-            break
-        time.sleep(0.2)
-        data = get_json(
-            backend_server,
-            "/api/v1/product-research/hot-products/runs",
-            {"run_id": data["run"]["run_id"]},
-        )
-    assert isinstance(data["items"], list)
-    if data["run"]["status"] not in {"completed", "failed"}:
-        assert data["run"]["status"] in {"queued", "running"}
-        assert data["run"]["description"]
-        return
-    assert data["source_status"]
-    if data["items"]:
-        assert data["items"][0]["title"]
-        assert data["items"][0]["rank"] >= 1
-        assert data["items"][0]["source_url"].startswith("https://")
-        assert any(row["status"] == "success" and row["items_found"] > 0 for row in data["source_status"])
-    else:
-        assert any(row["status"] in {"failed", "configuration_required", "empty"} for row in data["source_status"])
-
-
-def test_product_research_search_provider_requires_authorization(backend_server: str) -> None:
-    data = post_json(
-        backend_server, "/api/v1/product-research/search-providers/test",
-        {"provider": {"id": "sorftime", "config_json": {"provider_strategy": "sorftime", "api_key": ""}}},
-        expected_status=400,
-    )
-    assert data["ok"] is False
-    assert "Account-SK" in data["error"]

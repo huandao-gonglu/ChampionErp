@@ -421,7 +421,7 @@ function confirmDeleteAction() {
                 <PhUploadSimple :size="15" class="mt-0.5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
                 <span class="min-w-0">
                   <span class="block text-xs font-semibold text-accent-900 dark:text-white">导入</span>
-                  <span class="block text-[11px] text-accent-500 dark:text-accent-400">从 ZIP 压缩包导入商品数据</span>
+                  <span class="block text-caption text-accent-500 dark:text-accent-400">从 ZIP 压缩包导入商品数据</span>
                 </span>
               </button>
               <button
@@ -435,7 +435,7 @@ function confirmDeleteAction() {
                 <PhDownloadSimple :size="15" class="mt-0.5 shrink-0 text-primary-600 dark:text-primary-400" aria-hidden="true" />
                 <span class="min-w-0">
                   <span class="block text-xs font-semibold text-accent-900 dark:text-white">导出<span v-if="selectedCount" class="ml-1 tabular-nums text-primary-700 dark:text-primary-300">（{{ selectedCount }}）</span></span>
-                  <span class="block text-[11px] text-accent-500 dark:text-accent-400">
+                  <span class="block text-caption text-accent-500 dark:text-accent-400">
                     {{ selectedCount ? `导出已勾选的 ${selectedCount} 个商品为 ZIP` : '请先勾选要导出的商品' }}
                   </span>
                 </span>
@@ -536,6 +536,7 @@ function confirmDeleteAction() {
                 target="_blank"
                 rel="noopener noreferrer"
                 title="点击查看商品主图"
+                :aria-label="`查看商品主图（${item.title || item.productId}）`"
                 class="ws-table-thumb transition hover:opacity-90"
               >
                 <img :src="item.mainImage" loading="lazy" decoding="async" referrerpolicy="no-referrer" :alt="item.title || '商品主图'" class="size-full object-cover" @error="handleImageFallback($event, item.mainImageFallback)" />
@@ -554,7 +555,7 @@ function confirmDeleteAction() {
                 >
                   {{ item.title || '未命名商品' }}
                 </button>
-                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-accent-500 dark:text-accent-400">
+                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-accent-500 dark:text-accent-400">
                   <span class="truncate font-mono">{{ item.productId }}</span>
                   <button
                     v-if="item.productId"
@@ -570,7 +571,7 @@ function confirmDeleteAction() {
                   <span
                     v-for="platform in itemDisplayPlatforms(item)"
                     :key="platform"
-                    class="rounded-sm px-1.5 py-0.5 text-[10px] font-medium"
+                    class="rounded-sm px-1.5 py-0.5 text-caption font-medium"
                     :class="isPlatformPublished(item, platform)
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300'
                       : 'bg-accent-100 text-accent-600 dark:bg-dark-700 dark:text-accent-200'"
@@ -580,7 +581,7 @@ function confirmDeleteAction() {
                   </span>
                   <span
                     v-if="itemLibraryStage(item) === 'unclaimed'"
-                    class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                    class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-caption font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
                   >
                     未推草稿
                   </span>
@@ -592,7 +593,7 @@ function confirmDeleteAction() {
           <!-- 来源链接：平台标签 + 可点击短链 + 一键复制 -->
           <td class="min-w-0">
             <div class="flex items-center gap-1.5">
-              <span class="inline-flex max-w-full truncate rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
+              <span class="inline-flex max-w-full truncate rounded-sm bg-accent-100 px-1.5 py-0.5 text-caption font-medium text-accent-700 dark:bg-dark-700 dark:text-accent-200">
                 {{ item.sourcePlatform || (item.sourceUrl ? safeHost(item.sourceUrl) : '手工创建') }}
               </span>
             </div>
@@ -601,7 +602,7 @@ function confirmDeleteAction() {
                 :href="item.sourceUrl"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-[11px] text-accent-500 transition hover:text-accent-900 hover:underline dark:text-accent-400 dark:hover:text-white"
+                class="inline-flex min-w-0 flex-1 items-center gap-1 truncate font-mono text-caption text-accent-500 transition hover:text-accent-900 hover:underline dark:text-accent-400 dark:hover:text-white"
                 :title="item.sourceUrl"
               >
                 <span class="truncate">{{ item.sourceUrl.replace(/^https?:\/\//i, '') }}</span>
@@ -618,12 +619,12 @@ function confirmDeleteAction() {
                 <PhCopy v-else :size="11" aria-hidden="true" />
               </button>
             </div>
-            <span v-else class="mt-1 block text-[11px] text-accent-400 dark:text-accent-500">暂无来源链接</span>
+            <span v-else class="mt-1 block text-caption text-accent-400 dark:text-accent-500">暂无来源链接</span>
           </td>
 
           <!-- 采集状态（复用全局微圆角状态标签） -->
           <td class="whitespace-nowrap">
-            <span class="status-badge !text-[11px]" :data-tone="statusMeta(item.collectStatus).tone" :title="item.collectStatus || '待补全'">
+            <span class="status-badge !text-caption" :data-tone="statusMeta(item.collectStatus).tone" :title="item.collectStatus || '待补全'">
               <span class="status-dot" aria-hidden="true" />
               {{ statusMeta(item.collectStatus).label }}
             </span>
@@ -747,7 +748,7 @@ function confirmDeleteAction() {
   @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
 }
 .tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
+  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
 }
 .filter-tab[aria-pressed='true'] .tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;

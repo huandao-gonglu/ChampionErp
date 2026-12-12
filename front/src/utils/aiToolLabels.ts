@@ -121,8 +121,6 @@ const toolLabels: Record<string, string> = {
   collect_1688: '采集 1688 商品',
   collect_1688_clean: '整理 1688 商品',
   claim_products: '认领商品',
-  research_hot_products_search: '搜索热门商品',
-  research_run_status_query: '查看选品进度',
   inspect_source_facts: '查看货源资料',
 }
 

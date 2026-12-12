@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { routeLocationKey } from 'vue-router'
-import { useAppStore } from '@/stores/app'
+import { useAppStore, type ThemePreference } from '@/stores/app'
 import { useAccountStore } from '@/stores/account'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
@@ -21,10 +22,8 @@ import { fetchSystemSettings, saveSystemSettings } from '@/api/systemSettings'
 const appStore = useAppStore()
 const account = useAccountStore()
 const colorMode = computed({
-  get: () => appStore.theme,
-  set: (value: 'light' | 'dark') => {
-    if (value !== appStore.theme) appStore.toggleTheme()
-  },
+  get: () => appStore.preference,
+  set: (value: ThemePreference) => appStore.setTheme(value),
 })
 const tabs = computed(() => [
   { key: 'general', label: '通用设置', summary: '颜色与订单自动同步' },
@@ -104,7 +103,7 @@ onMounted(load)
       </template>
     </PageHeader>
     <div class="rounded-lg border border-accent-200 bg-white p-5 shadow-card dark:border-dark-700 dark:bg-dark-900/80">
-      <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="系统设置分类">
+      <nav class="flex min-w-0 flex-wrap gap-1 border-b border-accent-200 dark:border-dark-700" role="tablist" aria-label="系统设置分类" @keydown="focusTab">
         <button
           v-for="tab in tabs"
           :id="`system-settings-tab-${tab.key}`"
@@ -114,7 +113,7 @@ onMounted(load)
           :title="tab.summary"
           :class="section === tab.key ? 'border border-primary-200 bg-white text-primary-700 shadow-sm dark:border-primary-500/40 dark:bg-dark-900 dark:text-primary-100' : 'border border-transparent text-accent-600 hover:bg-white/80 hover:text-accent-950 dark:text-accent-300 dark:hover:bg-dark-900 dark:hover:text-white'"
           role="tab"
-          :aria-selected="section === tab.key"
+          v-bind="tabState(section === tab.key)"
           :aria-controls="`system-settings-panel-${tab.key}`"
           @click="section = tab.key"
         >
@@ -156,6 +155,7 @@ onMounted(load)
             <label for="settings-color-mode" class="block text-sm font-medium">
               <span class="mb-2 block">颜色模式</span>
               <select id="settings-color-mode" v-model="colorMode" class="input">
+                <option value="system">跟随系统</option>
                 <option value="light">浅色模式</option>
                 <option value="dark">深色模式</option>
               </select>

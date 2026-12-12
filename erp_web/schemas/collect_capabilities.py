@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""采集、认领与商品研究的 Capability 契约。
+"""采集与认领的 Capability 契约。
 
 浏览器采集使用桌面会话，1688 API 采集使用当前账号授权。
 """
@@ -116,32 +116,6 @@ class ClaimProductsResult(BaseModel):
     drafts_index: tuple[dict[str, JsonValue], ...] = ()
 
 
-class ResearchHotProductsSearchRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    keyword: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=200)]
-
-    target_markets: tuple[str, ...] = ()
-    limit: int = Field(default=0, ge=0, le=500)
-
-
-class ResearchRunStatusQueryRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    run_id: Annotated[TrimmedText, StringConstraints(max_length=160)] = ""
-
-
-class ResearchRunStatusQueryResult(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    ok: bool = False
-    active: bool = False
-    run: dict[str, JsonValue] = Field(default_factory=dict)
-    items: tuple[dict[str, JsonValue], ...] = ()
-    source_status: tuple[dict[str, JsonValue], ...] = ()
-    description: TrimmedText = ""
-
-
 __all__ = [
     "ClaimProductsRequest",
     "ClaimProductsResult",
@@ -150,9 +124,6 @@ __all__ = [
     "CollectBatchRequest",
     "CollectBatchResult",
     "CollectionLinksAddRequest",
-    "ResearchHotProductsSearchRequest",
-    "ResearchRunStatusQueryRequest",
-    "ResearchRunStatusQueryResult",
     "SourceCollectRequest",
     "SourceCollectResult",
 ]

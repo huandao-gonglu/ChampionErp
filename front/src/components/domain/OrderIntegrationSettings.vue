@@ -59,7 +59,7 @@ async function save() {
         改为本机地址。回调地址含接入凭据，请勿公开分享。
       </p>
       <form
-        class="mt-3 flex flex-wrap gap-2"
+        class="control-row mt-3 flex flex-wrap items-end gap-2"
         @submit.prevent="save"
       >
         <label class="flex-1">公网地址<input
@@ -69,7 +69,7 @@ async function save() {
           type="url"
           @input="notice = ''"
         /></label><button
-          class="btn btn-primary self-end"
+          class="btn btn-primary"
           :disabled="store.busy || saving || !publicUrlDirty"
           :aria-busy="saving || undefined"
           :title="saving ? '正在保存接入地址' : !publicUrlDirty && loaded ? '当前没有未保存的修改' : undefined"

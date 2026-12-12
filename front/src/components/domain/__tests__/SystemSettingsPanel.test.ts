@@ -27,9 +27,7 @@ vi.mock('@/api/imageHosting', () => ({
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   setActivePinia(createPinia())
-  const app = useAppStore()
-  app.darkMode = false
-  app.applyTheme()
+  useAppStore().setTheme('light')
   vi.clearAllMocks()
   vi.mocked(fetchUserAgents).mockResolvedValue({ content: '<!-- 交流偏好 -->', revision: 'a'.repeat(64) })
   vi.mocked(saveUserAgents).mockImplementation(async (content) => ({ content, revision: 'b'.repeat(64) }))
@@ -54,9 +52,7 @@ beforeEach(() => {
   vi.mocked(loadImageHosting).mockResolvedValue({ default_profile_id: '', profiles: [] })
 })
 afterEach(() => {
-  const app = useAppStore()
-  app.darkMode = false
-  app.applyTheme()
+  useAppStore().setTheme('light')
   vi.useRealTimers()
 })
 const global = { stubs: { teleport: true } }

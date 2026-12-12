@@ -26,7 +26,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, avoids import cycles
     from erp_web.services.ai_chat_run_registry import AiChatRunRegistry
     from erp_web.services.approval_session import ApprovalSession
     from erp_web.services.image_delivery_service import ImageDeliveryService
-    from erp_web.services.product_research_service import ProductResearchRunRegistry
     from erp_web.stores.ai_chat_turn_claim_store import AiChatTurnClaimStore
     from erp_web.stores.category_catalog_store import CategoryCatalogStore
     from erp_web.stores.config_store import ConfigStore
@@ -145,7 +144,6 @@ class AppContext:
         self._closed = False
         self._products: "ProductStore | None" = None
         self._config: "ConfigStore | None" = None
-        self._research: "ProductResearchRunRegistry | None" = None
         self._pydantic_messages: "PydanticMessageStore | None" = None
         self._chat_turn_claims: "AiChatTurnClaimStore | None" = None
         self._agent_calls = None
@@ -517,18 +515,6 @@ class AppContext:
 
                     self._config = ConfigStore(self.paths, self.db)
         return self._config
-
-    @property
-    def research(self) -> "ProductResearchRunRegistry":
-        if self._research is None:
-            with self._lazy_lock:
-                if self._research is None:
-                    from erp_web.services.product_research_service import (
-                        ProductResearchRunRegistry,
-                    )
-
-                    self._research = ProductResearchRunRegistry(self.db)
-        return self._research
 
     @property
     def pydantic_messages(self) -> "PydanticMessageStore":

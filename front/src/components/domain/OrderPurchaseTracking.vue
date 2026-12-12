@@ -82,7 +82,7 @@ defineExpose({ refresh: query })
 </template>
 
 <style scoped>
-.purchase-tracking { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--order-border); font-size: 14px; }
+.purchase-tracking { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--order-border); font-size: 0.875rem; }
 .purchase-product { display: flex; align-items: center; gap: 12px; }
 .purchase-product > div { min-width: 0; overflow-wrap: anywhere; }
 .purchase-product > a { flex-shrink: 0; }

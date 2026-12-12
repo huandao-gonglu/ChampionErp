@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { computed, onMounted, ref } from 'vue'
 import {
   PhArrowSquareOut,
@@ -341,6 +342,7 @@ onMounted(() => {
         <form v-if="editingMasterSku" class="flex flex-wrap items-center gap-2 border-t border-accent-200/70 pt-2 dark:border-dark-700" @submit.prevent="saveMasterSkuLink">
           <input
             v-model="masterSkuDraft"
+            aria-label="统一货号"
             data-testid="sku-source-master-input"
             type="text"
             class="input h-8 min-w-0 flex-1 !rounded-lg !py-0 font-mono text-xs"
@@ -399,21 +401,21 @@ onMounted(() => {
                 <div class="flex flex-wrap items-center gap-1.5">
                   <span
                     v-if="binding.id === defaultBindingId()"
-                    class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2 py-0.5 text-[11px] font-semibold text-primary-800 dark:bg-primary-500/20 dark:text-primary-200"
+                    class="inline-flex items-center gap-1 rounded-full bg-primary-100 px-2 py-0.5 text-caption font-semibold text-primary-800 dark:bg-primary-500/20 dark:text-primary-200"
                   >
                     <PhStar :size="11" weight="fill" aria-hidden="true" />默认货源
                   </span>
                   <span
                     v-else
-                    class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] font-medium text-accent-600 dark:bg-dark-700 dark:text-accent-300"
+                    class="rounded-full bg-accent-100 px-2 py-0.5 text-caption font-medium text-accent-600 dark:bg-dark-700 dark:text-accent-300"
                   >
                     备选货源
                   </span>
-                  <span class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] text-accent-600 dark:bg-dark-800 dark:text-accent-300">
+                  <span class="rounded-full bg-accent-100 px-2 py-0.5 text-caption text-accent-600 dark:bg-dark-800 dark:text-accent-300">
                     {{ bindingOriginLabel(binding) }}
                   </span>
                   <span
-                    class="rounded-full px-2 py-0.5 text-[11px]"
+                    class="rounded-full px-2 py-0.5 text-caption"
                     :class="binding.scope === 'master'
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
                       : 'bg-accent-100 text-accent-600 dark:bg-dark-800 dark:text-accent-300'"
@@ -423,7 +425,7 @@ onMounted(() => {
                   <span
                     v-if="binding.bundle_components?.length"
                     data-testid="sku-source-bundle-badge"
-                    class="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
+                    class="rounded-full bg-indigo-100 px-2 py-0.5 text-caption font-medium text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
                   >
                     组合货源
                   </span>
@@ -487,9 +489,10 @@ onMounted(() => {
           <PhLink :size="14" aria-hidden="true" />粘贴 1688 商品链接，拉取真实规格并绑定
         </div>
 
-        <form class="flex flex-wrap gap-2" @submit.prevent="resolveLink">
+        <form class="control-row flex flex-wrap items-center gap-2" @submit.prevent="resolveLink">
           <input
             v-model="urlInput"
+            aria-label="1688 商品链接"
             data-testid="sku-source-1688-url"
             type="text"
             class="input min-w-0 flex-1 text-sm"
@@ -499,7 +502,7 @@ onMounted(() => {
           <button
             type="submit"
             data-testid="sku-source-resolve-btn"
-            class="btn btn-primary !min-h-9 shrink-0 !rounded-xl !px-3.5 text-xs"
+            class="btn btn-primary shrink-0 !rounded-xl !px-3.5"
             :disabled="resolving || busy || !urlInput.trim()"
           >
             {{ resolving ? '正在解析规格…' : '解析 1688 规格' }}
@@ -524,11 +527,11 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-1 rounded-lg border border-accent-200 bg-accent-50 p-0.5 text-xs dark:border-dark-700 dark:bg-dark-800" role="tablist" aria-label="绑定模式">
+          <div class="grid grid-cols-2 gap-1 rounded-lg border border-accent-200 bg-accent-50 p-0.5 text-xs dark:border-dark-700 dark:bg-dark-800" role="tablist" aria-label="绑定模式" @keydown="focusTab">
             <button
               type="button"
               role="tab"
-              :aria-selected="bindMode === 'single'"
+              v-bind="tabState(bindMode === 'single')"
               data-testid="sku-source-mode-single"
               class="rounded-md py-1.5 font-medium transition"
               :class="bindMode === 'single' ? 'bg-white text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
@@ -540,7 +543,7 @@ onMounted(() => {
             <button
               type="button"
               role="tab"
-              :aria-selected="bindMode === 'bundle'"
+              v-bind="tabState(bindMode === 'bundle')"
               data-testid="sku-source-mode-bundle"
               class="rounded-md py-1.5 font-medium transition"
               :class="bindMode === 'bundle' ? 'bg-white text-accent-950 shadow-sm dark:bg-dark-900 dark:text-white' : 'text-accent-500 hover:text-accent-900 dark:text-accent-300'"
@@ -559,6 +562,7 @@ onMounted(() => {
             <PhMagnifyingGlass :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-accent-400" aria-hidden="true" />
             <input
               v-model="skuSearch"
+              aria-label="搜索货源 SKU"
               type="search"
               class="input !pl-8 text-xs"
               placeholder="筛选规格名称或 SKU 编号…"
@@ -593,7 +597,7 @@ onMounted(() => {
               />
               <div class="min-w-0 flex-1">
                 <p class="break-words text-xs font-semibold text-accent-900 dark:text-white">{{ sku.specification }}</p>
-                <p class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-accent-500 dark:text-accent-400">
+                <p class="mt-0.5 flex flex-wrap items-center gap-2 text-caption text-accent-500 dark:text-accent-400">
                   <span class="font-mono">SKU {{ sku.source_sku_id }}</span>
                   <span v-if="sku.price" class="font-medium text-accent-700 dark:text-accent-200">¥{{ sku.price }}</span>
                   <span v-if="sku.stock">库存 {{ sku.stock }}</span>
@@ -634,7 +638,7 @@ onMounted(() => {
               />
               <div class="min-w-0 flex-1">
                 <p class="break-words text-xs font-semibold text-accent-900 dark:text-white">{{ sku.specification }}</p>
-                <p class="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-accent-500 dark:text-accent-400">
+                <p class="mt-0.5 flex flex-wrap items-center gap-2 text-caption text-accent-500 dark:text-accent-400">
                   <span class="font-mono">SKU {{ sku.source_sku_id }}</span>
                   <span v-if="sku.price" class="font-medium text-accent-700 dark:text-accent-200">¥{{ sku.price }}</span>
                   <span v-if="sku.stock">库存 {{ sku.stock }}</span>

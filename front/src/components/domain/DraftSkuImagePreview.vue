@@ -62,7 +62,7 @@ const rows = computed(() => sku.value ? skuPublishImages(props.draft, sku.value,
               </button>
               <p v-else class="flex h-full items-center justify-center p-2 text-center text-xs text-danger-600">公共素材缺失，请重新选图</p>
               <span
-                class="pointer-events-none absolute left-2 top-2 rounded-sm px-1.5 py-0.5 text-[11px] font-semibold"
+                class="pointer-events-none absolute left-2 top-2 rounded-sm px-1.5 py-0.5 text-caption font-semibold"
                 :class="index === 0 ? 'bg-primary-600 text-white' : 'bg-accent-950/70 text-white'"
               >
                 {{ index === 0 ? '01 主图' : String(index + 1).padStart(2, '0') }}

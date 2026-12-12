@@ -52,8 +52,6 @@ REQUIRED_TABLES = (
     "upc_pool",
     "order_notifications",
     "publish_jobs",
-    "research_runs",
-    "research_candidates",
     "exchange_rates",
     "draft_query_snapshots",
     "ai_deferred_requests",
@@ -62,9 +60,6 @@ REQUIRED_TABLES = (
     "pydantic_message_histories",
     "ai_chat_turn_claims",
 )
-
-# Research run statuses that never change again (mirrors product_research_service).
-_TERMINAL_RESEARCH_STATUSES = ("completed", "failed")
 
 ONLINE_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS online_listings (
@@ -218,24 +213,6 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
     platform_summary_json TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS research_runs (
-    run_id TEXT PRIMARY KEY,
-    status TEXT NOT NULL DEFAULT '',
-    method TEXT NOT NULL DEFAULT '',
-    params_json TEXT NOT NULL DEFAULT '{}',
-    error TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS research_candidates (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id TEXT NOT NULL,
-    rank INTEGER NOT NULL DEFAULT 0,
-    data_json TEXT NOT NULL DEFAULT '{}',
-    FOREIGN KEY(run_id) REFERENCES research_runs(run_id) ON DELETE CASCADE
-);
-
 CREATE TABLE IF NOT EXISTS exchange_rates (
     pair TEXT PRIMARY KEY,
     rate REAL NOT NULL DEFAULT 0,
@@ -283,8 +260,6 @@ CREATE INDEX IF NOT EXISTS idx_upc_pool_status ON upc_pool(status);
 CREATE INDEX IF NOT EXISTS idx_publish_jobs_status ON publish_jobs(status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_publish_jobs_idempotency_key
 ON publish_jobs(idempotency_key);
-CREATE INDEX IF NOT EXISTS idx_research_runs_updated ON research_runs(updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_research_candidates_run ON research_candidates(run_id, rank);
 CREATE INDEX IF NOT EXISTS idx_pydantic_message_histories_updated
 ON pydantic_message_histories(updated_at DESC);
 ;
@@ -3939,126 +3914,6 @@ class ErpDatabase:
             str(selected_rows[-1]["job_id"] or "") if has_more and selected_rows else ""
         )
         return states, next_cursor
-
-    # -- research_runs / research_candidates -----------------------------------
-
-    def save_research_run(
-        self,
-        run_id: str,
-        *,
-        status: str,
-        method: str,
-        params: dict[str, Any],
-        error: str = "",
-        created_at: str = "",
-        updated_at: str = "",
-        items: list[dict[str, Any]] | None = None,
-    ) -> None:
-        """Upsert one research run; ``items`` (when given) replaces its candidates."""
-        run_id = str(run_id or "").strip()
-        if not run_id:
-            return
-        now = utc_now()
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO research_runs (run_id, status, method, params_json, error, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(run_id) DO UPDATE SET
-                    status=excluded.status,
-                    method=excluded.method,
-                    params_json=excluded.params_json,
-                    error=excluded.error,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    run_id,
-                    str(status or ""),
-                    str(method or ""),
-                    json_dumps(params),
-                    str(error or ""),
-                    str(created_at or "") or now,
-                    str(updated_at or "") or now,
-                ),
-            )
-            if items is not None:
-                conn.execute(
-                    "DELETE FROM research_candidates WHERE run_id = ?", (run_id,)
-                )
-                for index, item in enumerate(items):
-                    if not isinstance(item, dict):
-                        continue
-                    rank = _int_or_none(item.get("rank"))
-                    conn.execute(
-                        "INSERT INTO research_candidates (run_id, rank, data_json) VALUES (?, ?, ?)",
-                        (
-                            run_id,
-                            rank if rank is not None else index + 1,
-                            json_dumps(item),
-                        ),
-                    )
-            conn.commit()
-
-    def load_research_run(self, run_id: str) -> dict[str, Any]:
-        run_id = str(run_id or "").strip()
-        if not run_id:
-            return {}
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM research_runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
-            if not row:
-                return {}
-            item_rows = conn.execute(
-                "SELECT data_json FROM research_candidates WHERE run_id = ? ORDER BY rank ASC, id ASC",
-                (run_id,),
-            ).fetchall()
-        return {
-            "run_id": run_id,
-            "status": str(row["status"] or ""),
-            "method": str(row["method"] or ""),
-            "params": _dict(json_loads(row["params_json"], {})),
-            "error": str(row["error"] or ""),
-            "created_at": str(row["created_at"] or ""),
-            "updated_at": str(row["updated_at"] or ""),
-            "items": [
-                item
-                for item in (
-                    json_loads(item_row["data_json"], {}) for item_row in item_rows
-                )
-                if isinstance(item, dict)
-            ],
-        }
-
-    def list_research_runs(self, limit: int = 100) -> list[dict[str, Any]]:
-        """Newest-first run rows (without candidate payloads)."""
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT run_id, status, method, error, created_at, updated_at FROM research_runs ORDER BY created_at DESC, run_id DESC LIMIT ?",
-                (max(1, int(limit or 100)),),
-            ).fetchall()
-        return [
-            {
-                "run_id": str(row["run_id"] or ""),
-                "status": str(row["status"] or ""),
-                "method": str(row["method"] or ""),
-                "error": str(row["error"] or ""),
-                "created_at": str(row["created_at"] or ""),
-                "updated_at": str(row["updated_at"] or ""),
-            }
-            for row in rows
-        ]
-
-    def mark_interrupted_research_runs_failed(self, error: str) -> int:
-        """Flag every non-terminal run as failed (backend restart); keep candidates."""
-        placeholders = ",".join("?" for _ in _TERMINAL_RESEARCH_STATUSES)
-        with self._connect() as conn:
-            cursor = conn.execute(
-                f"UPDATE research_runs SET status = 'failed', error = ?, updated_at = ? WHERE status NOT IN ({placeholders})",
-                (str(error or ""), utc_now(), *_TERMINAL_RESEARCH_STATUSES),
-            )
-            conn.commit()
-            return int(cursor.rowcount or 0)
 
     # -- draft_query_snapshots ---------------------------------
 

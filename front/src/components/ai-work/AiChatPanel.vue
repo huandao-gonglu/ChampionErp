@@ -188,7 +188,7 @@ onBeforeUnmount(() => { disposed = true; resizeObserver?.disconnect() })
               class="rounded-2xl border border-dashed border-primary-300 bg-primary-50/60 px-6 py-10 text-center dark:border-primary-500/40 dark:bg-primary-500/10"
               data-testid="ai-chat-empty"
             >
-              <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-500 text-xl text-white shadow-lg shadow-primary-500/20">
+              <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-600 text-xl text-white shadow-lg shadow-primary-500/20">
                 ✦
               </div>
               <h3 class="mt-4 text-base font-black">一切尽在掌握中</h3>

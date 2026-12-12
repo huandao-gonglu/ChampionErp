@@ -32,7 +32,6 @@ FRONTEND_PAGE_ROUTES = {
     "/account": "account",
     "/admin/users": "admin-users",
     "/": "workbench",
-    "/research": "research",
     "/collect": "collect",
     "/library": "library",
     "/drafts": "drafts",

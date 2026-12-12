@@ -1170,7 +1170,7 @@
     if (product.reviewsCount !== null && product.reviewsCount !== undefined) ratingBits.push(`${product.reviewsCount}评`);
     const favBtnStyle = favorited
       ? "background:#fffbeb;color:#b45309;border:1px solid #fcd34d;"
-      : "background:#16a34a;color:#ffffff;border:1px solid #16a34a;";
+      : "background:#11763e;color:#ffffff;border:1px solid #11763e;";
 
     strip.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;">
@@ -1183,7 +1183,7 @@
         </div>
         ${priceBadge}
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;color:#71717a;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;color:#60616a;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">SKU ${escapeHtml(sku)}${ratingBits.length ? " · " + escapeHtml(ratingBits.join(" ")) : ""}</span>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:3px;">
@@ -1348,15 +1348,15 @@
           --ce-primary-100: #dcfce7;
           --ce-primary-200: #bbf7d0;
           --ce-primary-500: #22c55e;
-          --ce-primary-600: #16a34a;
-          --ce-primary-700: #15803d;
+          --ce-primary-600: #11763e;
+          --ce-primary-700: #0f6334;
           --ce-primary-800: #166534;
           --ce-surface-page: #f4f4f5;
           --ce-surface-card: #ffffff;
           --ce-surface-subtle: #fafafa;
           --ce-text-primary: #09090b;
           --ce-text-secondary: #3f3f46;
-          --ce-text-muted: #71717a;
+          --ce-text-muted: #60616a;
           --ce-border: #e4e4e7;
           --ce-border-strong: #d4d4d8;
           --ce-warn-bg: #fffbeb;
@@ -1373,7 +1373,7 @@
         }
         * {
           box-sizing: border-box;
-          font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+          font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
         }
         .ce-fab {
           display: none;
@@ -1399,7 +1399,7 @@
           display: inline-block;
         }
         .ce-panel {
-          width: 344px;
+          width: min(344px, 100vw - 28px);
           max-height: calc(100vh - 140px);
           display: flex;
           flex-direction: column;
@@ -1494,7 +1494,7 @@
           flex: 0 0 auto;
         }
         .ce-ver-badge {
-          font-size: 10px;
+          font-size: 11px;
           font-weight: 600;
           line-height: 1.4;
           padding: 0 5px;
@@ -1566,7 +1566,7 @@
           text-align: center;
         }
         .ce-stat b { display: block; font-size: 13px; line-height: 1.25; color: var(--ce-text-primary); font-variant-numeric: tabular-nums; }
-        .ce-stat span { font-size: 10px; color: var(--ce-text-muted); }
+        .ce-stat span { font-size: 11px; color: var(--ce-text-muted); }
 
         .ce-tabs {
           display: grid;
@@ -1609,7 +1609,7 @@
           background: var(--ce-primary-50);
           border: 1px solid var(--ce-primary-200);
           color: var(--ce-primary-700);
-          font-size: 10px;
+          font-size: 11px;
           font-weight: 600;
           text-decoration: none;
         }
@@ -1680,11 +1680,11 @@
         }
         .ce-card-title { font-size: 11.5px; font-weight: 700; color: var(--ce-text-primary); }
         .ce-card.native .ce-card-title { color: var(--ce-primary-800); }
-        .ce-subnote { font-size: 10.5px; color: var(--ce-text-muted); line-height: 1.4; }
+        .ce-subnote { font-size: 11px; color: var(--ce-text-muted); line-height: 1.4; }
         .ce-group { display: flex; flex-direction: column; gap: 4px; }
         .ce-label { font-size: 11px; font-weight: 600; color: var(--ce-text-secondary); display: flex; justify-content: space-between; align-items: center; }
         .ce-currency-tag {
-          font-size: 10px;
+          font-size: 11px;
           font-weight: 600;
           color: var(--ce-primary-700);
           background: var(--ce-primary-50);
@@ -1814,7 +1814,7 @@
           align-items: center;
           gap: 5px;
           flex-wrap: wrap;
-          font-size: 10.5px;
+          font-size: 11px;
           color: var(--ce-text-muted);
         }
 
@@ -1829,7 +1829,7 @@
         }
         .ce-detail-meta { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; font-size: 11px; }
         .ce-detail-kv { background: var(--ce-surface-subtle); border: 1px solid var(--ce-border); border-radius: var(--ce-radius-control); padding: 5px 7px; }
-        .ce-detail-kv span { display: block; font-size: 10px; color: var(--ce-text-muted); }
+        .ce-detail-kv span { display: block; font-size: 11px; color: var(--ce-text-muted); }
         .ce-detail-kv b { font-size: 12px; color: var(--ce-text-primary); }
 
         .ce-toast {
@@ -1853,6 +1853,13 @@
         .ce-toast.success { background: var(--ce-primary-700); }
         .ce-toast.warn { background: #b45309; }
         .ce-toast.error { background: #be123c; }
+        :is(input, select, textarea, button, a):focus-visible {
+          outline: 2px solid var(--ce-primary-600);
+          outline-offset: 2px;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after { transition: none !important; animation: none !important; }
+        }
       </style>
 
       <button type="button" id="ce-fab" class="ce-fab" title="${escapeHtml(VERSION_LABEL ? `gongluErp 选品 ${VERSION_LABEL}` : "gongluErp 选品")}">

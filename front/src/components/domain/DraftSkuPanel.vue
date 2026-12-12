@@ -279,14 +279,14 @@ const groupingResults = computed(() => ((props.draft.raw.target_sites as Unknown
                   </button>
                   <span
                     v-else
-                    class="flex size-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-accent-300 bg-accent-50/70 p-1 text-center text-[10px] leading-tight text-accent-500 dark:border-dark-600 dark:bg-dark-900/50 dark:text-accent-400"
+                    class="flex size-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-accent-300 bg-accent-50/70 p-1 text-center text-caption leading-tight text-accent-500 dark:border-dark-600 dark:bg-dark-900/50 dark:text-accent-400"
                     :title="skuImagePlaceholderTitle(row, assetId)"
                   >
                     <PhImage :size="14" aria-hidden="true" />
                     <span>{{ skuImagePlaceholder(row, assetId) }}</span>
                   </span>
                 </td>
-                <td class="p-2"><div class="flex flex-wrap items-center gap-1.5"><span>{{ sku.name || '无规格信息' }}</span><span v-if="isBundleSku(sku)" class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">组合 · {{ bundleUnits(sku) }} 件</span><span v-if="isBundleSku(sku) && hasInactiveBundleChild(sku)" class="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-500/20 dark:text-red-300">含停用子件</span></div><p v-if="isBundleSku(sku)" class="text-xs text-primary-700/80 dark:text-primary-300/80">含：{{ bundleSummary(sku) }}</p><p v-if="Object.values(sku.options).length" class="text-xs text-slate-500">{{ Object.values(sku.options).join(' / ') }}</p></td>
+                <td class="p-2"><div class="flex flex-wrap items-center gap-1.5"><span>{{ sku.name || '无规格信息' }}</span><span v-if="isBundleSku(sku)" class="rounded bg-primary-100 px-1.5 py-0.5 text-caption font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">组合 · {{ bundleUnits(sku) }} 件</span><span v-if="isBundleSku(sku) && hasInactiveBundleChild(sku)" class="rounded bg-red-100 px-1.5 py-0.5 text-caption font-semibold text-red-700 dark:bg-red-500/20 dark:text-red-300">含停用子件</span></div><p v-if="isBundleSku(sku)" class="text-xs text-primary-700/80 dark:text-primary-300/80">含：{{ bundleSummary(sku) }}</p><p v-if="Object.values(sku.options).length" class="text-xs text-slate-500">{{ Object.values(sku.options).join(' / ') }}</p></td>
                 <td class="max-w-40 p-1"><input v-model="row.sku" :disabled="Object.keys(row.publications).length > 0" class="input !py-1.5" placeholder="保存后生成" aria-label="平台卖家编码" /></td>
                 <td class="w-24 p-1"><input v-model="row.stock" class="input !py-1.5" min="0" type="number" aria-label="可售库存" /></td>
                 <td class="p-2">{{ sku.cost_cny }}</td>

@@ -39,5 +39,5 @@ img { width: 100%; height: 100%; object-fit: contain; background: white; }
   height: 100%;
   color: var(--order-muted);
 }
-small { font-size: 10px; }
+small { font-size: 0.6875rem; }
 </style>

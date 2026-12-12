@@ -24,7 +24,7 @@ function handleClick(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="inline-flex flex-wrap items-center justify-end gap-2">
+  <div class="inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
     <span
       v-if="props.showFeedback && props.action.feedback"
       :role="props.action.feedbackTone === 'error' ? 'alert' : 'status'"
@@ -36,7 +36,7 @@ function handleClick(event: MouseEvent) {
     >
       <PhWarningCircle v-if="props.action.feedbackTone === 'error'" :size="14" class="shrink-0" aria-hidden="true" />
       <PhCheckCircle v-else :size="14" class="shrink-0" aria-hidden="true" />
-      <span class="truncate" :title="props.action.feedback">{{ props.action.feedback }}</span>
+      <span class="break-words" :title="props.action.feedback">{{ props.action.feedback }}</span>
     </span>
     <button
       :type="props.action.form ? 'submit' : 'button'"

@@ -390,13 +390,13 @@ const statusLabels: Record<string, string> = {
         <span>{{ fatalModelTitle }}</span>
         <span
           v-if="fatalModelError.useCaseLabel || fatalModelError.modelName"
-          class="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-200"
+          class="rounded bg-rose-100 px-1.5 py-0.5 text-caption font-medium text-rose-700 dark:bg-rose-500/20 dark:text-rose-200"
         >
           {{ [fatalModelError.useCaseLabel, fatalModelError.modelName].filter(Boolean).join(' · ') }}
         </span>
         <span
           v-if="fatalModelError.affectedCount > 1"
-          class="rounded bg-rose-200/70 px-1.5 py-0.5 text-[10px] font-medium text-rose-800 dark:bg-rose-500/30 dark:text-rose-100"
+          class="rounded bg-rose-200/70 px-1.5 py-0.5 text-caption font-medium text-rose-800 dark:bg-rose-500/30 dark:text-rose-100"
           data-testid="ai-model-infra-alert-count"
         >
           影响 {{ fatalModelError.affectedCount }} 次调用
@@ -405,7 +405,7 @@ const statusLabels: Record<string, string> = {
       <div class="flex shrink-0 flex-wrap items-center gap-2">
         <button
           type="button"
-          class="rounded border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-500/50 dark:bg-dark-900 dark:text-rose-200 dark:hover:bg-rose-500/20"
+          class="rounded border border-rose-300 bg-white px-2 py-0.5 text-caption font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-500/50 dark:bg-dark-900 dark:text-rose-200 dark:hover:bg-rose-500/20"
           data-testid="ai-model-alert-open-bindings"
           @click="openAiModelSettings('ai_bindings')"
         >
@@ -413,7 +413,7 @@ const statusLabels: Record<string, string> = {
         </button>
         <button
           type="button"
-          class="rounded border border-rose-200 bg-transparent px-2 py-0.5 text-[11px] text-rose-700 hover:bg-rose-100/70 dark:border-rose-500/40 dark:text-rose-200 dark:hover:bg-rose-500/20"
+          class="rounded border border-rose-200 bg-transparent px-2 py-0.5 text-caption text-rose-700 hover:bg-rose-100/70 dark:border-rose-500/40 dark:text-rose-200 dark:hover:bg-rose-500/20"
           data-testid="ai-model-alert-open-models"
           @click="openAiModelSettings('ai_models')"
         >
@@ -442,7 +442,7 @@ const statusLabels: Record<string, string> = {
       <component :is="toolIcon" v-else :size="15" class="shrink-0 text-slate-400 dark:text-accent-400" aria-hidden="true" />
       <span class="min-w-0 text-xs font-semibold">{{ userInputPrompt.title || toolName }}</span>
       <span
-        class="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset"
+        class="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-caption font-medium ring-1 ring-inset"
         :class="toolStatusClass"
       >
         {{ toolStatusLabel }}
@@ -499,24 +499,24 @@ const statusLabels: Record<string, string> = {
         >{{ displayToolTitle }}</span>
         <span
           v-if="inlineToolMeta"
-          class="shrink-0 tabular-nums text-[11px]"
+          class="shrink-0 tabular-nums text-caption"
           :class="inlineMetaHasFailure ? 'text-amber-700 dark:text-amber-300' : 'text-slate-400 dark:text-accent-500'"
           :data-testid="liveCodeProgressCompact ? 'ai-tool-progress' : 'ai-tool-meta'"
         >· {{ inlineToolMeta }}</span>
         <span
           v-if="subtleStatusNote && (!inlineToolMeta || status === 'script_error')"
-          class="shrink-0 text-[11px] text-slate-400 dark:text-accent-500"
+          class="shrink-0 text-caption text-slate-400 dark:text-accent-500"
         >· {{ subtleStatusNote }}</span>
         <span
           v-if="attentionStatusLabel"
-          class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset"
+          class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-caption font-medium ring-1 ring-inset"
           :class="toolStatusClass"
         >
           {{ attentionStatusLabel }}
         </span>
         <span
           v-if="stepElapsedText"
-          class="ml-auto shrink-0 text-[11px] tabular-nums text-slate-400 dark:text-accent-500"
+          class="ml-auto shrink-0 text-caption tabular-nums text-slate-400 dark:text-accent-500"
           data-testid="ai-tool-elapsed"
         >{{ stepElapsedText }}</span>
         <PhCaretRight
@@ -537,19 +537,19 @@ const statusLabels: Record<string, string> = {
         </template>
         <template v-if="runCodeSource">
           <p class="text-xs text-slate-500">执行脚本</p>
-          <pre data-testid="ai-run-code-source" class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-50 p-2 font-mono text-[11px] leading-5 text-slate-600 dark:bg-dark-800/70 dark:text-accent-200">{{ runCodeSource }}</pre>
+          <pre data-testid="ai-run-code-source" class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-50 p-2 font-mono text-caption leading-5 text-slate-600 dark:bg-dark-800/70 dark:text-accent-200">{{ runCodeSource }}</pre>
         </template>
         <template v-else-if="toolInputJson">
           <p class="text-xs text-slate-500">操作详情</p>
-          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-600 dark:text-accent-200">{{ toolInputJson }}</pre>
+          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-caption leading-5 text-slate-600 dark:text-accent-200">{{ toolInputJson }}</pre>
         </template>
         <template v-if="toolOutputJson">
           <p class="text-xs text-slate-500">处理结果</p>
-          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-600 dark:text-accent-200">{{ toolOutputJson }}</pre>
+          <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-caption leading-5 text-slate-600 dark:text-accent-200">{{ toolOutputJson }}</pre>
         </template>
         <template v-if="scriptDiagnostic">
           <p class="text-xs text-slate-500">脚本诊断</p>
-          <pre data-testid="ai-script-diagnostic" class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-600 dark:text-accent-200">{{ scriptDiagnostic }}</pre>
+          <pre data-testid="ai-script-diagnostic" class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-caption leading-5 text-slate-600 dark:text-accent-200">{{ scriptDiagnostic }}</pre>
         </template>
       </div>
     </details>
@@ -645,9 +645,9 @@ const statusLabels: Record<string, string> = {
     data-testid="ai-part-debug"
     @toggle="toggleDetails($event, 'debug')"
   >
-    <summary class="cursor-pointer select-none text-[11px] font-bold text-slate-400">
+    <summary class="cursor-pointer select-none text-caption font-bold text-slate-400">
       详细信息
     </summary>
-    <pre v-if="expanded.debug" class="mt-1 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-slate-500 dark:text-accent-300">{{ debugJson }}</pre>
+    <pre v-if="expanded.debug" class="mt-1 overflow-auto whitespace-pre-wrap break-words font-mono text-caption leading-5 text-slate-500 dark:text-accent-300">{{ debugJson }}</pre>
   </details>
 </template>

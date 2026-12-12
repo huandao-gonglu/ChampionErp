@@ -191,7 +191,7 @@ defineExpose({ refreshAll })
   </WorkspaceDialog>
 </template>
 <style scoped>
-h3 { font-weight: 600; font-size: 16px; }
+h3 { font-weight: 600; font-size: 1rem; }
 h3 .order-muted { margin-left: 12px; font-weight: 400; }
 h4 { font-weight: 600; }
 .purchase-heading { margin-bottom: 10px; }
@@ -199,10 +199,10 @@ h4 { font-weight: 600; }
 .purchase-record + .purchase-record { margin-top: 4px; }
 .record-summary { display: grid; grid-template-columns: 18px minmax(0, 1fr) 132px 110px 68px; gap: 12px; align-items: center; padding: 6px 12px; cursor: pointer; list-style: none; }
 .record-summary::-webkit-details-marker { display: none; }
-.record-summary strong { display: block; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.record-identity, .record-status, .record-logistics { min-width: 0; display: grid; gap: 2px; font-size: 14px; }
+.record-summary strong { display: block; font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+.record-identity, .record-status, .record-logistics { min-width: 0; display: grid; gap: 2px; font-size: 0.875rem; }
 .record-status, .record-logistics { padding-left: 12px; border-left: 1px solid var(--order-border); }
-.record-detail-link { padding: 0; font-size: 14px; }
+.record-detail-link { padding: 0; font-size: 0.875rem; }
 .purchase-record[open] > summary .record-caret { transform: rotate(90deg); }
 .record-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; padding: 12px; border-top: 1px solid var(--order-border); background: var(--order-soft); }
 .record-products, .record-shipping { min-width: 0; }
@@ -213,7 +213,7 @@ h4 { font-weight: 600; }
 .record-product summary, .record-warehouse > summary { padding-left: 0; }
 .record-note { margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .record-warehouse { margin-top: 12px; }
-.record-warning { color: var(--order-warning); font-size: 14px; }
+.record-warning { color: var(--order-warning); font-size: 0.875rem; }
 .purchase-updated { margin-top: 8px; }
 .empty-purchases { padding: 12px 0; }
 @media (max-width: 600px) {

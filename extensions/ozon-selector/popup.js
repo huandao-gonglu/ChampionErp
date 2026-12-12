@@ -75,8 +75,8 @@ function sendToOzonTab(tabId, message) {
 
 function renderModeToggle(mode) {
   const isDesktop = mode !== "direct";
-  els.modeDesktop.classList.toggle("active", isDesktop);
-  els.modeDirect.classList.toggle("active", !isDesktop);
+  els.modeDesktop.setAttribute("aria-pressed", String(isDesktop));
+  els.modeDirect.setAttribute("aria-pressed", String(!isDesktop));
   els.desktopSection.style.display = isDesktop ? "flex" : "none";
   els.directSection.style.display = isDesktop ? "none" : "flex";
 }

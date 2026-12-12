@@ -28,23 +28,6 @@ def model_settings(context, _):
             'bindings': normalize_ai_use_case_bindings(config.get('ai_use_case_bindings'))}
 
 
-def research_settings(context, _):
-    config = context.config.load_app_config()['product_research']
-    provider_fields = ('id', 'name', 'source_type', 'platform', 'enabled', 'priority', 'supported_markets',
-                       'supported_languages', 'supported_data_types', 'auth_required', 'rate_limit_per_minute', 'compliance_note')
-    def provider(row):
-        private = row.get('config_json') or {}
-        return {**select(row, provider_fields), 'config_json': select(private, ('provider_strategy',)),
-                'api_key_configured': bool(private.get('api_key'))}
-    targets = []
-    for target in config.get('target_markets', []):
-        targets.append({**select(target, ('id', 'platform', 'site', 'display_name', 'enabled')),
-                        'search_methods': [select(item, ('method_id', 'enabled')) for item in target.get('search_methods', [])]})
-    return {**select(config, ('search_defaults', 'provider_runtime')), 'target_markets': targets,
-            'search_providers': [provider(row) for row in config.get('search_providers', [])],
-            'source_registry': [provider(row) for row in config.get('source_registry', [])]}
-
-
 def store_settings(context, _):
     config = context.config.load_store_config()
     fields = ('shop_name', 'site_id', 'business_id', 'campaign_id', 'warehouse_id', 'category_id',
@@ -76,4 +59,4 @@ def pricing_defaults(context, _):
             'exchange_rate_api_configured': bool(defaults.get('exchange_rate_api_url'))}
 
 
-__all__ = ['collection_settings', 'model_settings', 'pricing_defaults', 'public_model_summary', 'research_settings', 'store_settings']
+__all__ = ['collection_settings', 'model_settings', 'pricing_defaults', 'public_model_summary', 'store_settings']

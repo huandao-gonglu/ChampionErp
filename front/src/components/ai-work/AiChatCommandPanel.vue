@@ -41,7 +41,7 @@ watch(() => props.activeIndex, async (index) => {
   >
     <template v-if="argumentPanel">
       <div class="flex items-center justify-between gap-2 px-3 pb-1 pt-1.5">
-        <p class="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-accent-400">
+        <p class="text-caption font-bold uppercase tracking-wide text-slate-400 dark:text-accent-400">
           {{ argumentPanel.header }}
           <span v-if="argumentPanel.saving" class="ml-1 font-normal normal-case text-primary-600 dark:text-primary-300">
             切换中…
@@ -49,7 +49,7 @@ watch(() => props.activeIndex, async (index) => {
         </p>
         <span
           v-if="argumentPanel.currentSummary"
-          class="truncate text-[11px] font-medium text-slate-500 dark:text-accent-300"
+          class="truncate text-caption font-medium text-slate-500 dark:text-accent-300"
           data-testid="ai-chat-command-current"
         >
           {{ argumentPanel.currentSummary }}
@@ -110,16 +110,16 @@ watch(() => props.activeIndex, async (index) => {
             <span class="truncate text-xs font-semibold text-slate-800 dark:text-white">{{ option.title }}</span>
             <span
               v-if="option.badge && option.badge !== option.title"
-              class="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary-600 dark:bg-dark-700 dark:text-primary-300"
+              class="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-caption font-medium text-primary-600 dark:bg-dark-700 dark:text-primary-300"
             >
               {{ option.badge }}
             </span>
           </span>
-          <span class="mt-0.5 block truncate text-[11px] text-slate-400 dark:text-accent-400">{{ option.description }}</span>
+          <span class="mt-0.5 block truncate text-caption text-slate-400 dark:text-accent-400">{{ option.description }}</span>
         </span>
         <span
           v-if="option.active"
-          class="inline-flex shrink-0 items-center gap-0.5 rounded bg-primary-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:text-primary-300"
+          class="inline-flex shrink-0 items-center gap-0.5 rounded bg-primary-500/12 px-1.5 py-0.5 text-caption font-semibold text-primary-700 dark:text-primary-300"
           data-testid="ai-chat-command-option-active"
         >
           <PhCheck :size="12" weight="bold" aria-hidden="true" />
@@ -129,7 +129,7 @@ watch(() => props.activeIndex, async (index) => {
     </template>
 
     <template v-else>
-      <p class="px-3 pb-1 pt-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-accent-400">
+      <p class="px-3 pb-1 pt-1.5 text-caption font-bold uppercase tracking-wide text-slate-400 dark:text-accent-400">
         可用命令
       </p>
       <button
@@ -159,13 +159,13 @@ watch(() => props.activeIndex, async (index) => {
             <span class="truncate text-xs font-semibold text-slate-800 dark:text-white">{{ entry.command.title }}</span>
             <span
               v-if="entry.meta"
-              class="shrink-0 truncate text-[11px] font-medium text-slate-500 dark:text-accent-300"
+              class="shrink-0 truncate text-caption font-medium text-slate-500 dark:text-accent-300"
               :data-testid="`ai-chat-command-meta-${entry.command.name}`"
             >
               {{ entry.meta }}
             </span>
           </span>
-          <span class="block truncate text-[11px] text-slate-400 dark:text-accent-400">{{ entry.command.description }}</span>
+          <span class="block truncate text-caption text-slate-400 dark:text-accent-400">{{ entry.command.description }}</span>
         </span>
       </button>
     </template>

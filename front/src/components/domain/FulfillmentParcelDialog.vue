@@ -234,7 +234,7 @@ onMounted(async () => {
 .list-unconfirmed { color: var(--order-warning); }
 .parcel-editor-fields { min-width: 0; margin-top: 20px; }
 .parcel-editor-table-wrap { overflow-x: auto; border: 1px solid var(--order-border); border-radius: var(--radius-control); }
-.parcel-editor-table { width: 100%; min-width: 780px; border-collapse: collapse; font-size: 14px; }
+.parcel-editor-table { width: 100%; min-width: 780px; border-collapse: collapse; font-size: 0.875rem; }
 th { background: var(--order-soft); text-align: left; color: var(--order-muted); font-weight: 500; white-space: nowrap; }
 th, td { padding: 12px 10px; border-bottom: 1px solid var(--order-border); }
 tr:last-child td { border-bottom: 0; }

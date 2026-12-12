@@ -28,6 +28,7 @@ function changeLanguage(event: Event) {
 
 <template>
   <select
+    aria-label="草稿语言"
     data-testid="draft-language-select"
     class="input w-full min-w-0"
     :class="props.compact ? 'h-8 px-2 py-1 text-xs' : ''"

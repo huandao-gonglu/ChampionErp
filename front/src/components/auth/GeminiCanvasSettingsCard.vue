@@ -766,7 +766,7 @@ function handleMaxConcurrencyChange(event: Event) {
     </div>
 
     <div class="rounded-lg border border-accent-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900">
-      <div class="grid gap-3 md:grid-cols-2">
+      <div class="control-row grid gap-3 md:grid-cols-2">
         <label class="block">
           <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">图片模型</span>
           <select

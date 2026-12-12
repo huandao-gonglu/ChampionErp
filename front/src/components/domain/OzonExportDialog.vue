@@ -575,7 +575,7 @@ onBeforeUnmount(() => {
                     v-for="preset in marginPresets"
                     :key="preset.value"
                     type="button"
-                    class="rounded border px-2 py-0.5 text-[11px] font-medium transition"
+                    class="rounded border px-2 py-0.5 text-caption font-medium transition"
                     :class="pricingForm.target_margin_percent.trim() === preset.value
                       ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/40 dark:text-primary-200'
                       : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-800 dark:text-slate-300'"
@@ -603,7 +603,7 @@ onBeforeUnmount(() => {
                 </label>
                 <p
                   v-if="pricingSummary?.commission_message"
-                  class="mt-1.5 text-[11px]"
+                  class="mt-1.5 text-caption"
                   :class="pricingSummary.commission_status === 'manual_required'
                     ? 'font-medium text-amber-700 dark:text-amber-300'
                     : 'text-slate-500 dark:text-slate-400'"
@@ -796,7 +796,7 @@ onBeforeUnmount(() => {
                       <b>{{ row.fields.variant || row.seller_sku }}<span v-if="row.fields.size_cm"> · {{ row.fields.size_cm }} cm</span></b>
                       <p class="muted mt-1 break-all text-xs">
                         {{ row.seller_sku }}
-                        <span v-if="templateAttributes.length" class="ml-1.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-dark-700 dark:text-slate-300">
+                        <span v-if="templateAttributes.length" class="ml-1.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-caption text-slate-600 dark:bg-dark-700 dark:text-slate-300">
                           属性 {{ filledAttributeCount(row) }}/{{ templateAttributes.length }}
                         </span>
                       </p>
@@ -817,7 +817,7 @@ onBeforeUnmount(() => {
                   <td class="p-3 tabular-nums">
                     <div class="font-semibold text-accent-950 dark:text-white">
                       {{ row.fields.price ? `¥${row.fields.price}` : '待重算' }}
-                      <span v-if="row.pricing?.status === 'manual'" class="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-normal text-slate-600 dark:bg-dark-700 dark:text-slate-300">手动</span>
+                      <span v-if="row.pricing?.status === 'manual'" class="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-caption font-normal text-slate-600 dark:bg-dark-700 dark:text-slate-300">手动</span>
                     </div>
                     <p v-if="row.pricing?.source_price_cny" class="muted mt-1 text-xs">
                       原 Yandex ¥{{ row.pricing.source_price_cny }}
@@ -981,7 +981,7 @@ onBeforeUnmount(() => {
             <span>{{ attr.name }}</span>
             <span
               v-if="attributeSourceBadge(editing, attr.column)"
-              class="rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-normal text-primary-700 dark:bg-primary-900/40 dark:text-primary-200"
+              class="rounded bg-primary-50 px-1.5 py-0.5 text-caption font-normal text-primary-700 dark:bg-primary-900/40 dark:text-primary-200"
             >
               {{ attributeSourceBadge(editing, attr.column) }}
             </span>

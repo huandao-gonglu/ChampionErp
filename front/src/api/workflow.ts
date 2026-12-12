@@ -18,5 +18,4 @@ export {
 export * from './workflow/state'
 export * from './workflow/catalog'
 export * from './workflow/publishing'
-export * from './workflow/research'
 export * from './workflow/settings'

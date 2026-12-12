@@ -446,7 +446,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
             全部草稿 <span class="draft-tab-badge tabular-nums">{{ scopeCounts.all }}</span>
           </button>
         </nav>
-        <div class="hidden items-center gap-2.5 text-[11px] text-accent-500 dark:text-accent-400 xl:flex">
+        <div class="hidden items-center gap-2.5 text-caption text-accent-500 dark:text-accent-400 xl:flex">
           <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-emerald-500" />已完成</span>
           <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-rose-500" />禁售/报错</span>
           <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-amber-500" />待确认</span>
@@ -613,7 +613,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
               <div v-else class="ws-table-thumb--empty">无图</div>
               <div class="min-w-0 flex-1">
                 <div class="truncate font-semibold text-accent-950 dark:text-white" :title="draftListTitle(row) || undefined">{{ draftListTitle(row) || '-' }}</div>
-                <div v-if="draftIdOf(row)" class="mt-0.5 flex items-center gap-1 text-[11px] text-accent-500 dark:text-accent-400">
+                <div v-if="draftIdOf(row)" class="mt-0.5 flex items-center gap-1 text-caption text-accent-500 dark:text-accent-400">
                   <span data-testid="draft-id" class="truncate font-mono" :title="draftIdOf(row)">{{ draftIdOf(row) }}</span>
                   <button
                     type="button"
@@ -749,7 +749,7 @@ watch(() => props.drafts.map(draftIdOf), (draftIds) => {
   @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
 }
 .draft-tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
+  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
 }
 .draft-filter-tab[aria-pressed='true'] .draft-tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;

@@ -441,6 +441,14 @@ test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态�
     "7654321098"
   );
   assert.equal(
+    Parser1688.extractOfferIdFromElement({
+      getAttribute(name) {
+        return name === "data-renderkey" ? "1_0_normal_b2b-222082814279275a2c_1043791954056" : null;
+      },
+    }),
+    "1043791954056"
+  );
+  assert.equal(
     Parser1688.validated1688DetailUrl("http://itemcdn.tmall.com/1688offer/desc_123"),
     "https://itemcdn.tmall.com/1688offer/desc_123"
   );
@@ -524,8 +532,25 @@ test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态�
   );
   assert.equal(
     Parser1688.build1688ImageSearchUrl("https://ir.ozone.ru/s3/multimedia-1/wc1000/111.jpg"),
-    "https://s.1688.com/youyuan/index.htm?tab=imageSearch",
-    "1688 图搜不再拼接 1688 服务端无法访问的 Ozon 外链 imageAddress"
+    "https://air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch",
+    "1688 图搜直接打开新版 pc-image-search 落地页，不再拼接 1688 服务端无法访问的 Ozon 外链 imageAddress"
+  );
+  assert.equal(
+    Parser1688.build1688ImageSearchResultUrl("1511508908242731287"),
+    "https://air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch&imageId=1511508908242731287&imageIdList=1511508908242731287"
+  );
+  assert.equal(
+    Parser1688.build1688ImageSearchResultUrl("1511508908242731287", "https://pre-air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch"),
+    "https://pre-air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch&imageId=1511508908242731287&imageIdList=1511508908242731287"
+  );
+  assert.equal(Parser1688.build1688ImageSearchResultUrl("bad id / xss"), "");
+  assert.equal(
+    Parser1688.is1688ImageSearchPage("https://air.1688.com/kapp/1688-search/pc-image-search/"),
+    true
+  );
+  assert.equal(
+    Parser1688.is1688ImageSearchPage("https://air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch&imageId=1511508908242731287"),
+    true
   );
   assert.equal(
     Parser1688.is1688ImageSearchPage("https://s.1688.com/youyuan/index.htm?tab=imageSearch"),
@@ -536,11 +561,11 @@ test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态�
     false
   );
   assert.equal(
-    Parser1688.has1688ImageSearchResultId("https://s.1688.com/youyuan/index.htm?tab=imageSearch"),
+    Parser1688.has1688ImageSearchResultId("https://air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch"),
     false
   );
   assert.equal(
-    Parser1688.has1688ImageSearchResultId("https://s.1688.com/youyuan/index.htm?tab=imageSearch&imageId=1780207456494343069"),
+    Parser1688.has1688ImageSearchResultId("https://air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch&imageId=1511508908242731287"),
     true
   );
 
@@ -548,11 +573,12 @@ test("1688 解析器：OfferId 规范化、详情图域名白名单、登录态�
     { id: "disabled", disabled: true, accept: "image/*", contextText: "上传图片" },
     { id: "feedback", disabled: false, accept: "image/*", contextText: "意见反馈 上传截图" },
     { id: "header", disabled: false, accept: "image/jpeg,image/png", contextText: "以图搜款", visibleContainer: true },
+    { id: "img-search-upload", disabled: false, accept: ".jpg,.jpeg,.png,.bmp,.webp", attrText: "img-search-upload image-file-reader-wrapper", multiple: true, contextText: "以图搜款", visibleContainer: true },
     { id: "main-tile", disabled: false, accept: "image/*", multiple: true, contextText: "上传图片 (0/6) 上传图片（多选）", visibleContainer: true },
   ]);
   assert.deepEqual(
     rankedInputs.map((x) => x.id),
-    ["main-tile", "header"]
+    ["img-search-upload", "main-tile", "header"]
   );
 });
 

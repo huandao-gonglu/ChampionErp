@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { PhArrowLeft, PhArrowsClockwise, PhWarningCircle, PhX } from '@phosphor-icons/vue'
 
 export type DraftWorkspaceTab = 'text' | 'images' | 'category' | 'skus' | 'pricing' | 'precheck'
@@ -49,7 +50,7 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
             <h2 class="truncate text-base font-bold text-accent-950 dark:text-white" :title="props.draftTitle">
               {{ props.draftTitle || '草稿编辑' }}
             </h2>
-            <p v-if="props.draftId" class="truncate font-mono text-[11px] text-accent-500 dark:text-accent-400">
+            <p v-if="props.draftId" class="truncate font-mono text-caption text-accent-500 dark:text-accent-400">
               {{ props.draftId }}
             </p>
           </div>
@@ -85,7 +86,7 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
         </button>
       </div>
 
-      <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="草稿编辑功能">
+      <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="草稿编辑功能" @keydown="focusTab">
         <button
           v-for="tab in tabs"
           :key="tab.key"
@@ -93,7 +94,7 @@ const tabs: Array<{ key: DraftWorkspaceTab; label: string; summary: string }> = 
           class="draft-workspace-tab"
           :title="tab.summary"
           role="tab"
-          :aria-selected="props.activeTab === tab.key"
+          v-bind="tabState(props.activeTab === tab.key)"
           @click="emit('updateActiveTab', tab.key)"
         >
           {{ tab.label }}

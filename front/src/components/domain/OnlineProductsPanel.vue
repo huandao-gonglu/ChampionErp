@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { formatYandexWarranty } from '@/utils/yandexWarranty'
 import { onlineDisplayImageUrl } from '@/utils/draftImages'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -647,8 +648,8 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
       <div class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70">
         <!-- 顶栏：平台切换 + 紧凑指标概览（点击可快捷筛选） -->
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-accent-200/80 pb-3 dark:border-dark-700">
-          <div class="inline-flex items-center gap-1 rounded-xl bg-accent-100/90 p-1 dark:bg-dark-900" role="tablist" aria-label="平台">
-            <button v-for="(name,key) in platforms" :key="key" type="button" role="tab" :disabled="busy" :aria-selected="platform===key" class="seg-tab" @click="platform=key">{{ name }}</button>
+          <div class="inline-flex items-center gap-1 rounded-xl bg-accent-100/90 p-1 dark:bg-dark-900" role="tablist" aria-label="平台" @keydown="focusTab">
+            <button v-for="(name,key) in platforms" :key="key" type="button" role="tab" :disabled="busy" v-bind="tabState(platform===key)" class="seg-tab" @click="platform=key">{{ name }}</button>
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="商品概览">
@@ -725,10 +726,10 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
             <span v-if="page.latest_sync.result.error" class="font-medium text-rose-600 dark:text-rose-300">{{ page.latest_sync.result.error }}</span>
           </div>
           <div class="flex shrink-0 flex-wrap items-center gap-3">
-            <span v-if="stale" class="inline-flex items-center gap-1 rounded-md bg-amber-100/80 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300" title="价格、库存和内容快照已超过一小时，可同步更新；商品状态可单独刷新。">
+            <span v-if="stale" class="inline-flex items-center gap-1 rounded-md bg-amber-100/80 px-2 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300" title="价格、库存和内容快照已超过一小时，可同步更新；商品状态可单独刷新。">
               <PhClockCountdown :size="12" aria-hidden="true" />快照已超 1 小时
             </span>
-            <span class="tabular-nums text-[11px] text-accent-500 dark:text-accent-400">{{ time(page.latest_sync.updated_at) }}</span>
+            <span class="tabular-nums text-caption text-accent-500 dark:text-accent-400">{{ time(page.latest_sync.updated_at) }}</span>
             <button type="button" class="font-semibold text-primary-700 hover:underline dark:text-primary-400" @click="emit('open-task', page.latest_sync.id)">查看结果 →</button>
           </div>
         </div>
@@ -774,7 +775,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
               <div v-if="platform==='yandex'" ref="actionMenu" class="relative ml-auto flex items-center gap-2" @keydown.esc.stop="actionMenuOpen=false">
                 <span v-if="checkedListings.size" class="inline-flex items-center gap-1.5 rounded-sm bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800 tabular-nums dark:bg-primary-500/15 dark:text-primary-200">
                   已选 {{ checkedListings.size }} 个 SKU
-                  <button type="button" class="text-[11px] underline opacity-80 hover:opacity-100" @click="clearSelection">清空</button>
+                  <button type="button" class="text-caption underline opacity-80 hover:opacity-100" @click="clearSelection">清空</button>
                 </span>
                 <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent-300 bg-white px-3 text-xs font-semibold text-accent-700 transition hover:bg-accent-50 hover:text-accent-950 dark:border-dark-600 dark:bg-dark-900 dark:text-accent-200 dark:hover:bg-dark-800" aria-haspopup="true" :aria-expanded="actionMenuOpen" aria-controls="online-product-actions" data-testid="online-actions" @click="actionMenuOpen=!actionMenuOpen">
                   <span>操作</span>
@@ -784,7 +785,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                   <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','paused')">停售所选商品</button>
                   <button v-if="catalog==='current'" type="button" class="online-action" :disabled="!canSaleSelection || loading || busy" @click="beginSelection('sale_state','active')">恢复所选商品销售</button>
                   <button type="button" class="online-action" :disabled="!canArchiveSelection || loading || busy" @click="beginSelection('archive',catalog!=='archived')">{{ catalog==='archived' ? '恢复所选归档' : '归档所选商品' }}</button>
-                  <button type="button" class="online-action" :disabled="!checkedListings.size || loading || busy" data-testid="online-export-ozon" @click="beginOzonExport">导出到 Ozon<span v-if="checkedListings.size" class="mt-0.5 block text-[11px] font-normal text-accent-500 dark:text-accent-400">当前筛选已选 {{ checkedListings.size }} 个 SKU</span></button>
+                  <button type="button" class="online-action" :disabled="!checkedListings.size || loading || busy" data-testid="online-export-ozon" @click="beginOzonExport">导出到 Ozon<span v-if="checkedListings.size" class="mt-0.5 block text-caption font-normal text-accent-500 dark:text-accent-400">当前筛选已选 {{ checkedListings.size }} 个 SKU</span></button>
                 </div>
               </div>
             </div>
@@ -897,7 +898,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                       <span v-else class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
                       <span class="min-w-0">
                         <span class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ group.title }}</span>
-                        <span class="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-primary-700 dark:text-primary-400">合卡商品 · {{ group.total_count }} 个 SKU</span>
+                        <span class="mt-0.5 inline-flex items-center gap-1.5 text-caption font-medium text-primary-700 dark:text-primary-400">合卡商品 · {{ group.total_count }} 个 SKU</span>
                       </span>
                     </button>
                   </td>
@@ -905,26 +906,26 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                     <td class="tabular-nums text-accent-900 dark:text-accent-100">
                       <p v-for="groupPrice in group.sales.prices" :key="groupPrice" class="whitespace-nowrap font-medium">{{ groupPrice }}</p>
                       <span v-if="!group.sales.prices.length" class="text-accent-400">—</span>
-                      <p v-else-if="group.sales.missingPrice" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分 SKU 价格未知</p>
+                      <p v-else-if="group.sales.missingPrice" class="mt-0.5 text-caption text-accent-500 dark:text-accent-400">部分 SKU 价格未知</p>
                     </td>
                     <td class="tabular-nums text-accent-900 dark:text-accent-100">
                       <p class="font-medium">{{ group.sales.quantity ?? '未知' }}</p>
-                      <p v-if="group.sales.partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">仅合计已知库存</p>
+                      <p v-if="group.sales.partial" class="mt-0.5 text-caption text-accent-500 dark:text-accent-400">仅合计已知库存</p>
                     </td>
                   </template>
                   <td :colspan="group.sales ? 1 : 3">
                     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                       <span v-if="group.rows.length < group.total_count" class="font-medium text-accent-800 dark:text-accent-200">当前筛选匹配 {{ group.rows.length }} / {{ group.total_count }} 个 SKU</span>
-                      <span v-if="group.sales?.cached" class="text-[11px] text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
-                      <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-[11px] text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
+                      <span v-if="group.sales?.cached" class="text-caption text-accent-500 dark:text-accent-400">含上次读取的价格或库存</span>
+                      <span v-if="!group.sales && !group.feedback_summary?.affected_sku_count && group.rows.length >= group.total_count" class="text-caption text-accent-500 dark:text-accent-400">点击左侧展开查看各 SKU</span>
                       <div v-if="group.feedback_summary?.affected_sku_count" class="flex flex-wrap items-center gap-1.5 text-xs" data-testid="group-feedback">
                         <span class="text-accent-600 dark:text-accent-300">整个合卡：{{ group.feedback_summary.affected_sku_count }} 个 SKU 有平台反馈</span>
-                        <span v-if="group.feedback_summary.error_count" class="rounded-sm bg-rose-50 px-1.5 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
-                        <span v-if="group.feedback_summary.warning_count" class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
+                        <span v-if="group.feedback_summary.error_count" class="rounded-sm bg-rose-50 px-1.5 py-0.5 text-caption font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{{ group.feedback_summary.error_count }} 条平台错误</span>
+                        <span v-if="group.feedback_summary.warning_count" class="rounded-sm bg-amber-50 px-1.5 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">{{ group.feedback_summary.warning_count }} 条平台警告</span>
                       </div>
                     </div>
                   </td>
-                  <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+                  <td class="whitespace-nowrap text-caption tabular-nums text-accent-500 dark:text-accent-400">
                     <p v-if="group.published" data-testid="group-published-at" class="font-medium text-accent-700 dark:text-accent-200" :title="publishedTitle(group.published.source)">{{ publishedLabel(group.published.source) }}：{{ time(group.published.at) }}</p>
                     <span v-else class="text-accent-400">—</span>
                   </td>
@@ -941,33 +942,33 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                         <span v-else data-testid="thumbnail-placeholder" class="ws-table-thumb--empty" aria-hidden="true"><PhImage :size="15" /></span>
                         <div class="min-w-0">
                           <p class="line-clamp-2 text-xs font-semibold text-accent-950 dark:text-white">{{ row.title || row.remote_id }}</p>
-                          <p class="mt-0.5 break-all font-mono text-[11px] text-accent-500 dark:text-accent-400">{{ row.seller_sku || row.remote_id }}</p>
+                          <p class="mt-0.5 break-all font-mono text-caption text-accent-500 dark:text-accent-400">{{ row.seller_sku || row.remote_id }}</p>
                         </div>
                       </div>
                     </td>
                     <td class="tabular-nums">
                       <OnlinePriceCell :row="row" :shop-names="shopNames" :store-name="page?.store_name" />
-                      <p v-if="salesSummaryNote(row.prices, 'price')" data-testid="price-sales-note" :title="salesNotes(row.prices).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.prices, 'price') }}</p>
+                      <p v-if="salesSummaryNote(row.prices, 'price')" data-testid="price-sales-note" :title="salesNotes(row.prices).join('\n')" class="mt-0.5 text-caption text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.prices, 'price') }}</p>
                     </td>
                     <td v-if="row.platform==='yandex'" data-testid="stock-summary" class="tabular-nums">
                       <p class="font-medium text-accent-900 dark:text-accent-100">{{ stockSummary(row).quantity ?? '未知' }}</p>
-                      <p v-if="stockSummary(row).partial" class="mt-0.5 text-[11px] text-accent-500 dark:text-accent-400">部分仓库库存未知</p>
-                      <p v-if="salesSummaryNote(row.stocks, 'stock')" data-testid="stock-sales-note" :title="salesNotes(row.stocks).join('\n')" class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.stocks, 'stock') }}</p>
+                      <p v-if="stockSummary(row).partial" class="mt-0.5 text-caption text-accent-500 dark:text-accent-400">部分仓库库存未知</p>
+                      <p v-if="salesSummaryNote(row.stocks, 'stock')" data-testid="stock-sales-note" :title="salesNotes(row.stocks).join('\n')" class="mt-0.5 text-caption text-amber-700 dark:text-amber-300">{{ salesSummaryNote(row.stocks, 'stock') }}</p>
                     </td>
                     <td v-else class="tabular-nums">
                       <div v-for="inventory in row.stocks" :key="inventory.id" class="leading-snug">
                         <span class="font-medium text-accent-900 dark:text-accent-100">{{ inventory.quantity ?? '未知' }}</span>
-                        <span class="ml-1.5 text-[11px] text-accent-500 dark:text-accent-400">{{ inventory.label }}</span>
+                        <span class="ml-1.5 text-caption text-accent-500 dark:text-accent-400">{{ inventory.label }}</span>
                       </div>
-                      <p v-if="!row.stocks.length" class="text-[11px] text-accent-400">尚未取得库存范围</p>
+                      <p v-if="!row.stocks.length" class="text-caption text-accent-400">尚未取得库存范围</p>
                     </td>
                     <td>
                       <span :class="badge(listingStatus(row))">{{ label(listingStatus(row)) }}</span>
-                      <p v-if="detailState(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ detailState(row) }}</p>
-                      <p v-else-if="row.errors.length" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">读取不完整</p>
-                      <p v-if="issueSummary(row)" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
+                      <p v-if="detailState(row)" class="mt-1 text-caption text-amber-700 dark:text-amber-300">{{ detailState(row) }}</p>
+                      <p v-else-if="row.errors.length" class="mt-1 text-caption text-amber-700 dark:text-amber-300">读取不完整</p>
+                      <p v-if="issueSummary(row)" class="mt-1 text-caption text-amber-700 dark:text-amber-300">{{ issueSummary(row) }}</p>
                     </td>
-                    <td class="whitespace-nowrap text-[11px] tabular-nums text-accent-500 dark:text-accent-400">
+                    <td class="whitespace-nowrap text-caption tabular-nums text-accent-500 dark:text-accent-400">
                       <p v-if="row.published_at" data-testid="listing-published-at" class="font-medium text-accent-700 dark:text-accent-200" :title="publishedTitle(row.published_at_source)">{{ publishedLabel(row.published_at_source) }}：{{ time(row.published_at) }}</p>
                       <p :class="{'mt-0.5': !!row.published_at}">{{ row.basic_synced_at ? '基础同步：' : '' }}{{ time(row.basic_synced_at || row.synced_at) }}</p>
                       <p v-if="row.sales_checked_at && row.sales_checked_at !== row.basic_synced_at" class="mt-0.5">价格与库存查询：{{ time(row.sales_checked_at) }}</p>
@@ -980,8 +981,8 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
                           <button type="button" class="ws-row-btn ws-row-btn--primary" @click="detail(row)">管理 →</button>
                           <button type="button" data-testid="refresh-status" class="ws-row-btn" :disabled="statusRefreshBlocked(row)" @click="refreshStatus(row)">{{ checkingStatus.has(row.id) ? '查询中…' : '刷新状态' }}</button>
                         </div>
-                        <button v-if="row.seller_sku" type="button" data-testid="online-manage-sku-source" class="whitespace-nowrap text-[11px] text-accent-500 hover:text-accent-900 hover:underline dark:text-accent-400 dark:hover:text-white" @click.stop="skuSourceTarget = row">{{ listingSkuBindings(row) ? (listingSkuBindings(row)!.length ? `1688 货源（${listingSkuBindings(row)!.length}）` : '未绑 1688 货源') : '1688 货源' }}</button>
-                        <p v-if="statusErrors[row.id]" role="alert" class="max-w-52 text-left text-[11px] text-rose-700 dark:text-rose-300">{{ statusErrors[row.id] }}</p>
+                        <button v-if="row.seller_sku" type="button" data-testid="online-manage-sku-source" class="whitespace-nowrap text-caption text-accent-500 hover:text-accent-900 hover:underline dark:text-accent-400 dark:hover:text-white" @click.stop="skuSourceTarget = row">{{ listingSkuBindings(row) ? (listingSkuBindings(row)!.length ? `1688 货源（${listingSkuBindings(row)!.length}）` : '未绑 1688 货源') : '1688 货源' }}</button>
+                        <p v-if="statusErrors[row.id]" role="alert" class="max-w-52 text-left text-caption text-rose-700 dark:text-rose-300">{{ statusErrors[row.id] }}</p>
                         <OnlineBuyerLinks :links="row.buyer_links" />
                       </div>
                     </td>
@@ -1290,7 +1291,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
   @apply border-primary-400/80 bg-primary-50/70 dark:border-primary-500/50 dark:bg-primary-500/10;
 }
 .filter-label {
-  @apply shrink-0 select-none text-[11px] font-medium text-accent-500 dark:text-accent-400;
+  @apply shrink-0 select-none text-caption font-medium text-accent-500 dark:text-accent-400;
 }
 .filter-chip[data-active='true'] .filter-label {
   @apply text-primary-700 dark:text-primary-300;
@@ -1299,7 +1300,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
   @apply h-full cursor-pointer border-0 bg-transparent py-0 pl-0.5 pr-1 text-xs font-medium text-accent-900 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-100;
 }
 .sync-pill {
-  @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-0.5 text-[11px] font-semibold;
+  @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-0.5 text-caption font-semibold;
   background: var(--surface-subtle);
   color: var(--text-secondary);
 }

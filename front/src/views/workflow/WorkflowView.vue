@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { focusTab, tabState } from '@/utils/tabNavigation'
 import { draftContextTitle } from '@/utils/draftDisplayTitle'
 import { modelOperationReason } from '@/utils/desktop'
 import { vDesktop } from '@/utils/desktopHandoffDirective'
@@ -14,6 +15,8 @@ import {
   PhCheckCircle,
   PhCopy,
   PhImage,
+  PhUser,
+  PhUsers,
   PhWarningCircle,
   PhX,
 } from '@phosphor-icons/vue'
@@ -35,13 +38,11 @@ import SystemSettingsPanel from '@/components/domain/SystemSettingsPanel.vue'
 import OrderCenterPanel from '@/components/domain/OrderCenterPanel.vue'
 import OnlineProductsPanel from '@/components/domain/OnlineProductsPanel.vue'
 import AlibabaDirectPurchaseView from '@/views/workflow/AlibabaDirectPurchaseView.vue'
-import PageHeader from '@/components/layout/PageHeader.vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import type { PageSaveAction } from '@/composables/usePageSaveAction'
 import PricingPanel from '@/components/domain/PricingPanel.vue'
 import ProductImageEditorPanel from '@/components/domain/ProductImageEditorPanel.vue'
 import ProductEditorPanel from '@/components/domain/ProductEditorPanel.vue'
-import ProductResearchPanel from '@/components/domain/ProductResearchPanel.vue'
 import TaskQueuePanel from '@/components/domain/TaskQueuePanel.vue'
 import { workflowNavItems } from '@/constants/navigation'
 import { useDraftImageWorkbench } from '@/composables/useDraftImageWorkbench'
@@ -50,6 +51,7 @@ import { useAiPageContext } from '@/composables/useAiPageContext'
 import { aiPageLabels } from '@/types/aiPageContext'
 import { useClipboard } from '@/composables/useClipboard'
 import { useOrderCenterEntrySync } from '@/composables/useOrderCenterEntrySync'
+import { useAccountStore } from '@/stores/account'
 import { useAppStore } from '@/stores/app'
 import { useWorkflowStore } from '@/stores/workflow'
 import { useWorkflowActivityStore } from '@/stores/workflow/activity'
@@ -123,6 +125,7 @@ const {
 } = storeToRefs(store)
 
 const appStore = useAppStore()
+const account = useAccountStore()
 const route = useRoute()
 const router = useRouter()
 const { copied: productIdCopied, copy: copyToClipboard } = useClipboard()
@@ -734,7 +737,7 @@ function scheduleIdleCatalogPrefetch() {
 
 async function refreshDomainForNav(key: string) {
   const sequence = ++navigationSequence
-  if (['drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'research', 'directPurchase'].includes(key)) {
+  if (['drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'directPurchase'].includes(key)) {
     const configReady = fullStateLoad ?? (settingsLoad ??= store.loadState(true))
     await Promise.all([configReady, store.hydrateTab(key)])
   } else {
@@ -858,7 +861,7 @@ watch(
 </script>
 
 <template>
-  <div class="min-h-dvh bg-accent-100 dark:bg-dark-900">
+  <div class="min-h-dvh bg-accent-100 dark:bg-dark-950">
     <div class="min-h-dvh items-start md:grid md:grid-cols-[auto_minmax(0,1fr)]">
       <div class="sticky top-0 hidden md:block">
         <AppSidebar
@@ -871,10 +874,18 @@ watch(
       </div>
 
       <main class="workflow-main min-w-0" :class="{ 'workflow-main--collect': activeNav === 'collect' && !editorOpen && !draftWorkspaceOpen }">
-        <div class="workflow-mobile-nav sticky top-0 z-20 flex shrink-0 items-center border-b border-accent-200 bg-white dark:border-dark-700 dark:bg-dark-900 md:hidden">
-          <select :value="activeNav" aria-label="工作区导航" class="input h-9 max-w-sm !py-0" @change="navigate(($event.target as HTMLSelectElement).value)">
+        <div class="workflow-mobile-nav control-row sticky top-0 z-30 flex shrink-0 items-center gap-2 border-b border-accent-200 bg-white dark:border-dark-700 dark:bg-dark-900 md:hidden">
+          <select :value="activeNav" aria-label="工作区导航" class="input flex-1" @change="navigate(($event.target as HTMLSelectElement).value)">
             <option v-for="item in navItems" :key="item.key" :value="item.key">{{ item.title }}</option>
           </select>
+          <RouterLink class="btn btn-ghost btn-sm shrink-0" to="/account" aria-label="个人账号">
+            <PhUser :size="18" aria-hidden="true" />
+            <span class="hidden sm:inline">个人账号</span>
+          </RouterLink>
+          <RouterLink v-if="account.isAdmin" class="btn btn-ghost btn-sm shrink-0" to="/admin/users" aria-label="用户管理">
+            <PhUsers :size="18" aria-hidden="true" />
+            <span class="hidden sm:inline">用户管理</span>
+          </RouterLink>
         </div>
 
         <div class="workflow-content">
@@ -901,11 +912,6 @@ watch(
               @collect="navigate('collect')"
               @publish-selected="store.enqueueSelectedProducts"
             />
-
-            <div v-else-if="activeNav === 'research'" class="space-y-6">
-              <PageHeader title="选品调研" description="目标市场需求、相近市场参考、数据源质量和机会评分。" />
-              <ProductResearchPanel />
-            </div>
 
             <CollectView
               v-else-if="activeNav === 'collect'"
@@ -1037,7 +1043,7 @@ watch(
                     <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-accent-500 dark:text-accent-400">
                       <button
                         type="button"
-                        class="inline-flex items-center gap-1 rounded-md bg-accent-200/70 px-1.5 py-0.5 font-mono text-[11px] text-accent-600 transition hover:bg-accent-200 hover:text-accent-900 disabled:opacity-50 dark:bg-dark-800 dark:text-accent-300 dark:hover:bg-dark-700"
+                        class="inline-flex items-center gap-1 rounded-md bg-accent-200/70 px-1.5 py-0.5 font-mono text-caption text-accent-600 transition hover:bg-accent-200 hover:text-accent-900 disabled:opacity-50 dark:bg-dark-800 dark:text-accent-300 dark:hover:bg-dark-700"
                         :disabled="!product.productId"
                         :title="product.productId || '当前商品暂无 ID'"
                         @click="copyProductId"
@@ -1051,11 +1057,11 @@ watch(
                         :href="product.source.sourceUrl"
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="inline-flex items-center gap-1 text-[11px] text-accent-500 transition hover:text-primary-700 hover:underline dark:text-accent-400 dark:hover:text-primary-300"
+                        class="inline-flex items-center gap-1 text-caption text-accent-500 transition hover:text-primary-700 hover:underline dark:text-accent-400 dark:hover:text-primary-300"
                       >
                         来源链接 <PhArrowSquareOut :size="11" aria-hidden="true" />
                       </a>
-                      <span v-if="productEditorDirty" class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
+                      <span v-if="productEditorDirty" class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
                         有未保存修改
                       </span>
                     </div>
@@ -1068,11 +1074,11 @@ watch(
               </div>
 
               <!-- 4 分区工作台导航 -->
-              <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="商品编辑选项">
+              <nav class="mt-3 flex gap-1 overflow-x-auto" role="tablist" aria-label="商品编辑选项" @keydown="focusTab">
                 <button
                   type="button"
                   role="tab"
-                  :aria-selected="productEditorTab === 'basic'"
+                  v-bind="tabState(productEditorTab === 'basic')"
                   class="product-editor-tab"
                   @click="productEditorTab = 'basic'"
                 >
@@ -1081,7 +1087,7 @@ watch(
                 <button
                   type="button"
                   role="tab"
-                  :aria-selected="productEditorTab === 'skus'"
+                  v-bind="tabState(productEditorTab === 'skus')"
                   class="product-editor-tab"
                   @click="productEditorTab = 'skus'"
                 >
@@ -1089,7 +1095,7 @@ watch(
                   <span class="product-editor-badge tabular-nums">{{ product.skuItems.length }}</span>
                   <span
                     v-if="productEditorMissingSkuCount"
-                    class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 tabular-nums dark:bg-amber-500/20 dark:text-amber-200"
+                    class="rounded-full bg-amber-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-amber-800 tabular-nums dark:bg-amber-500/20 dark:text-amber-200"
                   >
                     缺 {{ productEditorMissingSkuCount }}
                   </span>
@@ -1097,7 +1103,7 @@ watch(
                 <button
                   type="button"
                   role="tab"
-                  :aria-selected="productEditorTab === 'attributes'"
+                  v-bind="tabState(productEditorTab === 'attributes')"
                   class="product-editor-tab"
                   @click="productEditorTab = 'attributes'"
                 >
@@ -1107,7 +1113,7 @@ watch(
                 <button
                   type="button"
                   role="tab"
-                  :aria-selected="productEditorTab === 'images'"
+                  v-bind="tabState(productEditorTab === 'images')"
                   class="product-editor-tab"
                   @click="productEditorTab = 'images'"
                 >
@@ -1320,7 +1326,9 @@ watch(
 }
 @media (width < 768px) {
   .workflow-main {
-    --workflow-mobile-nav-height: 56px;
+    --workflow-mobile-nav-height: 3.5rem;
+    --workflow-content-px: 12px;
+    --workflow-content-pt: 12px;
   }
 }
 .workflow-mobile-nav {
@@ -1338,7 +1346,7 @@ watch(
   @apply border-primary-500 font-semibold text-primary-700 dark:text-primary-300;
 }
 .product-editor-badge {
-  @apply inline-flex min-w-5 items-center justify-center rounded-full bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-800 dark:text-accent-300;
+  @apply inline-flex min-w-5 items-center justify-center rounded-full bg-accent-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-600 dark:bg-dark-800 dark:text-accent-300;
 }
 .product-editor-tab[aria-selected='true'] .product-editor-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/20 dark:text-primary-200;

@@ -1,8 +1,37 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import WorkspaceTable from '../WorkspaceTable.vue'
 
 describe('WorkspaceTable 统一表格组件', () => {
+  it('仅在表格溢出时让键盘聚焦滚动区域，并提供区域名称', async () => {
+    let resize = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      const wrapper = mount(WorkspaceTable, { props: { caption: '交易记录' } })
+      await wrapper.vm.$nextTick()
+      const viewport = wrapper.get('.ws-table-scroll')
+      Object.defineProperties(viewport.element, {
+        clientWidth: { value: 320 },
+        scrollWidth: { value: 640, configurable: true },
+      })
+      resize()
+      await wrapper.vm.$nextTick()
+      expect(viewport.attributes('tabindex')).toBe('0')
+      expect(viewport.attributes('aria-label')).toBe('交易记录')
+      Object.defineProperty(viewport.element, 'scrollWidth', { value: 320 })
+      resize()
+      await wrapper.vm.$nextTick()
+      expect(viewport.attributes('tabindex')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('默认渲染统一边框容器、表头、数据行与底部栏', () => {
     const wrapper = mount(WorkspaceTable, {
       props: {

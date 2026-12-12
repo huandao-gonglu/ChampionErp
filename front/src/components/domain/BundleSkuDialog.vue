@@ -334,6 +334,7 @@ function handleSubmit() {
           </button>
         </div>
         <input
+          aria-label="组合 SKU 名称"
           :value="name"
           type="text"
           class="input mt-1"
@@ -341,7 +342,7 @@ function handleSubmit() {
           :disabled="saving"
           @input="onNameInput"
         />
-        <p class="mt-1 text-[11px] text-accent-500">
+        <p class="mt-1 text-caption text-accent-500">
           仅用于 ERP 内部辨认，不会作为买家可见规格发给平台；真实构成以所选子件与数量为准。
         </p>
       </div>
@@ -375,9 +376,9 @@ function handleSubmit() {
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
                 <span class="truncate font-medium">{{ sku.name || sku.id }}</span>
-                <span v-if="!sku.active" class="rounded bg-red-100 px-1 py-0.5 text-[10px] text-red-700 dark:bg-red-500/20 dark:text-red-300">已停用</span>
-                <span v-if="sku.battery" class="rounded bg-amber-100 px-1 py-0.5 text-[10px] text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">含电</span>
-                <span v-if="sku.liquid" class="rounded bg-sky-100 px-1 py-0.5 text-[10px] text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">含液</span>
+                <span v-if="!sku.active" class="rounded bg-red-100 px-1 py-0.5 text-caption text-red-700 dark:bg-red-500/20 dark:text-red-300">已停用</span>
+                <span v-if="sku.battery" class="rounded bg-amber-100 px-1 py-0.5 text-caption text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">含电</span>
+                <span v-if="sku.liquid" class="rounded bg-sky-100 px-1 py-0.5 text-caption text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">含液</span>
               </div>
               <p class="truncate text-xs text-accent-500">
                 成本 ¥{{ sku.cost_cny || '—' }} · 重量 {{ sku.package_dimensions?.weight_kg || '—' }} kg · 库存 {{ sku.supplier_stock || '—' }}
@@ -409,12 +410,12 @@ function handleSubmit() {
           <div>
             <span class="text-accent-500">自动派生采购价：</span>
             <strong class="tabular-nums">{{ derivedCost.value ? `¥${derivedCost.value}` : '待补齐子件成本' }}</strong>
-            <p v-if="derivedCost.formula" class="mt-0.5 text-[11px] text-accent-500">{{ derivedCost.formula }}</p>
+            <p v-if="derivedCost.formula" class="mt-0.5 text-caption text-accent-500">{{ derivedCost.formula }}</p>
           </div>
           <div>
             <span class="text-accent-500">自动求和重量：</span>
             <strong class="tabular-nums">{{ derivedWeight ? `${derivedWeight} kg` : '待补齐子件重量' }}</strong>
-            <p class="mt-0.5 text-[11px] text-accent-500">
+            <p class="mt-0.5 text-caption text-accent-500">
               参考库存 {{ derivedStock || '—' }} · {{ derivedBattery ? '含电池' : '不含电池' }} · {{ derivedLiquid ? '含液体' : '不含液体' }}
             </p>
           </div>
@@ -429,6 +430,7 @@ function handleSubmit() {
         <div v-if="weightOverride" class="max-w-48">
           <input
             v-model="customWeight"
+            aria-label="打包毛重（kg）"
             type="number"
             min="0"
             step="any"
@@ -445,7 +447,7 @@ function handleSubmit() {
         </div>
         <p
           v-if="componentsChanged && hasOldEdges"
-          class="mb-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+          class="mb-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-caption text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
         >
           组合构成已变化：若未修改下方长宽高，保存后将自动清空旧三边尺寸及估算标记，方便重新估算。
         </p>

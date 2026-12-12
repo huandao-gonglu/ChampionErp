@@ -19,9 +19,21 @@ export default {
         warning: colorScale('warning'),
         danger: colorScale('danger'),
       },
+      fontSize: {
+        caption: '0.6875rem',
+        compact: '0.8125rem',
+      },
+      // 辅助文字随表面切换，边框和装饰仍使用原色阶。
+      textColor: {
+        primary: { 600: 'rgb(var(--action-ink) / <alpha-value>)' },
+        red: { 600: 'rgb(var(--danger-ink) / <alpha-value>)' },
+        rose: { 600: 'rgb(var(--danger-ink) / <alpha-value>)' },
+        amber: { 600: 'rgb(var(--warning-ink) / <alpha-value>)' },
+        accent: { 400: 'rgb(var(--muted-ink) / <alpha-value>)', 500: 'rgb(var(--muted-ink) / <alpha-value>)' },
+        slate: { 400: 'rgb(var(--muted-ink) / <alpha-value>)', 500: 'rgb(var(--muted-ink) / <alpha-value>)' },
+      },
       fontFamily: {
         sans: [
-          'Inter',
           'system-ui',
           '-apple-system',
           'BlinkMacSystemFont',

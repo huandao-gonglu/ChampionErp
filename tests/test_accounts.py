@@ -572,9 +572,9 @@ def test_ordinary_users_complete_onebound_authorization_in_their_own_accounts(ac
     assert runtime.root.config.alibaba_credentials('onebound') == {}
 
 
-def test_background_threads_and_detached_coroutines_keep_original_space(accounts_http, monkeypatch):
+def test_background_threads_and_detached_coroutines_keep_original_space(accounts_http):
     _, runtime, _ = accounts_http
-    from erp_web.services import product_research_service
+    from erp_web.release_guard import release_guard
     from erp_web.services.ai_chat_detached_runner import get_detached_chat_runner
     contexts = []
     for email in ("a@example.com", "b@example.com"):
@@ -584,21 +584,20 @@ def test_background_threads_and_detached_coroutines_keep_original_space(accounts
     finished = threading.Event()
     seen = []
     lock = threading.Lock()
-    monkeypatch.setattr(product_research_service, "_store_hot_product_run", lambda *a, **k: (None, {"run_id": "same-business-id"}, {}, {}))
-    def work(*args):
+
+    def work():
         barrier.wait(timeout=5)
         with lock:
             seen.append(get_context().user_id)
             if len(seen) == 2:
                 finished.set()
-    monkeypatch.setattr(product_research_service, "_run_hot_product_worker", work)
     futures = []
     async def detached():
         await asyncio.sleep(0.01)
         return get_context().user_id
     for context in contexts:
         with bind_context(context):
-            product_research_service.create_hot_product_run_async(context.paths.app_dir, {}, {})
+            release_guard.start_thread("后台工具", "test-account-context", work)
             futures.append(get_detached_chat_runner().submit(detached()))
     barrier.wait(timeout=5)
     assert finished.wait(5)

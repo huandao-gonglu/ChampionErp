@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-"""Workstream D 第三批：采集、认领与商品研究 Capability 行为测试。
+"""Workstream D 第三批：采集与认领 Capability 行为测试。
 
-采集/研究的网络与浏览器边界以可信替代注入；凭据解析与认领持久化走
+采集的网络与浏览器边界以可信替代注入；凭据解析与认领持久化走
 隔离 AppContext 的真实配置与存储。
 """
 
@@ -20,18 +20,11 @@ from erp_web.runtime_units.collect_capabilities import (
     source_collect,
 )
 from erp_web.runtime_units.collect_helpers import claim_products_to_platforms
-from erp_web.runtime_units.research_capabilities import (
-    ResearchCapabilityScope,
-    research_hot_products_search,
-    research_run_status_query,
-)
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.collect_capabilities import (
     ClaimProductsRequest,
     Collect1688Request,
     CollectBatchRequest,
-    ResearchHotProductsSearchRequest,
-    ResearchRunStatusQueryRequest,
     SourceCollectRequest,
 )
 from erp_web.services.capability_errors import BusinessCapabilityError
@@ -89,22 +82,6 @@ def _collect_scope(**overrides: Any) -> CollectCapabilityScope:
     )
     defaults.update(overrides)
     return CollectCapabilityScope(**defaults)
-
-
-def _research_scope(**overrides: Any) -> ResearchCapabilityScope:
-    defaults: dict[str, Any] = dict(
-        run_creator=lambda body: {
-            "ok": True,
-            "run": {"run_id": "prr_test", "status": "queued", "request": body},
-            "items": [],
-            "source_status": [],
-            "description": "已创建运行任务，等待后台执行。",
-        },
-        run_loader=lambda run_id: None,
-        active_run_loader=lambda: None,
-    )
-    defaults.update(overrides)
-    return ResearchCapabilityScope(**defaults)
 
 
 # ---------------------------------------------------------------- 采集
@@ -280,123 +257,3 @@ def test_claim_products_with_real_store_and_failure_mapping() -> None:
             execution=_execution(),
         )
     assert error.value.code == "CLAIM_PRODUCTS_FAILED"
-
-
-# ---------------------------------------------------------------- 研究
-
-
-def test_research_hot_products_search_builds_typed_body() -> None:
-    captured: dict[str, Any] = {}
-
-    def creator(body: dict[str, Any]) -> dict[str, Any]:
-        captured["body"] = dict(body)
-        return {
-            "ok": True,
-            "run": {"run_id": "prr_1", "status": "queued"},
-            "items": [],
-            "source_status": [],
-            "description": "已创建运行任务，等待后台执行。",
-        }
-
-    scope = _research_scope(run_creator=creator)
-    result = research_hot_products_search(
-        ResearchHotProductsSearchRequest(
-            keyword="kitchen organizer",
-            target_markets=("MLM",),
-            limit=5,
-        ),
-        scope=scope,
-        execution=_execution(),
-    )
-    assert captured["body"] == {
-        "keywords": ["kitchen organizer"],
-        "markets": {"target_markets": ["MLM"]},
-        "result_options": {"limit": 5},
-    }
-    # 统一 persistent_job 契约：领域无关 Job 引用（job_id + job_type）。
-    assert result.job_id == "prr_1"
-    assert result.job_type == "product_research"
-    assert result.status == "queued"
-    assert result.summary
-
-    empty_scope = _research_scope()
-    empty_result = research_hot_products_search(
-        ResearchHotProductsSearchRequest(keyword="kitchen organizer"),
-        scope=empty_scope,
-        execution=_execution(),
-    )
-    assert empty_result.job_id == "prr_test"
-    assert empty_result.job_type == "product_research"
-
-    def invalid_creator(body: dict[str, Any]) -> Any:
-        raise ValueError("markets.target_markets is required")
-
-    invalid_scope = _research_scope(run_creator=invalid_creator)
-    with pytest.raises(BusinessCapabilityError) as invalid:
-        research_hot_products_search(
-            ResearchHotProductsSearchRequest(keyword="kitchen organizer"),
-            scope=invalid_scope,
-            execution=_execution(),
-        )
-    assert invalid.value.code == "RESEARCH_REQUEST_INVALID"
-
-    failing_scope = _research_scope(
-        run_creator=lambda body: {"ok": False, "error": "检索源不可用"}
-    )
-    with pytest.raises(BusinessCapabilityError) as failed:
-        research_hot_products_search(
-            ResearchHotProductsSearchRequest(keyword="kitchen organizer"),
-            scope=failing_scope,
-            execution=_execution(),
-        )
-    assert failed.value.code == "RESEARCH_START_FAILED"
-
-    # 创建成功但缺少 run_id → 稳定错误，不能返回空 Job 引用。
-    missing_id_scope = _research_scope(
-        run_creator=lambda body: {"ok": True, "run": {"status": "queued"}}
-    )
-    with pytest.raises(BusinessCapabilityError) as missing_id:
-        research_hot_products_search(
-            ResearchHotProductsSearchRequest(keyword="kitchen organizer"),
-            scope=missing_id_scope,
-            execution=_execution(),
-        )
-    assert missing_id.value.code == "RESEARCH_RUN_ID_MISSING"
-
-
-def test_research_run_status_query_by_id_and_active() -> None:
-    run = {
-        "run_id": "prr_9",
-        "status": "completed",
-        "description": "完成",
-        "items": [{"title": "item"}],
-        "source_status": [{"source": "hot", "ok": True}],
-    }
-    scope = _research_scope(
-        run_loader=lambda run_id: dict(run) if run_id == "prr_9" else None,
-        active_run_loader=lambda: dict(run),
-    )
-
-    by_id = research_run_status_query(
-        ResearchRunStatusQueryRequest(run_id="prr_9"), scope=scope
-    )
-    assert by_id.ok is True
-    assert by_id.active is False
-    assert dict(by_id.run)["status"] == "completed"
-    assert len(by_id.items) == 1
-
-    with pytest.raises(BusinessCapabilityError) as missing:
-        research_run_status_query(
-            ResearchRunStatusQueryRequest(run_id="prr_missing"), scope=scope
-        )
-    assert missing.value.code == "RESEARCH_RUN_NOT_FOUND"
-
-    active = research_run_status_query(ResearchRunStatusQueryRequest(), scope=scope)
-    assert active.active is True
-    assert dict(active.run)["run_id"] == "prr_9"
-
-    idle_scope = _research_scope()
-    idle = research_run_status_query(ResearchRunStatusQueryRequest(), scope=idle_scope)
-    assert idle.ok is True
-    assert idle.active is False
-    assert idle.run == {}

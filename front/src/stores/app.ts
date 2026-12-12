@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { UnknownRecord } from '@/types/workflow'
 
@@ -10,33 +10,40 @@ export interface ToastMessage {
   message: string
 }
 
-function preferredDarkMode(): boolean {
-  const saved = localStorage.getItem('theme')
-  if (saved === 'dark') return true
-  if (saved === 'light') return false
-  return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? false
-}
+export type ThemePreference = 'system' | 'light' | 'dark'
 
 export const useAppStore = defineStore('app', () => {
   const sidebarCollapsed = ref(localStorage.getItem('sidebarCollapsed') === '1')
   const mobileSidebarOpen = ref(false)
   const globalLoading = ref(false)
-  const darkMode = ref(preferredDarkMode())
+  const saved = localStorage.getItem('theme')
+  const preference = ref<ThemePreference>(saved === 'light' || saved === 'dark' ? saved : 'system')
+  const systemTheme = window.matchMedia?.('(prefers-color-scheme: dark)')
+  const systemDark = ref(!!systemTheme?.matches)
+  const darkMode = computed(() => preference.value === 'system' ? systemDark.value : preference.value === 'dark')
   const publicConfig = ref<UnknownRecord>({})
   const toasts = ref<ToastMessage[]>([])
   let toastId = 0
 
-  const theme = computed(() => (darkMode.value ? 'dark' : 'light'))
+  function syncSystemTheme() {
+    systemDark.value = !!systemTheme?.matches
+  }
 
-  function applyTheme() {
-    document.documentElement.classList.toggle('dark', darkMode.value)
-    localStorage.setItem('theme', darkMode.value ? 'dark' : 'light')
+  function setTheme(value: ThemePreference) {
+    preference.value = value
+    localStorage.setItem('theme', value)
   }
 
   function toggleTheme() {
-    darkMode.value = !darkMode.value
-    applyTheme()
+    setTheme(darkMode.value ? 'light' : 'dark')
   }
+
+  systemTheme?.addEventListener?.('change', syncSystemTheme)
+  onScopeDispose(() => systemTheme?.removeEventListener?.('change', syncSystemTheme))
+  watch(darkMode, dark => document.documentElement.classList.toggle('dark', dark), {
+    immediate: true,
+    flush: 'sync',
+  })
 
   function setSidebarCollapsed(value: boolean) {
     sidebarCollapsed.value = value
@@ -60,8 +67,8 @@ export const useAppStore = defineStore('app', () => {
     darkMode,
     publicConfig,
     toasts,
-    theme,
-    applyTheme,
+    preference,
+    setTheme,
     toggleTheme,
     setSidebarCollapsed,
     pushToast,

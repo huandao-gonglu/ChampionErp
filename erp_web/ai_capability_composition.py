@@ -45,7 +45,6 @@ from erp_web.runtime_units.source_inspect_capability import (
     SOURCE_INSPECT_AI_CAPABILITIES,
 )
 from erp_web.runtime_units.publish_capabilities import PUBLISH_AI_CAPABILITIES
-from erp_web.runtime_units.research_capabilities import RESEARCH_AI_CAPABILITIES
 from erp_web.runtime_units.store_auth_capabilities import (
     STORE_AUTH_AI_CAPABILITIES,
 )
@@ -72,7 +71,6 @@ PLATFORM_QUERY_CAPABILITIES = PLATFORM_QUERY_AI_CAPABILITIES
 UPC_CAPABILITIES = UPC_AI_CAPABILITIES
 STORE_AUTH_CAPABILITIES = STORE_AUTH_AI_CAPABILITIES
 COLLECTION_CAPABILITIES = COLLECTION_AI_CAPABILITIES
-RESEARCH_CAPABILITIES = RESEARCH_AI_CAPABILITIES
 SOURCE_INSPECT_CAPABILITIES = SOURCE_INSPECT_AI_CAPABILITIES
 
 ALL_AI_CAPABILITIES = (
@@ -102,7 +100,6 @@ ALL_AI_CAPABILITIES = (
     *DRAFT_PRICING_AI_CAPABILITIES,
     *STORE_AUTH_CAPABILITIES,
     *COLLECTION_CAPABILITIES,
-    *RESEARCH_CAPABILITIES,
     *SOURCE_INSPECT_CAPABILITIES,
 )
 
@@ -159,7 +156,6 @@ GLOBAL_CHAT_CAPABILITIES = frozenset(
         "draft_package_estimates_propose",
         "store_auth_checklist",
         "store_auth_check",
-        "research_run_status_query",
     }
 )
 
@@ -241,8 +237,6 @@ _WRITE_CAPABILITIES = frozenset(
         "collect_batch",
         "collect_1688",
         "claim_products",
-        "research_hot_products_search",
-        "research_run_status_query",
     }
 )
 
@@ -337,7 +331,6 @@ __all__ = [
     "PRODUCT_CAPABILITIES",
     "PRODUCT_WRITE_CAPABILITIES",
     "PUBLISH_CAPABILITIES",
-    "RESEARCH_CAPABILITIES",
     "SOURCE_INSPECT_CAPABILITIES",
     "STORE_AUTH_CAPABILITIES",
     "application_capability_permissions",

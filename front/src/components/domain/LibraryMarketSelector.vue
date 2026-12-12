@@ -81,7 +81,7 @@ watch(availableTargets, (targets) => {
         </span>
         <span
           aria-live="polite"
-          class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+          class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-caption font-medium tabular-nums"
           :class="props.modelValue.length
             ? 'bg-primary-100/90 text-primary-800 dark:bg-primary-500/15 dark:text-primary-200'
             : 'bg-amber-100/80 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'"
@@ -90,7 +90,7 @@ watch(availableTargets, (targets) => {
           <PhInfo v-else :size="13" aria-hidden="true" />
           <span>已选 {{ selectedLanguageCount }} 个语言、{{ props.modelValue.length }} 个市场</span>
         </span>
-        <span v-if="!props.modelValue.length" class="hidden text-[11px] text-accent-500 dark:text-accent-400 sm:inline">
+        <span v-if="!props.modelValue.length" class="hidden text-caption text-accent-500 dark:text-accent-400 sm:inline">
           先勾选目标市场，再点击「推到草稿」按语言生成草稿
         </span>
       </div>
@@ -122,7 +122,7 @@ watch(availableTargets, (targets) => {
       <span
         v-for="target in props.modelValue"
         :key="keyOf(target)"
-        class="inline-flex items-center rounded-md border border-primary-200/80 bg-primary-50/80 px-2 py-0.5 text-[11px] font-medium text-primary-800 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
+        class="inline-flex items-center rounded-md border border-primary-200/80 bg-primary-50/80 px-2 py-0.5 text-caption font-medium text-primary-800 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-200"
       >
         {{ draftTargetLabel(props.platformOptions, target) }}
       </span>
@@ -150,10 +150,10 @@ watch(availableTargets, (targets) => {
             />
             <span class="min-w-0 flex-1 truncate text-xs">
               <span class="font-bold text-accent-950 dark:text-white">{{ group.label }}</span>
-              <span class="ml-1.5 font-mono text-[11px] text-accent-400">{{ group.language }}</span>
+              <span class="ml-1.5 font-mono text-caption text-accent-400">{{ group.language }}</span>
             </span>
             <span
-              class="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums"
+              class="shrink-0 rounded-full px-1.5 py-0.5 text-caption font-semibold tabular-nums"
               :class="selectedCount(group.targets) ? 'bg-primary-100 text-primary-800 dark:bg-primary-500/20 dark:text-primary-200' : 'text-accent-400 dark:text-accent-500'"
             >
               {{ selectedCount(group.targets) }}/{{ group.targets.length }}
@@ -178,7 +178,7 @@ watch(availableTargets, (targets) => {
               />
               <span class="min-w-0">
                 <span class="block whitespace-nowrap text-xs font-semibold leading-tight">{{ draftTargetLabel(props.platformOptions, target) }}</span>
-                <span v-if="marketMeta(target)" class="mt-0.5 block whitespace-nowrap text-[10px] leading-tight text-accent-500 dark:text-accent-400">{{ marketMeta(target) }}</span>
+                <span v-if="marketMeta(target)" class="mt-0.5 block whitespace-nowrap text-caption leading-tight text-accent-500 dark:text-accent-400">{{ marketMeta(target) }}</span>
               </span>
             </label>
             <p v-if="!group.targets.length" class="muted px-1 py-1 text-xs">此语言暂无可选市场。</p>

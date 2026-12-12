@@ -171,7 +171,6 @@ class AppConfig(TypedDict, total=False):
     pricing_defaults: dict[str, Any]
     yandex_warehouses: dict[str, Any]
     pricing_templates: dict[str, Any]
-    product_research: dict[str, Any]
     browser: dict[str, Any]
 
 

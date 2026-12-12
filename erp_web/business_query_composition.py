@@ -72,8 +72,6 @@ BUSINESS_QUERIES = BusinessQueries((
                   config_queries.model_settings, 'models', ('id', 'name', 'enabled', 'model', 'connection_type', 'capabilities')),
     BusinessQuery('settings.model_bindings', 'AI 功能与模型的绑定及生成参数；未显式绑定的功能不代表没有可用模型，运行时按模型能力选择。', NoDataParameters,
                   lambda context, request: config_queries.model_settings(context, request)['bindings']),
-    BusinessQuery('settings.product_research', '选品搜索市场、数据源、启用状态、搜索策略、限额与缓存配置；不执行搜索或提供数据源密钥。', NoDataParameters,
-                  config_queries.research_settings, '', ('search_defaults', 'provider_runtime', 'target_markets')),
     BusinessQuery('settings.store', '店铺名称、平台/站点、业务仓标识、刊登默认值及本地授权状态。实际发布币种以各店铺 currency_configuration 为准，listing 只是全局默认值；不刷新授权，不提供凭据。', NoDataParameters,
                   config_queries.store_settings, 'stores'),
     BusinessQuery('settings.collection', '1688 采集自动识别偏好、Cookie 是否保存及 API 超时；配置状态不代表授权实时有效。', NoDataParameters,

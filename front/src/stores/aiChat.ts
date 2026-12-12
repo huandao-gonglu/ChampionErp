@@ -166,7 +166,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     && !(images.attachments.value.length && images.blocked.value) && !stopping.value && !forking.value
     && !restoring.value && !restoreError.value && !awaitingAction.value)
   const canStop = computed(() => isBusy.value || runActive.value || pendingToolCalls.value.length > 0 || stopping.value)
-  const watchingActionJob = computed(() => manualAction.value?.state === 'waiting' && ['research', 'image_preparation'].includes(manualAction.value.job?.kind || ''))
+  const watchingActionJob = computed(() => manualAction.value?.state === 'waiting' && manualAction.value.job?.kind === 'image_preparation')
 
   // 只记住选择，不复制消息；消息与活动运行始终从服务端恢复。
   function rememberConversation(id: string | null): void {

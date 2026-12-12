@@ -595,7 +595,7 @@ onBeforeUnmount(() => {
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-1.5">
           <span
-            class="text-[13px] font-semibold leading-snug"
+            class="text-compact font-semibold leading-snug"
             :class="props.missing ? 'text-rose-700 dark:text-rose-300' : 'text-accent-900 dark:text-white'"
           >
             <span v-if="props.attr.required" class="text-rose-500">* </span>{{ primaryLabel }}
@@ -607,7 +607,7 @@ onBeforeUnmount(() => {
             {{ fieldTypeBadge }}
           </span>
         </div>
-        <span class="mt-0.5 block truncate text-[11px] text-accent-400 dark:text-accent-500" :title="originalLabelLine">
+        <span class="mt-0.5 block truncate text-caption text-accent-400 dark:text-accent-500" :title="originalLabelLine">
           {{ originalLabelLine }}
         </span>
       </div>
@@ -616,20 +616,20 @@ onBeforeUnmount(() => {
       <div v-if="props.skuScope" class="flex shrink-0 flex-wrap items-center gap-1.5">
         <span
           v-if="props.isOverridden"
-          class="rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-medium text-primary-700 ring-1 ring-primary-200 dark:bg-primary-950/40 dark:text-primary-200 dark:ring-primary-800"
+          class="rounded-full bg-primary-50 px-2 py-0.5 text-caption font-medium text-primary-700 ring-1 ring-primary-200 dark:bg-primary-950/40 dark:text-primary-200 dark:ring-primary-800"
         >
           已单独覆盖
         </span>
         <span
           v-else-if="props.isInherited"
-          class="rounded-full bg-accent-100 px-2 py-0.5 text-[11px] text-accent-600 dark:bg-dark-800 dark:text-accent-400"
+          class="rounded-full bg-accent-100 px-2 py-0.5 text-caption text-accent-600 dark:bg-dark-800 dark:text-accent-400"
         >
           沿用公共
         </span>
         <button
           v-if="props.isOverridden"
           type="button"
-          class="text-[11px] font-medium text-primary-700 underline hover:text-primary-900 dark:text-primary-300"
+          class="text-caption font-medium text-primary-700 underline hover:text-primary-900 dark:text-primary-300"
           data-testid="restore-inherited-attribute"
           @click="emit('clearOverride')"
         >
@@ -639,26 +639,26 @@ onBeforeUnmount(() => {
       <div v-else class="shrink-0">
         <span
           v-if="props.missing"
-          class="text-[11px] font-medium text-rose-600 dark:text-rose-300"
+          class="text-caption font-medium text-rose-600 dark:text-rose-300"
         >
           待补齐
         </span>
         <span
           v-else-if="hasCurrentValue"
-          class="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary-600 dark:text-primary-400"
+          class="inline-flex items-center gap-0.5 text-caption font-medium text-primary-600 dark:text-primary-400"
         >
           <PhCheck :size="12" weight="bold" aria-hidden="true" />已填
         </span>
         <span
           v-else
-          class="text-[11px] text-accent-400 dark:text-accent-500"
+          class="text-caption text-accent-400 dark:text-accent-500"
         >
           {{ props.attr.required ? '必填' : '选填' }}
         </span>
       </div>
     </div>
 
-    <p v-if="props.pendingReview" class="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+    <p v-if="props.pendingReview" class="text-caption font-medium text-amber-700 dark:text-amber-300">
       该属性需要核对，请确认商品资料。
     </p>
 
@@ -677,8 +677,9 @@ onBeforeUnmount(() => {
       <div class="flex gap-1.5">
         <input
           :ref="(el) => emit('registerInputRef', props.attr.id, el)"
+          :aria-label="primaryLabel"
           :value="selectedDictionarySummary"
-          class="input !rounded-lg !py-1.5 text-[13px]"
+          class="input !rounded-lg !py-1.5 text-compact"
           :class="props.missing ? 'border-rose-300 bg-rose-50 dark:border-rose-700 dark:bg-rose-950/20' : ''"
           :data-attribute-id="props.attr.id"
           :placeholder="placeholder"
@@ -702,6 +703,7 @@ onBeforeUnmount(() => {
       >
         <div class="sticky top-0 flex gap-1.5 bg-white p-1.5 dark:bg-dark-900">
           <input
+            :aria-label="`搜索${primaryLabel}选项`"
             :value="dictState.query"
             class="input !rounded-lg !py-1.5 text-xs"
             :data-dictionary-search-id="props.attr.id"
@@ -752,16 +754,16 @@ onBeforeUnmount(() => {
           @click="selectOption(option)"
         >
           <span class="min-w-0">
-            <span class="block text-[13px] font-medium text-accent-900 dark:text-white">
+            <span class="block text-compact font-medium text-accent-900 dark:text-white">
               {{ optionLabelZh(option.value, option.labelZh) || option.value }}
             </span>
             <span
               v-if="optionLabelZh(option.value, option.labelZh) && optionLabelZh(option.value, option.labelZh) !== option.value"
-              class="mt-0.5 block text-[11px] text-accent-400 dark:text-accent-500"
+              class="mt-0.5 block text-caption text-accent-400 dark:text-accent-500"
             >
               {{ option.value }}
             </span>
-            <span v-if="option.info" class="mt-0.5 block text-[11px] text-accent-500">{{ option.info }}</span>
+            <span v-if="option.info" class="mt-0.5 block text-caption text-accent-500">{{ option.info }}</span>
           </span>
           <span v-if="props.attr.isCollection && isOptionSelected(option)" class="shrink-0 text-xs font-semibold text-primary-700 dark:text-primary-300">已选</span>
         </button>
@@ -791,8 +793,9 @@ onBeforeUnmount(() => {
     <div v-else-if="props.attr.unitOptions?.length" class="flex gap-1.5">
       <input
         :ref="(el) => emit('registerInputRef', props.attr.id, el)"
+        :aria-label="primaryLabel"
         :value="unitValue.value"
-        class="input !rounded-lg !py-1.5 text-[13px]"
+        class="input !rounded-lg !py-1.5 text-compact"
         :class="props.missing ? 'border-rose-300 bg-rose-50 dark:border-rose-700 dark:bg-rose-950/20' : ''"
         :data-attribute-id="props.attr.id"
         :placeholder="placeholder"
@@ -800,7 +803,7 @@ onBeforeUnmount(() => {
       />
       <select
         :value="selectedUnit"
-        class="input w-24 shrink-0 !rounded-lg !py-1.5 text-[13px]"
+        class="input w-24 shrink-0 !rounded-lg !py-1.5 text-compact"
         :aria-label="`单位（${primaryLabel}）`"
         @change="setUnitPatch({ unit: ($event.target as HTMLSelectElement).value })"
       >
@@ -813,8 +816,9 @@ onBeforeUnmount(() => {
     <select
       v-else-if="isBooleanField"
       :ref="(el) => emit('registerInputRef', props.attr.id, el)"
+      :aria-label="primaryLabel"
       :value="booleanSelectValue"
-      class="input !rounded-lg !py-1.5 text-[13px]"
+      class="input !rounded-lg !py-1.5 text-compact"
       :class="props.missing ? 'border-rose-300 bg-rose-50 dark:border-rose-700 dark:bg-rose-950/20' : ''"
       :data-attribute-id="props.attr.id"
       @change="setBooleanValue(($event.target as HTMLSelectElement).value)"
@@ -828,8 +832,9 @@ onBeforeUnmount(() => {
     <textarea
       v-else-if="props.attr.textFormat === 'name_value_lines'"
       :ref="(el) => emit('registerInputRef', props.attr.id, el)"
+      :aria-label="primaryLabel"
       :value="unitValue.value"
-      class="input min-h-20 !rounded-lg !py-1.5 text-[13px]"
+      class="input min-h-20 !rounded-lg !py-1.5 text-compact"
       :data-attribute-id="props.attr.id"
       :placeholder="placeholder"
       :aria-invalid="Boolean(validationError)"
@@ -841,8 +846,9 @@ onBeforeUnmount(() => {
     <input
       v-else
       :ref="(el) => emit('registerInputRef', props.attr.id, el)"
+      :aria-label="primaryLabel"
       :value="stringInputValue"
-      class="input !rounded-lg !py-1.5 text-[13px]"
+      class="input !rounded-lg !py-1.5 text-compact"
       :class="props.missing ? 'border-rose-300 bg-rose-50 dark:border-rose-700 dark:bg-rose-950/20' : ''"
       :data-attribute-id="props.attr.id"
       :placeholder="placeholder"
@@ -850,12 +856,12 @@ onBeforeUnmount(() => {
     />
 
     <!-- 字段说明与约束（紧凑排布在控件下方） -->
-    <p v-if="descriptionText" class="text-[11px] leading-relaxed text-accent-500 dark:text-accent-400">
+    <p v-if="descriptionText" class="text-caption leading-relaxed text-accent-500 dark:text-accent-400">
       {{ descriptionText }}
       <span v-if="originalDescriptionText" class="block text-accent-400 dark:text-accent-500">{{ originalDescriptionText }}</span>
     </p>
-    <span v-if="constraintHint" class="block text-[11px] text-accent-500 dark:text-accent-400">{{ constraintHint }}</span>
-    <span v-if="props.attr.textFormat" :id="`attribute-format-${props.targetIdentityKey}-${props.attr.id}`" class="block text-[11px] text-accent-500 dark:text-accent-400">{{ props.attr.formatHint }}</span>
+    <span v-if="constraintHint" class="block text-caption text-accent-500 dark:text-accent-400">{{ constraintHint }}</span>
+    <span v-if="props.attr.textFormat" :id="`attribute-format-${props.targetIdentityKey}-${props.attr.id}`" class="block text-caption text-accent-500 dark:text-accent-400">{{ props.attr.formatHint }}</span>
     <span v-if="validationError" role="alert" class="block text-xs text-rose-600 dark:text-rose-400">{{ validationError }}</span>
   </div>
 </template>

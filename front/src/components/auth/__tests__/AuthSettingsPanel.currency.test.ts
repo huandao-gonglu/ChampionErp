@@ -24,7 +24,6 @@ function mountPanel(options: {
     },
     global: {
       stubs: {
-        ProductResearchSettingsPanel: true,
         OrderIntegrationSettings: true,
       },
     },

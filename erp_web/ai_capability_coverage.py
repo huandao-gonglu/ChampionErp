@@ -96,8 +96,6 @@ def all_handled_endpoints() -> frozenset[tuple[str, str]]:
 
 
 AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
-    AiCapabilityCoverageEntry(method="GET", path="/api/v1/product-research/hot-products/runs", business_domain="选品任务", disposition="capability", capability_names=("research_run_status_query",)),
-    AiCapabilityCoverageEntry(method="GET", path="/api/v1/product-research/source-registry", business_domain="配置基础设施", disposition="excluded", reason="受信编辑视图包含数据源凭据占位；普通配置元数据由 settings.product_research 提供。"),
     AiCapabilityCoverageEntry(method="GET", path="/api/business-data/catalog", business_domain="业务数据", disposition="capability", capability_names=("business_data_catalog",)),
     *(AiCapabilityCoverageEntry(method=method, path=path, business_domain="业务数据", disposition="capability", capability_names=("business_data_read",)) for method, path in (
         ("POST", "/api/business-data/read"),
@@ -279,13 +277,6 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     AiCapabilityCoverageEntry(
         method="GET",
         path="/",
-        business_domain="前端页面",
-        disposition="excluded",
-        reason="SPA 页面壳，前端静态路由，无业务行为。",
-    ),
-    AiCapabilityCoverageEntry(
-        method="GET",
-        path="/research",
         business_domain="前端页面",
         disposition="excluded",
         reason="SPA 页面壳，前端静态路由，无业务行为。",
@@ -994,49 +985,6 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         business_domain="平台商品与订单",
         disposition="excluded",
         reason="平台 webhook/notification 接收，外部协议入口。",
-    ),
-    # -------------------------------------------------- 商品研究（POST）
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/v1/product-research/keywords/search",
-        business_domain="选品调研",
-        disposition="internal_only",
-        reason="用户在商品关键词旁主动查询并选择热搜词；缓存和实际额度回执由界面展示。",
-    ),
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/v1/product-research/suppliers/search",
-        business_domain="商品研究",
-        disposition="internal_only",
-        reason="首期货源核对工作台入口，需用户选择具体候选和找货方式；尚未开放 Agent 自动找货。",
-    ),
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/v1/product-research/suppliers/import",
-        business_domain="商品研究",
-        disposition="internal_only",
-        reason="人工核对货源后的确认入口；不得由 Agent 代替用户声明已经核对同款。",
-    ),
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/v1/product-research/hot-products/search",
-        business_domain="商品研究",
-        disposition="capability",
-        capability_names=("research_hot_products_search",),
-    ),
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/v1/product-research/search-providers/test",
-        business_domain="配置基础设施",
-        disposition="excluded",
-        reason="搜索 Provider 连通性测试，配置管理基础设施。",
-    ),
-    AiCapabilityCoverageEntry(
-        method="POST",
-        path="/api/v1/product-research/source-registry/save",
-        business_domain="配置基础设施",
-        disposition="excluded",
-        reason="选品源注册表配置保存，配置管理基础设施。",
     ),
 )
 

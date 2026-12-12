@@ -41,7 +41,7 @@ const labels: Record<string, string> = { length_cm: '长', width_cm: '宽', heig
     <li v-for="(group, idx) in groups" :key="`${group.label}-${idx}`" class="space-y-1.5 py-2 first:pt-1 last:pb-0">
       <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
         <strong class="text-slate-900 dark:text-white">{{ group.label }}</strong>
-        <span class="rounded bg-primary-500/10 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-primary-700 dark:text-primary-300">
+        <span class="rounded bg-primary-500/10 px-1.5 py-0.5 text-caption font-medium tabular-nums text-primary-700 dark:text-primary-300">
           {{ group.sku_count }} 个规格
         </span>
       </div>
@@ -52,14 +52,14 @@ const labels: Record<string, string> = { length_cm: '长', width_cm: '宽', heig
         </span>
       </div>
       <p class="break-words text-xs leading-5 text-slate-600 dark:text-accent-200">{{ group.basis }}</p>
-      <p v-if="group.sample_names?.length" class="break-words text-[11px] text-slate-500 dark:text-accent-400">
+      <p v-if="group.sample_names?.length" class="break-words text-caption text-slate-500 dark:text-accent-400">
         示例：{{ group.sample_names.join('、') }}<span v-if="group.sku_count > group.sample_names.length"> 等</span>
       </p>
-      <details v-if="group.items?.length" class="text-[11px]">
+      <details v-if="group.items?.length" class="text-caption">
         <summary class="cursor-pointer select-none text-slate-500 hover:text-slate-700 dark:text-accent-400 dark:hover:text-accent-200">
           展开全部 {{ group.items.length }} 个规格明细
         </summary>
-        <ul class="mt-1.5 max-h-40 space-y-0.5 overflow-auto rounded-md bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-600 dark:bg-dark-900 dark:text-accent-300">
+        <ul class="mt-1.5 max-h-40 space-y-0.5 overflow-auto rounded-md bg-white px-2.5 py-1.5 font-mono text-caption text-slate-600 dark:bg-dark-900 dark:text-accent-300">
           <li v-for="item in group.items" :key="item.sku_id" class="break-all">
             {{ item.sku_name ? `${item.sku_name} · ` : '' }}{{ item.sku_id }}
           </li>

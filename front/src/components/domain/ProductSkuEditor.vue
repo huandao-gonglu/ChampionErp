@@ -355,7 +355,7 @@ function add() {
       >
         应用到选中 {{ selected.length }} 个 SKU
       </button>
-      <span class="ml-auto text-[11px] text-accent-500 dark:text-accent-400">修改后点击顶部「保存商品」生效</span>
+      <span class="ml-auto text-caption text-accent-500 dark:text-accent-400">修改后点击顶部「保存商品」生效</span>
     </fieldset>
 
     <!-- SKU 表格 -->
@@ -413,7 +413,7 @@ function add() {
                 </button>
                 <span
                   v-else
-                  class="flex size-14 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-accent-300 bg-accent-50/70 p-1 text-center text-[10px] leading-tight text-accent-500 dark:border-dark-600 dark:bg-dark-900/50 dark:text-accent-400"
+                  class="flex size-14 flex-col items-center justify-center gap-0.5 rounded-xl border border-dashed border-accent-300 bg-accent-50/70 p-1 text-center text-caption leading-tight text-accent-500 dark:border-dark-600 dark:bg-dark-900/50 dark:text-accent-400"
                 >
                   <PhImage :size="14" aria-hidden="true" />
                   <span>{{ row.image_asset_id ? '图片不可用' : '未设置图片' }}</span>
@@ -421,14 +421,14 @@ function add() {
               </td>
               <td class="min-w-48 px-2 py-2">
                 <input v-model="row.name" class="input h-8 !rounded-lg !py-0 text-xs font-medium" aria-label="SKU 名称" :disabled="disabled" />
-                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-accent-500 dark:text-accent-400">
-                  <span v-if="isBundleRow(row)" class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">组合 · {{ bundleUnits(row) }} 件</span>
+                <div class="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-accent-500 dark:text-accent-400">
+                  <span v-if="isBundleRow(row)" class="rounded bg-primary-100 px-1.5 py-0.5 text-caption font-semibold text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">组合 · {{ bundleUnits(row) }} 件</span>
                   <span v-if="isBundleRow(row)" class="truncate text-primary-700/80 dark:text-primary-300/80" :title="bundleSummary(row)">含：{{ bundleSummary(row) }}</span>
                   <span v-if="Object.values(row.options || {}).length" class="truncate">{{ Object.values(row.options || {}).join(' / ') }}</span>
-                  <span v-if="!row.active" class="rounded bg-accent-200 px-1.5 py-0.5 text-[10px] font-semibold text-accent-700 dark:bg-dark-700 dark:text-accent-300">已停用</span>
+                  <span v-if="!row.active" class="rounded bg-accent-200 px-1.5 py-0.5 text-caption font-semibold text-accent-700 dark:bg-dark-700 dark:text-accent-300">已停用</span>
                   <span
                     v-else-if="skuMissingFields(row).length"
-                    class="inline-flex items-center gap-0.5 rounded bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+                    class="inline-flex items-center gap-0.5 rounded bg-amber-100/90 px-1.5 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
                     :title="`缺失：${skuMissingFields(row).join('、')}`"
                   >
                     <PhWarningCircle :size="11" aria-hidden="true" />缺 {{ skuMissingFields(row).length }} 项
@@ -465,13 +465,13 @@ function add() {
                 />
                 <small
                   v-if="isBundleRow(row) && field[0] === 'weight_kg'"
-                  class="mt-0.5 block text-[10px] leading-tight text-accent-500 dark:text-accent-400"
+                  class="mt-0.5 block text-caption leading-tight text-accent-500 dark:text-accent-400"
                 >
                   {{ row.weight_override ? '手动微调' : '自动求和' }}
                 </small>
                 <small
                   v-if="row.package_estimates?.[field[0]] && Number(row.package_dimensions[field[0]]) === row.package_estimates[field[0]].suggested"
-                  class="mt-0.5 block text-[10px] leading-tight text-accent-500 dark:text-accent-400"
+                  class="mt-0.5 block text-caption leading-tight text-accent-500 dark:text-accent-400"
                   :title="row.package_estimates[field[0]].basis"
                 >
                   估算 {{ row.package_estimates[field[0]].low }}–{{ row.package_estimates[field[0]].high }}
@@ -482,7 +482,7 @@ function add() {
                   <button
                     v-if="isBundleRow(row)"
                     type="button"
-                    class="btn btn-outline !h-7 !rounded-lg !px-2 !py-0 text-[11px]"
+                    class="btn btn-outline !h-7 !rounded-lg !px-2 !py-0 text-caption"
                     :disabled="disabled"
                     @click="editingBundleId = row.id; bundleDialogOpen = true"
                   >
@@ -534,7 +534,7 @@ function add() {
                   <label class="inline-flex cursor-pointer items-center gap-1.5">
                     <input v-model="row.liquid" type="checkbox" class="size-4 accent-primary-600" :disabled="disabled" />含液体
                   </label>
-                  <span v-if="row.source_sku_id" class="ml-auto font-mono text-[11px] text-accent-500 dark:text-accent-400">来源 SKU：{{ row.source_sku_id }}</span>
+                  <span v-if="row.source_sku_id" class="ml-auto font-mono text-caption text-accent-500 dark:text-accent-400">来源 SKU：{{ row.source_sku_id }}</span>
                 </div>
                 <ProductAttributesEditor
                   v-model="row.options"

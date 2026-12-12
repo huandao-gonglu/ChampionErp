@@ -154,14 +154,15 @@ function reset() {
 <style scoped>
 .order-center-filters { padding: 12px; margin-bottom: 12px; border-radius: var(--radius-panel); background: var(--order-surface); }
 .search-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.search-row .order-button { @apply min-h-10; }
 .keyword { flex: 1 1 300px; min-width: 180px; }
-.scope-filter { display: flex; align-items: center; gap: 6px; max-width: 100%; color: var(--order-muted); font-size: 12px; }
+.scope-filter { display: flex; align-items: center; gap: 6px; max-width: 100%; color: var(--order-muted); font-size: 0.75rem; }
 .scope-filter .order-input { color: var(--order-text); min-width: 0; }
 .platform { width: 150px; }
 .shop { width: 200px; max-width: 100%; }
 .result-count { margin-left: auto; white-space: nowrap; }
-.filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
-.filter-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--order-muted); font-size: 12px; }
+.filter-grid { display: grid; align-items: end; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.filter-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--order-muted); font-size: 0.75rem; }
 .filter-grid .order-input { width: 100%; min-width: 0; color: var(--order-text); }
 .common-filters { margin-top: 12px; max-width: 750px; }
 .advanced-filters { margin-top: 12px; border-top: 1px solid var(--order-border); padding-top: 10px; }

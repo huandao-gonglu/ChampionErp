@@ -289,10 +289,10 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
             <strong class="block truncate text-xs font-semibold text-accent-950 dark:text-white">
               {{ row.title || hostname(row.url) }}
             </strong>
-            <span class="mt-0.5 block truncate font-mono text-[11px] text-accent-500 dark:text-accent-400" :title="row.url">{{ row.url }}</span>
+            <span class="mt-0.5 block truncate font-mono text-caption text-accent-500 dark:text-accent-400" :title="row.url">{{ row.url }}</span>
             <span
               v-if="row.error && (row.status === 'failed' || row.status === 'unconfirmed')"
-              class="mt-0.5 block truncate text-[11px] font-medium text-rose-600 dark:text-rose-400"
+              class="mt-0.5 block truncate text-caption font-medium text-rose-600 dark:text-rose-400"
               :title="row.error"
             >
               {{ row.error }}
@@ -301,7 +301,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
         </td>
         <td class="hidden whitespace-nowrap sm:table-cell">
           <span
-            class="inline-flex items-center gap-1 whitespace-nowrap rounded-sm px-1.5 py-0.5 text-[11px] font-medium"
+            class="inline-flex items-center gap-1 whitespace-nowrap rounded-sm px-1.5 py-0.5 text-caption font-medium"
             :class="row.mode === 'api'
               ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
               : 'bg-accent-100 text-accent-700 dark:bg-dark-700 dark:text-accent-200'"
@@ -312,7 +312,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
           </span>
         </td>
         <td class="whitespace-nowrap">
-          <span class="status-badge !text-[11px]" :data-tone="statusTone(row.status)">
+          <span class="status-badge !text-caption" :data-tone="statusTone(row.status)">
             <span
               class="status-dot"
               :class="{ 'animate-pulse': row.status === 'running' || row.status === 'waiting_verification' }"
@@ -346,7 +346,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
             >
               {{ row.status === 'pending' ? '采集' : row.status === 'waiting_verification' ? '继续' : '重试' }}
             </button>
-            <span v-else class="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+            <span v-else class="inline-flex items-center gap-1 text-caption font-medium text-blue-600 dark:text-blue-400">
               <PhSpinnerGap :size="12" class="animate-spin" aria-hidden="true" />进行中
             </span>
           </div>
@@ -399,7 +399,7 @@ function statusTone(key: CollectBatchStatus): 'success' | 'danger' | 'warning' |
   @apply bg-primary-50 font-semibold text-primary-700 dark:bg-primary-500/15 dark:text-primary-300;
 }
 .tab-badge {
-  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
+  @apply inline-flex min-w-4 items-center justify-center rounded-sm bg-accent-100 px-1.5 py-0.5 text-caption font-semibold leading-none text-accent-600 dark:bg-dark-700 dark:text-accent-300;
 }
 .filter-tab[aria-pressed='true'] .tab-badge {
   @apply bg-primary-100 text-primary-800 dark:bg-primary-500/25 dark:text-primary-200;

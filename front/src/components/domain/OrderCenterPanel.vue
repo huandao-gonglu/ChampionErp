@@ -159,7 +159,7 @@ onBeforeUnmount(() => {
   margin-bottom: 16px;
 }
 h2 {
-  font-size: 23px;
+  font-size: 1.4375rem;
   font-weight: 700;
 }
 .order-tabs {
@@ -176,9 +176,10 @@ h2 {
   background: var(--order-surface);
 }
 .order-tabs button.active {
-  background: #f0fdf4;
-  color: #15803d;
-  border-bottom-color: #16a34a;
+  background: var(--order-positive-bg);
+  color: var(--order-positive);
+  border-bottom-color: var(--focus-color);
+  font-weight: 600;
 }
 .order-more {
   position: relative;

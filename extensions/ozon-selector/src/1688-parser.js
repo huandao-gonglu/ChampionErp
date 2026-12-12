@@ -407,13 +407,17 @@
 
   function extractOfferIdFromElement(el) {
     if (!el || typeof el.getAttribute !== "function") return "";
-    const attrNames = ["href", "data-offer-id", "data-offerid", "offer-id", "data-aplus-report", "data-spm-anchor-id"];
+    const attrNames = ["href", "data-offer-id", "data-offerid", "offer-id", "data-renderkey", "data-aplus-report", "data-spm-anchor-id"];
     for (const name of attrNames) {
       const val = el.getAttribute(name);
       if (!val) continue;
       if (name === "data-offer-id" || name === "data-offerid" || name === "offer-id") {
         const digits = String(val).replace(/\D/g, "");
         if (digits.length >= 6) return digits;
+      } else if (name === "data-renderkey") {
+        // 新版 air.1688.com 图搜卡片格式：1_0_normal_b2b-222082814279275a2c_1043791954056
+        const rkMatch = String(val).match(/_(\d{6,})$/);
+        if (rkMatch) return rkMatch[1];
       } else {
         const id = extract1688OfferId(val);
         if (id) return id;
@@ -429,16 +433,32 @@
   }
 
   function build1688ImageSearchUrl() {
-    // 不再拼接外部 imageAddress（1688 服务端无法拉取 Ozon 外链图片，会导致 0/6 空结果）；
-    // 统一打开干净的图搜页，由 1688-content.js 将插件本地拉取并转码的 JPEG 自动注入页面上传控件获取 imageId。
-    return "https://s.1688.com/youyuan/index.htm?tab=imageSearch";
+    // 直接打开 1688 新版 PC 图搜落地页（减少 s.1688.com/youyuan 的 302 跳转）；
+    // 由 1688-content.js 优先经页面原生 mtop 上传 Base64 换取 imageId 后直跳结果页，失败时兜底注入上传控件并自动点击确认搜索按钮。
+    return "https://air.1688.com/kapp/1688-search/pc-image-search/?tab=imageSearch";
+  }
+
+  function build1688ImageSearchResultUrl(imageId, currentUrl = "") {
+    const cleanId = String(imageId || "").trim();
+    if (!/^[A-Za-z0-9._-]{4,128}$/.test(cleanId)) return "";
+    let host = "air.1688.com";
+    try {
+      const parsed = new URL(String(currentUrl || "").trim());
+      if (parsed.hostname.toLowerCase() === "pre-air.1688.com") {
+        host = "pre-air.1688.com";
+      }
+    } catch {}
+    const encoded = encodeURIComponent(cleanId);
+    return `https://${host}/kapp/1688-search/pc-image-search/?tab=imageSearch&imageId=${encoded}&imageIdList=${encoded}`;
   }
 
   function is1688ImageSearchPage(url) {
     try {
       const parsed = new URL(String(url || "").trim());
       if (!is1688Host(parsed.hostname)) return false;
-      if (/\/youyuan\/index\.htm$/i.test(parsed.pathname)) return true;
+      if (/\/kapp\/1688-search\/pc-image-search(?:\/|$)/i.test(parsed.pathname)) return true;
+      if (/\/youyuan\/index\.html?$/i.test(parsed.pathname)) return true;
+      if (/\/selloffer\/similar_search\.html?$/i.test(parsed.pathname)) return true;
       return parsed.searchParams.get("tab") === "imageSearch";
     } catch {
       return false;
@@ -470,6 +490,7 @@
     } else {
       score += 4;
     }
+    if (/(?:img-search-upload|image-file-reader-wrapper)/.test(attrs)) score += 25;
     if (/(?:上传图片|多选|拖拽图片|拖到此处)/.test(context)) score += 35;
     if (/(?:以图搜款|以图搜货|搜同款|图搜)/.test(context)) score += 22;
     if (/(?:image|img|pic|photo|search|upload|youyuan)/.test(attrs)) score += 8;
@@ -513,6 +534,7 @@
     extractOfferIdFromElement,
     build1688TitleSearchUrl,
     build1688ImageSearchUrl,
+    build1688ImageSearchResultUrl,
     is1688ImageSearchPage,
     has1688ImageSearchResultId,
     scoreImageSearchFileInput,

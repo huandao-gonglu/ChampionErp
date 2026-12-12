@@ -38,8 +38,6 @@ CASES = (
          'default_profile_id:默认配置ID；profile_ids:配置ID数组；realtime_verified:是否本次实际验证了公网连通'),
     Case('models', '查询已配置模型的启用状态和各 AI 功能绑定，不检查本机连接或调用模型测试。',
          'enabled_model_ids:启用模型ID数组；bindings:功能ID到非空model_id字符串的对象，未显式绑定的功能省略'),
-    Case('research', '查询选品搜索的默认市场、搜索模式及启用的数据源，不执行选品搜索。',
-         'target_markets:默认市场ID数组；search_mode:默认搜索模式；enabled_provider_ids:启用的数据源ID数组'),
 )
 
 
@@ -54,7 +52,7 @@ def expected_facts(pages):
     logistics, fulfillment = pages['logistics.settings'], pages['fulfillment.settings']
     addresses = logistics['addresses']
     enabled = [row for row in addresses if row['enabled']]
-    models, research = pages['settings.models'], pages['settings.product_research']
+    models = pages['settings.models']
     return {
         'forwarders': {
             'enabled_address_ids': [row['id'] for row in enabled],
@@ -73,9 +71,6 @@ def expected_facts(pages):
             'profile_ids': [row['id'] for row in pages['settings.image_hosting']['image_hosting']['profiles']], 'realtime_verified': False},
         'models': {'enabled_model_ids': [row['id'] for row in models['models'] if row.get('enabled', True)],
             'bindings': {key: value.get('model_id', '') for key, value in pages['settings.model_bindings'].items() if value.get('model_id')}},
-        'research': {'target_markets': research['search_defaults']['target_markets'],
-            'search_mode': research['search_defaults']['search_mode'],
-            'enabled_provider_ids': [row['id'] for row in research['search_providers'] if row.get('enabled', True)]},
     }
 
 
@@ -201,7 +196,7 @@ print(json.dumps({key:len(value) for key,value in service.instruction_sections()
         from erp_web.business_query_composition import BUSINESS_QUERIES
         paths = {query.name: query.path for query in BUSINESS_QUERIES.definitions}
         needed = ('logistics.settings', 'fulfillment.settings', 'yandex.warehouses', 'settings.system',
-                  'settings.image_hosting', 'settings.models', 'settings.model_bindings', 'settings.product_research')
+                  'settings.image_hosting', 'settings.models', 'settings.model_bindings')
         pages = {name: read(paths[name]) for name in needed}
         # 覆盖所有不带必填参数的普通查询，比较完整页结果与按字段读取。
         directory = read('/api/business-data/catalog?limit=50')

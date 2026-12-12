@@ -32,9 +32,9 @@ function copyPrompt() {
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="card-title">AI 文案 / 翻译</h2>
-        <p class="muted mt-1">批量 AI 标题描述、GPT 半自动生图、API 生图和 GPT 结果导入都只写入 drafts / image_pool。</p>
+        <p class="muted mt-1">生成或导入的文案和图片会保存到草稿和图片池。</p>
       </div>
-      <select :value="props.activeMarketplace" class="input w-72" @change="emit('setMarketplace', ($event.target as HTMLSelectElement).value as Marketplace)">
+      <select aria-label="文案目标平台" :value="props.activeMarketplace" class="input w-72" @change="emit('setMarketplace', ($event.target as HTMLSelectElement).value as Marketplace)">
         <option v-for="marketplace in marketplaces" :key="marketplace.key" :value="marketplace.key">{{ marketplace.label }} / {{ marketplace.language }}</option>
       </select>
     </div>
@@ -46,9 +46,9 @@ function copyPrompt() {
       <button class="btn btn-outline" :disabled="!props.imagePrompt" @click="copyPrompt">复制生图提示词</button>
     </div>
 
-    <article class="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+    <article class="mt-4 rounded-2xl border border-accent-200 bg-accent-50 p-4 dark:border-dark-700 dark:bg-dark-800">
       <div class="flex items-center justify-between gap-3">
-        <h3 class="font-semibold text-slate-950">{{ props.product.drafts[props.activeMarketplace].language || props.activeMarketplace }}</h3>
+        <h3 class="font-semibold">{{ props.product.drafts[props.activeMarketplace].language || props.activeMarketplace }}</h3>
         <span :class="statusBadgeClass(props.product.drafts[props.activeMarketplace].status)">
           {{ workflowStatusLabel(props.product.drafts[props.activeMarketplace].status) }}
         </span>
@@ -65,12 +65,12 @@ function copyPrompt() {
       </div>
     </article>
 
-    <article v-if="props.imagePrompt" class="mt-4 rounded-2xl border border-blue-100 bg-blue-50 p-4">
+    <article v-if="props.imagePrompt" class="mt-4 rounded-2xl border border-info-100 bg-info-50 p-4 dark:border-info-500/30 dark:bg-info-500/10">
       <div class="flex items-center justify-between gap-3">
-        <h3 class="font-semibold text-blue-950">GPT 生图任务包</h3>
+        <h3 class="font-semibold text-info-950 dark:text-info-100">GPT 生图任务包</h3>
         <button class="btn btn-outline py-1.5" @click="copyPrompt">复制</button>
       </div>
-      <pre class="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-xl bg-white p-3 text-xs text-slate-700">{{ props.imagePrompt }}</pre>
+      <pre class="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-xl bg-white p-3 text-xs text-slate-700 dark:bg-dark-900 dark:text-accent-200">{{ props.imagePrompt }}</pre>
     </article>
   </section>
 </template>

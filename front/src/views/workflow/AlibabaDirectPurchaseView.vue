@@ -279,7 +279,7 @@ onMounted(() => {
             <PhClockCounterClockwise :size="15" aria-hidden="true" />
             <span>直购记录</span>
             <span
-              class="rounded-sm px-1.5 py-0.5 text-[11px] font-semibold tabular-nums"
+              class="rounded-sm px-1.5 py-0.5 text-caption font-semibold tabular-nums"
               :class="unpaidRecordCount > 0
                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
                 : 'bg-accent-100 text-accent-700 dark:bg-dark-800 dark:text-accent-300'"
@@ -623,7 +623,7 @@ onMounted(() => {
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="text-sm font-semibold text-accent-950 dark:text-white">{{ activeAddressSummary.headline }}</span>
-                  <span class="rounded-sm bg-accent-100 px-2 py-0.5 text-[11px] text-accent-600 dark:bg-dark-800 dark:text-accent-300">
+                  <span class="rounded-sm bg-accent-100 px-2 py-0.5 text-caption text-accent-600 dark:bg-dark-800 dark:text-accent-300">
                     {{ activeAddressSummary.modeLabel }}
                   </span>
                 </div>
@@ -730,7 +730,7 @@ onMounted(() => {
                     </span>
                     <span
                       v-if="item.is_default"
-                      class="shrink-0 rounded-sm bg-primary-100 px-1.5 py-0.5 text-[10px] font-medium text-primary-800 dark:bg-primary-500/20 dark:text-primary-200"
+                      class="shrink-0 rounded-sm bg-primary-100 px-1.5 py-0.5 text-caption font-medium text-primary-800 dark:bg-primary-500/20 dark:text-primary-200"
                     >
                       默认
                     </span>
@@ -738,7 +738,7 @@ onMounted(() => {
                   <p class="mt-1 whitespace-pre-wrap text-xs text-accent-600 dark:text-accent-300">
                     {{ item.text.split('\n').slice(2).join(' ') }}
                   </p>
-                  <p v-if="item.blocked_reason" class="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                  <p v-if="item.blocked_reason" class="mt-1 text-caption text-amber-700 dark:text-amber-300">
                     {{ item.blocked_reason }}
                   </p>
                 </button>
@@ -853,7 +853,7 @@ onMounted(() => {
                   <span class="text-accent-500 dark:text-accent-400">收货人</span>
                   <span class="truncate font-medium text-accent-900 dark:text-white">{{ activeAddressSummary.headline }}</span>
                 </div>
-                <p class="mt-1 truncate text-[11px] text-accent-500 dark:text-accent-400">{{ activeAddressSummary.detail }}</p>
+                <p class="mt-1 truncate text-caption text-accent-500 dark:text-accent-400">{{ activeAddressSummary.detail }}</p>
               </template>
               <div v-else class="flex items-center justify-between gap-2 text-amber-700 dark:text-amber-300">
                 <span>请先选择或确认收货地址</span>
@@ -871,7 +871,7 @@ onMounted(() => {
             <div class="flex items-baseline justify-between border-t border-accent-100 pt-3 dark:border-dark-800">
               <div class="text-xs text-accent-500 dark:text-accent-400">
                 参考商品合计
-                <span v-if="selectedEstimatedTotal.partial" class="block text-[11px] text-amber-700 dark:text-amber-300">含未标价规格，以预览为准</span>
+                <span v-if="selectedEstimatedTotal.partial" class="block text-caption text-amber-700 dark:text-amber-300">含未标价规格，以预览为准</span>
               </div>
               <span class="text-lg font-bold tabular-nums text-accent-950 dark:text-white">
                 {{ selectedEstimatedTotal.hasAny ? moneyYuan(selectedEstimatedTotal.amount) : '以预览为准' }}
@@ -887,7 +887,7 @@ onMounted(() => {
               <PhShoppingCart :size="16" aria-hidden="true" />
               {{ actionBusy ? '处理中…' : '预览订单与运费' }}
             </button>
-            <p class="text-center text-[11px] text-accent-500 dark:text-accent-400">
+            <p class="text-center text-caption text-accent-500 dark:text-accent-400">
               先获取 1688 实时商品金额与运费，核对无误后再创建订单。
             </p>
           </template>
@@ -995,7 +995,7 @@ onMounted(() => {
                   </span>
                   <button
                     type="button"
-                    class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-accent-600 hover:bg-accent-200/70 dark:text-accent-300 dark:hover:bg-dark-700"
+                    class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-caption text-accent-600 hover:bg-accent-200/70 dark:text-accent-300 dark:hover:bg-dark-700"
                     :aria-label="`复制订单号 ${num}`"
                     @click="copyOrderNumber(num)"
                   >
@@ -1151,7 +1151,7 @@ onMounted(() => {
               已付款
             </button>
           </div>
-          <p class="text-[11px] text-accent-500 dark:text-accent-400">付款后点「刷新状态」同步额度</p>
+          <p class="text-caption text-accent-500 dark:text-accent-400">付款后点「刷新状态」同步额度</p>
         </div>
       </template>
 
@@ -1182,7 +1182,7 @@ onMounted(() => {
               />
               <p class="line-clamp-2 font-semibold text-accent-950 dark:text-white">{{ row.preview.title }}</p>
             </div>
-            <span class="shrink-0 rounded-sm bg-accent-100 px-2 py-0.5 text-[11px] font-medium text-accent-700 dark:bg-dark-800 dark:text-accent-200">
+            <span class="shrink-0 rounded-sm bg-accent-100 px-2 py-0.5 text-caption font-medium text-accent-700 dark:bg-dark-800 dark:text-accent-200">
               {{ row.order_status || stateLabels[row.state] || row.state }}
             </span>
           </div>
@@ -1192,10 +1192,10 @@ onMounted(() => {
             <span class="font-semibold tabular-nums text-accent-950 dark:text-white">{{ money(row.preview.total_fen) }}</span>
           </div>
 
-          <p v-if="row.order_numbers.length" class="break-all font-mono text-[11px] text-accent-600 dark:text-accent-300">
+          <p v-if="row.order_numbers.length" class="break-all font-mono text-caption text-accent-600 dark:text-accent-300">
             单号：{{ row.order_numbers.join('、') }}
           </p>
-          <div class="flex flex-wrap items-center gap-2 text-[11px] text-accent-500 dark:text-accent-400">
+          <div class="flex flex-wrap items-center gap-2 text-caption text-accent-500 dark:text-accent-400">
             <span>{{ formatTime(row.created_at) }}</span>
             <span
               v-if="row.quota_credited"
@@ -1208,7 +1208,7 @@ onMounted(() => {
           <div class="flex flex-wrap items-center gap-1.5 pt-1">
             <button
               type="button"
-              class="btn btn-outline btn-xs !px-2 text-[11px]"
+              class="btn btn-outline btn-xs !px-2 text-caption"
               @click="handleInspectFromDrawer(row)"
             >
               查看详情
@@ -1216,7 +1216,7 @@ onMounted(() => {
             <button
               v-if="['created', 'unknown', 'submitting', 'closed'].includes(row.state)"
               type="button"
-              class="btn btn-outline btn-xs !px-2 text-[11px]"
+              class="btn btn-outline btn-xs !px-2 text-caption"
               :disabled="actionBusy || recordBusyId === row.id"
               @click="directStore.handleReconcile(row)"
             >
@@ -1225,7 +1225,7 @@ onMounted(() => {
             <button
               v-if="row.state === 'created' && !isRecordPaid(row)"
               type="button"
-              class="btn btn-outline btn-xs !px-2 text-[11px]"
+              class="btn btn-outline btn-xs !px-2 text-caption"
               :disabled="actionBusy || recordBusyId === row.id"
               @click="directStore.handleCashier(row)"
             >

@@ -245,4 +245,4 @@ def test_tool_discovery_filters_low_score_description_noise():
     assert exact_mix == ["draft_read", "category_match_batch", "draft_pricing_preview"]
     attrs = match_tool_queries(None, ["category attributes query 属性定义"], corpus)
     assert {"category_attributes_query", "category_attribute_values_query"} <= set(attrs)
-    assert not ({"research_hot_products_search", "online_products_change", "order_fulfillment_read"} & set(attrs))
+    assert not ({"online_products_change", "order_fulfillment_read"} & set(attrs))
