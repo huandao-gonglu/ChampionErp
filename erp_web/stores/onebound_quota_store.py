@@ -651,7 +651,7 @@ class OneBoundQuotaStore:
             "initial_grant": max(0, int(initial_grant)),
         }
 
-    def read_entries(self, key_fp: str, *, member_id: str | None = None, limit: int = 500) -> list[dict]:
+    def read_entries(self, key_fp: str, *, member_id: str | None = None, limit: int = 500, offset: int = 0) -> list[dict]:
         if not key_fp:
             return []
         limit = max(1, min(2000, int(limit)))
@@ -659,14 +659,14 @@ class OneBoundQuotaStore:
             if member_id is None:
                 rows = conn.execute(
                     "SELECT id, member_id, kind, category, amount, ref, note, created "
-                    "FROM quota_entries WHERE key_fp=? ORDER BY created DESC, rowid DESC LIMIT ?",
-                    (key_fp, limit),
+                    "FROM quota_entries WHERE key_fp=? ORDER BY created DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (key_fp, limit, offset),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT id, member_id, kind, category, amount, ref, note, created "
-                    "FROM quota_entries WHERE key_fp=? AND member_id=? ORDER BY created DESC, rowid DESC LIMIT ?",
-                    (key_fp, member_id, limit),
+                    "FROM quota_entries WHERE key_fp=? AND member_id=? ORDER BY created DESC, rowid DESC LIMIT ? OFFSET ?",
+                    (key_fp, member_id, limit, offset),
                 ).fetchall()
         return [
             {

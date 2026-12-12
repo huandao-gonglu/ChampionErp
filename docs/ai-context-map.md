@@ -85,6 +85,8 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 
 - `accounts.py` 是交互式管理员初始化入口，先备份现有数据库、配置和素材；原目录绑定初始管理员，业务 ID 不变。账号库为根目录 `accounts.sqlite3`，新用户空间位于 `users/<id>/`。部署见[账号版本切换](server-deployment.md#账号切换记录)。
 - `schemas/accounts.py`、`stores/account_store.py`、`services/account_service.py` 分别持有账号形状、SQLite 事实与 Argon2/限流业务。账号路由经 `account_facade.py` 编排，不加入模型工具清单。
+- 账号库 v2 迁移保留用户和会话，从现存会话补录最近登录时间。账号中心经 `/api/account/devices` 仅展示本人有效登录的设备类别、时间和当前标记。退出其他设备保留当前登录，管理员强制下线只针对普通用户。两者均按被撤销的登录通知 New API，失败进入重试队列。
+- 管理员经 `/api/admin/events` 查询操作记录，时间区间含起点、不含终点。用户管理操作和记录在账号库同一事务写入。万邦余额实际改变、企业共享配置或图片托管保存成功后由门面另记结果。配置只记录操作类别，不保存请求体、凭据或配置值。
 - 公开注册发码由 `services/registration_verification.py` 校验 Turnstile 后发送 SMTP 邮件，账号库在建号事务内消费验证码；管理员建号仍走独立的角色校验入口。
 - `schemas/newapi.py` 持有交接的共享形状；`services/newapi_bridge.py` 处理固定 New API 服务的自动登录票据、敏感验证与账号联动；`newapi_http.py` 是不记录凭据或票据的账号控制面传输，不使用业务请求历史。普通入口经当前会话与 CSRF 签发 60 秒票据，通过来源绑定的表单 POST 自动建立原生会话；Electron 主进程经本机一次性页面交接。敏感操作仍需重新验证 ERP 密码，已有 New API MFA 不降级。
 - 普通退出和已登录时切换账号先核实当前会话的 New API 撤销回执，成功才结束 ERP 登录；失败保留本次登录，由用户重试。未配置 New API 时只执行本地退出。普通退出不入队。改密和启停通知以及升级前遗留的待办仍由账号扫描器重试（默认 30 秒）。个人账号页面只读取本人待同步状态。内部交换、会话核验和运营绑定查询只接受独立服务凭据，不接受浏览器 Cookie；不实例化个人业务上下文。
@@ -99,7 +101,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 
 `ConfigStore` 统一持有应用、店铺、跨境巴士、订单回调和微信绑定的授权读写入口；
 密钥本体集中于主库 `store_auth` / `runtime_secrets`，业务 Store 不保存重复凭据。
-1688 企业自用应用、跨境 ERP 服务商应用及跨境巴士企业密钥由管理员在「系统设置 → 管理员共享设置」维护，保存至根库
+1688 企业自用应用、跨境 ERP 服务商应用及跨境巴士企业密钥由管理员在「系统设置 → 企业共享配置」维护，保存至根库
 `runtime_secrets / enterprise_applications / active`；尚未保存时可读取后端环境变量或既有根库凭据。
 `ConfigStore.crossborderbus_credentials/save_crossborderbus_credentials` 负责企业密钥与用户授权绑定，
 首次管理员保存会显式接管当前配置。凭据变化使用新的配置代次，旧 Token、待完成授权及 `app_uid` 失效，换回旧密钥也须重新授权。已有主库密钥保留读取及同值配置升级能力。
@@ -111,11 +113,11 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 调用 `assert_credentials_migrated`，拒绝未迁移布局。存储清单、迁移与恢复边界见
 [配置与授权存储](configuration-storage.md)。
 
-### 管理员共享设置与个人费率
+### 企业共享配置与个人费率
 
 - `AccountRuntime.context_for` 将每个空间的 `ConfigStore.shared_config` 和 `AppContext.shared_paths` 绑定到根配置与路径，客户端不能选择共享 owner。汇率 API 配置、禁售名单、企业应用、共享 Gemini Canvas 地址与图片托管（S3）使用此共享来源。个人核价模板、手动汇率、店铺授权与 Mercado 应用配置仍由个人持有。
 - GET/POST `/api/admin/settings` 经 `managed_settings_facade`、`schemas/managed_settings.py` 和 `ConfigStore.managed_settings/save_managed_settings` 管理企业应用、汇率 API 与共享 Gemini Canvas 修图项目地址（`gemini_canvas_url`）；请求带配置 revision，冲突拒绝整次更新。企业密钥只返回是否配置。通用设置和 AI 设置不能改写汇率 API、共享 Canvas 地址或图片托管，普通配置视图不下发汇率地址与图片托管；汇率缓存记录来源，切换 API 不复用旧来源缓存。
-- 管理员共享图片托管（S3）由 `ConfigStore.shared_config` 统一持久化于根配置及根库 `runtime_secrets`；`POST /api/image-hosting/{save,default,delete,test}` 校验管理员角色并写入根配置，普通账号的 `save_app_config` 不落盘共享 S3 配置或凭据。普通账号调用 `GET /api/image-hosting` / `settings.image_hosting` 仅返回当前默认目标的脱敏公开状态，不暴露上传端点、桶名、前缀或备选配置。前端入口位于「系统设置 → 管理员共享设置」（`SystemSettingsPanel.vue` 挂载 `ImageHostingSettingsPanel.vue`），已移除「授权配置 → 图片托管」旧页签。
+- 管理员共享图片托管（S3）由 `ConfigStore.shared_config` 统一持久化于根配置及根库 `runtime_secrets`；`POST /api/image-hosting/{save,default,delete,test}` 校验管理员角色并写入根配置，普通账号的 `save_app_config` 不落盘共享 S3 配置或凭据。普通账号调用 `GET /api/image-hosting` / `settings.image_hosting` 仅返回当前默认目标的脱敏公开状态，不暴露上传端点、桶名、前缀或备选配置。前端入口位于「系统设置 → 企业共享配置」（`SystemSettingsPanel.vue` 挂载 `ImageHostingSettingsPanel.vue`），已移除「授权配置 → 图片托管」旧页签。
 - `AppContext.tariffs` 装配 `TariffSettingsService`。共享费率位于根 `data/tariffs`，普通用户覆盖位于其空间 `data/tariffs`，根管理员的个人覆盖位于 `data/personal-tariffs`。按平台选择来源，未自定义者自动跟随；自定义表记录 `customized_from`，管理员版本改变时提示更新，用户显式确认覆盖后恢复跟随，原版本文件保留。
 - GET `/api/shipping/tariffs`、POST `/import` 与 `/upgrade` 位于 `pricing_workspace_routes`。仅管理员可写 shared scope，所有用户可写 personal scope。导入复用模块 XLSX 解析和差异比较，限制文件/解压大小，校验表头、单位、明确数值和完整规则，失败保留生效版本。预览后显式发布，写入与升级均核对预期版本，尚未生效日期拒绝发布。
 - 核价 `ShippingModule`、Yandex 发布仓运输模式和 `draft_pricing._pricing_environment` 使用同一份有效费率来源；单次核价固定快照，更新后旧预览须重算。发布校验会比较已保存报价的运费版本与当前有效版本，单次 SKU 批次由 `PublishValidationSession` 固定版本读取，历史报价保留展示。当前导入支持 Yandex FBS 与 Ozon OGL，Mercado 按个人店铺授权调用远端试算。
@@ -131,7 +133,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 
 万邦卡发起授权后，用户粘贴万邦回跳地址至 `POST /api/alibaba/authorization/onebound/complete`。完成入口只使用当前登录账号的待完成记录，按企业配置核对固定回跳地址与 `state`，兑换一次性授权码后用外层 `access_token` 核对 1688 会员 ID 和登录名。核验成功后将 Token、身份和有效期保存至该用户的 `onebound` 凭据，并为新买家发放一次默认基础额度。等待网络期间允许发起新授权，迟到回执须通过凭据快照校验才能写入。旧 Session 凭据保留原协议。
 
-万邦两层额度与持久化状态由企业共享库 `stores/onebound_quota_store.py`（`shared_paths.data_dir / onebound-quota.sqlite3`，schema v2，含 `grant/earn/spend/adjust` 流水）和 `services/onebound_quota_service.py` 维护：`onebound_api_transport.py` 通过 `RequestContext.before_send` 原子执行平台层（Key 停用/过期/每日上限与 `max(50, max×5%)` 保留额度）与买家层（按企业 Key 指纹 + `member_id` 共用余额）先扣后发，`trade`/`auth` 始终放行并记账，`collect` 余额不足或触达保留线时本地拒绝；响应中的 `api_info` 按白名单更新快照；自采购服务与独立万邦直购服务在免密支付成功或对账确认已付款时按 `floor(实付元) × 2` 幂等入账（不扣回）；管理员在「用户管理」页经 `GET /api/admin/users`（只读查看各用户万邦绑定与余额，不给未登录账号建库）和 `POST /api/admin/users/onebound-quota` 按目标余额写入 `adjust` 差值流水；`shop_bind_list` 对同一买家 10 分钟限频一次；管理员通过 `POST /api/alibaba/onebound/key/restore` 或在 `/api/admin/settings` 更新/提交万邦 Key/Secret 时同步清除 4016/4007/4005 持久停用、已过期的 `key_snapshots.expires` 快照、当日限流冷却与内存熔断；页面与 AI 共用 `BusinessQuery` `alibaba.onebound_quota`。
+万邦两层额度与持久化状态由企业共享库 `stores/onebound_quota_store.py`（`shared_paths.data_dir / onebound-quota.sqlite3`，schema v2，含 `grant/earn/spend/adjust` 流水）和 `services/onebound_quota_service.py` 维护：`onebound_api_transport.py` 通过 `RequestContext.before_send` 原子执行平台层（Key 停用/过期/每日上限与 `max(50, max×5%)` 保留额度）与买家层（按企业 Key 指纹 + `member_id` 共用余额）先扣后发，`trade`/`auth` 始终放行并记账，`collect` 余额不足或触达保留线时本地拒绝；响应中的 `api_info` 按白名单更新快照；自采购服务与独立万邦直购服务在免密支付成功或对账确认已付款时按 `floor(实付元) × 2` 幂等入账（不扣回）；管理员在「账号中心 → 用户管理」经 `GET /api/admin/users`（只读查看各用户万邦绑定与余额，不给未登录账号建库）和 `POST /api/admin/users/onebound-quota` 按目标余额写入 `adjust` 差值流水；`shop_bind_list` 对同一买家 10 分钟限频一次；管理员通过 `POST /api/alibaba/onebound/key/restore` 或在 `/api/admin/settings` 更新/提交万邦 Key/Secret 时同步清除 4016/4007/4005 持久停用、已过期的 `key_snapshots.expires` 快照、当日限流冷却与内存熔断；页面与 AI 共用 `BusinessQuery` `alibaba.onebound_quota`，支持按买家分页读取流水，普通用户仅能读取当前授权买家。
 
 独立 1688 万邦直购由 `stores/alibaba_direct_purchase_store.py`（独立库 `data/alibaba-direct-purchases.sqlite3`）、`services/alibaba_direct_purchase_service.py`、`facades/alibaba_direct_purchase_facade.py` 与 `http_route_units/alibaba_direct_purchase_routes.py` 实现，前端入口为左侧独立 Tab `directPurchase`（`AlibabaDirectPurchaseView.vue`，面向所有登录用户）。经 `alibaba_onebound_runtime_config` 固定走万邦企业 Key + 当前已核验买家的万邦授权（经 `onebound_trade_ready` 统一校验，支持自助授权 `access_token` 与历史已核验 `session`），支持多 SKU 复选、1688 地址选取及手动输入/解析地址、预览下单与收银台/免密付款；不导入也不写入 `ProductStore`、订单、履约或 AI 工具目录（覆盖清单标记为 `internal_only`，GET 入口在 `business_query_inventory.py` 登记为个人万邦直购边界）。
 
@@ -190,7 +192,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 前端 `modelRequiresDesktop` 据此直接提交；没有或多台在线桌面时走桌面交接（AI 工具经 `waiting_desktop` 自动唤起桌面等待，失败才返回 AI）。审批恢复与
 `/api/image-processing/continue` 不使用代执行。回归见 `tests/test_desktop_split.py` 与 `tests/test_chat_image_processing.py`。
 
-Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`canvas_managed=True`，自动匹配跳过，需显式绑定到 `image.translate`）展示于「授权配置 → AI 模型」左侧列表；支持在设置卡中直接选择图片模型（默认且当前实测可用 `gemini-3.1-flash-image-preview`，并支持自定义模型名）与思考深度（`thinking_level`：留空默认启用推荐的 `high` 视觉自检，或显式选 `high` / `minimal`），由 `erp_shared/browser_ai.py` 声明能力目录并经 `ai_model_config.public_ai_config` 下发，`LocalConfig.model()` 作为业务字段保留且不影响 `local_config_fingerprint`；桌面端执行 `canvas.edit` 时默认传 `responseModalities=["IMAGE"]` 与 `maxOutputTokens=32768`，按需写入 `imageConfig.aspectRatio` 与 `thinkingConfig.thinkingLevel`，偶发 `MAX_TOKENS` / `STOP` 无图时原地静默兜底重试 1 次，失败态仍经 `DesktopReply.trace` 透传并落盘到批次失败项。其修图项目地址（`canvas_url`）由管理员在「系统设置 → 管理员共享设置」（`/api/admin/settings`）统一维护并经根库 `ConfigStore.gemini_canvas_url()` 下发，桌面端 `LocalConfig.model()` 经 `erp_shared.browser_ai.normalize_canvas_url` 白名单校验后生效（不破坏用户本机代理的 `local_config_fingerprint`）。Electron `embedded-browser.cjs` 按 ERP 账号哈希持久化多 Google 账号分区与元数据（兼容承接旧 `canvas` 分区，写回加锁重读防并发覆盖，配置文件损坏/不可读时拒绝覆盖原文件，支持原子 `only_if_exists`、邮箱去重延迟清理在用旧分区与空闲保活 5 分钟），桌面端提供 `canvas.accounts` / `canvas.account.login` / `canvas.account.logout` / `canvas.account.toggle` 与后端 `/api/ai-config/canvas/account-{login,logout,toggle}`；登录态校验提取 Google 邮箱与名称，取消登录先核对 Python 侧在途/抢占/独占槽位与 Electron 侧任务未占用再彻底清空对应分区存储；多启用账号默认回落 `canvas` 会话，单账号上限 2 路、总护栏 8 路并经 `AdaptiveAccountPool` 做阶梯退避与 AIMD 缩放；多账号预检与修图非末位尝试均以非交互模式运行（多账号冷启动预检单次预览等待 30 秒，遇准备失败/超时关闭旧页自动重开重试 1 次并记录诊断日志，共享应用确认框点击后仍无预览时每 5 秒补点一次），遇 `CanvasLoginRequired` 落盘 `login_required`（调度自动跳过，配置页顶部/Tab/侧栏与账号卡均醒目列出过期邮箱并支持一键重登及手动刷新）并立即释放失败页，遇准备失败/超时及 429/401 自动切换下一账号，仅全部过期或最后候选才允许单次交互登录；`owner_hash` 变化时自动清空常驻执行器内上一个 ERP 账号的限流与热页缓存；Canvas 请求过滤 `thought` 中间图并在单图模式收敛至最后一张有效终图，同时提取轻量执行追踪（`actual_model_version`、`thought_summary`、`thought_image_count`、`has_thought_signature`、`usage`、`attempts`/`retried_reasons`），兼容中英文共享应用确认弹窗、HTTP 401 非 JSON 自动重登与 `AbortSignal.timeout`。网页端只读展示在线桌面账号摘要，任何配置/账号操作均经 `launchDesktop` 唤起桌面端。
+Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`canvas_managed=True`，自动匹配跳过，需显式绑定到 `image.translate`）展示于「授权配置 → AI 模型」左侧列表；支持在设置卡中直接选择图片模型（默认且当前实测可用 `gemini-3.1-flash-image-preview`，并支持自定义模型名）与思考深度（`thinking_level`：留空默认启用推荐的 `high` 视觉自检，或显式选 `high` / `minimal`），由 `erp_shared/browser_ai.py` 声明能力目录并经 `ai_model_config.public_ai_config` 下发，`LocalConfig.model()` 作为业务字段保留且不影响 `local_config_fingerprint`；桌面端执行 `canvas.edit` 时默认传 `responseModalities=["IMAGE"]` 与 `maxOutputTokens=32768`，按需写入 `imageConfig.aspectRatio` 与 `thinkingConfig.thinkingLevel`，偶发 `MAX_TOKENS` / `STOP` 无图时原地静默兜底重试 1 次，失败态仍经 `DesktopReply.trace` 透传并落盘到批次失败项。其修图项目地址（`canvas_url`）由管理员在「系统设置 → 企业共享配置」（`/api/admin/settings`）统一维护并经根库 `ConfigStore.gemini_canvas_url()` 下发，桌面端 `LocalConfig.model()` 经 `erp_shared.browser_ai.normalize_canvas_url` 白名单校验后生效（不破坏用户本机代理的 `local_config_fingerprint`）。Electron `embedded-browser.cjs` 按 ERP 账号哈希持久化多 Google 账号分区与元数据（兼容承接旧 `canvas` 分区，写回加锁重读防并发覆盖，配置文件损坏/不可读时拒绝覆盖原文件，支持原子 `only_if_exists`、邮箱去重延迟清理在用旧分区与空闲保活 5 分钟），桌面端提供 `canvas.accounts` / `canvas.account.login` / `canvas.account.logout` / `canvas.account.toggle` 与后端 `/api/ai-config/canvas/account-{login,logout,toggle}`；登录态校验提取 Google 邮箱与名称，取消登录先核对 Python 侧在途/抢占/独占槽位与 Electron 侧任务未占用再彻底清空对应分区存储；多启用账号默认回落 `canvas` 会话，单账号上限 2 路、总护栏 8 路并经 `AdaptiveAccountPool` 做阶梯退避与 AIMD 缩放；多账号预检与修图非末位尝试均以非交互模式运行（多账号冷启动预检单次预览等待 30 秒，遇准备失败/超时关闭旧页自动重开重试 1 次并记录诊断日志，共享应用确认框点击后仍无预览时每 5 秒补点一次），遇 `CanvasLoginRequired` 落盘 `login_required`（调度自动跳过，配置页顶部/Tab/侧栏与账号卡均醒目列出过期邮箱并支持一键重登及手动刷新）并立即释放失败页，遇准备失败/超时及 429/401 自动切换下一账号，仅全部过期或最后候选才允许单次交互登录；`owner_hash` 变化时自动清空常驻执行器内上一个 ERP 账号的限流与热页缓存；Canvas 请求过滤 `thought` 中间图并在单图模式收敛至最后一张有效终图，同时提取轻量执行追踪（`actual_model_version`、`thought_summary`、`thought_image_count`、`has_thought_signature`、`usage`、`attempts`/`retried_reasons`），兼容中英文共享应用确认弹窗、HTTP 401 非 JSON 自动重登与 `AbortSignal.timeout`。网页端只读展示在线桌面账号摘要，任何配置/账号操作均经 `launchDesktop` 唤起桌面端。
 
 `source_collect_workflows.collect_browser_url` 调用本机 `collect.read`，后端才读目标商品、
 规范化、登记图片并经 `ProductStore` 保存。采集页面按已保存 URL 的方式执行。浏览器采集由桌面打开商品页，1688 API 采集由后端解析商品编号并使用当前账号授权。独立接口 `/api/collect-1688` 仍支持显式提交 URL 与模式。
@@ -1596,7 +1598,7 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   上传、公开读取与清理分开报告，测试结果绑定配置版本，不静默保存未保存表单。
   测试结果记录上传和匿名检查是否已执行；PUT 发送前被拦截时跳过匿名 GET 与
   DELETE，不声称有残留对象。PUT 后 HEAD 失败仍尝试精确清理本次测试 key。
-- `front/src/components/auth/ImageHostingSettingsPanel.vue`：挂载于「系统设置 → 管理员共享设置」（仅管理员可见），提供列表、凭据表单、
+- `front/src/components/auth/ImageHostingSettingsPanel.vue`：挂载于「系统设置 → 企业共享配置」（仅管理员可见），提供列表、凭据表单、
   默认项与显式测试。复用 WorkspaceDialog，提交中禁止关闭和重复提交；修改表单后
   旧测试结果失效。高级设置提供可取消的“移除已保存凭据”，保存时一次移除两项；
   默认配置须先解除默认，普通输入留空保留原凭据。

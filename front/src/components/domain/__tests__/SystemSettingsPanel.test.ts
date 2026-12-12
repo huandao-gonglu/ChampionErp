@@ -196,7 +196,7 @@ describe('系统设置入口与同步间隔', () => {
     expect(wrapper.text()).toContain('保存失败')
     expect(wrapper.get('#orders-auto-sync-hours').element).toHaveProperty('value', '24')
   })
-  it('管理员共享设置包含图片托管，仅管理员可见并按需加载', async () => {
+  it('企业共享配置包含图片托管，仅管理员可见并按需加载', async () => {
     const account = useAccountStore()
     account.user = { id: 'u1', email: 'user@example.com', display_name: '普通用户', role: 'user', status: 'enabled', created_at: 0, updated_at: 0 }
     const userRoute = reactive({ query: { settings_section: 'managed' } })
@@ -216,7 +216,7 @@ describe('系统设置入口与同步间隔', () => {
     adminRoute.query.settings_section = 'managed'
     await flushPromises()
     expect(adminWrapper.get('#system-settings-tab-managed').attributes('aria-selected')).toBe('true')
-    expect(adminWrapper.get('#system-settings-panel-managed').text()).toContain('管理员共享设置')
+    expect(adminWrapper.get('#system-settings-panel-managed').text()).toContain('企业共享配置')
     expect(adminWrapper.get('#system-settings-panel-managed').text()).toContain('图片托管（管理员共享）')
     expect(loadImageHosting).toHaveBeenCalledTimes(1)
   })
@@ -273,7 +273,7 @@ describe('系统设置入口与同步间隔', () => {
     expect(header().find('button.page-save-btn').exists()).toBe(false)
   })
 
-  it('管理员共享设置通过吸顶保存按钮提交时，在顶栏实时展示保存中、已保存与错误反馈', async () => {
+  it('企业共享配置通过吸顶保存按钮提交时，在顶栏实时展示保存中、已保存与错误反馈', async () => {
     const account = useAccountStore()
     account.user = { id: 'a1', email: 'admin@example.com', display_name: '管理员', role: 'admin', status: 'enabled', created_at: 0, updated_at: 0 }
     let resolveSave!: (value: Awaited<ReturnType<typeof saveManagedSettings>>) => void

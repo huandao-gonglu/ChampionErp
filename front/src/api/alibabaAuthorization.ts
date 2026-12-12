@@ -20,8 +20,8 @@ export async function completeAlibabaAuthorization(callbackUrl: string, provider
 export async function bindSelfUseToken(accessToken: string): Promise<BackendAlibabaAuthorizationStatus> {
   return (await apiClient.post(authPath + '/self-use-token', { access_token: accessToken })).data
 }
-export async function fetchOneBoundQuota(): Promise<OneBoundQuotaView> {
-  return (await apiClient.get('/api/business-queries/alibaba.onebound_quota')).data
+export async function fetchOneBoundQuota(params?: { entry_member_id: string; entry_offset: number; entry_limit: number }): Promise<OneBoundQuotaView> {
+  return (await apiClient.get('/api/business-queries/alibaba.onebound_quota', { params })).data
 }
 export async function restoreOneBoundKey(): Promise<{ ok: boolean; restored: boolean; quota: OneBoundQuotaView }> {
   return (await apiClient.post('/api/alibaba/onebound/key/restore', {})).data

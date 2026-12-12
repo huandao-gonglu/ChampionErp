@@ -301,6 +301,9 @@ def build_quota_view(
     authorized: bool,
     member_id: str,
     account_name: str,
+    entry_member_id: str = "",
+    entry_offset: int = 0,
+    entry_limit: int = 500,
     now: float | None = None,
 ) -> OneBoundQuotaView:
     api_key = str(application.get("api_key") or "").strip()
@@ -328,11 +331,15 @@ def build_quota_view(
             else []
         )
         key_status = store.read_key_status(fp, configured=configured, initial_grant=initial_grant, now=now)
-        entries = store.read_entries(fp) if configured and fp else []
+        selected_member = entry_member_id or None
     else:
         buyers = [buyer] if buyer is not None else []
         key_status = None
-        entries = store.read_entries(fp, member_id=member) if configured and fp and member else []
+        if entry_member_id and entry_member_id != member:
+            raise ValueError("只能查看当前授权买家的流水。")
+        selected_member = member
+    entries = (store.read_entries(fp, member_id=selected_member, limit=entry_limit, offset=entry_offset)
+               if configured and fp and (is_admin or member) else [])
     return {
         "ok": True,
         "configured": configured,

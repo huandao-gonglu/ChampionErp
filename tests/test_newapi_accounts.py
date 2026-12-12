@@ -166,6 +166,18 @@ def test_logout_requires_ack_and_only_retries_the_current_session(bridge_http, m
     assert runtime.store.newapi_pending() == []
 
 
+def test_logout_others_syncs_only_other_logins(bridge_http):
+    url, runtime, login, peer = bridge_http
+    current, other = login(), login()
+    session = runtime.store.session(other.cookies.get("champion_session"))
+    response = current.post(url + "/api/account/logout-others", json={}, timeout=5)
+    assert response.json() == {"ok": True, "count": 1, "newapi_sync_pending": False}
+    assert peer["synced"] == [{"user_id": session.user["id"], "action": "revoke",
+                               "session_ref": runtime.store.newapi_session_ref(session.token_hash)}]
+    assert current.get(url + "/api/account/session").json()["user"]["id"] == session.user["id"]
+    assert other.get(url + "/api/account/session").json()["user"] is None
+
+
 def test_account_page_and_logout_do_not_process_others_pending_notifications(bridge_http):
     url, runtime, login, peer = bridge_http
     user = register(url)
@@ -196,8 +208,11 @@ def test_switch_account_requires_old_session_logout_ack(bridge_http):
     assert client.get(url + "/api/account/session").json()["user"]["id"] == original
     with runtime.store._connection() as db:
         assert db.execute("SELECT count(*) FROM sessions WHERE user_id=?", (user["id"],)).fetchone()[0] == 0
+    assert runtime.store.by_email(user["email"])["last_login_at"] is None
     peer["fail_sync"] = False
-    assert client.post(url + "/api/account/login", json=credentials).status_code == 200
+    result = client.post(url + "/api/account/login", json=credentials)
+    assert result.status_code == 200
+    assert result.json()["user"]["last_login_at"] == runtime.store.by_email(user["email"])["last_login_at"] > 0
     assert client.get(url + "/api/account/session").json()["user"]["id"] == user["id"]
     assert runtime.store.newapi_pending() == []
 

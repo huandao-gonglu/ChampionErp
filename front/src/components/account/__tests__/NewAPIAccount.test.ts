@@ -2,12 +2,12 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import NewAPIAccount from '../NewAPIAccount.vue'
-import PersonalAccountView from '@/views/account/PersonalAccountView.vue'
+import AccountCenterView from '@/views/account/AccountCenterView.vue'
 import { useAccountStore } from '@/stores/account'
 import { authorizeNewAPI, fetchNewAPIInfo, previewNewAPI, launchNewAPI, logoutAccount } from '@/api/accounts'
 
 const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
-vi.mock('vue-router', () => ({ useRoute: () => route }))
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({}) }))
 vi.mock('@/api/accounts', () => ({ authorizeNewAPI: vi.fn(), fetchNewAPIInfo: vi.fn(), previewNewAPI: vi.fn(), launchNewAPI: vi.fn(), logoutAccount: vi.fn() }))
 beforeEach(() => {
   route.query = {}
@@ -19,7 +19,9 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks())
 const render = () => mount(NewAPIAccount)
 
-it('从 ERP 点击后直接 POST 当前会话的一次性票据，不要求输入或确认关联码', async () => {
+it.each([
+  ['API Key 管理', 'keys'], ['钱包与充值', 'wallet'], ['用量账单', 'usage'],
+])('从 ERP 点击「%s」后直接打开对应服务，不要求输入关联码', async (label, target) => {
   vi.mocked(launchNewAPI).mockResolvedValue({ ok: true, url: 'http://localhost:13000/api/erp/login', ticket: 'short-once-ticket', expires_at: 9999999999 })
   const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function(this: HTMLFormElement) {
     expect(this.method).toBe('post')
@@ -28,8 +30,9 @@ it('从 ERP 点击后直接 POST 当前会话的一次性票据，不要求输�
   })
   const view = render(); await flushPromises()
   expect(view.find('input').exists()).toBe(false)
-  await view.find('[data-test="newapi-open"]').trigger('click'); await flushPromises()
-  expect(launchNewAPI).toHaveBeenCalledWith('keys')
+  await view.findAll('button').find(item => item.text() === label)!.trigger('click')
+  await flushPromises()
+  expect(launchNewAPI).toHaveBeenCalledWith(target)
   expect(submit).toHaveBeenCalledOnce()
   expect(authorizeNewAPI).not.toHaveBeenCalled()
   submit.mockRestore();view.unmount()
@@ -68,7 +71,7 @@ it('同步尚未完成时展示待重试状态', async () => {
 
 it('退出未确认时在个人账号页显示错误并允许再次点击退出', async () => {
   vi.mocked(logoutAccount).mockRejectedValue(new Error('未收到 New API 的退出确认，ERP 仍保持登录，请重新退出。'))
-  const view = mount(PersonalAccountView, { global: { stubs: { RouterLink: true, NewAPIAccount: true } } })
+  const view = mount(AccountCenterView, { global: { stubs: { PersonalAccountView: true } } })
   const button = view.findAll('button').find(item => item.text() === '退出登录')!
   await button.trigger('click')
   await flushPromises()

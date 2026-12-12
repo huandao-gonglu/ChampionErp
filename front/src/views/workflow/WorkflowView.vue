@@ -20,8 +20,7 @@ import {
   PhX,
 } from '@phosphor-icons/vue'
 import AppSidebar from '@/components/layout/AppSidebar.vue'
-import AccountUsersView from '@/views/account/AccountUsersView.vue'
-import PersonalAccountView from '@/views/account/PersonalAccountView.vue'
+import AccountCenterView from '@/views/account/AccountCenterView.vue'
 import AuthSettingsPanel from '@/components/auth/AuthSettingsPanel.vue'
 import DraftCategoryWorkspace from '@/views/workflow/DraftCategoryWorkspace.vue'
 import DraftPublishPrecheckWorkspace from './DraftPublishPrecheckWorkspace.vue'
@@ -125,9 +124,10 @@ const account = useAccountStore()
 const route = useRoute()
 const router = useRouter()
 const { copied: productIdCopied, copy: copyToClipboard } = useClipboard()
-const navItems = computed(() => workflowNavItems.filter(item => !item.adminOnly || account.isAdmin))
-const activeNav = computed(() => navItems.value.find(item => item.key === route.query.tab)?.key ?? 'dashboard')
-const listWorkspace = computed(() => ['collect', 'publish', 'library', 'drafts', 'onlineProducts', 'adminUsers'].includes(activeNav.value)
+const navItems = workflowNavItems
+const activeNav = computed(() => navItems.find(item => item.key === route.query.tab)?.key ?? 'dashboard')
+const listWorkspace = computed(() => ['collect', 'publish', 'library', 'drafts', 'onlineProducts'].includes(activeNav.value)
+  || (activeNav.value === 'account' && account.isAdmin && !!route.query.account_section)
   || (activeNav.value === 'orders' && !route.query.order))
 const initialStateLoaded = ref(false)
 const editorOpen = ref(false)
@@ -322,7 +322,7 @@ const productEditorMissingSkuCount = computed(() => product.value.skuItems.filte
 const productEditorAttributeCount = computed(() => Object.keys(product.value.attributes || {}).length + Object.keys(product.value.source.attributes || {}).length)
 const productEditorBackLabel = computed(() => {
   if (draftWorkspaceOpen.value) return '返回草稿编辑'
-  const current = navItems.value.find((item) => item.key === activeNav.value)
+  const current = navItems.find((item) => item.key === activeNav.value)
   return current ? `返回${current.title}` : '返回列表'
 })
 const imageEditorTitle = ref('采集箱图片编辑')
@@ -694,7 +694,7 @@ function scheduleIdleDraftCategoryPrefetch(draftId: string) {
 
 async function refreshDomainForNav(key: string) {
   const sequence = ++navigationSequence
-  if (key === 'account' || key === 'adminUsers') return
+  if (key === 'account') return
   if (['dashboard', 'drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'directPurchase'].includes(key)) {
     const configReady = fullStateLoad ?? (settingsLoad ??= store.loadState(true))
     await Promise.all([configReady, store.hydrateTab(key)])
@@ -899,8 +899,7 @@ watch(activeNav, key => {
 
             <TaskQueuePanel v-else-if="activeNav === 'publish'" :initial-task-id="String(route.query.task_id || '')" :initial-source="String(route.query.source || '')" @close-task="closeTaskDetail" />
 
-            <PersonalAccountView v-else-if="activeNav === 'account'" />
-            <AccountUsersView v-else-if="activeNav === 'adminUsers'" />
+            <AccountCenterView v-else-if="activeNav === 'account'" />
             <SystemSettingsPanel v-else-if="activeNav === 'systemSettings'" ref="settingsPage" />
             <OrderCenterPanel v-else-if="activeNav === 'orders'" />
             <OnlineProductsPanel v-else-if="activeNav === 'onlineProducts'" @open-task="openOnlineTask" @open-auth="router.push({ name: 'WorkflowHome', query: { tab: 'auth', auth_section: 'stores' } })" />

@@ -110,6 +110,9 @@ def test_rates_and_forbidden_categories_are_shared_and_user_cannot_overwrite(acc
     runtime.root.db.set_runtime_secret('exchange_rates', 'source', None)
     body['exchange_rates']['exchange_rate_api_url'] = 'https://shared.example/rates'
     post_settings(admin, url, body)
+    changes = admin.get(url + '/api/admin/events?action=settings').json()
+    assert changes['total'] == 1 and changes['items'][0]['detail'] == '保存企业共享配置'
+    assert 'shared.example' not in str(changes)
     assert runtime.root.db.load_exchange_rates()['source'] == previous_api
     context = runtime.context_for(next(row for row in runtime.store.users() if row['id'] == user['id']))
     assert context.user_id == user['id']

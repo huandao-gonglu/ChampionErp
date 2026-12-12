@@ -12,6 +12,12 @@ class NoDataParameters(DataModel):
     pass
 
 
+class QuotaParameters(DataModel):
+    entry_member_id: str = Field(default='', max_length=256)
+    entry_offset: int = Field(default=0, ge=0, le=2_147_483_647)
+    entry_limit: int = Field(default=500, ge=1, le=500)
+
+
 class DraftDataParameters(DataModel):
     draft_id: str = Field(min_length=1, max_length=160)
 
@@ -107,7 +113,7 @@ class DataReadResult(DataModel):
     max_chars: int = 12000
 
 
-__all__ = ['DashboardAnalyticsParameters', 'DataCatalogRequest', 'DataCatalogResult', 'DataReadRequest', 'DataReadResult', 'DataResourceInfo',
+__all__ = ['QuotaParameters', 'DashboardAnalyticsParameters', 'DataCatalogRequest', 'DataCatalogResult', 'DataReadRequest', 'DataReadResult', 'DataResourceInfo',
            'DraftDataParameters', 'DraftImageSetParameters', 'DraftIndexParameters', 'NoDataParameters', 'PricingDataParameters', 'ProductDataParameters', 'ProductIndexParameters']
 
 

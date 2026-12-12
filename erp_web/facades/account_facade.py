@@ -2,7 +2,8 @@
 from http.cookies import SimpleCookie
 import os
 
-from erp_web.schemas.accounts import AccountError, SESSION_COOKIE, SESSION_SECONDS, public_user
+from erp_web.schemas.accounts import AccountError, SESSION_COOKIE, SESSION_SECONDS, public_user, validate_display_name
+from erp_web.services.account_service import login_device
 from erp_web.schemas.newapi import NewAPIConnectionInfo, NewAPIAuthorizationPreview, NewAPILaunch
 from erp_web.services import registration_verification
 from erp_web.services.account_request import account_runtime, client_ip
@@ -56,7 +57,8 @@ def register(handler, body):
 def login(handler, body):
     runtime = account_runtime(handler)
     runtime.service.limit("login", body["email"], client_ip(handler))
-    token, value = runtime.service.login(body)
+    device = login_device(handler.headers.get("User-Agent", ""), handler.headers.get("X-Champion-Client", ""))
+    token, value = runtime.service.login(body, device=device)
     previous = getattr(handler, "account_session", None)
     if previous:
         try:
@@ -66,8 +68,9 @@ def login(handler, body):
             runtime.store.revoke_session(value.token_hash)
             raise
         runtime.disconnect(previous.user["id"], previous.token_hash)
+    last_login_at = runtime.store.confirm_login(value)
     _cookie(handler, token)
-    return {"ok": True, "user": public_user(value.user), "csrf_token": value.csrf_token}
+    return {"ok": True, "user": {**public_user(value.user), "last_login_at": last_login_at}, "csrf_token": value.csrf_token}
 
 
 def logout(handler, body):
@@ -88,56 +91,143 @@ def password(handler, body):
     return {"ok": True, "newapi_sync_pending": runtime.newapi.sync(value.user["id"])}
 
 
-def users(handler, query):
-    _require_session(handler, admin=True)
+def devices(handler, query):
+    value = _require_session(handler)
+    return {"ok": True, "items": account_runtime(handler).store.devices(value)}
+
+
+def _end_logins(runtime, user_id, **scope):
+    revoked = runtime.store.revoke_logins(user_id, **scope)
+    for digest in revoked:
+        runtime.disconnect(user_id, digest)
+    return {"ok": True, "count": len(revoked), "newapi_sync_pending": runtime.newapi.sync(user_id)}
+
+
+def logout_others(handler, body):
+    value = _require_session(handler)
+    return _end_logins(account_runtime(handler), value.user["id"], keep=value.token_hash)
+
+
+def sign_out_user(handler, body):
+    actor = _require_session(handler, admin=True)
+    return _end_logins(account_runtime(handler), body["user_id"], actor_id=actor.user["id"])
+
+
+def rename_self(handler, body):
+    value = _require_session(handler)
+    user = account_runtime(handler).rename(value.user["id"], validate_display_name(body["display_name"]))
+    return {"ok": True, "user": public_user(user)}
+
+
+def rename_user(handler, body):
+    actor = _require_session(handler, admin=True)
+    user = account_runtime(handler).rename(body["user_id"], validate_display_name(body["display_name"]),
+                                          actor_id=actor.user["id"])
+    return {"ok": True, "user": public_user(user)}
+
+
+def _pagination(query):
     try:
         page = int((query.get("page") or ["1"])[0])
         limit = int((query.get("limit") or ["30"])[0])
-        if page < 1 or not 1 <= limit <= 100:
+        if not 1 <= page <= 2_147_483_647 or not 1 <= limit <= 100:
             raise ValueError
     except ValueError as exc:
         raise AccountError("分页参数无效。") from exc
+    return page, limit
+
+
+def admin_events(handler, query):
+    _require_session(handler, admin=True)
+    page, limit = _pagination(query)
+
+    def param(name):
+        return (query.get(name) or [""])[0].strip()
+
+    try:
+        start = int(param("start") or 0)
+        end = int(param("end") or 253402300800)
+        if not 0 <= start < end <= 253402300800:
+            raise ValueError
+    except ValueError as exc:
+        raise AccountError("查询时间范围无效。") from exc
+    return {"ok": True, **account_runtime(handler).store.admin_events(
+        actor=param("actor"), target=param("target"), action=param("action"),
+        start=start, end=end, page=page, limit=limit)}
+
+
+def audit_shared_change(handler, response):
+    """只记录成功写入的配置类别，不复制请求、凭据或回执。"""
+    if response[1] == 200:
+        actor = _require_session(handler, admin=True)
+        detail = {
+            "/api/admin/settings": "保存企业共享配置",
+            "/api/image-hosting/save": "保存图片托管配置",
+            "/api/image-hosting/default": "修改默认图片托管",
+            "/api/image-hosting/delete": "删除图片托管配置",
+        }[handler.path]
+        account_runtime(handler).store.record_admin_event(actor.user["id"], "settings", detail=detail)
+    return response
+
+
+def users(handler, query):
+    _require_session(handler, admin=True)
+    page, limit = _pagination(query)
     runtime = account_runtime(handler)
     raw_rows = runtime.store.users()
     search = (query.get("q") or [""])[0].strip().casefold()
     if search:
         raw_rows = [u for u in raw_rows if search in u["email"] or search in u["display_name"].casefold()]
+    state = (query.get("status") or [""])[0]
+    if state not in {"", "enabled", "disabled"}:
+        raise AccountError("账号状态无效。")
+    counts = {key: sum(u["status"] == key for u in raw_rows) for key in ("enabled", "disabled")}
+    if state:
+        raw_rows = [u for u in raw_rows if u["status"] == state]
     total = len(raw_rows)
     sliced = raw_rows[(page - 1) * limit:page * limit]
     quotas = admin_users_onebound_quotas(runtime, sliced)
     items = [{**public_user(u), "onebound_quota": quotas[u["id"]]} for u in sliced]
-    return {"ok": True, "items": items, "page": page, "limit": limit, "total": total}
+    return {"ok": True, "items": items, "page": page, "limit": limit, "total": total, "counts": counts}
 
 
 def set_onebound_quota(handler, body):
-    _require_session(handler, admin=True)
-    return admin_set_user_onebound_balance(
-        account_runtime(handler),
+    actor = _require_session(handler, admin=True)
+    runtime = account_runtime(handler)
+    result = admin_set_user_onebound_balance(
+        runtime,
         body["user_id"],
         body["target_balance"],
         expected_balance=body.get("expected_balance"),
+        expected_member_id=body.get("expected_member_id"),
         note=body.get("note", ""),
     )
+    if result["changed"]:
+        detail = f"买家 {result['member_id']}，{result['previous_balance']} → {result['balance']} 次"
+        note = body.get("note", "").strip()[:200]
+        runtime.store.record_admin_event(actor.user["id"], "quota", body["user_id"],
+                                         detail + (f"，{note}" if note else ""))
+    return result
 
 
 def create_user(handler, body):
-    _require_session(handler, admin=True)
-    return {"ok": True, "user": account_runtime(handler).service.create(body)}
+    actor = _require_session(handler, admin=True)
+    return {"ok": True, "user": account_runtime(handler).service.create(body, actor_id=actor.user["id"])}
 
 
 def status(handler, body):
-    _require_session(handler, admin=True)
+    actor = _require_session(handler, admin=True)
     runtime = account_runtime(handler)
-    runtime.store.set_status(body["user_id"], body["status"])
+    runtime.store.set_status(body["user_id"], body["status"], actor_id=actor.user["id"])
     if body["status"] == "disabled":
         runtime.disconnect(body["user_id"])
     return {"ok": True, "newapi_sync_pending": runtime.newapi.sync(body["user_id"])}
 
 
 def reset_password(handler, body):
-    _require_session(handler, admin=True)
+    actor = _require_session(handler, admin=True)
     runtime = account_runtime(handler)
-    runtime.service.reset_password(body)
+    runtime.service.reset_password(body, actor_id=actor.user["id"])
     runtime.disconnect(body["user_id"])
     return {"ok": True, "newapi_sync_pending": runtime.newapi.sync(body["user_id"])}
 

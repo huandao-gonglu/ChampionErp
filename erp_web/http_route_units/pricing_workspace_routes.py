@@ -3,6 +3,7 @@ from urllib.parse import parse_qs
 
 from erp_web.facades import pricing_workspace_facade as facade
 from erp_web.facades import managed_settings_facade, business_data_facade
+from erp_web.facades.account_facade import audit_shared_change
 from erp_web.schemas.requests import validate_request_payload
 from .common import JsonRequestHandler
 
@@ -40,7 +41,7 @@ def handle_warehouse_save(handler: JsonRequestHandler) -> None:
 
 def handle_managed_settings(handler: JsonRequestHandler) -> None:
     body = validate_request_payload(handler.read_body(), endpoint=handler.path)
-    handler.send_json(*managed_settings_facade.managed_settings_payload(body))
+    handler.send_json(*audit_shared_change(handler, managed_settings_facade.managed_settings_payload(body)))
 
 
 def handle_tariff_import(handler: JsonRequestHandler) -> None:

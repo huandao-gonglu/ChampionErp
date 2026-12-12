@@ -202,6 +202,10 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/account/register": _contract(fields={"email": STRING, "display_name": STRING, "password": STRING, "email_code": STRING}, required=("email", "display_name", "password", "email_code")),
     "/api/account/login": _contract(fields={"email": STRING, "password": STRING}, required=("email", "password")),
     "/api/account/logout": _EMPTY,
+    "/api/account/logout-others": _EMPTY,
+    "/api/account/display-name": _contract(fields={"display_name": STRING}, required=("display_name",)),
+    "/api/admin/users/display-name": _contract(fields={"user_id": STRING, "display_name": STRING}, required=("user_id", "display_name")),
+    "/api/admin/users/sign-out": _contract(fields={"user_id": STRING}, required=("user_id",)),
     "/api/account/password": _contract(fields={"current_password": STRING, "password": STRING}, required=("current_password", "password")),
     "/api/admin/users": _contract(fields={"email": STRING, "display_name": STRING, "password": STRING}, required=("email", "display_name", "password")),
     "/api/admin/users/status": _contract(fields={"user_id": STRING, "status": FieldRule("enum", choices=frozenset({"enabled", "disabled"}))}, required=("user_id", "status")),
@@ -210,6 +214,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         fields={
             "user_id": STRING,
             "target_balance": FieldRule("integer", minimum=0, maximum=10_000_000),
+            "expected_member_id": STRING,
             "expected_balance": FieldRule("integer", minimum=-10_000_000, maximum=10_000_000),
             "note": FieldRule("string", allow_empty=True),
         },

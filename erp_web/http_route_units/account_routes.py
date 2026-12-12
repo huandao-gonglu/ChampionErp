@@ -15,6 +15,10 @@ POST_HANDLERS = {
     "/api/account/register": account_facade.register,
     "/api/account/login": account_facade.login,
     "/api/account/logout": account_facade.logout,
+    "/api/account/logout-others": account_facade.logout_others,
+    "/api/account/display-name": account_facade.rename_self,
+    "/api/admin/users/display-name": account_facade.rename_user,
+    "/api/admin/users/sign-out": account_facade.sign_out_user,
     "/api/account/password": account_facade.password,
     "/api/admin/users": account_facade.create_user,
     "/api/admin/users/status": account_facade.status,
@@ -25,6 +29,8 @@ GET_HANDLERS = {
     "/api/account/registration-config": account_facade.registration_config,
     "/api/account/newapi": account_facade.newapi_info,
     "/api/account/session": account_facade.session,
+    "/api/account/devices": account_facade.devices,
+    "/api/admin/events": account_facade.admin_events,
     "/api/admin/users": account_facade.users,
 }
 HANDLED_PATHS = frozenset(POST_HANDLERS)

@@ -1,6 +1,5 @@
 import { createRouter, createWebHistory, type LocationQueryRaw, type RouteRecordRaw } from 'vue-router'
 import { updateDocumentTitle } from './title'
-import { workflowNavItems } from '@/constants/navigation'
 import { useAccountStore } from '@/stores/account'
 import { accountDestination } from '@/utils/accountTransport'
 
@@ -93,8 +92,12 @@ router.beforeEach(async (to) => {
     try { await account.refresh() } catch { /* 登录页展示连接错误，业务页继续受身份保护。 */ }
   }
   if (!to.meta.public && !account.user) return { name: 'AccountLogin', query: { redirect: to.fullPath } }
-  if (to.name === 'WorkflowHome' && !account.isAdmin && workflowNavItems.some(item => item.adminOnly && item.key === to.query.tab)) {
-    return { name: 'WorkflowHome' }
+  if (to.name === 'WorkflowHome' && to.query.tab === 'adminUsers') {
+    return { name: 'WorkflowHome', query: { ...to.query, tab: 'account', account_section: 'users' }, replace: true }
+  }
+  if (to.name === 'WorkflowHome' && to.query.tab === 'account' && to.query.account_section &&
+      (!account.isAdmin || !['users', 'events'].includes(String(to.query.account_section)))) {
+    return { name: 'WorkflowHome', query: { tab: 'account' }, replace: true }
   }
   if (to.meta.public && account.user) return accountDestination(to.query.redirect)
   if (to.name === 'WorkflowHome' && (to.query.settings_section === 'logistics' || to.query.auth_section === 'logistics')) {

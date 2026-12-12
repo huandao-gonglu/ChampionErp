@@ -39,7 +39,7 @@ def validate_display_name(value: str) -> str:
 
 def public_user(user: dict[str, Any]) -> dict[str, Any]:
     return {key: user[key] for key in (
-        "id", "email", "display_name", "role", "status", "created_at", "updated_at",
+        "id", "email", "display_name", "role", "status", "created_at", "updated_at", "last_login_at",
     )}
 
 

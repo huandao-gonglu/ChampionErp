@@ -905,7 +905,7 @@ function handleMaxConcurrencyChange(event: Event) {
                   class="text-xs font-medium text-primary-700 underline hover:text-primary-800 dark:text-primary-300"
                   @click="openManagedCanvasSettings"
                 >
-                  前往管理员共享设置修改
+                  前往企业共享配置修改
                 </button>
               </div>
               <p
@@ -915,7 +915,7 @@ function handleMaxConcurrencyChange(event: Event) {
                 {{ managedCanvasUrl || '使用系统默认项目地址' }}
               </p>
               <span class="mt-1 block text-xs text-accent-500 dark:text-accent-400">
-                {{ isAdmin ? '所有账号共用此地址，可在「系统设置 → 管理员共享设置」中统一更换。' : '由管理员在「系统设置 → 管理员共享设置」统一维护，所有账号自动生效。' }}
+                {{ isAdmin ? '所有账号共用此地址，可在「系统设置 → 企业共享配置」中统一更换。' : '由管理员在「系统设置 → 企业共享配置」统一维护，所有账号自动生效。' }}
               </span>
             </div>
           </div>

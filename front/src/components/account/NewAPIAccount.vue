@@ -25,11 +25,12 @@ async function perform(action: () => Promise<void>) {
 onMounted(async () => {
   await perform(async () => { info.value = await fetchNewAPIInfo() })
   if (route.query.newapi_error) error.value = '登录交接未完成，请重新点击打开。'
-  else if (['keys', 'wallet', 'usage'].includes(String(route.query.newapi_target)) && info.value?.configured) await open()
+  else if (info.value?.configured) {
+    const target = route.query.newapi_target
+    if (target === 'keys' || target === 'wallet' || target === 'usage') await open(target)
+  }
 })
-async function open() {
-  const requested = String(route.query.newapi_target || 'keys')
-  const target = requested === 'wallet' || requested === 'usage' ? requested : 'keys'
+async function open(target: 'keys' | 'wallet' | 'usage') {
   await perform(async () => {
     if (window.championDesktop?.openNewAPI) { await window.championDesktop.openNewAPI(target); return }
     const launch = await launchNewAPI(target)
@@ -67,8 +68,11 @@ const targetLabels: Record<string, string> = {
     <p v-if="error" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ error }}</p>
     <p v-if="info && !info.configured" class="text-sm">Token 与账单服务尚未配置。</p>
     <template v-if="info?.configured">
-      <p class="text-sm">使用当前 ERP 账号管理模型 Key、余额与账单。</p>
-      <button data-test="newapi-open" type="button" class="btn btn-secondary" :disabled="busy" @click="open">打开 Token 与账单</button>
+      <div class="control-row flex flex-wrap gap-2">
+        <button data-test="newapi-open" type="button" class="btn btn-outline" :disabled="busy" @click="open('keys')">API Key 管理</button>
+        <button type="button" class="btn btn-outline" :disabled="busy" @click="open('wallet')">钱包与充值</button>
+        <button type="button" class="btn btn-outline" :disabled="busy" @click="open('usage')">用量账单</button>
+      </div>
       <p v-if="info.sync_pending" role="status" class="text-sm text-warning-700 dark:text-warning-300">ERP 操作已完成；New API 会话或账号状态同步待重试。同步完成前，请勿假定 New API 已退出或停用。</p>
       <form v-if="sensitive" :aria-busy="busy" class="space-y-4" @submit.prevent="inspect">
         <label class="block text-sm font-semibold">浏览器中的 12 位授权码<input v-model="code" class="input mt-2 h-10 w-full !py-0 font-mono uppercase" autocomplete="off" minlength="12" maxlength="12" required :disabled="busy" /></label>

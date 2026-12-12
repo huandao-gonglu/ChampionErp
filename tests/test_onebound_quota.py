@@ -609,6 +609,16 @@ def test_admin_users_lists_onebound_quota_without_creating_dbs_and_adjusts_targe
     bq = client_a.get(origin + "/api/business-queries/alibaba.onebound_quota").json()
     assert bq["buyer"]["balance"] == 500 and bq["buyer"]["adjusted"] == 300
     assert bq["entries"][0]["kind"] == "adjust" and bq["entries"][0]["note"] == "人工补额"
+    history = origin + "/api/business-queries/alibaba.onebound_quota"
+    params = {"entry_member_id": "shared-adj-buyer", "entry_offset": 1, "entry_limit": 1}
+    assert [e["kind"] for e in admin_client.get(history, params=params).json()["entries"]] == ["grant"]
+    assert client_a.get(history, params={"entry_member_id": "other"}).status_code == 400
+    assert admin_client.post(endpoint, json={
+        "user_id": user_a["id"], "target_balance": 250, "expected_member_id": "former-buyer",
+    }).status_code == 409
+    log = admin_client.get(origin + "/api/admin/events?action=quota").json()
+    assert log["total"] == 1 and "200 → 500" in log["items"][0]["detail"]
+    assert "人工补额" in log["items"][0]["detail"]
 
 
 def test_restore_key_clears_expired_snapshot_and_in_process_daily_cooldown(monkeypatch, tmp_path):

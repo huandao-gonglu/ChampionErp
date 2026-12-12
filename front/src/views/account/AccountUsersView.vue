@@ -2,24 +2,33 @@
 import { PhArrowsClockwise } from '@phosphor-icons/vue'
 import { useListSessionsStore } from '@/stores/listSessions'
 import { useListSearch } from '@/composables/useListSearch'
-import { computed, nextTick, onBeforeUnmount, toRefs, onMounted, reactive, ref, useId } from 'vue'
-import PageHeader from '@/components/layout/PageHeader.vue'
+import { computed, nextTick, onBeforeUnmount, toRefs, onMounted, ref, useId } from 'vue'
+import AccountUserDialog, { type UserAction } from './AccountUserDialog.vue'
+import AccountUserDrawer from './AccountUserDrawer.vue'
+import { formatDateTime } from '@/utils/format'
 import WorkspacePage from '@/components/layout/WorkspacePage.vue'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import {
-  createAccountUser,
   listAccountUsers,
-  resetAccountUserPassword,
   setAccountUserOneBoundQuota,
-  setAccountUserStatus,
   type AccountUser,
 } from '@/api/accounts'
 
 const users = ref<AccountUser[]>([])
 const total = ref(0)
-const session = useListSessionsStore().get('account:users', () => ({ page: 1, query: '', applied: '', top: 0 }))
-const { page, query, applied } = toRefs(session)
+const statuses = [
+  { key: '', label: '全部' }, { key: 'enabled', label: '已启用' }, { key: 'disabled', label: '已禁用' },
+] as const
+const counts = ref({ '': 0, enabled: 0, disabled: 0 })
+const session = useListSessionsStore().get('account:users', () => ({
+  page: 1, query: '', applied: '', top: 0, status: '' as '' | AccountUser['status'],
+}))
+const { page, query, applied, status } = toRefs(session)
+const limit = ref(30)
+const action = ref<UserAction>()
+const selectedId = ref('')
+const selectedUser = computed(() => users.value.find(user => user.id === selectedId.value))
 const table = ref<InstanceType<typeof WorkspaceTable>>()
 const reading = ref(false)
 let generation = 0
@@ -37,16 +46,11 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const syncPending = ref(false)
-const creating = ref(false)
-const resetUser = ref<AccountUser | null>(null)
-const resetPassword = ref('')
 const quotaUser = ref<AccountUser | null>(null)
 const quotaTarget = ref<string | number>('')
 const quotaNote = ref('')
 const quotaError = ref('')
 const quotaFormId = useId()
-const showActions = computed(() => users.value.some(user => user.role === 'user' || Boolean(user.onebound_quota?.authorized)))
-const form = reactive({ email: '', display_name: '', password: '' })
 const quotaPreview = computed(() => {
   const current = quotaUser.value?.onebound_quota?.balance
   if (current === null || current === undefined) return null
@@ -62,12 +66,14 @@ async function load(): Promise<void> {
   reading.value = true
   error.value = ''
   try {
-    const data = await listAccountUsers({ page: page.value, q: applied.value })
+    const data = await listAccountUsers({ page: page.value, q: applied.value, ...(status.value ? { status: status.value } : {}) })
     if (current !== generation) return
     const last = Math.max(1, Math.ceil(data.total / data.limit))
     if (page.value > last) { go(last); return }
     users.value = data.items
     total.value = data.total
+    limit.value = data.limit
+    counts.value = { ...data.counts, '': data.counts.enabled + data.counts.disabled }
     await nextTick()
     if (current === generation) table.value?.restoreScroll()
   } catch (cause) {
@@ -76,33 +82,19 @@ async function load(): Promise<void> {
     if (current === generation) reading.value = false
   }
 }
-async function perform(action: () => Promise<unknown>, message = '') {
-  if (busy.value) return
-  busy.value = true; error.value = ''; notice.value = ''
-  try { await action(); notice.value = message } catch (cause) { error.value = cause instanceof Error ? cause.message : '操作失败，请重试。' }
-  finally { busy.value = false }
+function saved(message: string, pending: boolean) {
+  const creating = action.value?.kind === '创建用户'
+  action.value = undefined
+  selectedId.value = ''
+  notice.value = message
+  syncPending.value = pending
+  if (creating) go(1)
+  else void load()
 }
-async function create() {
-  await perform(async () => {
-    await createAccountUser(form)
-    Object.assign(form, { email: '', display_name: '', password: '' })
-    creating.value = false; page.value = 1
-    await load()
-  }, '用户已创建。')
-}
-async function reset() {
-  const user = resetUser.value
-  if (!user) return
-  await perform(async () => {
-    const result = await resetAccountUserPassword(user.id, resetPassword.value)
-    syncPending.value = result?.data?.newapi_sync_pending === true
-    resetPassword.value = ''; resetUser.value = null
-  }, '密码已重置，该用户需要重新登录。')
-}
-async function setStatus(user: AccountUser) {
-  const result = await setAccountUserStatus(user.id, user.status === 'enabled' ? 'disabled' : 'enabled')
-  syncPending.value = result?.data?.newapi_sync_pending === true
-  await load()
+function resetFilters() {
+  status.value = ''
+  if (query.value) query.value = ''
+  else go(1)
 }
 function openQuotaDialog(user: AccountUser) {
   const quota = user.onebound_quota
@@ -137,8 +129,10 @@ async function submitQuota() {
       user_id: user.id,
       target_balance: preview.target,
       expected_balance: quota.balance,
+      expected_member_id: quota.member_id,
       note: quotaNote.value.trim(),
     })
+    selectedId.value = ''
     quotaUser.value = null
     quotaTarget.value = ''
     quotaNote.value = ''
@@ -153,10 +147,13 @@ async function submitQuota() {
   } catch (cause) {
     quotaError.value = cause instanceof Error ? cause.message : '调整万邦额度失败，请重试。'
     if ((cause as { status?: number })?.status === 409) {
-      await load().catch(() => undefined)
+      await load()
       const latest = users.value.find(row => row.id === user.id)
-      if (latest?.onebound_quota?.authorized && latest.onebound_quota.balance !== null) {
+      if (latest?.onebound_quota?.authorized && latest.onebound_quota.member_id === quota.member_id && latest.onebound_quota.balance !== null) {
         quotaUser.value = latest
+      } else if (!error.value) {
+        quotaUser.value = null
+        error.value = '用户的买家授权已变更，请核对最新绑定后重新调整额度。'
       }
     }
   } finally {
@@ -171,64 +168,55 @@ onMounted(() => {
 <template>
   <WorkspacePage>
     <template #header>
-      <PageHeader title="用户管理" fill-actions>
-        <template #actions>
-          <form class="flex min-w-0 max-w-md flex-1 basis-64 items-center gap-2" @submit.prevent="search.submit()">
+      <div class="list-tools">
+        <nav class="list-tabs" aria-label="用户状态">
+          <button v-for="item in statuses" :key="item.key" :aria-pressed="status === item.key" @click="status = item.key; go(1)">
+            {{ item.label }} <span class="tab-badge">{{ counts[item.key] }}</span>
+          </button>
+        </nav>
+        <div class="control-row flex min-w-0 flex-wrap items-center gap-2">
+          <form class="flex min-w-0 flex-1 basis-64 items-center gap-2" @submit.prevent="search.submit()">
             <input v-model="query" type="search" aria-label="按邮箱或名称查询" placeholder="按邮箱或名称查询" class="input flex-1" maxlength="200" v-on="search.events" />
-            <button class="btn btn-ghost shrink-0" type="button" @click="query ? query = '' : go(1)">重置</button>
+            <button class="btn btn-ghost shrink-0" type="button" @click="resetFilters">重置</button>
             <button type="button" class="btn btn-outline toolbar-icon" aria-label="刷新列表" title="刷新列表" :disabled="busy || reading" @click="load"><PhArrowsClockwise :size="17" :class="{ 'animate-spin': reading }" /></button>
           </form>
-          <button class="btn btn-primary" :aria-expanded="creating" :disabled="busy" @click="creating = !creating">{{ creating ? '收起表单' : '创建普通用户' }}</button>
-        </template>
-      </PageHeader>
+          <button class="btn btn-primary" :disabled="busy" @click="action = { kind: '创建用户' }">创建用户</button>
+        </div>
+      </div>
     </template>
     <template #feedback>
       <p v-if="error" role="alert" class="text-sm text-danger-600 dark:text-danger-300">{{ error }}</p>
       <p v-if="syncPending" role="status" class="text-sm text-warning-700 dark:text-warning-300">ERP 操作已完成；New API 会话或账号状态同步待重试。同步完成前，请勿假定 New API 已退出或停用。</p>
       <p v-if="notice" role="status" class="text-sm text-success-700 dark:text-success-300">{{ notice }}</p>
     </template>
-    <template v-if="creating || resetUser" #toolbar>
-      <form v-if="creating" class="card-compact control-row grid gap-3 lg:grid-cols-3" @submit.prevent="create">
-        <h2 class="card-title col-span-full">创建普通用户</h2>
-        <label class="block text-sm">显示名称<input v-model="form.display_name" required maxlength="80" autocomplete="off" class="input mt-2 w-full" :disabled="busy" /></label>
-        <label class="block text-sm">登录邮箱<input v-model="form.email" type="email" required maxlength="254" autocomplete="off" class="input mt-2 w-full" :disabled="busy" /></label>
-        <label class="block text-sm">密码<input v-model="form.password" type="password" required minlength="15" maxlength="128" autocomplete="new-password" class="input mt-2 w-full" :disabled="busy" /></label>
-        <p class="muted self-center lg:col-span-2">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。</p>
-        <button type="submit" class="btn btn-primary justify-self-end" :disabled="busy">创建普通用户</button>
-      </form>
-      <form v-if="resetUser" class="card-compact control-row space-y-3" @submit.prevent="reset">
-        <h2 class="card-title break-all">{{ `重置 ${resetUser.email} 的密码` }}</h2>
-        <label class="block max-w-md text-sm">新密码<input v-model="resetPassword" type="password" required minlength="15" maxlength="128" autocomplete="new-password" class="input mt-2 w-full" :disabled="busy" /></label>
-        <p class="muted">使用 15 至 128 个字符，可直接粘贴密码管理器生成的密码。密码变更后，所有设备需要重新登录。</p>
-        <button type="submit" class="btn btn-primary" :disabled="busy">重置密码</button>
-        <button type="button" class="btn btn-outline ml-3" :disabled="busy" @click="resetUser = null; resetPassword = ''">取消</button>
-      </form>
-    </template>
     <template #default>
       <WorkspaceTable
-        ref="table" :position="session" sticky-header min-width="760px"
+        ref="table" :position="session" sticky-header min-width="920px"
         caption="用户列表"
         :fixed="false"
         :loading="reading"
         :empty="!users.length"
-        :empty-colspan="showActions ? 6 : 5"
-        :empty-text="reading ? '正在加载…' : error ? '读取失败，请刷新列表。' : applied ? '没有匹配的用户。' : '暂无用户。'"
+        :empty-colspan="7"
+        :empty-text="reading ? '正在加载…' : error ? '读取失败，请刷新列表。' : applied || status ? '没有匹配的用户。' : '暂无用户。'"
       >
         <template #head>
           <tr>
-            <th scope="col">显示名称</th>
-            <th scope="col">登录邮箱</th>
+            <th scope="col">用户信息</th>
             <th scope="col">角色</th>
             <th scope="col">状态</th>
             <th scope="col">万邦额度</th>
-            <th v-if="showActions" scope="col" class="text-right">操作</th>
+            <th scope="col">注册时间</th>
+            <th scope="col">最近登录</th>
+            <th scope="col" class="text-right">操作</th>
           </tr>
         </template>
-        <tr v-for="user in users" :key="user.id" :data-row-key="user.id">
-          <td>{{ user.display_name }}</td>
-          <td>{{ user.email }}</td>
+        <tr v-for="user in users" :key="user.id" :data-row-key="user.id" data-clickable="true" :data-active="selectedId === user.id" @click="selectedId = user.id">
+          <td class="max-w-xs break-all">
+            <button class="text-left font-semibold hover:underline" @click.stop="selectedId = user.id">{{ user.display_name }}</button>
+            <div class="text-accent-500 dark:text-accent-300">{{ user.email }}</div>
+          </td>
           <td class="whitespace-nowrap">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</td>
-          <td>{{ user.status === 'enabled' ? '已启用' : '已禁用' }}</td>
+          <td><span class="status-badge" :data-tone="user.status === 'enabled' ? 'success' : 'warning'">{{ user.status === 'enabled' ? '已启用' : '已禁用' }}</span></td>
           <td>
             <template v-if="user.onebound_quota?.authorized && user.onebound_quota.balance !== null">
               <div class="font-semibold tabular-nums" :class="user.onebound_quota.balance <= 0 ? 'text-danger-600 dark:text-danger-300' : ''">
@@ -243,10 +231,11 @@ onMounted(() => {
             </template>
             <span v-else class="text-xs text-accent-500 dark:text-accent-300">未授权</span>
           </td>
-          <td v-if="showActions" class="space-x-1 whitespace-nowrap text-right">
+          <td class="whitespace-nowrap">{{ formatDateTime(user.created_at * 1000) }}</td>
+          <td class="whitespace-nowrap">{{ user.last_login_at ? formatDateTime(user.last_login_at * 1000) : '暂无记录' }}</td>
+          <td class="space-x-1 whitespace-nowrap text-right" @click.stop>
             <button v-if="user.onebound_quota?.authorized && user.onebound_quota.balance !== null" class="ws-row-btn" :disabled="busy" @click="openQuotaDialog(user)">调整额度</button>
-            <button v-if="user.role === 'user'" class="ws-row-btn" :disabled="busy" @click="perform(async () => { await setStatus(user) })">{{ (user.status === 'enabled' ? '禁用' : '启用') }}</button>
-            <button v-if="user.role === 'user'" class="ws-row-btn" :disabled="busy" @click="resetUser = user; resetPassword = ''">重置密码</button>
+            <button class="ws-row-btn" @click="selectedId = user.id">详情</button>
           </td>
         </tr>
         <template #footer>
@@ -254,16 +243,22 @@ onMounted(() => {
           <div class="ws-table-actions">
             <button class="ws-row-btn" :disabled="page <= 1 || busy" @click="go(page - 1)">上一页</button>
             <span class="px-2 tabular-nums">{{ page }}</span>
-            <button class="ws-row-btn" :disabled="page * 30 >= total || busy" @click="go(page + 1)">下一页</button>
+            <button class="ws-row-btn" :disabled="page * limit >= total || busy" @click="go(page + 1)">下一页</button>
           </div>
         </template>
       </WorkspaceTable>
     </template>
     <template #overlays>
+      <AccountUserDrawer
+        v-if="selectedUser" :key="selectedUser.id" :user="selectedUser"
+        @close="selectedId = ''" @action="action = $event" @quota="openQuotaDialog(selectedUser)"
+      />
+      <AccountUserDialog v-if="action" :action="action" @close="action = undefined" @saved="saved" />
       <WorkspaceDialog
         :open="Boolean(quotaUser)"
         title="调整万邦调用额度"
         width="30rem"
+        :z-index="60"
         :close-disabled="busy"
         @close="closeQuotaDialog"
       >

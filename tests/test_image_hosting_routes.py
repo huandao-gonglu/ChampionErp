@@ -6,6 +6,7 @@ import pytest
 from erp_web.context import get_context
 from erp_web.http_route_units import image_hosting_routes, business_query_routes
 from tests.image_hosting_test_utils import profile
+from tests.test_accounts import accounts_http
 
 
 class _Handler:
@@ -26,18 +27,27 @@ def post(action, body):
     return handler.response
 
 
-def test_config_routes_do_not_send_network_and_never_return_credentials(monkeypatch):
+def test_config_routes_do_not_send_network_and_never_return_credentials(monkeypatch, accounts_http):
     from erp_web.services import s3_image_storage
+    origin, _, login = accounts_http
+    admin = login()
+
+    def submit(action, body):
+        response = admin.post(origin + "/api/image-hosting/" + action, json=body)
+        return response.json(), response.status_code
+
     monkeypatch.setattr(s3_image_storage, "safe_image_urlopen", lambda *a, **kw: pytest.fail("配置操作不得发送请求"))
-    response, status = post("save", {"profile": {key: value for key, value in profile().items() if key != "id"}})
+    response, status = submit("save", {"profile": {key: value for key, value in profile().items() if key != "id"}})
     assert status == 200 and response["ok"]
     identity = response["id"]
     assert identity and identity != "images-main"
     assert "test-access-key" not in str(response) and "test-secret-key" not in str(response)
-    assert post("default", {"id": identity})[0]["image_hosting"]["default_profile_id"] == identity
-    assert post("delete", {"id": identity})[1] == 400
-    assert post("default", {"id": ""})[1] == 200
-    assert post("delete", {"id": identity})[0]["image_hosting"]["profiles"] == []
+    assert submit("default", {"id": identity})[0]["image_hosting"]["default_profile_id"] == identity
+    assert submit("delete", {"id": identity})[1] == 400
+    assert submit("default", {"id": ""})[1] == 200
+    assert submit("delete", {"id": identity})[0]["image_hosting"]["profiles"] == []
+    events = admin.get(origin + "/api/admin/events?action=settings").json()
+    assert events["total"] == 4 and "test-secret-key" not in str(events)
     handler = _Handler("/api/image-hosting")
     assert business_query_routes.handle_get(handler, urlsplit(handler.path))
     assert handler.response == ({"ok": True, "image_hosting": {"default_profile_id": "", "profiles": []}}, 200)

@@ -472,7 +472,7 @@ def onebound_direct_purchase_status(config_store) -> dict:
     }
 
 
-def onebound_quota_view(context):
+def onebound_quota_view(context, request=None):
     service = AlibabaAuthorizationService(context.config, owner_id=context.user_id)
     status = service.status('onebound')
     application = context.config.alibaba_application('onebound')
@@ -484,6 +484,7 @@ def onebound_quota_view(context):
         authorized=bool(status['authorized']),
         member_id=status['member_id'],
         account_name=status['account_name'],
+        **(request.model_dump() if request else {}),
     )
 
 
@@ -598,6 +599,7 @@ def admin_set_user_onebound_balance(
     target_balance: int,
     *,
     expected_balance: int | None = None,
+    expected_member_id: str | None = None,
     note: str = '',
 ) -> dict:
     """管理员按目标余额调整指定用户所授权 1688 买家的万邦额度。"""
@@ -611,6 +613,8 @@ def admin_set_user_onebound_balance(
     member_id, account_name = _valid_onebound_binding(_read_user_onebound_state(runtime, user), application, now=now)
     if not member_id:
         raise AccountError('该账号尚未完成有效的万邦 1688 授权，暂无法调整额度。', status_code=400, error_code='ONEBOUND_NOT_AUTHORIZED')
+    if expected_member_id is not None and member_id != expected_member_id:
+        raise AccountError('买家绑定已变更，请刷新后重新选择账号。', status_code=409, error_code='QUOTA_BUYER_CHANGED')
     shared_count = sum(
         1 for row in runtime.store.users()
         if _valid_onebound_binding(_read_user_onebound_state(runtime, row), application, now=now)[0] == member_id

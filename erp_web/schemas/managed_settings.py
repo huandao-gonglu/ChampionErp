@@ -1,4 +1,4 @@
-"""管理员共享设置及国际物流导入的请求契约。"""
+"""企业共享配置及国际物流导入的请求契约。"""
 from datetime import date
 from typing import Any, Literal, TypedDict, get_args
 from urllib.parse import urlsplit

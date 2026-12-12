@@ -4,6 +4,20 @@ import ast
 from .support import ROOT, imported_targets, python_files
 
 
+def test_account_routes_stay_outside_business_queries_and_model_tools():
+    from erp_web.ai_capability_coverage import AI_CAPABILITY_COVERAGE_MANIFEST
+    from erp_web.business_query_inventory import RETAINED_GET_READS
+    from erp_web.http_route_units import account_routes
+
+    excluded = {(entry.method, entry.path) for entry in AI_CAPABILITY_COVERAGE_MANIFEST
+                if entry.disposition == "excluded"}
+    for path in account_routes.GET_API_ROUTES:
+        assert RETAINED_GET_READS[path][0] == "身份协议"
+        assert ("GET", path) in excluded
+    for path in account_routes.HANDLED_PATHS:
+        assert ("POST", path) in excluded
+
+
 def test_account_modules_do_not_depend_on_agent_execution():
     files = [ROOT / f"erp_web/{name}" for name in (
         "schemas/accounts.py", "stores/account_store.py", "services/account_service.py", "facades/account_facade.py",

@@ -11,6 +11,20 @@ from erp_web.schemas.accounts import (
 )
 
 
+def login_device(user_agent: str, desktop: str) -> str:
+    """设备名仅用于本人辨认登录，不保存原始请求头。"""
+    agent = user_agent.lower()
+    platform = next((label for token, label in (
+        ("android", "Android"), ("iphone", "iPhone"), ("ipad", "iPad"),
+        ("windows", "Windows"), ("macintosh", "macOS"), ("linux", "Linux"),
+    ) if token in agent), "")
+    client = "桌面客户端" if desktop or "electron/" in agent else next((label for token, label in (
+        ("edg/", "Edge"), ("firefox/", "Firefox"), ("chrome/", "Chrome"),
+        ("crios/", "Chrome"), ("safari/", "Safari"),
+    ) if token in agent), "网页端")
+    return f"{platform} · {client}" if platform else client
+
+
 class AccountService:
     def __init__(self, store):
         self.store = store
@@ -33,13 +47,14 @@ class AccountService:
             while len(self._attempts) > 10000:
                 self._attempts.popitem(last=False)
 
-    def create(self, body, *, admin=False, registration_digest=None):
+    def create(self, body, *, admin=False, registration_digest=None, actor_id=None):
         email = normalize_email(body["email"])
         name = validate_display_name(body["display_name"])
         password = validate_password(body["password"])
-        return public_user(self.store.create_user(email, name, self.hasher.hash(password), admin=admin, registration_digest=registration_digest))
+        return public_user(self.store.create_user(email, name, self.hasher.hash(password), admin=admin,
+                                                  registration_digest=registration_digest, actor_id=actor_id))
 
-    def login(self, body):
+    def login(self, body, *, device="网页端"):
         email = normalize_email(body["email"])
         password = body["password"]
         # 登录也限制输入大小；密码按原文校验，允许空格及密码管理器粘贴。
@@ -56,7 +71,7 @@ class AccountService:
             updated = self.hasher.hash(password)
             self.store.rehash_password(user["id"], user["password_hash"], updated)
             user["password_hash"] = updated
-        return self.store.create_session(user["id"], user["password_hash"])
+        return self.store.create_session(user["id"], user["password_hash"], device=device)
 
     def change_password(self, session, body):
         validate_password(body["password"])
@@ -68,5 +83,6 @@ class AccountService:
             raise AccountError("原密码不正确。", error_code="INVALID_PASSWORD") from exc
         self.store.update_password(session.user["id"], self.hasher.hash(body["password"]), expected_hash=session.user["password_hash"])
 
-    def reset_password(self, body):
-        self.store.update_password(body["user_id"], self.hasher.hash(validate_password(body["password"])), ordinary_only=True)
+    def reset_password(self, body, *, actor_id=None):
+        self.store.update_password(body["user_id"], self.hasher.hash(validate_password(body["password"])),
+                                   ordinary_only=True, actor_id=actor_id)

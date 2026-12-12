@@ -1,5 +1,6 @@
 """普通业务查询组合根：只声明一次，自动生成页面路由及 AI 可发现的数据目录。"""
 from erp_web.schemas.business_data import DashboardAnalyticsParameters, DraftDataParameters, DraftImageSetParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
+from erp_web.schemas.business_data import QuotaParameters
 from erp_web.schemas.collection import CollectionLinkQuery
 from erp_web.schemas.managed_settings import TariffRulesQuery
 from erp_web.runtime_units.draft_image_prepare import inspect_draft_image_set
@@ -112,9 +113,8 @@ BUSINESS_QUERIES = BusinessQueries((
                   permission='order.read'),
     BusinessQuery('alibaba.onebound_quota',
                   '万邦调用额度：当前账号已授权买家的余额，以及基础额度、下单收入、各类调用支出的构成；'
-                  '管理员额外可见 Key 当日用量、上限、到期日、保留额度和全部买家。entries 可用 path=entries 分页读取流水。只读本地账本，不访问万邦。',
-                  NoDataParameters,
-                  lambda context, _: onebound_quota_view(context),
+                  '管理员额外可见 Key 状态及全部买家，可用 entry_member_id 筛选买家流水。entries 用 entry_offset、entry_limit 分页，默认最近 500 条。只读本地账本。',
+                  QuotaParameters, onebound_quota_view,
                   '', ('active_provider', 'configured', 'authorized', 'buyer', 'key'),
                   permission='order.read'),
 ))

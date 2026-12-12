@@ -28,9 +28,11 @@
 
 | 路径 | 分类 | 统一查询 / 保留原因 |
 |---|---|---|
+| `/api/account/devices` | 身份协议 | 仅本人可查看有效登录设备。 |
 | `/api/account/newapi` | 身份协议 | 登录、用户管理、配对或授权协议，不是普通业务配置读取。 |
 | `/api/account/registration-config` | 身份协议 | 登录、用户管理、配对或授权协议，不是普通业务配置读取。 |
 | `/api/account/session` | 身份协议 | 登录、用户管理、配对或授权协议，不是普通业务配置读取。 |
+| `/api/admin/events` | 身份协议 | 管理员操作记录仅向管理员开放。 |
 | `/api/admin/settings` | 凭据视图 | 企业凭据维护与可能携带访问参数的汇率地址；业务默认配置见 settings.pricing_defaults/settings.collection。 |
 | `/api/admin/users` | 身份协议 | 登录、用户管理、配对或授权协议，不是普通业务配置读取。 |
 | `/api/ai-config` | 本机连接协议 | 完整模型设置带本机连接桥接；模型和绑定业务元数据见 settings.models/settings.model_bindings。 |

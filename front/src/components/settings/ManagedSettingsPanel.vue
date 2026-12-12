@@ -135,7 +135,7 @@ onMounted(load)
       :class="hasHost ? '' : 'sticky top-[var(--workflow-mobile-nav-height,0px)] z-10'"
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h3 class="font-semibold">管理员共享设置</h3>
+        <h3 class="font-semibold">企业共享配置</h3>
         <div class="flex flex-wrap items-center gap-2">
           <button type="button" class="btn btn-outline" :disabled="operation !== null" @click="load">重新读取</button>
           <PageSaveButton v-if="!hasHost" :action="saveAction" />

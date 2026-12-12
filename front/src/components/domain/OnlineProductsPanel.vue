@@ -1366,7 +1366,8 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
 .filter-chip {
   @apply inline-flex h-10 min-w-0 items-center gap-1 rounded-lg border border-accent-200/90 bg-white pl-2 pr-1 text-xs transition hover:border-accent-300 dark:border-dark-600 dark:bg-dark-900 dark:hover:border-dark-500;
 }
-.filter-chip:focus-within { outline: 2px solid var(--text-primary); outline-offset: 2px; }
+.filter-chip:focus-within { outline: 2px solid var(--focus-color); outline-offset: -1px; }
+.filter-chip > .filter-select:focus { outline: none; }
 .filter-chip[data-active='true'] {
   @apply border-primary-400/80 bg-primary-50/70 dark:border-primary-500/50 dark:bg-primary-500/10;
 }
@@ -1377,7 +1378,7 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
   @apply text-primary-700 dark:text-primary-300;
 }
 .filter-select {
-  @apply h-full min-w-0 flex-1 cursor-pointer border-0 bg-transparent py-0 pl-0.5 pr-1 text-xs font-medium text-accent-900 focus:outline-none focus:ring-0 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-100;
+  @apply h-full min-w-0 flex-1 cursor-pointer border-0 bg-transparent py-0 pl-0.5 pr-1 text-xs font-medium text-accent-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-100;
 }
 .sync-pill {
   @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-0.5 text-caption font-semibold;

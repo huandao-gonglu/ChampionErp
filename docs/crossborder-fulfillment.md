@@ -100,7 +100,7 @@ S3 上传前 `HeadObject` 返回 404 表示对象尚不存在；SDK 保留原始
 
 ## 开发入口
 
-管理员在「系统设置 → 管理员共享设置」维护企业密钥，保存于根库 `runtime_secrets / enterprise_applications / active`，用户授权仍分别存于各自空间。
+管理员在「系统设置 → 企业共享配置」维护企业密钥，保存于根库 `runtime_secrets / enterprise_applications / active`，用户授权仍分别存于各自空间。
 尚未通过管理页面保存时，本机开发在被 Git 忽略的 `config/.env` 中设置 `ERP_CROSSBORDERBUS_CLIENT_SECRET`，
 或通过后端进程环境注入同名变量，然后重启后端；进程环境变量优先。
 配置示例见 `config/.env.example`，只提交变量名，不提交真实密钥。

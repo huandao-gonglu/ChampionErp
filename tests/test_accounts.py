@@ -167,6 +167,61 @@ def test_change_reset_and_disable_revoke_all_sessions(accounts_http):
     assert {row["role"] for row in users["items"]} == {"admin", "user"}
 
 
+def test_account_v1_upgrade_retains_existing_logins(tmp_path):
+    from erp_web.stores.account_store import AccountStore
+    path = tmp_path / "accounts.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            PRAGMA user_version=1;
+            CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT,display_name TEXT,password_hash TEXT,
+                               role TEXT,status TEXT,workspace TEXT,created_at REAL,updated_at REAL);
+            CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,csrf_token TEXT,created_at REAL,expires_at REAL);
+            INSERT INTO users VALUES ('a','a@example.com','管理员','hash','admin','enabled','.',10,20);
+            INSERT INTO sessions VALUES ('old','a','csrf',30,9999999999);
+        """)
+    store = AccountStore(path)
+    assert store.admin()["last_login_at"] == 30
+    assert AccountStore(path).session_valid("old")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT device FROM sessions").fetchone()[0] == "未知设备"
+        assert db.execute("SELECT count(*) FROM admin_events").fetchone()[0] == 0
+
+
+def test_account_center_devices_profile_and_admin_actions(accounts_http):
+    url, runtime, login = accounts_http
+    admin = login()
+    body = {"email": "sample@example.com", "display_name": "采购员", "password": PASSWORD}
+    user = admin.post(url + "/api/admin/users", json=body).json()["user"]
+    assert user["last_login_at"] is None
+    first, second = login(body["email"]), login(body["email"])
+    devices = first.get(url + "/api/account/devices").json()["items"]
+    assert [d["is_current"] for d in devices] == [True, False]
+    assert all(set(d) == {"device", "is_current", "created_at"} for d in devices)
+    assert first.post(url + "/api/account/logout-others", json={}).json()["count"] == 1
+    assert second.get(url + "/api/account/session").json()["user"] is None
+    assert first.post(url + "/api/account/display-name", json={"display_name": " 采购甲 "}).json()["user"]["display_name"] == "采购甲"
+    assert first.get(url + "/api/admin/events").status_code == 403
+    target = {"user_id": user["id"]}
+    assert first.post(url + "/api/admin/users/sign-out", json=target).status_code == 403
+    assert admin.post(url + "/api/admin/users/sign-out", json={"user_id": runtime.store.admin()["id"]}).status_code == 403
+    assert admin.post(url + "/api/admin/users/display-name", json={**target, "display_name": "采购乙"}).ok
+    assert first.get(url + "/api/account/session").json()["user"]["display_name"] == "采购乙"
+    assert admin.post(url + "/api/admin/users/sign-out", json=target).json()["count"] == 1
+    assert first.get(url + "/api/account/session").json()["user"] is None
+    assert admin.post(url + "/api/admin/users/password", json={**target, "password": NEW_PASSWORD}).ok
+    assert admin.post(url + "/api/admin/users/status", json={**target, "status": "disabled"}).ok
+    data = admin.get(url + "/api/admin/users", params={"status": "disabled", "q": "采购"}).json()
+    assert data["counts"] == {"enabled": 0, "disabled": 1} and data["total"] == 1
+    assert data["items"][0]["last_login_at"] >= user["created_at"]
+    assert admin.post(url + "/api/admin/users/status", json={**target, "status": "enabled"}).ok
+    log = admin.get(url + "/api/admin/events", params={"actor": "admin@", "target": user["id"]})
+    assert [e["action"] for e in log.json()["items"]] == ["enable", "disable", "reset_password", "sign_out", "rename", "create"]
+    assert PASSWORD not in str(log.json()) and "password_hash" not in log.text
+    assert admin.get(url + "/api/admin/events?action=rename").json()["items"][0]["detail"] == "采购甲 → 采购乙"
+    assert admin.get(url + "/api/admin/events?page=2&limit=1").json()["items"][0]["action"] == "disable"
+    assert admin.get(url + "/api/admin/events?end=1").json()["total"] == 0
+
+
 def test_expired_session_and_login_rate_limit(accounts_http):
     url, runtime, login = accounts_http
     client = login()

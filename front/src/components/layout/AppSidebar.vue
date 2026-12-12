@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import {
   PhBrowsers, PhCaretDoubleLeft, PhCaretDoubleRight, PhFileText, PhGearSix, PhGridFour, PhKey,
-  PhListBullets, PhPackage, PhReceipt, PhShoppingCart, PhTray, PhUser, PhUsers,
+  PhListBullets, PhPackage, PhReceipt, PhShoppingCart, PhTray, PhUser,
 } from '@phosphor-icons/vue'
 import { computed, type Component } from 'vue'
 import { APP_LOGO, APP_NAME, APP_VERSION } from '@/constants/branding'
 import type { WorkflowNavItem } from '@/constants/navigation'
-import { useAccountStore } from '@/stores/account'
 
-const account = useAccountStore()
 const props = defineProps<{
   items: WorkflowNavItem[]
   activeKey: string
@@ -34,7 +32,6 @@ const navigationIcons: Partial<Record<string, Component>> = {
   directPurchase: PhShoppingCart,
   auth: PhKey,
   account: PhUser,
-  adminUsers: PhUsers,
   systemSettings: PhGearSix,
 }
 </script>
@@ -71,7 +68,7 @@ const navigationIcons: Partial<Record<string, Component>> = {
           @click="emit('navigate', item.key)"
         >
           <component :is="navigationIcons[item.key] || PhListBullets" aria-hidden="true" :size="18" class="shrink-0" />
-          <span v-if="!props.collapsed" class="truncate">{{ item.key === 'account' ? account.user?.display_name || item.title : item.title }}</span>
+          <span v-if="!props.collapsed" class="truncate">{{ item.title }}</span>
         </button>
         <button
           v-if="group.settings"

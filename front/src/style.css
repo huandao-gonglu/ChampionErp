@@ -580,6 +580,13 @@
   outline-offset: 2px;
 }
 
+/* 下拉框的轮廓覆盖原有 1px 边框，避免与输入框的聚焦阴影叠成两圈。 */
+:root :is(select, input[list], [role='combobox']):focus {
+  outline: 2px solid var(--focus-color);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+
 :root [role='tab']:focus-visible,
 :root .ws-table-scroll:focus-visible {
   outline-offset: -2px;

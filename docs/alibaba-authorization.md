@@ -18,7 +18,7 @@ POST `/api/alibaba/authorization/start` 通过 `provider: onebound` 生成万邦
 
 ## 管理员配置与个人凭据
 
-「系统设置 → 管理员共享设置 → 1688 API」维护两套官方 AppKey、AppSecret、回调地址及万邦 Key、Secret、新买家基础额度（默认 200 次），并选择管理员本人使用的 1688 方案。企业凭据归根库 `enterprise_applications / active`，设置由管理员维护，Secret 留在服务端。密钥留空沿用原值，配置 revision 防止覆盖并发更新。更换企业凭据使对应旧授权失效；仅调整万邦新买家基础额度不会使现有买家授权失效。
+「系统设置 → 企业共享配置 → 1688 API」维护两套官方 AppKey、AppSecret、回调地址及万邦 Key、Secret、新买家基础额度（默认 200 次），并选择管理员本人使用的 1688 方案。企业凭据归根库 `enterprise_applications / active`，设置由管理员维护，Secret 留在服务端。密钥留空沿用原值，配置 revision 防止覆盖并发更新。更换企业凭据使对应旧授权失效；仅调整万邦新买家基础额度不会使现有买家授权失效。
 
 ## 万邦额度记账、分级放行与 Key 恢复
 

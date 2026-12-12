@@ -81,6 +81,14 @@ class AccountRuntime:
                 self._contexts[user["id"]] = context
             return context
 
+    def rename(self, user_id, name, *, actor_id=None):
+        with self._lock:
+            user = self.store.rename(user_id, name, actor_id=actor_id)
+            context = self._contexts.get(user_id)
+            if context is not None:
+                context.model_key = partial(self.newapi.model_key, user_id, user["display_name"], user["email"])
+            return user
+
     def disconnect(self, user_id, token_hash=None):
         with self._lock:
             context = self._contexts.get(user_id)

@@ -21,16 +21,16 @@ describe('账号路由及传输边界', () => {
     await router.push('/register')
     expect(router.currentRoute.value.name).toBe('AccountRegister')
   })
-  it.each(['/admin/users', '/?tab=adminUsers'])('用户管理入口 %s 只允许管理员在工作台内打开', async entry => {
+  it.each(['/admin/users', '/?tab=adminUsers', '/?tab=account&account_section=users', '/?tab=account&account_section=events'])('账号管理入口 %s 仅对管理员开放', async entry => {
     const store = useAccountStore()
     store.user = { id: 'a', email: 'a@example.com', display_name: '甲', role: 'user', status: 'enabled', created_at: 0, updated_at: 0 }
     await router.push('/?tab=account')
     await router.push(entry)
-    expect(router.currentRoute.value.fullPath).toBe('/')
+    expect(router.currentRoute.value.fullPath).toBe('/?tab=account')
     store.user.role = 'admin'
     await router.push(entry)
     expect(router.currentRoute.value.name).toBe('WorkflowHome')
-    expect(router.currentRoute.value.fullPath).toBe('/?tab=adminUsers')
+    expect(router.currentRoute.value.query).toEqual({ tab: 'account', account_section: entry.endsWith('events') ? 'events' : 'users' })
   })
   it('个人账号旧链接登录后仍在工作台打开，保留账单交接参数', async () => {
     await router.push('/account?newapi_target=wallet')
