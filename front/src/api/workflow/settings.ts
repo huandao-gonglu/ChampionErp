@@ -67,7 +67,12 @@ export async function testAiModel(
   const response = await apiClient.post(
     '/api/test-ai-model',
     { model: await prepareLocalModel(model) },
-    { aiConversationId: conversationId, ...(model.connection_type === 'browser' ? { timeout: 600_000 } : {}) },
+    {
+      aiConversationId: conversationId,
+      ...(Array.isArray(model.probe_capabilities)
+        ? { timeout: Math.max(180_000, (Number(model.timeout_seconds) || 180) * 1000) * (model.probe_capabilities.length + 1) }
+        : model.connection_type === 'browser' ? { timeout: 600_000 } : {}),
+    },
   )
   return normalizeAuthResult(response.data)
 }

@@ -10,6 +10,7 @@ class UserInputError(Exception):
 
 class JsonRequestHandler(Protocol):
     path: str
+    headers: Any
     wfile: Any
 
     def send_json(self, data: Any, status: int = 200) -> None:

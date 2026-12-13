@@ -11,6 +11,10 @@ import { useAccountStore } from '@/stores/account'
 import ApiModelPicker from './ApiModelPicker.vue'
 import GeminiCanvasSettingsCard from './GeminiCanvasSettingsCard.vue'
 import { testAiModel } from '@/api/workflow/settings'
+import { useNewApiCatalog } from '@/composables/useNewApiCatalog'
+import { applyCapabilityReceipts } from '@/services/aiCapabilityChecks'
+import { cancelChatRun } from '@/api/aiWork'
+import { useAiChatStore } from '@/stores/aiChat'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
@@ -60,7 +64,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   saveAi: [config: UnknownRecord]
-  testAi: [model: UnknownRecord]
+  testAi: [model: UnknownRecord, onStart?: (id: string) => void]
   testApi: [kind: 'exchange_rate' | '1688', config: UnknownRecord, testValue?: string]
   saveStore: [config: UnknownRecord]
   saveCurrency: [platform: Marketplace, currency: string]
@@ -107,6 +111,24 @@ watch(() => authRoute?.query.auth_section, section => {
 const selectedAiModelIndex = ref(0)
 const aiModels = ref<UnknownRecord[]>([])
 const aiSettingsError = ref('')
+const catalog = useNewApiCatalog()
+const catalogSource = computed(() => aiModels.value.find(row => row.system_managed && !row.system_removable))
+const addingSystem = ref(false)
+const catalogQuery = ref('')
+const catalogMatches = computed(() => catalog.items.value.filter(row =>
+  row.label.toLowerCase().includes(catalogQuery.value.trim().toLowerCase()),
+))
+const batch = reactive({
+  confirm: false, pending: false, stopping: false, modelId: '', conversation: '',
+  keys: [] as string[], results: {} as UnknownRecord, summary: '', error: '',
+})
+const batchProgress = computed<UnknownRecord>(() => {
+  if (!batch.pending || !batch.conversation || !activePinia) return {}
+  const chat = useAiChatStore(activePinia)
+  if (chat.activeConversationId !== batch.conversation) return {}
+  const action = asRecord(asRecord(chat.messages[0]?.metadata).manual_ai_action)
+  return action.state === 'running' ? action : {}
+})
 const aiUseCaseBindings = ref<Record<string, UnknownRecord>>({})
 const pendingSave = ref<{ tab: AuthSettingsTab; successText: string } | null>(null)
 const saveFeedback = ref<{ tab: AuthSettingsTab; text: string } | null>(null)
@@ -185,9 +207,12 @@ const capabilityOptions = [
   { value: 'image_edit', label: '图像编辑' },
   { value: 'tool_calling', label: 'Function Call' },
 ]
-const visibleCapabilityOptions = computed(() => capabilityOptions.filter(item =>
-  item.value !== 'image_generate' && (item.value !== 'image_understanding' || selectedAiModelIsApi.value),
-))
+const visibleCapabilityOptions = computed(() => capabilityOptions.filter(item => {
+  if (selectedFixedCanvas.value) return item.value === 'image_edit'
+  if (selectedAiModelIsApi.value) return true
+  return ['chat', 'json', 'web_search', 'image_generate'].includes(item.value)
+    || (selectedCanvas.value && item.value === 'image_edit')
+}))
 const allCapabilityValues = capabilityOptions.map((item) => item.value)
 const imageCapabilityValues = new Set(['image_generate', 'image_edit'])
 const desktopShell = hasLocalOperations()
@@ -400,6 +425,7 @@ function normalizeAiModelRow(value: unknown, index: number): UnknownRecord {
   return {
     id: firstText(record.id, fallbackId),
     ...(record.system_managed === true ? { system_managed: true } : {}),
+    ...(record.system_managed === true && record.system_removable === true ? { system_removable: true } : {}),
     ...(record.canvas_managed === true ? { canvas_managed: true } : {}),
     ...(record.canvas_url ? { canvas_url: firstText(record.canvas_url) } : {}),
     local_connection_id: firstText(record.local_connection_id),
@@ -430,6 +456,7 @@ function normalizeAiModelRow(value: unknown, index: number): UnknownRecord {
       ? { max_concurrency: firstText(record.max_concurrency) }
       : {}),
     capabilities: record.canvas_managed === true ? ['image_edit'] : asStringArray(record.capabilities),
+    disabled_capabilities: asStringArray(record.disabled_capabilities),
     capability_profiles: normalizeCapabilityProfiles(record.capability_profiles),
     cli_tool: cliTool,
     command: firstText(record.command, record.cli_command, connectionType === CLI_CONNECTION_TYPE ? cliToolDefaultCommand(cliTool) : ''),
@@ -532,6 +559,7 @@ function fillFromProps() {
   const incoming = modelRows.length ? modelRows.map((item, index) => normalizeAiModelRow(displayAiModelRecord(item), index)) : [defaultAiModelRow(0)]
   const previous = new Map(lastIncomingAiModels.map(model => [model.id, model]))
   const local = new Map(aiModels.value.map(model => [model.id, model]))
+  const selectedId = aiModels.value[selectedAiModelIndex.value]?.id
   // 单个模型自动保存后，保留其他模型尚未提交的编辑、新增和删除。
   aiModels.value = incoming.flatMap(model => {
     const unchanged = JSON.stringify(previous.get(model.id)) === JSON.stringify(model)
@@ -543,8 +571,11 @@ function fillFromProps() {
   }
   lastIncomingAiModels = JSON.parse(JSON.stringify(incoming)) as UnknownRecord[]
   savedAiModelsSnapshot.value = JSON.stringify(lastIncomingAiModels)
-  selectedAiModelIndex.value = Math.min(selectedAiModelIndex.value, Math.max(aiModels.value.length - 1, 0))
-  aiUseCaseBindings.value = normalizeUseCaseBindings(props.aiConfig.ai_use_case_bindings || props.appConfig.ai_use_case_bindings)
+  const selectedIndex = aiModels.value.findIndex(model => model.id === selectedId)
+  selectedAiModelIndex.value = selectedIndex >= 0 ? selectedIndex : Math.min(selectedAiModelIndex.value, Math.max(aiModels.value.length - 1, 0))
+  if (!batch.pending || !aiBindingsDirty.value) {
+    aiUseCaseBindings.value = normalizeUseCaseBindings(props.aiConfig.ai_use_case_bindings || props.appConfig.ai_use_case_bindings)
+  }
   const rawCanvasStatus = asRecord(props.aiConfig.canvas_status)
   if (Object.keys(rawCanvasStatus).length) {
     canvasStatus.value = {
@@ -568,6 +599,8 @@ function fillFromProps() {
 }
 
 watch(() => [props.appConfig, props.aiConfig, props.storeConfig], fillFromProps, { immediate: true, deep: true })
+watch(() => ['ai_models', 'ai_bindings'].includes(activeAuthSettingsTab.value) && catalogSource.value?.id,
+  id => { if (id) void catalog.load(String(id)) }, { immediate: true })
 
 const selectedAiModel = computed(() => aiModels.value[selectedAiModelIndex.value] || null)
 const orderedAiModelEntries = computed(() => {
@@ -637,6 +670,7 @@ function handleCanvasFieldUpdate(field: string, value: string | boolean) {
     handleCanvasHandoffDesktop()
     return
   }
+  if (field === 'model' && selectedAiModel.value[field] !== value) selectedAiModel.value.capability_profiles = {}
   selectedAiModel.value[field] = value
 }
 
@@ -730,7 +764,7 @@ const defaultGeneralModel = computed(() => (
     : null
 ))
 const defaultGeneralModelLabel = computed(() => (
-  defaultGeneralModel.value ? firstText(defaultGeneralModel.value.name, defaultGeneralModel.value.id) : ''
+  defaultGeneralModel.value ? catalog.label(defaultGeneralModel.value) : ''
 ))
 const activeModelOverrideCount = computed(() => (
   overrideBindableUseCases.value.filter(useCase => Boolean(useCaseBindingField(firstText(useCase.id), 'model_id'))).length
@@ -815,7 +849,7 @@ const systemConnectionFields = new Set([
 ])
 
 function isPinnedAiModel(model: UnknownRecord): boolean {
-  return model.system_managed === true || model.canvas_managed === true
+  return (model.system_managed === true && !model.system_removable) || model.canvas_managed === true
 }
 
 function aiModelTabClass(entry: { model: UnknownRecord; index: number }): string {
@@ -896,7 +930,7 @@ const selectedModelListReady = computed(() => Boolean(
     )
   ),
 ))
-const aiControlsLocked = computed(() => props.modelsReading || props.modelsSaving || aiRequestPending.value)
+const aiControlsLocked = computed(() => props.modelsReading || props.modelsSaving || aiRequestPending.value || batch.pending)
 const modelStatus = computed(() => {
   if (aiRequestPending.value) return aiRequestMessage.value
   if (props.modelsSaving) return '正在保存模型设置'
@@ -1076,6 +1110,7 @@ function pruneIncompatibleBindingsForModel(model: UnknownRecord) {
 }
 
 function clearCapabilityProofs(model: UnknownRecord) {
+  clearBatch()
   model.capabilities = []
   model.capability_profiles = {}
   pruneIncompatibleBindingsForModel(model)
@@ -1230,6 +1265,9 @@ function setSelectedModelField(field: string, value: string | boolean) {
   const previousProviderSpec = providerOptions.value.find((item) => item.id === previousProviderId)
   const previousBaseUrl = firstText(selectedAiModel.value.base_url)
   const previousModelName = firstText(selectedAiModel.value.model)
+  if (field === 'model' && selectedAiModel.value.system_removable && selectedAiModel.value.name === previousModelName) {
+    selectedAiModel.value.name = nextValue
+  }
   const previousApiStyle = firstText(selectedAiModel.value.api_style, 'openai_compatible')
   const previousInferredApiStyle = inferredApiStyleForModel(previousProviderId, previousBaseUrl, previousModelName)
   const previousCliTool = String(selectedAiModel.value.cli_tool || 'codex')
@@ -1494,7 +1532,7 @@ function useCaseGenerationModelText(useCase: UnknownRecord): string {
   if (!model) return '没有可用模型，生成参数不会生效'
   const providerId = normalizeProviderId(model.provider_id)
   const provider = providerOptions.value.find((item) => item.id === providerId)
-  return `${firstText(model.name, model.id)} · ${provider?.label || providerId}`
+  return `${catalog.label(model)} · ${model.system_managed ? 'New API' : provider?.label || providerId}`
 }
 
 function useCaseCapabilityText(useCase: UnknownRecord): string {
@@ -1575,7 +1613,7 @@ function setCapability(capability: string, checked: boolean, event?: Event) {
   if (checked) current.add(capability)
   else {
     current.delete(capability)
-    removeCapabilityProfile(selectedAiModel.value, capability)
+    selectedAiModel.value.disabled_capabilities = [...new Set([...asStringArray(selectedAiModel.value.disabled_capabilities), capability])]
   }
   selectedAiModel.value.capabilities = Array.from(current)
   if (!checked) pruneIncompatibleBindingsForModel(selectedAiModel.value)
@@ -1589,6 +1627,26 @@ function addAiModel() {
   if (aiControlsLocked.value) return
   aiModels.value.push(defaultAiModelRow(aiModels.value.length))
   selectedAiModelIndex.value = aiModels.value.length - 1
+}
+
+function openSystemCatalog() {
+  if (!catalogSource.value || aiControlsLocked.value) return
+  catalogQuery.value = ''
+  addingSystem.value = true
+  void catalog.load(String(catalogSource.value.id), true)
+}
+
+function addSystemModel(model: string) {
+  if (!catalogSource.value || aiControlsLocked.value || !catalog.items.value.some(row => row.id === model)) return
+  const random = crypto.getRandomValues(new Uint8Array(16))
+  const id = 'erp_newapi_extra_' + Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('')
+  aiModels.value.push(normalizeAiModelRow({
+    id, name: aiModels.value.some(item => item.name === model) ? uniqueAiModelName(model) : model,
+    model, system_managed: true, system_removable: true, provider_id: PROVIDER_ID_OPENAI,
+    connection_type: API_CONNECTION_TYPE, api_style: 'openai_compatible', api_key_configured: true, capabilities: [],
+  }, aiModels.value.length))
+  selectedAiModelIndex.value = aiModels.value.length - 1
+  addingSystem.value = false
 }
 
 function addBrowserPreset(id: string) {
@@ -1629,8 +1687,8 @@ function duplicateSelectedAiModel() {
     ...(current.system_managed ? { api_key_configured: false, api_key_masked: '', base_url: '' } : {}),
     id: uniqueAiModelId(sourceId || firstText(current.model) || `ai_model_${aiModels.value.length + 1}`),
     name: uniqueAiModelName(firstText(current.name, current.id, `AI 模型 ${aiModels.value.length + 1}`)),
-    capabilities: asStringArray(current.capabilities),
-    capability_profiles: normalizeCapabilityProfiles(current.capability_profiles),
+    capabilities: current.system_managed ? [] : asStringArray(current.capabilities),
+    capability_profiles: current.system_managed ? {} : normalizeCapabilityProfiles(current.capability_profiles),
   }, aiModels.value.length)
   if (sourceId && !current.system_managed && !firstText(cloned.api_key)) cloned.copy_source_id = sourceId
   aiModels.value.splice(selectedAiModelIndex.value + 1, 0, cloned)
@@ -1640,7 +1698,7 @@ function duplicateSelectedAiModel() {
 function removeSelectedAiModel() {
   if (aiControlsLocked.value) return
   const current = selectedAiModel.value
-  if (!current || current.system_managed || current.canvas_managed === true || aiModels.value.length <= 1) return
+  if (!current || isPinnedAiModel(current) || aiModels.value.length <= 1) return
   const removedId = String(current.id || '')
   aiModels.value.splice(selectedAiModelIndex.value, 1)
   for (const [useCaseId, binding] of Object.entries(aiUseCaseBindings.value)) {
@@ -1706,6 +1764,11 @@ function aiModelPayloadForCheck(): UnknownRecord {
 }
 
 async function loadSelectedModelOptions() {
+  if (selectedSystemModel.value) {
+    const items = await catalog.load(modelField('id'))
+    if (catalog.error.value) throw new Error(catalog.error.value)
+    return items
+  }
   const result = await testAiModel({
     ...aiModelPayloadForCheck(),
     probe_capabilities: false,
@@ -1733,9 +1796,139 @@ function confirmCapabilityProbe() {
   })
 }
 
+const selectedRecommendations = ref<string[]>([])
+const recommendations = computed(() => {
+  const model = selectedAiModel.value
+  if (!model || model.enabled === false) return []
+  const profiles = asRecord(model.capability_profiles)
+  return bindableUseCases.value.map(useCase => {
+    const id = firstText(useCase.id)
+    const bound = useCaseBindingField(id, 'model_id')
+    const inherited = INHERITING_USE_CASE_IDS.has(id) && !bound && defaultGeneralModel.value
+    const missing = missingCapabilitiesForModel(model, useCase)
+    let note = ''
+    if (bound) note = bound === model.id ? '已绑定' : '已绑定其他模型'
+    else if (inherited && modelSupportsUseCase(inherited, useCase)) note = '跟随通用模型'
+    else if (!selectedAiModelIsApi.value && !useCase.desktop_capability) note = '需要 API 模型'
+    else if (missing.length) note = '缺少' + missing.join('、')
+    else if (useCaseRequiredCapabilities(useCase).some(key => asRecord(profiles[key]).tested !== true)) note = '待验证'
+    return { id, label: firstText(useCase.label, id), note }
+  })
+})
+
+function useRecommendations() {
+  if (aiControlsLocked.value || !selectedAiModel.value) return
+  for (const item of recommendations.value) {
+    if (!item.note && selectedRecommendations.value.includes(item.id)) {
+      setUseCaseBinding(item.id, modelField('id'))
+    }
+  }
+  selectedRecommendations.value = []
+  const saved = lastIncomingAiModels.find(row => row.id === modelField('id'))
+  saveAiSettings(JSON.stringify(saved) === JSON.stringify(selectedAiModel.value) ? 'bindings' : 'models')
+}
+
+const batchRetry = computed(() => visibleCapabilityOptions.value
+  .filter(item => ['unsupported', 'inconclusive'].includes(firstText(asRecord(batch.results[item.value]).status)))
+  .map(item => item.value))
+const batchLabels = computed(() => batch.keys.map(key => capabilityLabelByValue[key]).join('、'))
+const hasVerifiedCapabilities = computed(() => Object.values(asRecord(selectedAiModel.value?.capability_profiles))
+  .some(profile => asRecord(profile).tested === true))
+const lastVerifiedAt = computed(() => Object.values(asRecord(selectedAiModel.value?.capability_profiles))
+  .map(profile => firstText(asRecord(profile).tested_at)).filter(Boolean).sort().at(-1))
+const statusLabels: Record<string, string> = {
+  supported: '通过', unsupported: '不支持', inconclusive: '待重试', unavailable: '不可用',
+}
+function capabilityStatus(key: string) {
+  if (batch.pending && batch.keys.includes(key)) {
+    const progress = asRecord(batchProgress.value.result)
+    if (progress.checking === key) return '检测中'
+    return statusLabels[firstText(asRecord(progress.completed)[key])] || '等待检测'
+  }
+  const receipt = asRecord(batch.results[key])
+  if (receipt.error_code === 'CAPABILITY_PROBE_SKIPPED') return '已跳过'
+  if (receipt.status && receipt.status !== 'supported') return statusLabels[String(receipt.status)]
+  if (asRecord(asRecord(selectedAiModel.value?.capability_profiles)[key]).tested === true) {
+    return hasCapability(key) ? '已通过' : '已通过 · 已关闭'
+  }
+  return '未检测'
+}
+
+function clearBatch() {
+  if (batch.pending) return
+  Object.assign(batch, { confirm: false, modelId: '', conversation: '', summary: '', error: '', results: {}, keys: [] })
+  selectedRecommendations.value = []
+}
+watch([() => modelField('id'), () => modelField('model')], clearBatch)
+
+function openBatch(mode: 'full' | 'retry') {
+  if (!selectedAiModel.value || aiControlsLocked.value || !commitCustomRequestBody() || !ensureBrowserProviderSelected(selectedAiModel.value)) return
+  if (selectedAiModelIsApi.value && !modelField('model').trim()) {
+    aiSettingsError.value = '请先选择模型。'
+    return
+  }
+  batch.keys = mode === 'retry' ? batchRetry.value : visibleCapabilityOptions.value.map(item => item.value)
+  batch.modelId = modelField('id')
+  batch.confirm = !!batch.keys.length
+}
+
+function startBatch() {
+  if (!batch.confirm || aiControlsLocked.value || batch.modelId !== modelField('id')) return
+  batch.confirm = false
+  batch.pending = true
+  batch.stopping = false
+  batch.error = ''
+  batch.summary = ''
+  batch.conversation = ''
+  emit('clearError')
+  emit('testAi', {
+    ...aiModelPayloadForCheck(), probe_capabilities: [...batch.keys], test_trigger: 'capability_batch',
+  }, id => { batch.conversation = id })
+}
+
+async function stopBatch() {
+  if (!batch.pending || !batch.conversation || batch.stopping) return
+  batch.stopping = true
+  try {
+    const result = await cancelChatRun(batch.conversation, batch.conversation)
+    if (!result.ok) throw new Error('无法停止检测')
+  } catch {
+    batch.stopping = false
+    batch.error = '停止请求失败，请重试。'
+  }
+}
+
+function finishBatch(result: AuthResult) {
+  batch.pending = false
+  batch.stopping = false
+  batch.conversation = ''
+  const model = aiModels.value.find(row => row.id === batch.modelId)
+  if (!model) return
+  if (result.error) {
+    batch.error = result.error
+    return
+  }
+  const results = asRecord(result.raw.capability_results)
+  batch.results = { ...batch.results, ...results }
+  batch.summary = result.message
+  if (result.raw.review_required) {
+    Object.assign(model, applyCapabilityReceipts(model, results))
+    pruneIncompatibleBindingsForModel(model)
+  }
+  const choices = recommendations.value.filter(row => !row.note)
+  const canDefault = choices.some(row => row.id === DEFAULT_GENERAL_USE_CASE_ID)
+  selectedRecommendations.value = choices
+    .filter(row => !(canDefault && INHERITING_USE_CASE_IDS.has(row.id)))
+    .map(row => row.id)
+}
+
 function applyAiTestResult(result: AuthResult | null) {
   const raw = asRecord(result?.raw)
   if (raw.channel !== 'ai_model') return
+  if (raw.test_trigger === 'capability_batch') {
+    if (batch.pending && batch.modelId === raw.model_id) finishBatch(result!)
+    return
+  }
   aiRequestPending.value = false
   aiRequestMessage.value = ''
   const capabilityResults = asRecord(raw.capability_results)
@@ -1768,6 +1961,8 @@ function applyAiTestResult(result: AuthResult | null) {
     const capabilityResult = asRecord(capabilityResults[pendingCapability])
     if (supported.has(pendingCapability) && capabilityResult.ok !== false) {
       saveCapabilityProfile(target, pendingCapability, capabilityResult.capability_profile)
+      target.disabled_capabilities = asStringArray(target.disabled_capabilities).filter(key => key !== pendingCapability)
+      delete batch.results[pendingCapability]
       addCapability(target, pendingCapability)
       closeCapabilityProbe(false)
       return
@@ -2125,9 +2320,9 @@ const pageSaveAction = computed<PageSaveAction | null>(() => {
     const feedbackSuccess = saveFeedback.value?.tab === 'ai_models' ? saveFeedback.value.text : ''
     return {
       label: busy ? '保存中…' : '保存 AI 设置',
-      disabled: aiControlsLocked.value || !aiModelsDirty.value,
+      disabled: aiControlsLocked.value || !(aiModelsDirty.value || aiBindingsDirty.value),
       busy,
-      title: busy ? '正在保存 AI 设置' : !aiModelsDirty.value && !aiControlsLocked.value ? '当前没有未保存的修改' : undefined,
+      title: busy ? '正在保存 AI 设置' : !(aiModelsDirty.value || aiBindingsDirty.value) && !aiControlsLocked.value ? '当前没有未保存的修改' : undefined,
       feedback: feedbackError || feedbackSuccess || undefined,
       feedbackTone: feedbackError ? 'error' : feedbackSuccess ? 'success' : undefined,
       onClick: () => saveAiSettings('models'),
@@ -2187,6 +2382,30 @@ function switchSection(next: AuthSettingsTab) {
         <PageSaveButton :action="pageSaveAction" show-feedback />
       </template>
     </PageHeader>
+    <WorkspaceDialog :open="addingSystem" title="添加系统模型" width="34rem" :modal="false" @close="addingSystem = false">
+      <input v-model="catalogQuery" class="input" placeholder="搜索模型或渠道" aria-label="搜索模型或渠道" />
+      <p class="muted my-2">前缀显示 New API 渠道名称和当前账号的分组计价倍率。多个渠道按优先级排列，实际调用由 New API 调度。</p>
+      <p v-if="catalog.loading.value" role="status">正在获取可用模型…</p>
+      <p v-else-if="catalog.error.value" role="alert">{{ catalog.error.value }} <button type="button" class="btn btn-outline" @click="openSystemCatalog">重试</button></p>
+      <p v-else-if="!catalogMatches.length" class="muted">没有匹配的可用模型。</p>
+      <div v-else class="max-h-80 overflow-y-auto">
+        <button v-for="item in catalogMatches" :key="item.id" class="block w-full break-all rounded-md px-3 py-2 text-left text-sm hover:bg-accent-50 dark:hover:bg-dark-800" type="button" @click="addSystemModel(item.id)">
+          {{ item.label }}
+        </button>
+      </div>
+    </WorkspaceDialog>
+    <WorkspaceDialog :open="batch.confirm" title="检测模型能力" width="32rem" :modal="false" data-testid="batch-probe-dialog" @close="batch.confirm = false">
+      <p class="text-sm font-semibold">{{ selectedAiModel && catalog.label(selectedAiModel) }}</p>
+      <p class="mt-2 text-sm">{{ batchLabels }}</p>
+      <p class="muted mt-3">检测将实际调用模型，可能产生费用。通过的能力将自动勾选并保存当前模型。已手动关闭的能力保持关闭，影响现有绑定的变更需核对后保存。</p>
+      <p v-if="batch.keys.some(key => imageCapabilityValues.has(key))" class="mt-2 text-sm text-amber-700 dark:text-amber-300">包含图片调用，可能按张计费。</p>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn btn-outline" @click="batch.confirm = false">取消</button>
+          <button type="button" class="btn btn-primary" :disabled="aiControlsLocked" @click="startBatch">开始检测（{{ batch.keys.length }} 项）</button>
+        </div>
+      </template>
+    </WorkspaceDialog>
     <WorkspaceDialog
       :open="capabilityProbeDialog.open"
       :title="`测试 ${capabilityProbeLabel}`"
@@ -2268,9 +2487,10 @@ function switchSection(next: AuthSettingsTab) {
               <p class="mt-1 text-sm text-accent-500 dark:text-accent-400" role="status">{{ modelStatus || `${aiModels.length} 个模型，维护连接、模型名和能力。` }}</p>
             </div>
             <div class="flex flex-wrap gap-2">
+              <button v-if="catalogSource" class="btn btn-primary py-1.5 text-sm" type="button" :disabled="aiControlsLocked" @click="openSystemCatalog">添加系统模型</button>
               <button class="btn btn-outline py-1.5 text-sm" type="button" :disabled="aiControlsLocked" @click="addAiModel">添加模型</button>
               <button v-desktop="!selectedAiModelIsApi" class="btn btn-outline py-1.5 text-sm" type="button" :disabled="aiControlsLocked || !selectedAiModel || selectedFixedCanvas || localModelBlocked" @click="duplicateSelectedAiModel">复制当前模型</button>
-              <button v-desktop="!selectedAiModelIsApi" class="btn btn-outline py-1.5 text-sm text-rose-700" type="button" :disabled="aiControlsLocked || selectedSystemModel || selectedFixedCanvas || localModelBlocked || aiModels.length <= 1" @click="removeSelectedAiModel">删除当前模型</button>
+              <button v-desktop="!selectedAiModelIsApi" class="btn btn-outline py-1.5 text-sm text-rose-700" type="button" :disabled="aiControlsLocked || !selectedAiModel || isPinnedAiModel(selectedAiModel) || localModelBlocked || aiModels.length <= 1" @click="removeSelectedAiModel">删除当前模型</button>
             </div>
           </div>
 
@@ -2287,7 +2507,7 @@ function switchSection(next: AuthSettingsTab) {
                 :data-testid="entry.model.canvas_managed === true ? 'model-tab-gemini-canvas' : undefined"
                 @click="selectedAiModelIndex = entry.index"
               >
-                <span class="block truncate font-semibold">{{ entry.model.name || entry.model.id || '未命名模型' }}</span>
+                <span class="block break-all font-semibold" :title="catalog.label(entry.model)">{{ catalog.label(entry.model) }}</span>
                 <span
                   class="mt-1 block truncate text-xs"
                   :class="entry.model.canvas_managed === true && expiredCanvasAccounts.length
@@ -2299,26 +2519,38 @@ function switchSection(next: AuthSettingsTab) {
               </button>
             </div>
 
-            <GeminiCanvasSettingsCard
-              v-if="selectedAiModel && selectedFixedCanvas"
-              :model="selectedAiModel"
-              :canvas-status="canvasStatus"
-              :canvas-image-models="canvasImageModels"
-              :canvas-thinking-levels="canvasThinkingLevels"
-              :is-bound-to-image-translate="isCanvasBoundToImageTranslate"
-              :desktop-shell="desktopShell"
-              :local-operations="localOperations"
-              :desktop-reason="desktopReason"
-              :locked="aiControlsLocked"
-              :is-admin="Boolean(accountStore?.isAdmin)"
-              @update-field="handleCanvasFieldUpdate"
-              @accounts-updated="handleCanvasAccountsUpdated"
-              @bind-image-translate="handleCanvasBindImageTranslate"
-              @handoff-desktop="handleCanvasHandoffDesktop"
-            />
+            <div v-if="selectedAiModel && selectedFixedCanvas" class="min-w-0 space-y-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <button v-if="!batch.pending" v-desktop="true" class="btn btn-outline text-sm" type="button" :disabled="aiControlsLocked || localModelBlocked" @click="openBatch('full')">检测图像编辑能力</button>
+                <button v-else class="btn btn-outline text-sm" type="button" :disabled="!batch.conversation || batch.stopping" @click="stopBatch">停止检测</button>
+                <span role="status" class="muted">{{ batch.pending ? '正在检测图像编辑…' : batch.error || asRecord(batch.results.image_edit).error || batch.summary || capabilityStatus('image_edit') }}</span>
+              </div>
+              <GeminiCanvasSettingsCard
+                :model="selectedAiModel"
+                :canvas-status="canvasStatus"
+                :canvas-image-models="canvasImageModels"
+                :canvas-thinking-levels="canvasThinkingLevels"
+                :is-bound-to-image-translate="isCanvasBoundToImageTranslate"
+                :desktop-shell="desktopShell"
+                :local-operations="localOperations"
+                :desktop-reason="desktopReason"
+                :locked="aiControlsLocked"
+                :is-admin="Boolean(accountStore?.isAdmin)"
+                @update-field="handleCanvasFieldUpdate"
+                @accounts-updated="handleCanvasAccountsUpdated"
+                @bind-image-translate="handleCanvasBindImageTranslate"
+                @handoff-desktop="handleCanvasHandoffDesktop"
+              />
+            </div>
 
             <fieldset v-else-if="selectedAiModel" v-desktop="!selectedAiModelIsApi" class="ai-model-form min-w-0 space-y-3" :disabled="localModelBlocked">
-              <p v-if="selectedSystemModel" class="text-sm text-accent-500 dark:text-accent-400">系统模型通过 New API 调用，使用当前账号的额度。</p>
+              <p v-if="selectedSystemModel" class="text-sm text-accent-500 dark:text-accent-400">
+                <span v-if="catalog.loading.value" role="status">正在读取 New API 渠道…</span>
+                <span v-else-if="catalog.error.value" role="status">{{ catalog.error.value }}</span>
+                <span v-else-if="catalog.prefix(selectedAiModel)" class="break-all">New API 可用渠道及分组计价倍率为 {{ catalog.prefix(selectedAiModel) }}</span>
+                <span v-else>New API 暂无此模型的渠道信息。</span>
+                <button type="button" class="underline" :disabled="catalog.loading.value || aiControlsLocked" @click="catalog.load(modelField('id'), true)">刷新目录</button>
+              </p>
               <p v-if="desktopShell && !localOperations && !selectedAiModelIsApi" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ desktopReason }}</p>
               <p v-if="aiSettingsError || (activeAuthSettingsTab === 'ai_models' && props.error)" role="alert" class="text-sm text-rose-700 dark:text-rose-300">{{ aiSettingsError || props.error }}</p>
               <div class="grid gap-3 md:grid-cols-2">
@@ -2508,20 +2740,48 @@ function switchSection(next: AuthSettingsTab) {
                 </details>
               </div>
 
-              <div class="flex flex-wrap gap-2">
-                <label
-                  v-for="capability in visibleCapabilityOptions"
-                  :key="capability.value"
-                  class="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition"
-                  :class="[capabilityStateClass(capability.value), 'cursor-pointer hover:border-primary-200 hover:bg-primary-50/50 dark:hover:border-primary-500/40 dark:hover:bg-primary-500/10']"
-                >
-                  <input type="checkbox" :checked="hasCapability(capability.value)" :disabled="aiControlsLocked" @change="setCapability(capability.value, eventChecked($event), $event)" />
-                  <span>{{ capability.label }}</span>
-                </label>
+              <div class="flex flex-wrap items-center gap-2 border-t border-accent-200 pt-3 dark:border-dark-700">
+                <strong class="mr-auto text-sm">模型能力</strong>
+                <span v-if="!batch.pending && lastVerifiedAt" class="muted text-xs">最近通过 {{ formatDateTime(lastVerifiedAt) }}</span>
+                <template v-if="!batch.pending">
+                  <button type="button" class="btn btn-primary text-sm" :disabled="aiControlsLocked" @click="openBatch('full')">一键检测全部能力</button>
+                  <button v-if="batchRetry.length" type="button" class="btn btn-outline text-sm" :disabled="aiControlsLocked" @click="openBatch('retry')">重试未通过项</button>
+                </template>
+                <template v-else>
+                  <span role="status" class="muted">{{ batch.stopping ? '正在停止后续检测…' : batchProgress.message || '正在检测模型能力…' }}</span>
+                  <button class="btn btn-outline text-sm" type="button" :disabled="!batch.conversation || batch.stopping" @click="stopBatch">停止检测</button>
+                </template>
+              </div>
+              <p v-if="batch.summary" role="status" class="text-sm">{{ batch.summary }}</p>
+              <p v-if="batch.error" role="alert" class="text-sm text-rose-700 dark:text-rose-300">{{ batch.error }}</p>
+              <div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                <div v-for="capability in visibleCapabilityOptions" :key="capability.value" class="min-w-0 rounded-lg border px-3 py-2 text-sm" :class="capabilityStateClass(capability.value)">
+                  <div class="flex flex-wrap items-center justify-between gap-1">
+                    <label class="flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" :checked="hasCapability(capability.value)" :disabled="aiControlsLocked" @change="setCapability(capability.value, eventChecked($event), $event)" />
+                      <span>{{ capability.label }}</span>
+                    </label>
+                    <span class="text-xs">{{ capabilityStatus(capability.value) }}</span>
+                  </div>
+                  <p v-if="asRecord(batch.results[capability.value]).error" class="mt-1 break-words text-xs text-amber-700 dark:text-amber-300">{{ asRecord(batch.results[capability.value]).error }}</p>
+                </div>
                 <label class="flex items-center gap-2 rounded-lg border border-accent-200 bg-white px-3 py-2 text-sm dark:border-dark-700 dark:bg-dark-900">
                   <input type="checkbox" :checked="selectedAiModel.enabled !== false" :disabled="aiControlsLocked" @change="setSelectedModelField('enabled', eventChecked($event))" />
                   <span>启用</span>
                 </label>
+              </div>
+              <div v-if="!batch.pending && recommendations.length && (batch.summary || hasVerifiedCapabilities)" class="space-y-2 border-t border-accent-200 pt-3 dark:border-dark-700" data-testid="ai-recommendations">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <strong class="text-sm">推荐功能</strong>
+                  <button class="btn btn-outline text-sm" type="button" :disabled="aiControlsLocked || !recommendations.some(row => !row.note && selectedRecommendations.includes(row.id))" @click="useRecommendations">绑定所选功能并保存</button>
+                </div>
+                <p v-if="selectedRecommendations.includes(DEFAULT_GENERAL_USE_CASE_ID)" class="muted">选择全局 AI 后，未单独绑定的文案、翻译和类目匹配会跟随它。缺少 JSON 模式时，请为这些功能单独指定模型。</p>
+                <div class="flex flex-wrap gap-x-4 gap-y-2">
+                  <label v-for="item in recommendations" :key="item.id" class="flex items-center gap-1 text-sm">
+                    <input v-model="selectedRecommendations" type="checkbox" :disabled="aiControlsLocked || !!item.note" :value="item.id" />
+                    {{ item.label }}<span v-if="item.note" class="muted">（{{ item.note }}）</span>
+                  </label>
+                </div>
               </div>
             </fieldset>
           </div>
@@ -2559,7 +2819,7 @@ function switchSection(next: AuthSettingsTab) {
                     @change="setUseCaseBinding(String(useCase.id || ''), eventText($event))"
                   >
                     <option value="">{{ useCaseDefaultOptionLabel(useCase) }}</option>
-                    <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ model.name || model.id }} · {{ model.provider }}</option>
+                    <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ catalog.label(model) }} · {{ model.system_managed ? 'New API' : model.provider }}</option>
                   </select>
                 </label>
                 <p v-if="modelOperationReason(String(useCase.id))" role="status" class="muted mt-2">{{ modelOperationReason(String(useCase.id)) }}</p>
@@ -2621,7 +2881,7 @@ function switchSection(next: AuthSettingsTab) {
                       @change="setUseCaseBinding(String(useCase.id || ''), eventText($event))"
                     >
                       <option value="">{{ useCaseDefaultOptionLabel(useCase) }}</option>
-                      <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ model.name || model.id }} · {{ model.provider }}</option>
+                      <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ catalog.label(model) }} · {{ model.system_managed ? 'New API' : model.provider }}</option>
                     </select>
                   </label>
                   <p v-if="inheritedCapabilityGapText(useCase)" role="status" class="mt-2 text-xs text-amber-700 dark:text-amber-300">{{ inheritedCapabilityGapText(useCase) }}</p>

@@ -69,6 +69,7 @@ from .ai_model_errors import (
     format_model_http_error_message,
     model_error_attribution,
     model_http_error_payload,
+    model_payment_required,
     safe_model_error_text,
 )
 from .ai_conversation_scope import bind_ai_conversation, current_ai_conversation
@@ -247,7 +248,8 @@ def _safe_agent_error(
         raw_message += f" (code={provider_error['code']})"
         if provider_error["request_id"]:
             raw_message += f" (request_id={provider_error['request_id']})"
-        if status_code in AI_FATAL_MODEL_HTTP_STATUSES:
+        payment = model_payment_required(status_code, raw_message)
+        if status_code in AI_FATAL_MODEL_HTTP_STATUSES or status_code in {404, 429} or payment:
             message = format_model_http_error_message(
                 status_code=status_code,
                 raw_detail=raw_message,
@@ -258,9 +260,9 @@ def _safe_agent_error(
         else:
             message = raw_message
         return AiAgentExecutionError(
-            "AI_PROVIDER_PAYMENT_REQUIRED" if status_code == 402 else str(provider_error["code"]),
+            "AI_PROVIDER_PAYMENT_REQUIRED" if payment else str(provider_error["code"]),
             message,
-            retryable=(status_code in {408, 425, 429} or status_code >= 500),
+            retryable=not payment and (status_code in {408, 425, 429} or status_code >= 500),
             details={**provider_error, **attribution},
             **correlation,
         )

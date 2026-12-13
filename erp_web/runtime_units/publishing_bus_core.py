@@ -1314,7 +1314,13 @@ class PublishingBus:
             if isinstance(state.get("product"), dict)
             else {}
         )
-        if not payload_needs_image_materialization(platform, payload, product):
+        needs_images = payload_needs_image_materialization(platform, payload, product)
+        if needs_images:
+            verify_pending_payload_sources(platform, payload, product)
+        if platform == "yandex":
+            from .publish_videos import materialize_yandex_videos
+            payload = materialize_yandex_videos(payload, product)
+        if not needs_images:
             strict_errors = self._validate_adapter_payload(
                 adapter,
                 copy.deepcopy(payload),
@@ -1336,7 +1342,6 @@ class PublishingBus:
             error="",
             attempts=attempts,
         )
-        verify_pending_payload_sources(platform, payload, product)
         prepare_product = getattr(adapter, "prepare_product", None)
         if not callable(prepare_product):
             raise PublishAdapterError(

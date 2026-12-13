@@ -736,6 +736,10 @@ class ConfigStore:
                     system_rows.append({**template, **row, **{
                         field: template[field] for field in ai_model_config.SYSTEM_CONNECTION_FIELDS
                     }})
+                for row in stored.values():
+                    template = ai_model_config.system_template(row, self.managed_models)
+                    if template:
+                        row.update({field: template[field] for field in ai_model_config.SYSTEM_CONNECTION_FIELDS})
                 config["ai_models"] = [*system_rows, *stored.values()]
             config["ai_models"] = ai_model_config.ensure_fixed_canvas_model(
                 config["ai_models"],
@@ -745,22 +749,23 @@ class ConfigStore:
 
     def check_system_models(self, models) -> list[dict]:
         """验证整表保存包含每条系统模型，桌面和网页共用此规则。"""
-        systems = {row["id"]: row for row in self.managed_models or ()}
+        required = {row["id"] for row in self.managed_models or ()}
         result = []
         seen = set()
         for row in models if isinstance(models, list) else ():
             if not isinstance(row, dict):
                 raise ValueError("模型配置必须是对象。")
             model_id = str(row.get("id") or "").strip()
-            if model_id in systems:
-                if model_id in seen:
-                    raise ai_model_config.SystemModelError("不能重复使用系统模型 ID。")
-                row = ai_model_config.system_model_input(row, systems[model_id])
-                seen.add(model_id)
+            if model_id and model_id in seen:
+                raise ai_model_config.SystemModelError("不能重复使用模型 ID。")
+            seen.add(model_id)
+            template = ai_model_config.system_template(row, self.managed_models)
+            if template:
+                row = ai_model_config.system_model_input(row, template)
             elif row.get("system_managed") or row.get("api_key_env") == ai_model_config.MANAGED_KEY_SOURCE:
                 raise ai_model_config.SystemModelError("个人模型不能使用系统模型凭据。")
             result.append(row)
-        if seen != systems.keys():
+        if not required.issubset(seen):
             raise ai_model_config.SystemModelError("不能删除系统模型。")
         return result
 
@@ -1045,6 +1050,14 @@ class ConfigStore:
     def _merge_client_ai_config(self, current, incoming):
         if self.managed_models is not None and "ai_models" in incoming:
             incoming = {**incoming, "ai_models": self.check_system_models(incoming["ai_models"])}
+            previous = {row["id"]: row for row in current.get("ai_models", [])}
+            for row in incoming["ai_models"]:
+                stored = previous.get(str(row.get("id") or "").strip())
+                if stored and ai_model_config.added_system_model(stored) != ai_model_config.added_system_model(row):
+                    raise ai_model_config.SystemModelError("不能更换现有模型的托管类型。")
+                source = previous.get(str(row.get("copy_source_id") or "").strip())
+                if source and source.get("api_key_env") == ai_model_config.MANAGED_KEY_SOURCE:
+                    raise ai_model_config.SystemModelError("不能复制系统模型的托管连接。")
         if isinstance(incoming.get("ai_models"), list):
             incoming = {
                 **incoming,

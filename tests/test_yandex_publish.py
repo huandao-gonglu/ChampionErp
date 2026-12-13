@@ -1949,3 +1949,66 @@ def test_confirmation_card_failure_includes_card_and_campaign_errors(remote):
     assert "Не заполнено поле：Укажите материал" in terminal["error"]
     assert "Ограничение магазина" in terminal["error"]
     assert terminal["checkpoint"]["evidence"]["confirmation"]["campaign_errors"] == remote.campaign_errors
+
+
+@pytest.mark.parametrize("override,expected", [(None, ["a", "b"]), (["b"], ["b"]), ([], [])])
+def test_video_scope_and_strict_public_urls(override, expected):
+    product = _product(video_asset_ids=["a"*64, "b"*64])
+    product["source"]["video_pool"] = [{"id": key*64} for key in ("a", "b")]
+    if override is not None:
+        product["drafts"]["yandex"]["sku_items"][0]["overrides"]["video_asset_ids"] = [key*64 for key in override]
+    payload = build_yandex_publish_payload(product, _config(), _record())
+    offer = payload["catalog"]["offer"]
+    assert offer.get("videos", []) == ["pending-video:" + key*64 for key in expected]
+    assert not validate_yandex_publish_payload(payload, _config(), allow_pending_images=True)
+    if not expected:
+        assert "videos" not in offer
+        return
+    assert validate_yandex_publish_payload(payload, _config())
+    offer["videos"] = ["https://cdn.example.com/demo.mp4"]
+    assert not validate_yandex_publish_payload(payload, _config())
+
+
+def test_grouped_video_publish_materializes_only_approved_selected_skus(app_dir, monkeypatch):
+    import hashlib
+    from erp_web.context import get_context
+    from erp_web.runtime_units.publish_adapter import YandexPublishingAdapter
+    from erp_web.runtime_units.publish_context import PreparedPublishContext
+    from erp_web.runtime_units.publishing_bus_core import PublishingBus
+    from erp_web.runtime_units.sku_publish_adapter import SkuGroupPublishingAdapter
+    from erp_web.services.video_service import video_path
+    from erp_web.stores.product_store import normalize_product_fields
+    from tests.image_hosting_test_utils import configure, FakeS3
+
+    ctx = get_context()
+    configure(ctx)
+    s3 = FakeS3(monkeypatch)
+    common, special, unused = [hashlib.sha256(data).hexdigest() for data in (b"common", b"special", b"unused")]
+    for key, data in [(common, b"common"), (special, b"special")]:
+        path = video_path(ctx.paths.data_dir / "videos", key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    product = _product(video_asset_ids=[common])
+    product["source"]["video_pool"] = [{"id": key} for key in (common, special, unused)]
+    draft = product["drafts"]["yandex"]
+    draft["grouping"] = {"mode": "separate"}
+    for key, ids in [("red", [special]), ("blue", []), ("skip", [unused])]:
+        product["sku_items"].append({**deepcopy(product["sku_items"][0]), "id": key})
+        draft["sku_items"].append({**deepcopy(draft["sku_items"][0]), "sku": key, "sku_id": key,
+                                   "selected": key != "skip", "overrides": {"video_asset_ids": ids}})
+    product = normalize_product_fields(product)
+    draft = product["drafts"]["yandex"]
+    context = PreparedPublishContext(product=product, draft=draft, platform="yandex", target=draft["target_sites"][0])
+    adapter = SkuGroupPublishingAdapter(YandexPublishingAdapter())
+    payload = adapter.build_payload(context, _config())
+    assert not adapter.validate_payload(payload, _config(), allow_pending_images=True)
+    assert not s3.calls
+    bus = PublishingBus(None, {"yandex": adapter})
+    outgoing = bus._materialize_approved_payload(job_id="video", platform="yandex", state={"product": product},
+                                                payload=payload, adapter=adapter, config=_config(), attempts=1)
+    assert len(s3.uploads) == 2
+    offers = [item["payload"]["catalog"]["offer"] for item in outgoing["items"]]
+    assert len(offers) == 3
+    assert offers[0]["videos"][0].endswith(common + ".mp4")
+    assert offers[1]["videos"][0].endswith(special + ".mp4")
+    assert "videos" not in offers[2]

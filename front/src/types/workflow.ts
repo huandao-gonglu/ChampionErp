@@ -1,4 +1,4 @@
-import type { BackendConfirmedEdgeEstimate } from './workflow.generated'
+import type { BackendConfirmedEdgeEstimate, BackendVideoAsset } from './workflow.generated'
 
 // <schema-generated-types>
 export {
@@ -110,6 +110,7 @@ export {
   type BackendConfirmedEdgeEstimate,
   type BackendProductSkuBundleComponent,
   type BackendProductSku,
+  type BackendVideoAsset,
   type BackendProductSource,
   type BackendMercadoLibreSiteToSell,
   type BackendDraftCategoryBlock,
@@ -372,6 +373,7 @@ export interface ProductSource {
     heightCm: string
   }
   weightKg: string
+  videoPool?: BackendVideoAsset[]
   imagePool: ImageAsset[]
   attributes: UnknownRecord
   attributeMatches: UnknownRecord
@@ -413,7 +415,7 @@ export interface DraftSku extends UnknownRecord {
   sku: string
   title?: string
   stock: string
-  overrides: UnknownRecord
+  overrides: UnknownRecord & { video_asset_ids?: string[] }
   attributes_by_target: Record<string, Record<string, CategoryAttributeValue>>
   custom_attributes_by_target?: Record<string, { name: string; value: string }[]>
   source_option_translations?: Record<string, Record<string, string>>
@@ -439,6 +441,7 @@ export interface MarketplaceDraft {
   categoryPath: string
   attributes: Record<string, CategoryAttributeValue>
   pricing: UnknownRecord
+  videoAssetIds?: string[]
   images: DraftImageRef[]
   status: WorkflowStatus
   language: string
@@ -501,6 +504,7 @@ export interface DraftProductContext {
     widthCm: string
     heightCm: string
   }
+  videoPool?: BackendVideoAsset[]
   imagePool: ImageAsset[]
   raw: UnknownRecord
 }

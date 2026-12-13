@@ -291,3 +291,140 @@ def test_api_link_records_the_saved_product_and_only_its_own_images(monkeypatch)
     assert not error and product['source']['source_url'] == url
     links.manage({'action': 'remove', 'id': row['id'], 'revision': row['revision']})
     assert get_context().products.find_indexed_product(row['productId'])['source']['title'] == '蓝色扳手'
+
+
+def test_offer_links_keep_first_url_and_separate_other_products():
+    links = get_context().collection_links
+    first = 'https://detail.1688.com/offer/123456789.html?spm=first'
+    mobile = 'https://m.1688.com/offer/123456789.html?sku=blue'
+    other = 'https://detail.1688.com/offer/987654321.html?offerId=123456789'
+    foreign = 'https://example.test/offer/123456789.html'
+    result = collection_link_resolution.add_collection_links(
+        [{'url': first}, {'url': mobile, 'mode': 'api'}, {'url': other}, {'url': foreign}], store=links,
+    )
+    assert (result.added, result.duplicates, result.urls) == (3, 1, (first, other, foreign))
+    assert links.add([{'url': 'https://ma.m.1688.com/offer?offerId=123456789'}])['added'] == 0
+    row, second, _ = links.list()['items']
+    assert (row['url'], row['mode']) == (first, 'browser')
+    with pytest.raises(RequestValidationError, match='已在列表'):
+        links.manage({'action': 'edit', 'id': second['id'], 'revision': second['revision'], 'url': mobile})
+
+
+@pytest.mark.parametrize('entry', ['api', 'extension', 'browser'])
+def test_failed_link_resolved_elsewhere_skips_retry_but_allows_recollection(monkeypatch, entry):
+    from erp_web.runtime_units import source_collect_1688_api as collector, source_collect_workflows as workflows
+    from erp_web.services import image_service
+    from tests.test_extension_collect_snapshot import _build_1688_detail_html, _FakeUrlResponse, _sample_png_bytes
+
+    app = get_context()
+    links = app.collection_links
+    url = 'https://detail.1688.com/offer/812345678901.html'
+    original = url + '?spm=first'
+    png = _sample_png_bytes()
+    monkeypatch.setattr(image_service, 'managed_urlopen', lambda *_a, **_kw: _FakeUrlResponse(png, 'image/png'))
+    monkeypatch.setattr(collector, 'alibaba_runtime_config', lambda _: {'access_token': 'test-token'})
+
+    def failed(*_):
+        raise RuntimeError('模拟首次采集失败')
+
+    def detail(_, offer_id, source_url):
+        return {'product': parse_1688_api_product({
+            'subject': '测试商品', 'images': ['https://cbu01.alicdn.com/img/main1.jpg'],
+        }, source_url, offer_id)}
+
+    monkeypatch.setattr(collector, 'request_1688_product_detail', failed)
+    links.add([{'url': original, 'mode': 'api'}])
+    old = _await_receipt(_run(links.list()['items'][0]))
+    assert old['status'] == 'failed'
+    initial, = app.products.load_product_list_rows()
+    history = links.history(old['id'])
+    monkeypatch.setattr(collector, 'request_1688_product_detail', detail)
+    html = _build_1688_detail_html(title='测试商品')
+    if entry == 'extension':
+        result, _ = collect_facade.collect_snapshot_payload({'source_url': url, 'html': html})
+    elif entry == 'browser':
+        monkeypatch.setattr(workflows, 'call_desktop', lambda *_a, **_kw: {'snapshot': {'url': url, 'html': html}})
+        result = workflows.collect_browser_url(url)
+    else:
+        result, _ = collect_facade.collect_1688_payload({'url': url + '?spm=second', 'mode': 'api'})
+    assert result['ok']
+    saved, = app.products.load_product_list_rows()
+    assert saved['product_id'] == initial['product_id']
+    assert saved['created_at'] == initial['created_at']
+    assert saved['collect_status'] == 'success'
+    reopened = CollectionLinks(links.path, collected_offers=app.products.collected_offers)
+    item, = reopened.list()['items']
+    assert item['status'] == 'success' and item['productId'] == saved['product_id']
+    assert 'error' not in item and item['revision'] == old['revision']
+    # 模拟旧页面在插件成功之后才提交失败重试，不能消耗额度或刷新商品。
+    with monkeypatch.context() as patch:
+        patch.setattr(collect_facade, 'collect_source_product', lambda *_: pytest.fail('不应重采'))
+        assert _await_receipt(_run(old)) == item
+    assert links.history(old['id']) == history
+    assert app.products.load_product_list_rows() == [saved]
+    receipt = str(uuid4())
+    collect_facade.run_link_payload({'receipt_id': receipt, 'id': item['id'], 'revision': item['revision'], 'recollect': True})
+    updated = _await_receipt(receipt)
+    assert updated['status'] == 'success' and updated['productId'] == saved['product_id']
+    assert updated['revision'] == old['revision'] + 2
+    assert len(app.products.load_product_list_rows()) == 1
+
+
+def test_concurrent_offer_writes_share_one_product():
+    from threading import Barrier
+    from erp_web.context import bind_context
+    from erp_web.runtime_units.collect_helpers import save_collection_result
+
+    app = get_context()
+    ready = Barrier(2)
+
+    def save(index):
+        with bind_context(app):
+            ready.wait(timeout=5)
+            return save_collection_result({'title': f'商品{index}'}, {
+                'source_url': f'https://detail.1688.com/offer/812345678901.html?spm={index}',
+                'platform_detected': '1688', 'collect_mode': 'api', 'started_at': '', 'finished_at': '',
+                'success': True, 'partial_success': True, 'error_code': '', 'error_message': '',
+            })
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(save, (1, 2)))
+    assert sorted(exists for _, exists in results) == [False, True]
+    assert len({product['product_id'] for product, _ in results}) == 1
+    assert len(app.products.load_product_list_rows()) == 1
+    assert len(app.products.load_product()['source']['collect_logs']) == 2
+
+
+def test_existing_duplicates_prefer_active_success_without_rewriting_draft():
+    from erp_web.runtime_units.collect_helpers import save_collection_result
+
+    app = get_context()
+    url = 'https://detail.1688.com/offer/123456789.html'
+    source = {'source_platform': '1688', 'source_url': url, 'title': '原商品', 'collect_status': 'success'}
+    app.products.save_product({
+        'product_id': 'existing', 'source': source,
+        'drafts': {'yandex': {'draft_id': 'linked-draft', 'title': '人工编辑的标题', 'enabled': True}},
+    })
+    draft = app.db.load_draft_model('linked-draft')
+    assert draft['title'] == '人工编辑的标题'
+    app.products.save_product({'product_id': 'failed-copy', 'source': {
+        **source, 'source_url': url + '?spm=old', 'collect_status': 'failed',
+    }})
+    links = app.collection_links
+    links.add([{'url': url, 'status': 'failed'}], legacy=True)
+    row, = links.list()['items']
+    assert row['productId'] == 'existing'
+    links.manage({'action': 'edit', 'url': url + '?spm=new', 'id': row['id'], 'revision': row['revision']})
+    assert links.list()['items'][0]['status'] == 'success'
+    assert links.history(row['id'])['items'][-1]['message'] == '从本机采集列表导入'
+    updated, existed = save_collection_result({'title': '原商品'}, {
+        'source_url': url + '?spm=another', 'platform_detected': '1688', 'collect_mode': 'api',
+        'started_at': '', 'finished_at': '', 'success': True, 'partial_success': True,
+        'error_code': '', 'error_message': '',
+    })
+    assert existed and updated['product_id'] == 'existing'
+    assert app.db.load_draft_model('linked-draft') == draft
+    assert len(app.products.load_product_list_rows()) == 2
+    app.products.delete_products_from_index(['existing'])
+    assert links.list()['items'][0]['status'] == 'failed'
+    assert app.products.collection_product(url)['product_id'] == 'failed-copy'

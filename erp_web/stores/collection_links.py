@@ -1,10 +1,12 @@
 """个人空间的 URL 采集清单、最近结果及诊断记录。"""
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import sqlite3
 from uuid import uuid4
 
+from erp_shared.collection import collection_link_key, extract_1688_offer_id
 from erp_shared.source_sites import detect_source_site
 from erp_web.schemas.collection import CollectionLink, CollectionLinkInput, LegacyCollectionLink
 from erp_web.schemas.requests import RequestValidationError
@@ -26,7 +28,8 @@ def _conflict():
 
 
 class CollectionLinks:
-    def __init__(self, path):
+    def __init__(self, path, *, collected_offers: Callable[[], dict[str, dict]] | None = None):
+        self._collected_offers = collected_offers
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._write() as db:
@@ -67,16 +70,36 @@ class CollectionLinks:
             yield db
 
     @staticmethod
-    def _public(row) -> CollectionLink:
-        return {**json.loads(row['summary']), 'id': row['id'], 'url': row['url'], 'mode': row['mode'],
-                'status': row['status'], 'revision': row['revision'],
+    def _public(row, product=None) -> CollectionLink:
+        summary = json.loads(row['summary'])
+        if product:
+            summary = {'productId': product['product_id'], 'title': product['title'],
+                       'price': product['purchase_price'], 'currency': product['purchase_currency'],
+                       'message': '该商品已在采集箱中。'}
+        return {**summary, 'id': row['id'], 'url': row['url'], 'mode': row['mode'],
+                'status': 'success' if product else row['status'], 'revision': row['revision'],
                 'createdAt': row['created'], 'updatedAt': row['updated'],
                 'platform': detect_source_site(row['url'])}
 
+    def _project(self, rows) -> list[CollectionLink]:
+        # 其他入口可能已采集成功。按当前采集箱事实展示，保留真实执行历史和版本。
+        offers = None
+        items = []
+        for row in rows:
+            product = None
+            if row['status'] == 'failed' and self._collected_offers:
+                offer_id = extract_1688_offer_id(row['url'])
+                if offer_id:
+                    if offers is None:
+                        offers = self._collected_offers()
+                    product = offers.get(offer_id)
+            items.append(self._public(row, product))
+        return items
+
     def list(self):
         with closing(self._connect()) as db:
-            return {'items': [self._public(row) for row in db.execute(
-                'SELECT id,url,mode,status,revision,created,updated,summary FROM links ORDER BY rowid')]}
+            rows = db.execute('SELECT id,url,mode,status,revision,created,updated,summary FROM links ORDER BY rowid').fetchall()
+        return {'items': self._project(rows)}
 
     def history(self, key):
         with closing(self._connect()) as db:
@@ -101,7 +124,12 @@ class CollectionLinks:
         items = [schema.model_validate(entry) for entry in entries]
         added = 0
         with self._write() as db:
+            existing = {collection_link_key(row['url']) for row in db.execute('SELECT url FROM links')}
             for item in items:
+                identity = collection_link_key(item.url)
+                if identity in existing:
+                    continue
+                existing.add(identity)
                 key, status, summary, verification = str(uuid4()), 'pending', {}, {}
                 if legacy:
                     status = item.status
@@ -134,10 +162,20 @@ class CollectionLinks:
             elif action == 'edit':
                 item = CollectionLinkInput.model_validate(body)
                 if item.url != row['url']:
-                    if db.execute('SELECT 1 FROM links WHERE url=?', (item.url,)).fetchone():
-                        raise RequestValidationError('此 URL 已在列表中。')
-                    db.execute('DELETE FROM events WHERE link_id=?', (key,))
-                    summary = {}
+                    identity = collection_link_key(item.url)
+                    if any(collection_link_key(other['url']) == identity
+                           for other in db.execute('SELECT url FROM links WHERE id != ?', (key,))):
+                        raise RequestValidationError('该商品链接已在列表中。')
+                    if identity == collection_link_key(row['url']):
+                        if item.mode == row['mode'] and row['status'] in ('success', 'failed'):
+                            db.execute('UPDATE links SET url=?,revision=revision+1,updated=? WHERE id=?',
+                                       (item.url, _now(), key))
+                            self._event(db, key, row['status'], '已更新商品链接')
+                            return {'ok': True}
+                        summary = _saved_product(row)
+                    else:
+                        db.execute('DELETE FROM events WHERE link_id=?', (key,))
+                        summary = {}
                 elif item.mode == row['mode']:
                     return {'ok': True}
                 else:
@@ -153,7 +191,7 @@ class CollectionLinks:
     def target(self, key, revision):
         with closing(self._connect()) as db:
             row = self._check(db, key, revision)
-            return row['url'], row['mode'], json.loads(row['verification'])
+        return self._project([row])[0], json.loads(row['verification'])
 
     def begin(self, key, revision):
         with self._write() as db:

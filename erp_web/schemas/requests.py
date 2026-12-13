@@ -351,7 +351,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/claim-products": _contract(required=("product_ids", "targets"), fields={"include_indexes": BOOLEAN}),
     "/api/collect-1688": _contract(fields={"mode": COLLECT_MODE}, required=("url",)),
     "/api/collection-links/manage": RequestContract(fields={"action": FieldRule("enum", choices=frozenset({"add", "edit", "remove", "import"})), "items": ARRAY, "id": STRING, "revision": FieldRule("integer", minimum=1)}, required=("action",)),
-    "/api/collection-links/run": RequestContract(fields={"id": STRING, "revision": FieldRule("integer", minimum=1), "receipt_id": STRING}, required=("id", "revision", "receipt_id")),
+    "/api/collection-links/run": RequestContract(fields={"id": STRING, "recollect": BOOLEAN, "revision": FieldRule("integer", minimum=1), "receipt_id": STRING}, required=("id", "revision", "receipt_id")),
     "/api/collection-links/verify": RequestContract(fields={"id": STRING, "revision": FieldRule("integer", minimum=1)}, required=("id", "revision")),
     "/api/collect-receipt": RequestContract(fields={"receipt_id": STRING}, required=("receipt_id",)),
     "/api/collect-batch": _contract(fields={"mode": COLLECT_MODE, "receipt_id": STRING}, required_any=(("urls", "url"),)),
@@ -418,6 +418,12 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     ),
     "/api/image-pool/save": _PRODUCT,
     "/api/image-pool/sync-generated": _PRODUCT,
+    "/api/video-pool/upload": _contract(
+        required=("product_id", "upload_id", "filename", "offset", "size_bytes"),
+        fields={"upload_id": STRING, "filename": STRING, "offset": FieldRule("integer", minimum=0),
+                "size_bytes": FieldRule("integer", minimum=1, maximum=100_000_000)},
+    ),
+    "/api/video-pool/remove": _contract(required=("product_id", "video_id"), fields={"video_id": STRING}),
     "/api/image-pool/upload": _contract(required=("product_id", "uploads")),
     "/api/image-translate": _contract(required=("product_id", "source_image_ids")),
     "/api/image-processing/continue": RequestContract(

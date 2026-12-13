@@ -356,6 +356,53 @@ def test_manual_action_runs_directly_and_continues_in_one_chat(chat_server, monk
     assert [entry.conversation_id for entry in get_context().pydantic_messages.list()] == [action_id]
 
 
+def test_batch_model_probe_reports_real_progress_and_partial_results(chat_server, monkeypatch):
+    from erp_web.services import ai_gateway_probe, ai_model_probe_service
+
+    port = chat_server["port"]
+    action_id = "conversation_global_chat_" + "c1" * 16
+    detail = f"/api/v1/ai-work/conversations/{action_id}/ui-messages"
+    payload = {"model": {
+        "id": "batch-model", "provider_id": "openai", "model": "demo",
+        "api_key": "dummy", "test_trigger": "capability_batch",
+        "probe_capabilities": ["chat", "json", "tool_calling"],
+    }}
+    calls, responses = [], []
+    entered, release = threading.Event(), threading.Event()
+
+    def probe(context):
+        calls.append(context.capability)
+        if context.capability == "json":
+            entered.set()
+            assert release.wait(5)
+            raise ai_gateway_probe.CapabilityProbeUnsupported("未返回 JSON")
+        return {"tested": True}
+
+    monkeypatch.setattr(ai_model_probe_service, "_probe_capability", probe)
+    thread = threading.Thread(target=lambda: responses.append(_post(
+        port, "/api/test-ai-model", payload, headers={"X-AI-Conversation-ID": action_id},
+    )))
+    thread.start()
+    try:
+        assert entered.wait(4), responses
+        status, raw = _get(port, detail)
+        assert status == 200
+        progress = json.loads(raw)["messages"][0]["metadata"]["manual_ai_action"]
+        assert progress["state"] == "running" and "2/3" in progress["message"]
+        assert progress["result"]["completed"] == {"chat": "supported"}
+        assert "dummy" not in str(progress)
+    finally:
+        release.set()
+        thread.join(5)
+    assert calls == ["chat", "json", "tool_calling"]
+    assert responses[0][0] == 200
+    result = json.loads(responses[0][2])
+    assert not result["ok"] and result["test_trigger"] == "capability_batch"
+    assert result["supported_capabilities"] == ["chat", "tool_calling"]
+    receipt = json.loads(_get(port, detail)[1])["messages"][0]["metadata"]["manual_ai_action"]
+    assert receipt["state"] == "partial"
+
+
 def test_retired_manual_action_keeps_history_without_a_live_job():
     from erp_web.services.manual_ai_action import manual_action_with_progress
 
@@ -1281,13 +1328,9 @@ def test_provider_payment_required_has_stable_sse_and_claim_error(
         if line.startswith("data: ") and line[len("data: ") :] != "[DONE]"
     ]
     errors = [item for item in chunks if item.get("type") == "error"]
-    assert errors == [
-        {
-            "type": "error",
-            "errorText": "AI Provider 余额不足或计费配置不可用。HTTP 402: Insufficient Balance "
-                         "(code=invalid_request_error) (request_id=payment-request-1)",
-        }
-    ]
+    assert len(errors) == 1
+    assert "「全局 AI」绑定的模型「test-model」余额不足或计费不可用（HTTP 402）" in errors[0]["errorText"]
+    assert "HTTP 402: Insufficient Balance (code=invalid_request_error) (request_id=payment-request-1)" in errors[0]["errorText"]
     claim = get_context().chat_turn_claims.get(conversation, message_id)
     assert claim is not None
     assert claim.status == "failed"
@@ -1304,6 +1347,8 @@ def test_provider_payment_required_has_stable_sse_and_claim_error(
     assert diagnostic["details"] == {
         "status_code": 402, "code": "invalid_request_error",
         "message": "Insufficient Balance", "request_id": "payment-request-1",
+        "model_id": "test-model", "model_name": "test-model",
+        "use_case_id": "global.chat", "use_case_label": "全局 AI",
     }
 
     # 新用户回合成功后不再显示旧错误，也不重放失败输入。

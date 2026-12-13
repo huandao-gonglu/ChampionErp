@@ -99,7 +99,7 @@ export function useChatCommands() {
         return {
           key: model.id,
           badge: model.model || model.id,
-          title: model.name,
+          title: (model.displayPrefix || '') + model.name,
           description: detailParts.join(' · ') || model.id,
           insertValue: duplicateName ? model.id : model.name,
           active: chatPreferences.activeModel?.id === model.id,

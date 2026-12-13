@@ -33,6 +33,8 @@ export interface ChatModelOption {
   api_style?: string
   thinking_enabled?: boolean
   canvas_managed?: boolean
+  system_managed?: boolean
+  displayPrefix?: string
   generation_capabilities?: {
     status?: string
     provider_id?: string
@@ -99,6 +101,7 @@ function normalizeModelOption(raw: unknown): ChatModelOption | null {
     ...(row.api_style ? { api_style: String(row.api_style).trim() } : {}),
     ...(typeof row.thinking_enabled === 'boolean' ? { thinking_enabled: row.thinking_enabled } : {}),
     ...(row.canvas_managed === true ? { canvas_managed: true } : {}),
+    ...(row.system_managed === true ? { system_managed: true } : {}),
     ...(hasCaps
       ? {
           generation_capabilities: {

@@ -45,6 +45,17 @@ class ProductSku(TypedDict, total=False):
     weight_override: bool
 
 
+class VideoAsset(TypedDict):
+    id: str
+    filename: str
+    size_bytes: int
+    duration: float
+    width: int
+    height: int
+    fps: float
+    codec: str
+
+
 class ProductSource(TypedDict, total=False):
     source_platform: str
     source_url: str
@@ -62,6 +73,7 @@ class ProductSource(TypedDict, total=False):
     weight_kg: str
     images: list[str]
     image_pool: list[ImageItem]
+    video_pool: list[VideoAsset]
     collect_status: str
     collect_logs: list[Any]
     collect_diagnostics: dict[str, Any]
@@ -145,6 +157,7 @@ class PlatformDraft(TypedDict, total=False):
     language: str
     validation_errors: list[Any]
     images: list[DraftImageRef]
+    video_asset_ids: list[str]
     sale_terms: list[dict[str, Any]]
     guarantee_period: dict[str, Any]
     allow_gtin_exemption: bool

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from urllib.parse import unquote
+
+from erp_web.services.video_service import CHUNK_BYTES
 from erp_web.schemas.requests import validate_request_payload
 
 from ..facades import image_facade
@@ -24,6 +27,15 @@ def handle_post(
 ) -> bool:
     if path not in IMAGE_POST_PATHS:
         return False
+    if path == "/api/video-pool/upload":
+        headers = handler.headers
+        metadata = {key: unquote(headers.get("X-Video-" + key.replace("_", "-"), ""))
+                    for key in ("product_id", "upload_id", "filename", "offset", "size_bytes")}
+        body = validate_request_payload(metadata, endpoint=handler.path)
+        body["chunk"] = handler.read_binary_body(allowed_content_types=frozenset({"video/mp4"}), max_bytes=CHUNK_BYTES)
+        payload, status = image_facade.IMAGE_PAYLOAD_HANDLERS[path](body)
+        handler.send_json(payload, status)
+        return True
     if action := _AI_ACTIONS.get(path):
         send_manual_ai_result(handler, action, image_facade.IMAGE_PAYLOAD_HANDLERS[path], endpoint=path)
         return True

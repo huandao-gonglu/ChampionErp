@@ -24,7 +24,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from . import ai_direct_request_service, ai_gateway_probe, ai_model_config
 from .ai_model_errors import AIHTTPError
-from .ai_model_discovery import list_remote_models
+from .ai_model_discovery import ModelCatalogEntry, list_remote_models
 from .ai_model_factory import (
     AiModelFactoryError,
     PydanticModelBinding,
@@ -457,7 +457,7 @@ def test_api_model(
         raise RuntimeError("请先填写 Base URL。")
     model_name = ai_model_config.model_name(model)
     timeout = int(model.get("timeout_seconds") or 60)
-    available_models: list[dict[str, str]] = []
+    available_models: list[ModelCatalogEntry] = []
     probe_requested = raw.get("probe_capabilities", True) is not False
     requested: list[str] = []
     capability_probe = ai_gateway_probe.empty_capability_probe_report()

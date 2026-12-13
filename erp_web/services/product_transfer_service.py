@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """采集箱商品 ZIP 导出与导入服务。
 
-导出的 ZIP 包包含 ``manifest.json`` 与 ``assets/<asset_key>`` 原始二进制图片：
+导出的 ZIP 包包含 ``manifest.json`` 与 ``assets/<asset_key>`` 原始图片与视频：
 - 只包含采集箱商品事实、SKU 及通用图片资产，不包含草稿箱与平台上传态；
 - 图片直接以原始二进制存储在 ZIP 内（无 Base64 膨胀与重复压缩开销）；
 - 导入时先完成 ZIP 安全性、版本、结构与图片完整性全量预校验，
@@ -33,6 +33,7 @@ except Exception:  # pragma: no cover
 
 from erp_web.product_model import validate_product_root_fields
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
+from erp_web.services.video_transfer import check_archive_videos, export_video_paths, restore_archive_videos
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.services import export_archive_store, image_service
 from erp_web.services.workspace_files import owned_path
@@ -44,8 +45,8 @@ from erp_web.stores.product_store import (
 )
 
 EXPORT_FORMAT = "champion-erp.library-products"
-EXPORT_VERSION = 1
-SUPPORTED_EXPORT_VERSIONS = frozenset({EXPORT_VERSION})
+EXPORT_VERSION = 2
+SUPPORTED_EXPORT_VERSIONS = frozenset({1, EXPORT_VERSION})
 ZIP_CONTENT_TYPES = frozenset({
     "application/zip",
     "application/x-zip-compressed",
@@ -198,6 +199,7 @@ def _prepare_product_for_export(
     exported["schema_version"] = PRODUCT_SCHEMA_VERSION
 
     source = exported.get("source") if isinstance(exported.get("source"), dict) else {}
+    export_video_paths(source, app_dir, asset_paths, total_bytes, MAX_TOTAL_EXPORT_ASSET_BYTES)
     pool = source.get("image_pool") if isinstance(source.get("image_pool"), list) else []
     ref_to_asset_key: dict[str, str] = {}
     ref_to_remote_url: dict[str, str] = {}
@@ -911,7 +913,10 @@ def import_products_archive(
             except ValueError as exc:
                 raise RequestValidationError(f"第 {index} 个商品资料无效：{exc}") from None
 
+        videos = check_archive_videos(raw_products, zf, total_asset_bytes, MAX_TOTAL_IMPORT_ASSET_BYTES)
+
     # 第二阶段：全部校验通过后再统一写盘与入库。
+    restore_archive_videos(app_dir, videos)
     imported_ids: list[str] = []
     for index, raw_product in enumerate(raw_products, start=1):
         try:
@@ -922,7 +927,10 @@ def import_products_archive(
                 decoded_assets=decoded_assets,
             )
             saved = products_store.save_product(prepared, preserve_platform_facts=False)
-            imported_ids.append(str(saved.get("product_id") or prepared["product_id"]))
+            product_id = str(saved.get("product_id") or prepared["product_id"])
+            for item in raw_product.get("source", {}).get("video_pool", []):
+                products_store.update_video_pool(product_id, asset=videos[item["id"]][0])
+            imported_ids.append(product_id)
         except RequestValidationError as exc:
             raise RequestValidationError(f"第 {index} 个商品导入失败：{exc}") from None
         except ValueError as exc:

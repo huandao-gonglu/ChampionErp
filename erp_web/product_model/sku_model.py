@@ -177,7 +177,7 @@ def normalize_draft_skus(
             "sku": text(raw.get("sku")) or default_sku,
             "title": text(raw.get("title")),
             "stock": text(raw.get("stock")) or text(fact.get("supplier_stock")),
-            "overrides": {key: copy_fn(item_val) for key, item_val in record(raw.get("overrides")).items() if key == "image_asset_id"},
+            "overrides": {key: copy_fn(item_val) for key, item_val in record(raw.get("overrides")).items() if key in {"image_asset_id", "video_asset_ids"}},
             "attributes_by_target": copy_fn(record(raw.get("attributes_by_target"))),
             "source_option_translations": copy_fn(record(raw.get("source_option_translations"))),
             "custom_attributes_by_target": copy_fn(record(raw.get("custom_attributes_by_target"))),
@@ -225,7 +225,9 @@ def single_sku_publish_draft(product: dict[str, Any], draft: dict[str, Any]) -> 
     state = record(record(row.get("publications")).get(key))
     result = record(state.get("result"))
     applied = record(quote.get("applied_price"))
+    from .video_model import video_ids
     projected = deepcopy(draft)
+    projected["video_asset_ids"] = list(video_ids(draft, row))
     sku_title = text(row.get("title")) if platform in {"yandex", "ozon"} else ""
     if sku_title:
         grouping = record(projected.get("grouping"))

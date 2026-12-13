@@ -811,6 +811,17 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     ),
     AiCapabilityCoverageEntry(
         method="POST",
+        path="/api/video-pool/upload",
+        business_domain="视频",
+        disposition="internal_only",
+        reason="用户在商品或草稿编辑页选择本地视频，分片上传并校验文件。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST", path="/api/video-pool/remove", business_domain="视频",
+        disposition="internal_only", reason="商品编辑页确认移除视频，保留仍被草稿引用的素材。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST",
         path="/api/image-pool/upload",
         business_domain="图片",
         disposition="capability",

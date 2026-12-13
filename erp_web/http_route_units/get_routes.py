@@ -121,6 +121,7 @@ def handle_file(handler: JsonRequestHandler, parsed: object) -> None:
             # 限制，因此这里只开放截图，不会暴露采集页面原文。
             paths.collect_debug_dir,
         ),
+        video_root=paths.data_dir / "videos",
     )
 
 

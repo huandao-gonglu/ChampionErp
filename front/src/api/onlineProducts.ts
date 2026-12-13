@@ -25,7 +25,7 @@ export interface OnlineListing {
   platform_issues: PlatformIssue[]
   archived?: boolean
   markets: Array<{ name?: string; raw_sub_status?: string[]; id: string; site_id: string; logistic_type: string; raw_status: string; price: string | null; currency: string }>
-  content: { guarantee_period?: YandexGuaranteePeriod; title?: string; description?: string; pictures?: Array<string | {id: string; url: string}>; attributes?: Array<Record<string, unknown>>; attribute_names_error?: string }
+  content: { video_states?: string[]; guarantee_period?: YandexGuaranteePeriod; title?: string; description?: string; pictures?: Array<string | {id: string; url: string}>; attributes?: Array<Record<string, unknown>>; attribute_names_error?: string }
   capabilities: Record<Exclude<OnlineOperation, 'archive'>, {enabled: boolean; reason: string; scope: string; fields: string[]}> & {archive?: {enabled: boolean; reason: string; scope: string; fields: string[]}}
 }
 export interface OnlineJob {

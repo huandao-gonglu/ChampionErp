@@ -1,6 +1,6 @@
 """普通设置页可复用的业务配置视图；凭据及本机连接由原 owner 管理。"""
 from erp_web.services import ai_generation_settings
-from erp_web.services.ai_model_config import normalize_ai_models, normalize_ai_use_case_bindings
+from erp_web.services.ai_model_config import MANAGED_KEY_SOURCE, normalize_ai_models, normalize_ai_use_case_bindings
 from erp_web.stores.config_store import summarize_store_auth_states
 from erp_web.services.listing_currency_service import store_identity_for_platform, store_listing_currency_from_auth, public_currency_configuration
 
@@ -18,6 +18,7 @@ PUBLIC_MODEL_SUMMARY_FIELDS = (
 def public_model_summary(model):
     return {
         **select(model, PUBLIC_MODEL_SUMMARY_FIELDS),
+        **({'system_managed': True} if model.get('api_key_env') == MANAGED_KEY_SOURCE else {}),
         'generation_capabilities': ai_generation_settings.generation_capabilities(model),
     }
 

@@ -1,6 +1,6 @@
 import { createEmptyDraft, createEmptyProduct } from '@/constants/initialState'
 import { listingLanguageValue } from '@/constants/locales'
-import type { BackendProduct, BackendProductSource } from '@/types/workflow.generated'
+import type { BackendProduct, BackendProductSource, BackendVideoAsset } from '@/types/workflow.generated'
 import type {
 
   DraftDetail,
@@ -128,6 +128,7 @@ export function normalizeDraft(value: unknown, language: string): MarketplaceDra
     categoryPath,
     attributes,
     pricing: asRecord(record.pricing),
+    videoAssetIds: wireStringList(record.video_asset_ids),
     images: normalizeDraftImageRefs(record.images),
     status: getString(record, ['status'], draft.status) as MarketplaceDraft['status'],
     language: draftLanguage,
@@ -175,6 +176,7 @@ export function normalizeBackendProduct(value: unknown, imagePoolOverride?: unkn
       currency: getString(source, ['currency']),
       dimensions,
       weightKg: getString(source, ['weight_kg']),
+      videoPool: (Array.isArray(source.video_pool) ? source.video_pool : []) as BackendVideoAsset[],
       imagePool: imagePoolRaw.map(normalizeImageAsset),
       attributes: { ...asRecord(source.attributes) },
       attributeMatches: asRecord(source.attribute_matches),
@@ -234,6 +236,7 @@ export function toBackendDraft(draft: MarketplaceDraft): UnknownRecord {
     category_path: draft.categoryPath,
     attributes: toBackendAttributes(draft.attributes),
     pricing: draft.pricing,
+    video_asset_ids: draft.videoAssetIds || [],
     images: draft.images.map(toBackendDraftImageRef),
     status: draft.status,
     language: draft.language,
@@ -293,6 +296,7 @@ export function normalizeDraftProductContext(value: unknown): DraftProductContex
     currency: getString(record, ['currency']),
     weightKg: getString(record, ['weight_kg']),
     dimensions,
+    videoPool: (Array.isArray(record.video_pool) ? record.video_pool : []) as BackendVideoAsset[],
     imagePool: imagePoolRaw.map(normalizeImageAsset),
     raw: record,
   }

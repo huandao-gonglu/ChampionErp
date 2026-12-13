@@ -249,7 +249,7 @@ export function createDraftTargetEditors(runtime: WorkflowRuntime) {
         title: value.title, globalTitle: value.globalTitle, description: value.description,
         language: value.language,
         skuItems: value.skuItems.map((row) => projectSkuForPrecheckFingerprint(row, key)),
-        grouping: value.grouping, images: value.images,
+        grouping: value.grouping, images: value.images, videoAssetIds: value.videoAssetIds,
         pricing: projectPricingForFingerprint(value.pricing, key),
         saleTerms: identity.platform === 'mercadolibre' ? value.saleTerms : undefined,
         guaranteePeriod: identity.platform === 'yandex' ? value.guaranteePeriod : undefined,

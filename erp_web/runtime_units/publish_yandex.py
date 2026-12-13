@@ -23,6 +23,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import time
 from typing import Any
 
+from erp_web.product_model.video_model import MAX_VIDEOS, PENDING_VIDEO, VIDEO_ID, validate_video_bindings
 from erp_web.product_model.yandex_warranty_model import compile_yandex_guarantee_period
 from erp_web.context import get_context
 from erp_web.services.yandex_logistics_service import draft_fulfillment_plan
@@ -586,6 +587,9 @@ def build_yandex_publish_payload(
         "weightDimensions": _weight_dimensions(draft),
     }
 
+    if videos := draft.get("video_asset_ids"):
+        validate_video_bindings(product, draft)
+        catalog_offer["videos"] = [PENDING_VIDEO + key for key in videos]
     guarantee_period = compile_yandex_guarantee_period(draft.get("guarantee_period"))
     if guarantee_period is not None:
         catalog_offer["guaranteePeriod"] = guarantee_period
@@ -684,6 +688,19 @@ def validate_yandex_publish_payload(
         errors.append("图片")
     elif any(_public_picture_invalid(url, allow_pending_images=allow_pending_images) for url in pictures):
         errors.append("图片必须是平台可访问的 HTTPS 公网 URL")
+    if "videos" in offer:
+        from erp_web.services.image_hosting_config import validate_public_url
+        videos = offer["videos"]
+        try:
+            if (not isinstance(videos, list) or not 1 <= len(videos) <= MAX_VIDEOS
+                    or not all(isinstance(value, str) for value in videos) or len(set(videos)) != len(videos)):
+                raise ValueError
+            for value in videos:
+                if allow_pending_images and value.startswith(PENDING_VIDEO) and VIDEO_ID.fullmatch(value[len(PENDING_VIDEO):]):
+                    continue
+                validate_public_url(value)
+        except ValueError:
+            errors.append("请提供 1 至 6 个不同的公开视频 HTTPS 链接")
     parameter_values = (
         offer.get("parameterValues")
         if isinstance(offer.get("parameterValues"), list)

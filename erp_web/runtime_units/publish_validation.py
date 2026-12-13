@@ -868,6 +868,19 @@ def validate_prepared_yandex_draft(
     errors.extend(_selected_price_errors(product, draft, session=session))
     if not session.sku_inputs_checked and not str(draft.get("stock") or "").strip():
         errors.append(precheck_item("STOCK_MISSING", "stock", "库存缺失", "error", "前往商品编辑页填写库存"))
+    if draft.get("video_asset_ids"):
+        from erp_web.product_model.video_model import validate_video_bindings
+        from erp_web.services.video_service import video_path
+        try:
+            validate_video_bindings(product, draft)
+            ctx = get_context()
+            if session.images.profile is None:
+                session.images.profile = ctx.image_delivery.current_profile()
+            for digest in draft["video_asset_ids"]:
+                if not video_path(ctx.paths.data_dir / "videos", digest).is_file():
+                    raise ValueError("本地视频文件缺失")
+        except ValueError as exc:
+            errors.append(precheck_item("VIDEO_INVALID", "video_asset_ids", str(exc), "error", "检查草稿视频和默认 S3 托管配置"))
     images = _draft_images(product, "yandex", draft)
     if not images:
         errors.append(precheck_item("IMAGE_MISSING", "images", "缺少图片", "error", "前往图片池导入图片"))

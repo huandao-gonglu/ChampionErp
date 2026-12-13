@@ -14,12 +14,14 @@ import hashlib
 import json
 import re
 import uuid
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
 
 from pydantic import ValidationError
 
+from erp_shared.collection import collection_link_key, extract_1688_offer_id
 from erp_web.db import ErpDatabase, new_draft_id, product_identity
 from erp_web.schemas.product import ConfirmedEdgeEstimate
 from erp_web.schemas.product_facts import (
@@ -394,6 +396,7 @@ _DRAFT_PUBLISH_CONTENT_FIELDS = (
     "search_terms",
     "language",
     "images",
+    "video_asset_ids",
     "shipping",
 )
 _TARGET_PUBLISH_CONTENT_FIELDS = (
@@ -847,6 +850,11 @@ class ProductStore:
         )
 
     @product_mutation("product")
+    def update_video_pool(self, product_id: str, *, asset: dict | None = None, remove_id: str = "") -> dict:
+        """合并当前商品最新素材，移除前核对所有草稿，不改写草稿和历史发布快照。"""
+        return self._db.update_video_pool(product_id, asset=asset, remove_id=remove_id)
+
+    @product_mutation("product")
     def assign_upcs_to_product(
         self, data: dict[str, Any], sku_ids: tuple[str, ...] = (),
     ) -> tuple[list[dict[str, str]], dict[str, Any]]:
@@ -858,19 +866,43 @@ class ProductStore:
         assignments, product_id = self._db.assign_upcs_to_product_model(product, sku_ids)
         return assignments, self.load_product_from_index(product_id, "")
 
-    def collection_product(self, source_url: str) -> dict[str, Any]:
-        """重复采集合并同一来源商品；新 URL 从空白商品开始。"""
-        identity = str(source_url or "").split("?")[0].rstrip("/")
+    def collected_offers(self) -> dict[str, dict[str, Any]]:
+        """同一编号有历史重复行时，只认采集箱中最近成功的商品。"""
+        offers = {}
+        for row in self._db.collection_sources():
+            if row["collect_status"] in ("success", "collected"):
+                offer_id = extract_1688_offer_id(row["source_url"])
+                if offer_id:
+                    offers.setdefault(offer_id, row)
+        return offers
+
+    def _collection_product_id(self, identity: str) -> str:
         if identity:
-            for item in self._db.list_product_records(list_only=True):
-                if (
-                    str(item.get("source_url") or "").split("?")[0].rstrip("/")
-                    == identity
-                ):
-                    return normalize_persisted_product_fields(
-                        self._db.load_product_model(item["product_id"])
-                    )
-        return default_product_model()
+            for row in self._db.collection_sources():
+                if collection_link_key(row["source_url"]) == identity:
+                    return row["product_id"]
+        return ""
+
+    def _collection_product(self, product_id: str) -> dict[str, Any]:
+        product = self._db.load_product_model(product_id) if product_id else {}
+        return normalize_persisted_product_fields(product) if product else default_product_model()
+
+    def collection_product(self, source_url: str) -> dict[str, Any]:
+        """只读查询允许用带跟踪参数的网址查找已保存的无参数商品。"""
+        identity = collection_link_key(source_url)
+        product_id = self._collection_product_id(identity)
+        if not product_id and identity == source_url and "?" in source_url:
+            product_id = self._collection_product_id(source_url.partition("?")[0].rstrip("/"))
+        return self._collection_product(product_id)
+
+    @contextmanager
+    def collection_mutation(self, source_url: str) -> Iterator[dict[str, Any]]:
+        """网络和图片处理完成后再锁定来源，首次并发采集也使用同一个商品。"""
+        identity = collection_link_key(source_url)
+        with product_resource_locks(self._db.db_path, ["collection:" + identity]):
+            product_id = self._collection_product_id(identity)
+            with self.mutation_scope({"product_id": product_id}):
+                yield self._collection_product(product_id)
 
     @product_mutation("product")
     def save_product_profile(
@@ -1431,6 +1463,7 @@ class ProductStore:
                 ),
             },
             "sku_items": sku_items,
+            "video_pool": source.get("video_pool", []),
             "image_pool": current_image_pool(normalized),
             "raw": normalized,
         }
@@ -2407,6 +2440,11 @@ class ProductStore:
         # 图片内容记录由服务端维护，客户端/模型的整对象保存不能清除保护或伪造完成。
         from erp_web.product_model.image_preparation import image_bindings
         image_product = self._db.load_product_model(product_id, include_drafts=False) or {}
+        from erp_web.product_model.video_model import validate_video_bindings
+        try:
+            validate_video_bindings(image_product, merged)
+        except ValueError as exc:
+            return {}, {"ok": False, "error": str(exc), "error_code": "INVALID_VIDEO_BINDING"}, 400
         if reset_image_state:
             merged["images_manually_modified_at"] = ""
             merged["image_preparation"] = {}

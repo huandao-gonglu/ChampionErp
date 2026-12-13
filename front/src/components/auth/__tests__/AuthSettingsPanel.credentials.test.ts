@@ -112,14 +112,18 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
     error: '',
     errorCode: '',
     nextAction: '',
-    raw: { available_models: [{ id: 'deepseek-flash', name: 'deepseek-flash' }, { id: 'gpt-6-luna', name: 'gpt-6-luna' }] },
+    raw: { available_models: [
+      { id: 'deepseek-flash', name: 'deepseek-flash', channel_names: ['香港专线'], group_ratio: '0.75' },
+      { id: 'qwen-image-3.0', owned_by: 'OpenAI', preferred_channel: 'OpenAI' },
+      { id: 'gpt-6-luna', name: 'gpt-6-luna', channel_names: ['线路乙'], group_ratio: '0.75' },
+    ] },
   })
   try {
     const wrapper = mountPanel({
       ai_models: [
         { id: 'erp_newapi_text', name: 'dsflash', model: 'deepseek-flash', system_managed: true, provider_id: 'openai' },
         { id: 'erp_newapi_image', name: 'qwenflash', model: 'qwen-image-3.0', system_managed: true, provider_id: 'openai' },
-        { id: 'personal', name: '我的模型', model: 'personal-chat', provider_id: 'openai' },
+        { id: 'personal', name: '我的模型', model: 'deepseek-flash', provider_id: 'openai' },
       ],
     })
     const button = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!
@@ -138,6 +142,10 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
     expect(pinnedImageTab.classes()).toContain('bg-info-50/80')
     expect(personalTab.attributes('data-pinned')).toBeUndefined()
     expect(personalTab.classes()).toContain('bg-white')
+    await flushPromises()
+    expect(pinnedTextTab.get('span[title]').text()).toBe('香港专线（0.75×）dsflash')
+    expect(pinnedImageTab.get('span[title]').text()).toBe('qwenflash')
+    expect(personalTab.get('span[title]').text()).toBe('我的模型')
 
     // 系统模型开放下拉拉取与切换模型，但不暴露/发送托管连接凭据。
     const modelField = wrapper.get('input[role="combobox"]')
@@ -151,6 +159,7 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
     expect(sent).not.toHaveProperty('base_url')
     await wrapper.findAll('[role="option"]').find(o => o.text().includes('gpt-6-luna'))!.trigger('click')
     expect((modelField.element as HTMLInputElement).value).toBe('gpt-6-luna')
+    expect(pinnedTextTab.get('span[title]').text()).toBe('线路乙（0.75×）dsflash')
 
     await personalTab.trigger('click')
     expect(button('删除当前模型').element.disabled).toBe(false)
@@ -165,6 +174,81 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
   } finally {
     list.mockRestore()
   }
+})
+
+it('新增系统模型显示真实渠道与倍率，保存保留原始 ID，允许删除新增项', async () => {
+  const list = vi.spyOn(settingsApi, 'testAiModel').mockResolvedValue({
+    ok: true, message: '', error: '', errorCode: '', nextAction: '',
+    raw: { available_models: [
+      { id: 'deepseek-flash', channel_names: ['线路甲'], group_ratio: '0' },
+      { id: 'sample', channel_names: ['香港一号', '备用线路'], group_ratio: '0.75' },
+    ] },
+  })
+  try {
+    const wrapper = mountPanel({ ai_models: [
+      { id: 'erp_newapi_text', name: 'dsflash', model: 'deepseek-flash', system_managed: true, provider_id: 'openai' },
+    ] })
+    const button = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!
+    await flushPromises()
+    expect(wrapper.text()).toContain('线路甲（0×）dsflash')
+    await button('添加系统模型').trigger('click')
+    await flushPromises()
+    await button('香港一号 / 备用线路（0.75×）sample').trigger('click')
+    const payload = await save(wrapper)
+    const added = (payload.ai_models as Record<string, unknown>[])[1]
+    expect(added).toMatchObject({ name: 'sample', model: 'sample', system_managed: true, system_removable: true })
+    expect(added.id).toMatch(/^erp_newapi_extra_[0-9a-f]{32}$/)
+    expect(added).not.toHaveProperty('api_key')
+    expect(added).not.toHaveProperty('base_url')
+    expect(wrapper.find('span[title="香港一号 / 备用线路（0.75×）sample"]').exists()).toBe(true)
+    await button('删除当前模型').trigger('click')
+    expect(wrapper.find('span[title="香港一号 / 备用线路（0.75×）sample"]').exists()).toBe(false)
+    expect(button('删除当前模型').element.disabled).toBe(true)
+  } finally {
+    list.mockRestore()
+  }
+})
+
+it('完整检测先确认费用，保留部分结果，按实测能力推荐未绑定业务并仅重试失败项', async () => {
+  const model = { id: 'demo', name: '示例', model: 'sample', provider_id: 'openai', capabilities: [] }
+  const config = {
+    ai_models: [model],
+    ai_use_cases: [
+      { id: 'copy.generate', label: '文案生成', required_capabilities: ['chat', 'json'] },
+      { id: 'text.translate', label: '翻译', required_capabilities: ['chat', 'json'] },
+      { id: 'global.chat', label: '全局 AI', required_capabilities: ['chat', 'tool_calling'] },
+    ],
+    ai_use_case_bindings: { 'text.translate': { model_id: 'other' } },
+  }
+  const wrapper = mountPanel(config)
+  const button = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!
+  await button('一键检测全部能力').trigger('click')
+  expect(wrapper.text()).toContain('可能按张计费')
+  expect(wrapper.emitted('testAi')).toBeUndefined()
+  await button('开始检测（7 项）').trigger('click')
+  const input = wrapper.emitted('testAi')![0][0] as Record<string, unknown>
+  expect(input.probe_capabilities).toEqual(['chat', 'json', 'web_search', 'image_understanding', 'image_generate', 'image_edit', 'tool_calling'])
+  const profile = { tested: true }
+  await wrapper.setProps({
+    aiConfig: { ...config, ai_models: [{ ...model, capabilities: ['chat', 'json'], capability_profiles: { chat: profile, json: profile } }] },
+    lastResult: {
+      ok: false, error: '', errorCode: '', message: '已通过 2 项', nextAction: '', raw: {
+        channel: 'ai_model', test_trigger: 'capability_batch', model_id: 'demo', saved: true,
+        capability_results: { chat: { status: 'supported' }, json: { status: 'supported' }, tool_calling: { status: 'inconclusive', error: '请求过于频繁' } },
+      },
+    },
+  })
+  expect(wrapper.text()).toContain('请求过于频繁')
+  const recommendations = wrapper.get('[data-testid="ai-recommendations"]')
+  expect(recommendations.text()).toContain('已绑定其他模型')
+  expect(recommendations.text()).toContain('缺少Function Call')
+  await button('绑定所选功能并保存').trigger('click')
+  expect(wrapper.emitted('saveAi')![0][0]).toMatchObject({
+    ai_use_case_bindings: { 'copy.generate': { model_id: 'demo' }, 'text.translate': { model_id: 'other' } },
+  })
+  await button('重试未通过项').trigger('click')
+  await button('开始检测（1 项）').trigger('click')
+  expect(wrapper.emitted('testAi')![1][0]).toMatchObject({ probe_capabilities: ['tool_calling'] })
 })
 
 beforeEach(() => { setActivePinia(createPinia()) })
@@ -643,6 +727,7 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
     ['web_search', '联网搜索', '成都此刻的天气'],
     ['tool_calling', 'Function Call', '调用测试工具'],
     ['image_understanding', '图片理解', '两张测试图片'],
+    ['image_generate', '图像生成', '蓝色方块'],
     ['image_edit', '图像编辑', '红色改为蓝色'],
   ])('%s 测试展示固定说明，只提交能力选择', async (capability, label, description) => {
     const wrapper = mountPanel({
@@ -701,6 +786,25 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
       showModal.mockRestore()
       wrapper.unmount()
     }
+  })
+
+  it('全量检测需明确确认，内部拖到遮罩保留弹窗，正常遮罩单击关闭', async () => {
+    const wrapper = mountPanel(qwenConfig)
+    const buttons = wrapper.findAll('button')
+    expect(buttons.some(button => button.text() === '快速检测')).toBe(false)
+    await buttons.find(button => button.text() === '一键检测全部能力')!.trigger('click')
+    const dialog = wrapper.get('[data-testid="batch-probe-dialog"]')
+    expect(dialog.text()).toContain('开始检测（7 项）')
+    const backdrop = wrapper.get('[data-testid="workspace-dialog-backdrop"]')
+    const pointer = { isPrimary: true, button: 0, pointerId: 1 }
+    await dialog.get('p').trigger('pointerdown', pointer)
+    await backdrop.trigger('pointerup', pointer)
+    expect(wrapper.find('[data-testid="workspace-dialog-backdrop"]').exists()).toBe(true)
+    await backdrop.trigger('pointerdown', pointer)
+    await backdrop.trigger('pointerup', pointer)
+    expect(wrapper.find('[data-testid="workspace-dialog-backdrop"]').exists()).toBe(false)
+    expect(wrapper.emitted('testAi')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('图片理解通过双图测试后才可用于套图规划', async () => {

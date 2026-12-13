@@ -111,6 +111,31 @@ def _saved_product_response(product: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def upload_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_service import receive_chunk
+    context = get_context()
+    if not body["offset"] and not context.products.find_indexed_product(body["product_id"], include_drafts=False):
+        raise RequestValidationError("商品不存在，请先保存商品", status_code=404)
+    try:
+        asset = receive_chunk(context.paths.data_dir / "videos", body, body["chunk"])
+        if asset is None:
+            return {"ok": True, "offset": body["offset"] + len(body["chunk"])}, 200
+        result = context.products.update_video_pool(body["product_id"], asset=asset)
+        return {"ok": True, "video_id": asset["id"], **result}, 200
+    except FileNotFoundError as exc:
+        raise RequestValidationError("视频上传已过期，请重新上传", error_code="VIDEO_UPLOAD_EXPIRED") from exc
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def remove_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    try:
+        result = get_context().products.update_video_pool(body["product_id"], remove_id=body["video_id"])
+        return {"ok": True, **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
 def upload_images_payload(body: dict[str, Any]) -> ResponseWithStatus:
     product, error = _load_request_product(body)
     if error:
@@ -593,6 +618,8 @@ IMAGE_PAYLOAD_HANDLERS: dict[str, ImagePayloadHandler] = {
     "/api/draft-images/process": _delegated(process_draft_images_payload),
     "/api/image-presets/save": save_image_presets_payload,
     "/api/image-processing/continue": continue_image_operation,
+    "/api/video-pool/upload": upload_video_payload,
+    "/api/video-pool/remove": remove_video_payload,
     "/api/image-pool/upload": upload_images_payload,
     "/api/image-pool/save": save_image_pool_payload,
     "/api/image-pool/action": apply_image_action_payload,

@@ -386,6 +386,23 @@ class AgentCallStore:
             raise AiChatTurnAlreadyAcceptedError("该对话已接收输入。") from None
         self.notify_changed(conversation_id)
 
+    def update_manual_progress(self, conversation_id: str, progress: dict[str, Any]) -> None:
+        """只更新进行中的页面操作，终态仍由 finish_manual_action 提交。"""
+        now = utc_now()
+        with self.db._connect() as conn, conn:
+            changed = conn.execute(
+                """UPDATE ai_tool_receipts SET output_json=?,updated_at=?
+                WHERE conversation_id=? AND tool_call_id=? AND tool_name='manual_ai_action' AND status='executing'""",
+                (json.dumps(progress, ensure_ascii=False), now, conversation_id, conversation_id),
+            ).rowcount
+            if not changed:
+                return
+            conn.execute(
+                """UPDATE pydantic_message_histories SET history_version=history_version+1,updated_at=?
+                WHERE conversation_id=?""", (now, conversation_id),
+            )
+        self.notify_changed(conversation_id)
+
     def finish_manual_action(self, conversation_id: str, receipt: dict[str, Any]) -> None:
         """在同一事务提交回执和普通对话版本，重新打开时可读到完整状态。"""
         state = receipt["state"]

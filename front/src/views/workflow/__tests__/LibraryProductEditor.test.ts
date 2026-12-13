@@ -40,7 +40,7 @@ async function setup(tab: 'library' | 'drafts' | 'auth' = 'library') {
     attachTo: document.body,
     global: {
       plugins: [pinia, router],
-      stubs: { WorkspacePage: false, LibraryPanel: false, DraftWorkspacePanel: false, WorkspaceTable: false, PageSaveButton: false },
+      stubs: { WorkspacePage: false, LibraryPanel: false, DraftWorkspacePanel: false, ProductVideoPanel: false, WorkspaceTable: false, PageSaveButton: false },
     },
   })
   await flushPromises()
@@ -133,6 +133,34 @@ it('草稿工作台原地替换视图，跳去补商品后可返回草稿再返�
   } finally { wrapper.unmount() }
 })
 
+it('Yandex 草稿可从商品素材池选用视频并启用保存按钮', async () => {
+  const { wrapper, store } = await setup('drafts')
+  try {
+    const draft = { draftId: 'draft-1', productId: 'first', platform: 'yandex' as const }
+    vi.spyOn(draftImagesApi, 'fetchDraftImageState').mockResolvedValue({ unchanged: true, batch: null } as never)
+    vi.spyOn(store, 'loadDraft').mockImplementation(async () => {
+      Object.assign(store.currentDraft, draft)
+      store.currentDraftProductContext.productId = draft.productId
+      store.currentDraftProductContext.videoPool = [{ id: 'a', filename: '演示.mp4', width: 1920, height: 1080,
+        duration: 30, fps: 25, size_bytes: 600000, codec: 'h264' }]
+      return true
+    })
+    wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', draft, 'text')
+    await flushPromises()
+    const workspace = wrapper.getComponent(DraftWorkspacePanel)
+    await workspace.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!.trigger('click')
+    await flushPromises()
+    const panel = workspace.get('section[aria-label="商品视频"]')
+    expect(panel.text()).toContain('演示.mp4')
+    const save = () => workspace.get('[data-testid="page-save-button"]')
+    expect(save().attributes('disabled')).toBeDefined()
+    await panel.findAll('button').find(button => button.text() === '选用')!.trigger('click')
+    await flushPromises()
+    expect(store.currentDraft.videoAssetIds).toEqual(['a'])
+    expect(save().attributes('disabled')).toBeUndefined()
+  } finally { wrapper.unmount() }
+})
+
 it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上角并遵守脏状态禁用', async () => {
   const { wrapper, store, load, select } = await setup('library')
   try {
@@ -142,15 +170,16 @@ it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上�
     expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
     expect(header.get('[data-testid="page-save-button"]').attributes('disabled')).toBeDefined()
 
-    // 全部 4 个子页签（含图片素材）均常驻顶栏「保存商品」按钮，未修改时禁用
-    for (const label of ['规格与 SKU', '商品属性', '图片素材', '基础资料']) {
+    // 全部 4 个子页签（含图片与视频）均常驻顶栏「保存商品」按钮，未修改时禁用
+    for (const label of ['规格与 SKU', '商品属性', '图片与视频', '基础资料']) {
       await header.findAll('button[role="tab"]').find(tab => tab.text().includes(label))!.trigger('click')
       expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')
       expect(header.get('[data-testid="page-save-button"]').attributes('disabled')).toBeDefined()
     }
 
-    // 修改主档字段后启用保存按钮，切换至图片素材页签仍保持启用
-    await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片素材'))!.trigger('click')
+    // 修改主档字段后启用保存按钮，切换至图片与视频页签仍保持启用
+    await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!.trigger('click')
+    expect(wrapper.get('section[aria-label="商品视频"]').text()).toContain('上传视频')
     store.product.name = '已修改标题'
     await flushPromises()
     expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')

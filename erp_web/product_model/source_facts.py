@@ -22,7 +22,7 @@ def clean_draft_facts(draft: dict, *, copy_input: bool = True) -> dict:
     for field in ("battery", "liquid"):
         common.pop(field, None)
     for row in result.get("sku_items", []):
-        row["overrides"] = {key: value for key, value in (row.get("overrides") or {}).items() if key == "image_asset_id"}
+        row["overrides"] = {key: value for key, value in (row.get("overrides") or {}).items() if key in {"image_asset_id", "video_asset_ids"}}
     return result
 
 
@@ -32,7 +32,7 @@ def validate_draft_facts(draft: dict) -> None:
     if {"battery", "liquid"}.intersection((draft.get("pricing") or {}).get("common") or {}):
         raise ValueError("电池和液体属性由商品 SKU 维护，请修改商品资料。")
     for row in draft.get("sku_items", []):
-        fields = set(row.get("overrides") or {}) - {"image_asset_id"}
+        fields = set(row.get("overrides") or {}) - {"image_asset_id", "video_asset_ids"}
         if fields:
             raise ValueError("草稿不能覆盖商品资料，请修改商品 SKU：" + "、".join(sorted(fields)))
 

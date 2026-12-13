@@ -4,7 +4,7 @@ import type { BackendCollectionLink, BackendCollectionLinkEvent } from '@/types/
 
 export type CollectionLink = BackendCollectionLink
 export type LinkMode = CollectionLink['mode']
-export type LinkTarget = Pick<CollectionLink, 'id' | 'revision'>
+export type LinkTarget = Pick<CollectionLink, 'id' | 'revision'> & { recollect?: boolean }
 export type LinkEvent = BackendCollectionLinkEvent
 
 export async function listLinks() {
@@ -22,8 +22,8 @@ export async function manageLinks(body: Record<string, unknown>) {
   return data as { added?: number; duplicates?: number }
 }
 
-export async function runLink({ id, revision }: LinkTarget): Promise<CollectionLink> {
-  const { data } = await submitCollection('/api/collection-links/run', { id, revision })
+export async function runLink({ id, revision, recollect }: LinkTarget): Promise<CollectionLink> {
+  const { data } = await submitCollection('/api/collection-links/run', { id, revision, recollect })
   return data.item
 }
 

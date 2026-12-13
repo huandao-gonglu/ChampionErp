@@ -242,7 +242,7 @@ def safe_binary_body(
     media_type = _header(handler, "Content-Type").split(";", 1)[0].strip().lower()
     if media_type not in allowed_content_types:
         raise RequestValidationError(
-            "不支持的上传文件类型，请上传 ZIP 压缩包",
+            "不支持的上传文件类型，请上传 MP4 视频" if "video/mp4" in allowed_content_types else "不支持的上传文件类型，请上传 ZIP 压缩包",
             status_code=415,
             error_code="UNSUPPORTED_CONTENT_TYPE",
         )

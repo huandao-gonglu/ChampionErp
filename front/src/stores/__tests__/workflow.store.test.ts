@@ -795,6 +795,62 @@ describe('workflow store live API flow', () => {
     expect(store.lastAuthResult?.error).toContain('能力测试通过，但自动保存失败')
   })
 
+  it('整批只请求和保存一次，部分失败保留临时故障能力及主动关闭项', async () => {
+    const keys = ['chat', 'json', 'tool_calling', 'web_search', 'image_edit']
+    const profile = { tested: true, version: 2, configuration_fingerprint: 'verified' }
+    const pass = { ok: true, status: 'supported', capability_profile: profile }
+    const model = {
+      id: 'text', model: 'sample', capabilities: ['web_search', 'image_edit'], disabled_capabilities: ['tool_calling'],
+      capability_profiles: { web_search: profile, image_edit: profile },
+    }
+    vi.mocked(workflowApi.fetchAiConfig).mockResolvedValue({ raw: { ai_models: [model] } })
+    vi.mocked(workflowApi.testAiModel).mockResolvedValue({
+      ok: false, message: '部分未通过', error: '', errorCode: '', nextAction: '', raw: {
+        channel: 'ai_model', model_id: 'text', model: 'sample', test_trigger: 'capability_batch',
+        supported_capabilities: ['chat', 'json', 'tool_calling'], capability_results: {
+          chat: pass, json: pass, tool_calling: pass,
+          web_search: { status: 'inconclusive' }, image_edit: { status: 'unsupported' },
+        },
+      },
+    })
+    vi.mocked(workflowApi.saveAiConfig).mockImplementation(async config => ({ raw: config }))
+    const store = useWorkflowStore()
+    await store.testAiSettings({ ...model, probe_capabilities: keys, test_trigger: 'capability_batch' })
+    expect(workflowApi.testAiModel).toHaveBeenCalledTimes(1)
+    expect(workflowApi.saveAiConfig).toHaveBeenCalledTimes(1)
+    expect(workflowApi.saveAiConfig).toHaveBeenCalledWith({ ai_models: [{
+      ...model, capabilities: ['web_search', 'chat', 'json'],
+      capability_profiles: { web_search: profile, chat: profile, json: profile, tool_calling: profile },
+    }] })
+    expect(store.lastAuthResult?.message).toContain('已通过 3 / 5')
+  })
+
+  it('检测将解除已有绑定时留给用户核对，模型已变化时拒绝覆盖', async () => {
+    const model = { id: 'example', capabilities: ['chat', 'tool_calling'] }
+    const config = { raw: {
+      ai_models: [model], ai_use_cases: [{ id: 'global.chat', label: '全局 AI', required_capabilities: ['chat', 'tool_calling'] }],
+      ai_use_case_bindings: { 'global.chat': { model_id: model.id } },
+    } }
+    const input = { ...model, test_trigger: 'capability_batch', probe_capabilities: ['chat', 'tool_calling'] }
+    vi.mocked(workflowApi.fetchAiConfig).mockResolvedValue(config)
+    vi.mocked(workflowApi.testAiModel).mockResolvedValue({
+      ok: false, message: '', error: '', errorCode: '', nextAction: '', raw: {
+        model_id: model.id, supported_capabilities: ['chat'], capability_results: {
+          chat: { ok: true, status: 'supported', capability_profile: { tested: true } },
+          tool_calling: { ok: false, status: 'unsupported' },
+        },
+      },
+    })
+    const store = useWorkflowStore()
+    await store.testAiSettings(input)
+    expect(store.lastAuthResult?.raw.review_required).toBe(true)
+    expect(store.lastAuthResult?.message).toContain('全局 AI')
+    vi.mocked(workflowApi.fetchAiConfig).mockResolvedValueOnce(config).mockResolvedValueOnce({ raw: { ai_models: [] } })
+    await store.testAiSettings(input)
+    expect(store.lastAuthResult?.error).toContain('其他位置修改')
+    expect(workflowApi.saveAiConfig).not.toHaveBeenCalled()
+  })
+
   it('仅查询模型目录时不创建对话', async () => {
     const result: AuthResult = {
       ok: true,

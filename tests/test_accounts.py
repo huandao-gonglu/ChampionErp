@@ -340,11 +340,18 @@ def test_fixed_models_use_only_current_account_credentials(accounts_http, monkey
         discovered: list[tuple[str, str, str]] = []
         def fake_list_remote_models(provider_id, base_url, api_key, timeout=60):
             discovered.append((provider_id, base_url, api_key))
-            return [{"id": "deepseek-flash", "name": "deepseek-flash"}, {"id": "gpt-6-luna", "name": "gpt-6-luna"}]
+            return [
+                {"id": "deepseek-flash", "name": "deepseek-flash",
+                 "channel_names": ["香港专线", "备用线路"], "group_ratio": "0.75"},
+                {"id": "gpt-6-luna", "name": "gpt-6-luna"},
+            ]
         monkeypatch.setattr("erp_web.services.ai_model_probe_service.list_remote_models", fake_list_remote_models)
         list_resp = client.post(url + "/api/test-ai-model", json={"model": {**sys_text, "probe_capabilities": False}})
         assert list_resp.status_code == 200, list_resp.text
-        assert [m["id"] for m in list_resp.json()["available_models"]] == ["deepseek-flash", "gpt-6-luna"]
+        catalog = list_resp.json()["available_models"]
+        assert [m["id"] for m in catalog] == ["deepseek-flash", "gpt-6-luna"]
+        assert catalog[0]["channel_names"] == ["香港专线", "备用线路"]
+        assert catalog[0]["group_ratio"] == "0.75"
         assert discovered == [("openai", "http://127.0.0.1:3000/v1", "sk-erp.v1.test-" + user["id"])]
         switched = [{**m, "model": "gpt-6-luna"} if m["id"] == sys_text["id"] else m for m in rows]
         assert save(switched).status_code == 200
@@ -358,6 +365,52 @@ def test_fixed_models_use_only_current_account_credentials(accounts_http, monkey
             assert reloaded_text["model"] == "gpt-6-luna"
             assert ai_model_config.model_api_key(reloaded_text) == "sk-erp.v1.test-" + user["id"]
         calls.clear()
+
+
+def test_added_system_model_uses_account_connection_and_can_be_removed(accounts_http, monkeypatch):
+    url, runtime, login = accounts_http
+    monkeypatch.setattr(runtime.newapi, "internal_url", "http://127.0.0.1:3000")
+    monkeypatch.setattr(runtime.newapi, "model_key", lambda *args: "sk-erp.v1.test")
+    client = login("admin@example.com")
+    context = runtime.context_for(runtime.store.admin())
+    rows = client.get(url + "/api/ai-config").json()["config"]["ai_models"]
+    extra = {
+        "id": "erp_newapi_extra_" + "a" * 32, "name": "翻译", "system_managed": True,
+        "model": "example", "capabilities": ["chat", "json", "web_search"],
+        "disabled_capabilities": ["web_search"],
+    }
+
+    def save(models, **changes):
+        return client.post(url + "/api/ai-config/save", json={"config": {"ai_models": models, **changes}})
+
+    for override in ({"id": "personal"}, {"base_url": "https://example.org"}, {"api_key": "personal"}, {"copy_source_id": rows[0]["id"]}):
+        invalid = {**extra, **override}
+        assert save([*rows, invalid]).status_code == 403
+        assert client.post(url + "/api/test-ai-model", json={"model": invalid}).status_code == 403
+    monkeypatch.setattr("erp_web.services.ai_model_probe_service.list_remote_models",
+                        lambda *args: [{"id": "example", "name": "example"}])
+    listing = client.post(url + "/api/test-ai-model", json={"model": {**extra, "probe_capabilities": False}})
+    assert listing.status_code == 200 and listing.json()["available_models"][0]["id"] == "example"
+    assert save([*rows, extra, extra]).status_code == 403
+    saved = save([*rows, extra], ai_use_case_bindings={"text.translate": {"model_id": extra["id"]}})
+    assert saved.status_code == 200, saved.text
+    public = next(row for row in saved.json()["config"]["ai_models"] if row["id"] == extra["id"])
+    assert public["system_managed"] and public["system_removable"]
+    assert not {"api_key", "base_url", "api_key_env"}.intersection(public)
+    assert public["capabilities"] == ["chat", "json"] and public["disabled_capabilities"] == ["web_search"]
+    assert save([*rows, {**public, "system_managed": False}]).status_code == 403
+    assert save([*rows, public, {"id": "copy", "copy_source_id": public["id"]}]).status_code == 403
+    with bind_context(context):
+        context.config.managed_models = ai_model_config.managed_newapi_models(
+            "http://127.0.0.1:3001", context.config.load_app_config()["ai_models"],
+        )
+        bound = ai_model_config.resolve_ai_model(context.config.load_app_config(), "text.translate")
+        assert bound["id"] == extra["id"] and bound["base_url"] == "http://127.0.0.1:3001/v1"
+        assert ai_model_config.model_api_key(bound) == "sk-erp.v1.test"
+    removed = save(rows)
+    assert removed.status_code == 200
+    assert "text.translate" not in removed.json()["config"]["ai_use_case_bindings"]
+    assert all(row["id"] != extra["id"] for row in context.config.load_app_config()["ai_models"])
 
 
 def test_desktop_connection_is_bound_to_user_and_session(accounts_http):

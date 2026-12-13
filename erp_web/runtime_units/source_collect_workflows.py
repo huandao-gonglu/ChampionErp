@@ -3,21 +3,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from erp_shared.collection import VERIFICATION_REASONS, extract_1688_offer_id
 from erp_web.context import get_context
-from erp_web.product_model import (
-    default_collect_diagnostics,
-    merge_source_partial_result,
-)
+from erp_web.product_model import default_collect_diagnostics
 from erp_web.schemas.collection import ExtensionSnapshotInput
-
 from erp_web.services.desktop_connection_service import call_desktop, DesktopUnavailable
 from erp_web.services.desktop_collection_service import apply_uploaded_assets
-from .source_collect_1688_api import collect_1688_product_via_api, extract_1688_offer_id
-from erp_shared.collection import VERIFICATION_REASONS
+from .source_collect_1688_api import collect_1688_product_via_api
 from .source_collect_verification import same_collection_page, waiting_verification_result
 from .source_sites import parse_source_snapshot, source_site
 from .collect_helpers import (
-    apply_claimed_platform_drafts,
     collect_error_code,
     collect_time_iso,
     detect_source_platform,
@@ -25,6 +20,7 @@ from .collect_helpers import (
     normalize_collect_mode,
     normalize_collect_source_images,
     parse_collect_urls,
+    save_collection_result,
     snapshot_field_flags,
 )
 from .image_pool_core import current_image_pool, current_source_images
@@ -127,7 +123,6 @@ def collect_browser_url(
     claim_platforms: list[str] | None = None,
     browser_tab_id: str = "", open_url: bool = False,
 ) -> dict[str, Any]:
-    original_product = get_context().products.load_product()
     started_at = collect_time_iso()
     status = {}
     try:
@@ -138,7 +133,6 @@ def collect_browser_url(
         snapshot = facts['snapshot']
         status = facts.get('browserStatus') or {}
         final_url = str(snapshot.get("final_url") or snapshot.get("url") or product_url or "")
-        original_product = get_context().products.collection_product(product_url or final_url)
         html_text = str(snapshot.get("html") or "")
         text = str(snapshot.get("text") or "")
         title = str(snapshot.get("title") or snapshot.get("page_title") or "")
@@ -193,20 +187,7 @@ def collect_browser_url(
         diagnostics["partial_success"] = any([flags["title_found"], flags["images_found_count"], flags["dimensions_found"], flags["weight_found"]])
         diagnostics["success"] = bool(flags["title_found"] and not diagnostics["error_code"])
         diagnostics = finalize_collect_diagnostics(diagnostics, source_updates, platform_detected)
-        merged = merge_source_partial_result(original_product, source_updates, diagnostics)
-        if diagnostics["partial_success"]:
-            merged["source"]["source_url"] = product_url or final_url
-            merged["source"]["source_platform"] = platform_detected
-            original_url = str((original_product.get("source") or {}).get("source_url") or "").strip()
-            if final_url and not same_collection_page(original_url, final_url):
-                merged.pop("product_id", None)
-                merged.pop("id", None)
-        merged["source"]["collect_status"] = "success" if diagnostics["success"] else ("partial" if diagnostics["partial_success"] else "failed")
-        merged["source"]["collect_logs"] = list(merged["source"].get("collect_logs") or [])
-        merged["source"]["collect_logs"].append({"started_at": started_at, "finished_at": diagnostics["finished_at"], "mode": "browser_debugging", "platform": platform_detected, "success": diagnostics["success"], "partial_success": diagnostics["partial_success"], "error_code": diagnostics["error_code"], "error_message": diagnostics["error_message"]})
-        merged["source"]["collect_diagnostics"] = diagnostics
-        merged = apply_claimed_platform_drafts(merged, claim_platforms)
-        saved = get_context().products.save_product(merged)
+        saved, _ = save_collection_result(source_updates, diagnostics, claim_platforms)
         return {"ok": diagnostics["success"], "product": saved, "imagePool": current_image_pool(saved), "sourceImages": current_source_images(saved), "productsIndex": get_context().products.load_products_index(), "diagnostics": diagnostics, "browserStatus": status, "error": "" if diagnostics["success"] else diagnostics["error_message"], "next_action": diagnostics.get("next_action", ""), "real_publish_called": False}
     except Exception as exc:
         message = str(exc)
@@ -216,24 +197,8 @@ def collect_browser_url(
         # 目标页失效、快照失败等情况只返回诊断，不修改之前采集的商品。
         if isinstance(exc, DesktopUnavailable):
             diagnostics["next_action"] = message
+        original_product = get_context().products.collection_product(product_url)
         return {"ok": False, "product": original_product, "imagePool": current_image_pool(original_product), "productsIndex": get_context().products.load_products_index(), "diagnostics": diagnostics, "browserStatus": status, "error": message, "next_action": diagnostics["next_action"], "real_publish_called": False}
-
-
-def _existing_extension_1688_product(canonical_url: str, offer_id: str) -> dict[str, Any]:
-    products = get_context().products
-    existing = products.collection_product(canonical_url)
-    if existing.get("product_id") or not offer_id.isdigit():
-        return existing
-    for row in products.load_product_list_rows():
-        row_url = str(row.get("source_url") or "")
-        row_platform = str(row.get("source_platform") or "").lower()
-        if row_platform and row_platform != "1688" and "1688.com" not in row_url.lower():
-            continue
-        if extract_1688_offer_id(row_url) == offer_id:
-            loaded = products.load_product_from_index(str(row.get("product_id") or ""), "")
-            if loaded.get("product_id"):
-                return loaded
-    return existing
 
 
 def _verification_error_message(reason: str) -> str:
@@ -384,8 +349,6 @@ def collect_extension_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             "diagnostics": diagnostics,
         }
 
-    original_product = _existing_extension_1688_product(canonical_url, offer_id)
-    already_existed = bool(original_product.get("product_id"))
     source_updates = parsed.get("source") if isinstance(parsed.get("source"), dict) else {}
     source_updates = normalize_collect_source_images(
         source_updates,
@@ -419,32 +382,7 @@ def collect_extension_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
             "diagnostics": diagnostics,
         }
 
-    merged = merge_source_partial_result(original_product, source_updates, diagnostics)
-    merged["source"]["source_url"] = canonical_url
-    merged["source"]["source_platform"] = "1688"
-    if source_updates.get("brand"):
-        merged["brand"] = source_updates["brand"]
-    if source_updates.get("model"):
-        merged["model"] = source_updates["model"]
-    merged["source"]["collect_status"] = (
-        "success" if diagnostics["success"] else "partial"
-    )
-    merged["source"]["collect_logs"] = list(merged["source"].get("collect_logs") or [])
-    merged["source"]["collect_logs"].append(
-        {
-            "started_at": started_at,
-            "finished_at": diagnostics["finished_at"],
-            "mode": "browser_extension",
-            "platform": "1688",
-            "success": diagnostics["success"],
-            "partial_success": diagnostics["partial_success"],
-            "error_code": diagnostics["error_code"],
-            "error_message": diagnostics["error_message"],
-        }
-    )
-    merged["source"]["collect_diagnostics"] = diagnostics
-    merged = apply_claimed_platform_drafts(merged, snapshot.claim_platforms or None)
-    saved = get_context().products.save_product(merged)
+    saved, already_existed = save_collection_result(source_updates, diagnostics, snapshot.claim_platforms or None)
     saved_source = saved.get("source") if isinstance(saved.get("source"), dict) else {}
     image_pool = current_image_pool(saved)
     downloaded_count = sum(

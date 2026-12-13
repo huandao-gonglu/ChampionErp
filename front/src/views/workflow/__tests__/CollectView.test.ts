@@ -390,3 +390,23 @@ it('万邦采集额度不足时在开始前本地拦截提示，不启动队列�
     expect(wrapper.get('[role="alert"]').text()).toContain('当前余额 1 次，本次预计需要 2 次')
   } finally { wrapper.unmount() }
 })
+
+it('其他入口已采集的商品跳过旧批量重试，详情页仍能主动重新采集', async () => {
+  const saved = { ...apiRow, status: 'success' as const, productId: 'p1', error: undefined }
+  vi.mocked(api.listLinks).mockResolvedValue([saved])
+  vi.mocked(api.runLink).mockResolvedValue({ ...saved, revision: saved.revision + 2 })
+  const store = useWorkflowCollectionStore()
+  await store.runLinks([{ id: apiRow.id, revision: apiRow.revision }])
+  expect(api.runLink).not.toHaveBeenCalled()
+  const wrapper = mount(CollectView, { props: { form: createDefaultCollectForm(), loading: false, error: '' } })
+  try {
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('重试失败')
+    await wrapper.get('[data-collect-row]').trigger('click')
+    const button = wrapper.get('aside').findAll('button').find(b => b.text().includes('重新采集'))!
+    await button.trigger('click')
+    await flushPromises()
+    expect(api.runLink).toHaveBeenCalledTimes(1)
+    expect(api.runLink).toHaveBeenCalledWith(expect.objectContaining({ id: saved.id, recollect: true }))
+  } finally { wrapper.unmount() }
+})

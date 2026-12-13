@@ -7,8 +7,17 @@ Provider 持有的异步 client，避免重新引入 SDK/HTTP 认证旁路。
 from __future__ import annotations
 
 import asyncio
+import math
+from typing import NotRequired, TypedDict
 
 from . import ai_provider_catalog
+
+
+class ModelCatalogEntry(TypedDict):
+    id: str
+    name: str
+    channel_names: NotRequired[list[str]]
+    group_ratio: NotRequired[str]
 
 
 class AiModelDiscoveryError(RuntimeError):
@@ -20,7 +29,7 @@ async def _list_remote_models(
     base_url: str,
     api_key: str,
     timeout: int | float,
-) -> list[dict[str, str]]:
+) -> list[ModelCatalogEntry]:
     spec = ai_provider_catalog.provider_spec(provider_id)
     if spec.discovery_strategy not in {
         "openai_models",
@@ -35,8 +44,10 @@ async def _list_remote_models(
         base_url=base_url,
         api_key=api_key,
     )
-    options: list[dict[str, str]] = []
+    options: list[ModelCatalogEntry] = []
     seen: set[str] = set()
+    channels: dict[str, list[str]] = {}
+    group_ratio: str | None = None
     async with provider:
         if spec.discovery_strategy == "google_models":
             aio_client = getattr(provider.client, "aio", None)
@@ -78,11 +89,26 @@ async def _list_remote_models(
             model_ids = [
                 str(getattr(item, "id", "") or "").strip() for item in items
             ]
+            # 仅使用 New API 返回的渠道配置名，owned_by 表示供应商，不能代替渠道名。
+            ratio = getattr(response, "group_ratio", None)
+            if type(ratio) in (int, float) and math.isfinite(ratio) and ratio >= 0:
+                group_ratio = str(ratio)
+            for model_id, item in zip(model_ids, items):
+                names = getattr(item, "channel_names", None)
+                if isinstance(names, list):
+                    channels[model_id] = list(dict.fromkeys(
+                        name.strip() for name in names if isinstance(name, str) and name.strip()
+                    ))
     for model_id in model_ids:
         if not model_id or model_id in seen:
             continue
         seen.add(model_id)
-        options.append({"id": model_id, "name": model_id})
+        entry = ModelCatalogEntry(id=model_id, name=model_id)
+        if channels.get(model_id):
+            entry["channel_names"] = channels[model_id]
+        if group_ratio is not None:
+            entry["group_ratio"] = group_ratio
+        options.append(entry)
     return options
 
 
@@ -91,7 +117,7 @@ def list_remote_models(
     base_url: str,
     api_key: str,
     timeout: int | float = 60,
-) -> list[dict[str, str]]:
+) -> list[ModelCatalogEntry]:
     """通过集中 Provider 客户端读取可选模型，不执行 AI 推理。"""
 
     try:
@@ -113,4 +139,4 @@ def list_remote_models(
         ) from None
 
 
-__all__ = ["AiModelDiscoveryError", "list_remote_models"]
+__all__ = ["AiModelDiscoveryError", "ModelCatalogEntry", "list_remote_models"]

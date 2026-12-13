@@ -35,6 +35,9 @@ class AiModelConfig(TypedDict, total=False):
     base_url: str
     model: str
     capabilities: list[str]
+    disabled_capabilities: list[str]
+    system_managed: bool
+    system_removable: bool
     capability_profiles: dict[str, AiCapabilityProfile]
     timeout_seconds: int
     thinking_enabled: bool  # 缺省时沿用高级请求配置或服务商默认。

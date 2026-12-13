@@ -1232,6 +1232,10 @@ class ErpDatabase:
         product_id = product_identity(product)
         previous_row = conn.execute("SELECT product_json FROM products WHERE product_id = ?", (product_id,)).fetchone()
         previous = json_loads(previous_row[0], {}) if previous_row else None
+        # 视频池仅由分片入库/移除入口维护，整份保存不能伪造元数据或覆盖并发上传。
+        pool = ((previous or {}).get("source") or {}).get("video_pool", [])
+        source["video_pool"] = pool
+        stored_product.setdefault("source", {})["video_pool"] = pool
         if previous is not None and previous.get("in_library") is False and "in_library" not in product_input:
             # 已移出采集箱的商品主档在草稿侧补录 SKU 资料时保持移出状态，不重新塞回采集箱。
             stored_product["in_library"] = False
@@ -1487,6 +1491,33 @@ class ErpDatabase:
                     now,
                 ),
             )
+
+    def update_video_pool(self, product_id: str, *, asset: dict | None, remove_id: str) -> dict:
+        from erp_web.product_model.video_model import references_video
+        with self._write_lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT product_json, updated_at FROM products WHERE product_id = ?", (product_id,)).fetchone()
+            if not row:
+                raise ValueError("商品不存在，请先保存商品")
+            pool = json_loads(row["product_json"], {}).get("source", {}).get("video_pool", [])
+            updated_at = row["updated_at"]
+            if remove_id:
+                # 同一平台可能有多份草稿，商品详情只展示其中一份。
+                rows = conn.execute("SELECT draft_json FROM platform_drafts WHERE product_id = ?", (product_id,))
+                if any(references_video(json_loads(item[0], {}), remove_id) for item in rows):
+                    raise ValueError("视频仍被草稿引用，请先移出草稿并保存")
+                pool = [item for item in pool if item["id"] != remove_id]
+            elif asset and not any(item["id"] == asset["id"] for item in pool):
+                pool.append(asset)
+            else:
+                return {"video_pool": pool, "updated_at": updated_at}
+            updated_at = utc_now()
+            encoded = json_dumps(pool)
+            conn.execute("""UPDATE products SET product_json=json_set(product_json,'$.source.video_pool',json(?)),
+                            source_json=json_set(source_json,'$.video_pool',json(?)), updated_at=? WHERE product_id=?""",
+                         (encoded, encoded, updated_at, product_id))
+            conn.commit()
+            return {"video_pool": pool, "updated_at": updated_at}
 
     def load_product_model(self, product_id: str, *, include_drafts: bool = True) -> dict[str, Any]:
         with self._connect() as conn:
@@ -2338,6 +2369,15 @@ class ErpDatabase:
                     continue
                 result.setdefault(row_draft_id, []).append((row_platform, status_val))
         return result
+
+    def collection_sources(self) -> list[dict[str, Any]]:
+        """只读采集箱的来源字段，不加载草稿和图片，也不受列表页量限制。"""
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute("""
+                SELECT product_id, source_url, title, collect_status, purchase_price, purchase_currency
+                FROM products WHERE in_library != 0 AND source_url != ''
+                ORDER BY collect_status IN ('success', 'collected') DESC, updated_at DESC, product_id
+            """)]
 
     def list_product_records(self, limit: int | None = 2000, *, list_only: bool = False, connection=None, ids=None) -> list[dict[str, Any]]:
         with nullcontext(connection) if connection is not None else self._connect() as conn:

@@ -91,6 +91,7 @@ def serve_file(
     handler: Any,
     parsed: urllib.parse.ParseResult,
     media_roots: Iterable[Path],
+    *, video_root: Path | None = None,
 ) -> None:
     params = urllib.parse.parse_qs(parsed.query)
     raw_path = urllib.parse.unquote(params.get("path", [""])[0])
@@ -101,20 +102,30 @@ def serve_file(
         handler.end_headers()
         return
     try:
-        path = Path(raw_path).resolve()
-        roots = [root.resolve() for root in media_roots]
-        matched_root = next((root for root in roots if path.is_relative_to(root)), None)
-        if (
-            path.suffix.lower() not in FILE_CONTENT_TYPES
-            or matched_root is None
-            or image_media_service.THUMBS_DIR_NAME in path.relative_to(matched_root).parts
-            or not path.is_file()
-        ):
-            raise FileNotFoundError
+        images_root = matched_root = None
+        if "video" in params and video_root is not None:
+            from erp_web.services.video_service import video_path
+            poster = params.get("poster") == ["1"]
+            path = video_path(video_root, params["video"][0], poster=poster).resolve()
+            if variant or not path.is_relative_to(video_root.resolve()) or not path.is_file():
+                raise FileNotFoundError
+            target_path = path
+            content_type = "image/jpeg" if poster else "video/mp4"
+        else:
+            path = Path(raw_path).resolve()
+            roots = [root.resolve() for root in media_roots]
+            matched_root = next((root for root in roots if path.is_relative_to(root)), None)
+            if (
+                path.suffix.lower() not in FILE_CONTENT_TYPES
+                or matched_root is None
+                or image_media_service.THUMBS_DIR_NAME in path.relative_to(matched_root).parts
+                or not path.is_file()
+            ):
+                raise FileNotFoundError
 
-        images_root = roots[0] if roots else None
-        target_path = path
-        content_type = FILE_CONTENT_TYPES[path.suffix.lower()]
+            images_root = roots[0] if roots else None
+            target_path = path
+            content_type = FILE_CONTENT_TYPES[path.suffix.lower()]
         etag_prefix = "orig"
         if variant and images_root is not None and matched_root == images_root:
             try:

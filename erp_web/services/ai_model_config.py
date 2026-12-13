@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from erp_shared.desktop import LOCAL_MODEL_FIELDS, local_configuration_fingerprint
@@ -284,6 +285,7 @@ def default_ai_models() -> list[dict[str, Any]]:
 
 
 MANAGED_KEY_SOURCE = "ERP_ACCOUNT_NEWAPI"
+_ADDED_SYSTEM_ID = re.compile(r"erp_newapi_extra_[0-9a-f]{32}")
 
 
 SYSTEM_CONNECTION_FIELDS = (
@@ -296,8 +298,30 @@ class SystemModelError(ValueError):
     """系统模型被移除，或请求试图覆盖受保护的连接配置。"""
 
 
+def added_system_model(row: dict) -> bool:
+    return bool(
+        (row.get("system_managed") is True or row.get("api_key_env") == MANAGED_KEY_SOURCE)
+        and _ADDED_SYSTEM_ID.fullmatch(str(row.get("id") or ""))
+    )
+
+
+def system_template(row: dict, templates: list[dict] | None) -> dict | None:
+    """新增项只复用当前账号的固定接入参数，不继承默认模型的名称和能力。"""
+    if not templates:
+        return None
+    model_id = str(row.get("id") or "").strip()
+    for template in templates:
+        if template["id"] == model_id:
+            return template
+    if added_system_model(row):
+        return {**templates[0], "id": model_id, "model": ""}
+    return None
+
+
 def system_model_input(raw: dict, system: dict) -> dict:
     """浏览器只拿到公开字段；实际地址与凭据来源始终以服务端为准，允许切换模型 ID。"""
+    if raw.get("copy_source_id"):
+        raise SystemModelError("系统模型不能复制个人连接。")
     for field in SYSTEM_CONNECTION_FIELDS:
         if field in raw and raw[field] != system[field]:
             raise SystemModelError("系统模型的 ID、接入方式、连接地址和凭据由服务器管理。")
@@ -326,7 +350,7 @@ def managed_newapi_models(internal_url: str, saved_models=()) -> list[dict[str, 
     # 保留已有同名个人条目的 ID 和功能绑定；系统条目一旦保存就复用其槽位 ID，
     # 切换其 model 名称后重载仍能匹配到原系统槽位。
     occupied = {m["id"] for m in saved_models if m.get("api_key_env") != MANAGED_KEY_SOURCE}
-    managed_saved = [m for m in saved_models if m.get("api_key_env") == MANAGED_KEY_SOURCE]
+    managed_saved = [m for m in saved_models if m.get("api_key_env") == MANAGED_KEY_SOURCE and not added_system_model(m)]
     claimed: set[str] = set()
     for model in models:
         default_id = model["id"]
@@ -504,6 +528,10 @@ def normalize_ai_model(value: Any, index: int = 0) -> dict[str, Any]:
     }
     if is_managed_system:
         normalized["api_key_env"] = MANAGED_KEY_SOURCE
+    disabled = normalize_capabilities(raw.get("disabled_capabilities"))
+    if disabled:
+        normalized["disabled_capabilities"] = disabled
+        normalized["capabilities"] = [cap for cap in capabilities if cap not in disabled]
     if connection_type == CONNECTION_TYPE_API:
         normalized["provider_id"] = provider_id
         thinking_enabled = raw.get("thinking_enabled")
@@ -668,8 +696,8 @@ def ai_use_case_binding(app_config: dict[str, Any] | None, use_case_id: str) -> 
 def model_api_key(model: dict[str, Any]) -> str:
     from erp_web.context import bound_context
     context = bound_context()
-    systems = context.config.managed_models if context and context.model_key else ()
-    system = next((row for row in systems if row["id"] == model.get("id")), None)
+    systems = context.config.managed_models if context and context.model_key else None
+    system = system_template(model, systems)
     if system or model.get("api_key_env") == MANAGED_KEY_SOURCE:
         if not system or not all(model.get(field) == system[field] for field in SYSTEM_CONNECTION_FIELDS):
             raise SystemModelError("系统模型连接与当前账号不匹配。")
@@ -983,6 +1011,7 @@ def public_ai_config(app_config: dict[str, Any] | None) -> dict[str, Any]:
         public["api_key_masked"] = mask_secret(key)
         if managed:
             public["system_managed"] = True
+            public["system_removable"] = added_system_model(model)
             for field in ("base_url", "api_key_env"):
                 public.pop(field, None)
         public.pop("api_key", None)

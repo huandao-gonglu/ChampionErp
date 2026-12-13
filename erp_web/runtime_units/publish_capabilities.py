@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import hmac
 from typing import Annotated, Any, Protocol
 
+from erp_web.product_model.video_model import video_ids
 from erp_web.product_model.precheck_model import PrecheckIssues, normalize_precheck
 from erp_web.context import AppContext, get_context
 from erp_web.product_model import (
@@ -175,6 +176,8 @@ def _summary(
             for target in mercadolibre_sales_condition_basis(source_targets)
             if target.get("site_id") and target.get("logistic_type")
         )
+    videos = {item["id"]: item.get("filename") or item["id"]
+              for item in prepared_product.get("source", {}).get("video_pool", [])}
     sku_summaries = []
     key = f"{platform}:{context.get('site', '')}".lower()
     for row in draft.get("sku_items", []):
@@ -187,6 +190,7 @@ def _summary(
                 sku_id=row["sku_id"],
                 sku=row["sku"],
                 stock=_text(row.get("stock")),
+                video_names=tuple(videos.get(key, "视频缺失") for key in video_ids(draft, row)) if platform == "yandex" else (),
                 price=_text(price.get("amount")),
                 currency=_text(price.get("currency")),
                 destinations=tuple(
@@ -764,6 +768,7 @@ def _publish_request_approval_snapshot(
             details={"validation": evaluation.result.model_dump(mode="json")},
         )
     summary = evaluation.result.summary
+    video_skus = sum(bool(item.video_names) for item in summary.sku_items)
     destination_rows = [
         item.model_dump(mode="json", exclude_none=True) for item in summary.destinations
     ]
@@ -775,6 +780,7 @@ def _publish_request_approval_snapshot(
             f"发布草稿 {summary.draft_id} 到 {summary.platform}："
             f"《{summary.title}》，{len(summary.sku_items)} 个 SKU"
             f"，图片 {summary.image_count} 张"
+            + (f"，其中 {video_skus} 个 SKU 含视频" if video_skus else "")
             + (f"，销售目标 {destination_text}" if destination_text else "")
         ),
         canonical_payload={

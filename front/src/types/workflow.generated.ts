@@ -738,6 +738,9 @@ export interface BackendAiModelConfig {
   base_url?: string
   model?: string
   capabilities?: Array<string>
+  disabled_capabilities?: Array<string>
+  system_managed?: boolean
+  system_removable?: boolean
   capability_profiles?: Record<string, BackendAiCapabilityProfile>
   timeout_seconds?: number
   thinking_enabled?: boolean
@@ -1112,6 +1115,17 @@ export interface BackendProductSku {
   weight_override?: boolean
 }
 
+export interface BackendVideoAsset {
+  id: string
+  filename: string
+  size_bytes: number
+  duration: number
+  width: number
+  height: number
+  fps: number
+  codec: string
+}
+
 export interface BackendProductSource {
   source_platform?: string
   source_url?: string
@@ -1129,6 +1143,7 @@ export interface BackendProductSource {
   weight_kg?: string
   images?: Array<string>
   image_pool?: Array<BackendImageItem>
+  video_pool?: Array<BackendVideoAsset>
   collect_status?: string
   collect_logs?: Array<unknown>
   collect_diagnostics?: Record<string, unknown>
@@ -1207,6 +1222,7 @@ export interface BackendPlatformDraft {
   language?: string
   validation_errors?: Array<unknown>
   images?: Array<BackendDraftImageRef>
+  video_asset_ids?: Array<string>
   sale_terms?: Array<Record<string, unknown>>
   guarantee_period?: Record<string, unknown>
   allow_gtin_exemption?: boolean

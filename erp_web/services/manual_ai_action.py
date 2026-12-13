@@ -100,6 +100,8 @@ def action_receipt(action: str, body: dict[str, Any], result: dict[str, Any], st
         error = "已生成候选类目，请核对后在草稿中确认采用。"
     if action == "copy_batch" and result.get("success_count") and result.get("failed_count"):
         state = "partial"
+    if action == "model_test" and failed and result.get("supported_capabilities"):
+        state = "partial"
     fields = {key: result[key] for key in _RESULT_FIELDS.get(action, ()) if key in result}
     if action == "translation" and "translations" in fields:
         fields["source"] = body.get("content", {})
@@ -166,8 +168,15 @@ def execute_manual_ai_action(context, conversation_id: str, action: str, body: d
             raise
 
     receipt = {**message.metadata["manual_ai_action"], "state": "unknown", "message": "操作结果待核对。"}
+
+    def progress(text: str, data: dict) -> None:
+        store.update_manual_progress(conversation_id, {
+            **message.metadata["manual_ai_action"], "state": "running",
+            "message": text, "result": _result_value(data),
+        })
+
     try:
-        with bind_ai_conversation(conversation_id), bind_cancellation_token(registry.token(conversation_id)):
+        with bind_ai_conversation(conversation_id, progress=progress), bind_cancellation_token(registry.token(conversation_id)):
             check_cancellation()
             result, status = execute(body)
         receipt = action_receipt(action, body, result, status)
@@ -208,7 +217,7 @@ def read_manual_ai_action(store, metadata: dict, *, active: bool = False) -> dic
         return {**opening, "state": state, "message": "" if active else "操作结果待核对。"}
     result = json.loads(record["output_json"])
     # 复用服务重启时已有的未知写入恢复，不把中断的操作再次排队。
-    if "state" not in result:
+    if "state" not in result or (result["state"] == "running" and not active):
         return {**opening, "state": "unknown", "message": "操作中断，结果待核对。"}
     return result
 

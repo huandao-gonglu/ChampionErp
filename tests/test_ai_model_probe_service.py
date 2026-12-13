@@ -573,6 +573,76 @@ def test_payment_required_402_is_inconclusive_non_retryable_not_unsupported(
     assert "余额不足" in result["error"]
 
 
+@pytest.mark.parametrize(("http_status", "provider_code", "reason"), [
+    (403, "insufficient_user_quota", "余额不足"),
+    (429, "rate_limit", "请求过于频繁"),
+    (400, "model_not_found", "模型或接口不可用"),
+    (401, "invalid_key", "没有调用权限"),
+])
+def test_newapi_transient_probe_errors_keep_capabilities(tmp_path, monkeypatch, http_status, provider_code, reason):
+    model = _model()
+    _install_probe_binding(monkeypatch, model)
+
+    def fail(**kwargs):
+        raise ModelHTTPError(http_status, "probe-model", {"error": {"code": provider_code}})
+
+    monkeypatch.setattr(ai_model_probe_service.ai_direct_request_service, "request_for_probe", fail)
+    report = _run(tmp_path, model, "chat")
+    assert report["inconclusive"] == ["chat"]
+    assert reason in report["results"]["chat"]["error"]
+
+
+def test_newapi_quota_is_a_billing_error_in_both_runtime_paths():
+    from erp_web.services.ai_agent_factory import _safe_agent_error
+    from erp_web.services.ai_model_errors import AIHTTPError
+
+    for exc in (
+        ModelHTTPError(403, "demo", {"error": {"code": "insufficient_user_quota"}}),
+        AIHTTPError(status_code=403, reason="Forbidden", detail="insufficient_user_quota",
+                    model_id="demo", model_name="demo", api_style="openai_compatible", endpoint="test"),
+    ):
+        error = _safe_agent_error(exc, validator=None, conversation_id="test", task_run_id="test")
+        assert error.code == "AI_PROVIDER_PAYMENT_REQUIRED" and not error.retryable
+        assert "余额不足" in str(error) and "HTTP 403" in str(error)
+
+
+def test_cancel_batch_keeps_finished_receipts_and_skips_remaining_calls(tmp_path, monkeypatch):
+    from pydantic_ai import CancellationToken
+    from erp_web.services.ai_run_cancellation import bind_cancellation_token
+
+    token = CancellationToken()
+    calls = []
+
+    def probe(context):
+        calls.append(context.capability)
+        token.cancel()
+        return {"tested": True}
+
+    monkeypatch.setattr(ai_model_probe_service, "_probe_capability", probe)
+    with bind_cancellation_token(token):
+        report = ai_model_probe_service.probe_model_capabilities(
+            _model(), "ignored", "ignored", ["chat", "image_edit"], 10, app_dir=tmp_path,
+        )
+    assert calls == ["chat"]
+    assert report["supported"] == ["chat"]
+    assert report["results"]["image_edit"]["error_code"] == "CAPABILITY_PROBE_SKIPPED"
+
+
+def test_newapi_quota_stops_remaining_paid_probes(tmp_path, monkeypatch):
+    calls = []
+
+    def probe(context):
+        calls.append(context.capability)
+        raise ModelHTTPError(403, "demo", {"error": {"code": "insufficient_user_quota"}})
+
+    monkeypatch.setattr(ai_model_probe_service, "_probe_capability", probe)
+    report = ai_model_probe_service.probe_model_capabilities(
+        _model(), "ignored", "ignored", ["chat", "image_generate"], 10, app_dir=tmp_path,
+    )
+    assert calls == ["chat"]
+    assert report["results"]["image_generate"]["error_code"] == "CAPABILITY_PROBE_SKIPPED"
+
+
 def test_provider_error_keeps_safe_diagnostics_in_result_and_log(
     tmp_path: Path,
     monkeypatch,

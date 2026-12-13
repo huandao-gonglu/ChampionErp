@@ -319,6 +319,7 @@ function resetFilters() {
 const saleMarket = computed(() => selected.value?.markets.find(market=>`campaign:${market.id}`===scope.value))
 const currentSaleState = computed(() => saleMarket.value ? (saleMarket.value.raw_sub_status?.includes('hidden') ? 'paused' : saleMarket.value.raw_status==='PUBLISHED' ? 'active' : 'unknown') : selected.value?.sale_state)
 const saleState = computed(() => currentSaleState.value === 'paused' ? 'active' : 'paused')
+const videoStates: Record<string, string> = { UPLOADING: '上传中', UPLOADED: '已上传', FAILED: '上传失败' }
 const cardNotice = computed(() => selected.value?.raw_sub_status
   .filter(status => ['HAS_CARD_CAN_NOT_UPDATE', 'HAS_CARD_CAN_UPDATE_ERRORS', 'NO_CARD_NEED_CONTENT', 'NO_CARD_MARKET_WILL_CREATE', 'NO_CARD_ERRORS', 'NO_CARD_ADD_TO_CAMPAIGN'].includes(status))
   .map(label).join('、') || '')
@@ -1211,6 +1212,15 @@ onBeforeUnmount(() => {disposed=true; sequence++; clearTimeout(timer); document.
         <p v-for="note in salesNotes([...selected.prices, ...selected.stocks])" :key="note" class="muted text-xs">{{ note }}</p>
         <p v-if="cardNotice" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ cardNotice }}</p>
         <OnlinePlatformFeedback :listing="selected" />
+        <section v-if="selected.content.video_states?.length" class="online-card my-4 flex flex-wrap items-center gap-3 p-3 text-sm" aria-label="平台视频状态">
+          <h3 class="font-medium">商品视频</h3>
+          <span
+            v-for="(state, index) in selected.content.video_states" :key="index"
+            :class="state === 'FAILED' ? 'text-rose-700 dark:text-rose-300' : 'muted'"
+          >
+            视频 {{ index + 1 }} · {{ videoStates[state] || '状态未知' }}
+          </span>
+        </section>
 
         <section v-if="selected.seller_sku" class="online-card my-4 space-y-2 p-3.5" data-testid="online-sku-source" aria-label="1688 采购货源">
           <div class="flex items-center justify-between gap-2">

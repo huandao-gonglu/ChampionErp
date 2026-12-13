@@ -20,6 +20,7 @@ import { useWorkflowActivityStore } from '@/stores/workflow/activity'
 import { useWorkflowCatalogStore } from '@/stores/workflow/catalog'
 import { useWorkflowCollectionStore } from '@/stores/workflow/collection'
 import { withAiConversation } from '@/services/withAiConversation'
+import { affectedBindings, applyCapabilityReceipts, verifiedReceipt } from '@/services/aiCapabilityChecks'
 import type { AuthResult, Marketplace, MercadoLibreAuthChecklist, MercadoLibreTestMode, UnknownRecord } from '@/types/workflow'
 import { sanitizePublicAppConfig } from '@/utils/configSecurity'
 
@@ -152,49 +153,71 @@ export const useWorkflowSettingsStore = defineStore('workflow-settings', () => {
     }
   }
 
-  async function testAndSaveModel(model: UnknownRecord, conversationId: string): Promise<AuthResult> {
+  async function testAndSaveModel(model: UnknownRecord, conversationId: string, onStart?: (id: string) => void): Promise<AuthResult> {
+    const batch = model.test_trigger === 'capability_batch'
+    const snapshot = (config: UnknownRecord) => JSON.stringify(
+      Array.isArray(config.ai_models) ? config.ai_models.filter(isRecord).find(row => row.id === model.id) : undefined,
+    )
+    const before = batch ? snapshot((await fetchAiConfig()).raw) : undefined
+    onStart?.(conversationId)
     const result = await testAiModel(model, conversationId)
-    if (!result.ok || model.test_trigger !== 'capability_checkbox') return result
+    if (!batch && (!result.ok || model.test_trigger !== 'capability_checkbox')) return result
     const capability = String(model.probe_only_capability || '')
     const supported = Array.isArray(result.raw?.supported_capabilities) ? result.raw.supported_capabilities : []
     const results = isRecord(result.raw?.capability_results) ? result.raw.capability_results : {}
+    if (batch) {
+      const requested = Array.isArray(model.probe_capabilities) ? model.probe_capabilities : []
+      if (result.raw.model_id !== model.id || (result.raw.model && result.raw.model !== String(model.model || '').trim())
+        || !requested.length || requested.some(key => !isRecord(results[key]))
+        || supported.some(key => !requested.includes(key))
+        || Object.entries(results).some(([key, item]) => !requested.includes(key) || !isRecord(item)
+          || !['supported', 'unsupported', 'unavailable', 'inconclusive'].includes(String(item.status))
+          || verifiedReceipt(item) !== supported.includes(key) || (item.status === 'supported' && !verifiedReceipt(item)))) {
+        throw new Error('模型或能力检测回执不匹配，未自动保存。请重新检测。')
+      }
+      const skipped = Object.values(results).filter(item => isRecord(item) && item.error_code === 'CAPABILITY_PROBE_SKIPPED').length
+      result.message = '已通过 ' + supported.length + ' / ' + requested.length + ' 项检测' + (skipped ? '，跳过 ' + skipped + ' 项' : '')
+    }
     const receipt = isRecord(results[capability]) ? results[capability] : {}
-    if (!supported.includes(capability) || !isRecord(receipt.capability_profile) || receipt.capability_profile.tested !== true) {
+    if (!batch && (!supported.includes(capability) || !verifiedReceipt(receipt))) {
       throw new Error('能力测试缺少有效回执，未自动保存。')
     }
+    const delta = applyCapabilityReceipts(model, batch ? results : { [capability]: receipt }, !batch)
+    if (batch && !supported.length && JSON.stringify(delta.capabilities) === JSON.stringify(model.capabilities)) return result
     try {
       // 只保存刚测试的模型；其他模型及功能绑定沿用服务器最新配置。
       const latest = await fetchAiConfig()
+      if (batch && before !== snapshot(latest.raw)) throw new Error('该模型已在其他位置修改，请刷新后重新检测。')
       const rows = Array.isArray(latest.raw.ai_models) ? latest.raw.ai_models.filter(isRecord) : []
       const current = rows.find(row => row.id === model.id) || {}
-      const tested = { ...current, ...model }
+      const tested: UnknownRecord = { ...current, ...model, ...delta }
       for (const key of Object.keys(tested)) {
         if (key.startsWith('probe_') || key === 'test_trigger') delete tested[key]
       }
-      tested.capabilities = [...new Set([...(Array.isArray(model.capabilities) ? model.capabilities : []), capability])]
-      tested.capability_profiles = {
-        ...(isRecord(model.capability_profiles) ? model.capability_profiles : {}),
-        [capability]: receipt.capability_profile,
+      const affected = affectedBindings(latest.raw, tested)
+      if (batch && (affected.length || !supported.length)) {
+        const reason = affected.length ? '将解除绑定的功能有' + affected.join('、') + '。' : ''
+        return { ...result, message: result.message + '。' + reason + '请核对后在页面顶部保存。', raw: { ...result.raw, review_required: true } }
       }
       const models = rows.some(row => row.id === model.id)
         ? rows.map(row => row.id === model.id ? tested : row) : [...rows, tested]
       const saved = await saveAiConfig({ ai_models: models })
       aiConfig.value = sanitizePublicAppConfig(saved.raw)
       appConfig.value = sanitizePublicAppConfig({ ...appConfig.value, ...saved.raw })
-      return { ...result, message: `${result.message || '能力测试通过'}，已自动保存。`, nextAction: '' }
+      return { ...result, message: `${result.message || '能力测试通过'}，已自动保存。`, nextAction: '', raw: { ...result.raw, saved: true } }
     } catch (error) {
       throw new Error(`能力测试通过，但自动保存失败：${error instanceof Error ? error.message : '请重试保存'}`)
     }
   }
 
-  async function testAiSettings(model: UnknownRecord) {
+  async function testAiSettings(model: UnknownRecord, onStart?: (id: string) => void) {
     activity.loading = true
     activity.setError('')
     try {
       const modelLabel = String(model.name || model.model || model.id || 'AI 模型').trim()
       const result = model.probe_capabilities === false
         ? await testAiModel(model)
-        : await withAiConversation(`测试 AI 模型 · ${modelLabel}`, id => testAndSaveModel(model, id))
+        : await withAiConversation(`测试 AI 模型 · ${modelLabel}`, id => testAndSaveModel(model, id, onStart))
       lastAuthResult.value = result
       activity.addLog(`AI 模型测试：${result.message || result.error || '完成'}`)
     } catch (exc) {

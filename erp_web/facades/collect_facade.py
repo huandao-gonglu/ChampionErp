@@ -144,10 +144,15 @@ def run_link_payload(body):
     context = get_context()
     links = context.collection_links
     key, revision = body['id'], body['revision']
-    url, mode, verification = links.target(key, revision)
-    _check_platform(collect_platform_reason(mode, [url]))
+    item, verification = links.target(key, revision)
+    url, mode = item['url'], item['mode']
+    skip = item['status'] == 'success' and not body.get('recollect')
+    if not skip:
+        _check_platform(collect_platform_reason(mode, [url]))
 
     def execute(_):
+        if skip:
+            return {'ok': True, 'item': item}
         running_revision = links.begin(key, revision)
         try:
             result = _resume_collection(verification) if verification else collect_source_product(url, mode)
@@ -195,7 +200,7 @@ def _link_result(result):
 
 def verify_link_payload(body):
     links = get_context().collection_links
-    _, _, verification = links.target(body['id'], body['revision'])
+    _, verification = links.target(body['id'], body['revision'])
     if not verification:
         raise RequestValidationError('该链接当前没有等待验证的采集。', status_code=409)
     result = collection_verification_payload(verification)

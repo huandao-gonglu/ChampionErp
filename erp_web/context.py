@@ -182,7 +182,10 @@ class AppContext:
         with self._lazy_lock:
             if self._collection_links is None:
                 from erp_web.stores.collection_links import CollectionLinks
-                self._collection_links = CollectionLinks(self.paths.data_dir / 'collection-links.sqlite3')
+                self._collection_links = CollectionLinks(
+                    self.paths.data_dir / 'collection-links.sqlite3',
+                    collected_offers=self.products.collected_offers,
+                )
             return self._collection_links
 
     @property

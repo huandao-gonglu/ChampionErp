@@ -558,6 +558,7 @@ def _merge_source(product: dict[str, Any]) -> dict[str, Any]:
     ).strip()
     source["currency"] = str(incoming.get("currency") or "").strip()
     image_pool = incoming.get("image_pool") if isinstance(incoming.get("image_pool"), list) else []
+    source["video_pool"] = deepcopy(incoming.get("video_pool") or [])
     source_images = (
         incoming.get("images")
         if isinstance(incoming.get("images"), list)
@@ -726,6 +727,7 @@ def _merge_platform_draft(
         or current.get("globalTitle")
         or ""
     ).strip()
+    current.setdefault("video_asset_ids", [])
     current["images"] = normalize_draft_image_refs(current.get("images"))
     current["search_terms"] = normalize_list(
         current.get("search_terms")

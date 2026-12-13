@@ -19,6 +19,7 @@ from erp_web.product_model import (
     default_draft,
     draft_image_refs_from_pool,
     image_pool_refs,
+    merge_source_partial_result,
     normalize_image_pool,
     normalize_draft_image_refs,
     normalize_platforms,
@@ -360,6 +361,40 @@ def apply_claimed_platform_drafts(product: dict[str, Any], claim_platforms: list
     return get_context().products.sync_product_workflow_statuses(normalized)
 
 
+def save_collection_result(
+    source_updates: dict[str, Any],
+    diagnostics: dict[str, Any],
+    claim_platforms: list[str] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """各采集入口先取得资料，再按来源合并最新的商品主档。"""
+    products = get_context().products
+    url = diagnostics["source_url"]
+    platform = diagnostics["platform_detected"]
+    with products.collection_mutation(url) as original:
+        merged = merge_source_partial_result(original, source_updates, diagnostics)
+        source = merged["source"]
+        source["source_url"] = url
+        source["source_platform"] = platform
+        source["collect_status"] = (
+            "success" if diagnostics["success"] else "partial" if diagnostics["partial_success"] else "failed"
+        )
+        source["collect_logs"] = list(source.get("collect_logs") or [])
+        source["collect_logs"].append({
+            "mode": diagnostics["collect_mode"], "platform": platform,
+            **{key: diagnostics[key] for key in (
+                "started_at", "finished_at", "success", "partial_success", "error_code", "error_message",
+            )},
+        })
+        source["collect_diagnostics"] = diagnostics
+        merged["collect_status"] = source["collect_status"]
+        merged["collect_logs"] = source["collect_logs"]
+        # 合并图片时需要草稿引用，但只有本次明确认领的平台才写入草稿。
+        merged["drafts"] = {}
+        if claim_platforms:
+            merged = apply_claimed_platform_drafts(merged, claim_platforms)
+        return products.save_product(merged), bool(original.get("product_id"))
+
+
 def draft_copy_from_product(
     product: dict[str, Any],
     platform: str,
@@ -544,5 +579,6 @@ __all__ = [
     "normalize_collect_source_images",
     "parse_collect_urls",
     "productImages_from_source",
+    "save_collection_result",
     "snapshot_field_flags",
 ]

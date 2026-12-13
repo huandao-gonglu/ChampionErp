@@ -22,9 +22,11 @@ from zoneinfo import ZoneInfo
 from pydantic_ai.exceptions import ModelHTTPError
 
 from . import ai_model_config
+from .ai_conversation_scope import report_manual_progress
+from .ai_run_cancellation import current_cancellation_token
 from . import desktop_browser_service as browser_ai_runtime
 from erp_shared.ai_parsing import parse_json_text
-from .ai_model_errors import AIHTTPError, model_http_error_detail
+from .ai_model_errors import AIHTTPError, model_http_error_detail, model_payment_required
 
 
 logger = logging.getLogger(__name__)
@@ -112,7 +114,24 @@ def run_capability_probes(
     unavailable: list[str] = []
     inconclusive: list[str] = []
     results: dict[str, dict[str, Any]] = {}
-    for capability in ai_model_config.normalize_capabilities(capabilities):
+    requested = ai_model_config.normalize_capabilities(capabilities)
+    cancellation = current_cancellation_token()
+    stop_reason = ""
+    for index, capability in enumerate(requested):
+        if cancellation and cancellation.cancelled:
+            stop_reason = "已停止检测。"
+        if stop_reason:
+            inconclusive.append(capability)
+            results[capability] = {
+                "ok": False, "status": PROBE_STATUS_INCONCLUSIVE, "error": stop_reason,
+                "error_code": "CAPABILITY_PROBE_SKIPPED", "retryable": True,
+            }
+            continue
+        if len(requested) > 1:
+            report_manual_progress(
+                f"正在检测{_CAPABILITY_LABELS[capability]}（{index + 1}/{len(requested)}）",
+                {"checking": capability, "completed": {key: row["status"] for key, row in results.items()}},
+            )
         probe_context = replace(
             context,
             probe_token=secrets.token_hex(12),
@@ -125,7 +144,14 @@ def run_capability_probes(
             )
         except Exception as exc:
             status, code = _capability_error_status(exc)
+            if cancellation and cancellation.cancelled:
+                status, code = PROBE_STATUS_INCONCLUSIVE, "CAPABILITY_PROBE_CANCELLED"
+            if code in _PROBE_NON_RETRYABLE:
+                stop_reason = "请先解决账号或计费问题，再继续检测。"
             error_text = _capability_error_text(exc)
+            hint = _PROBE_ERROR_HINTS.get(code)
+            if hint:
+                error_text = f"{hint} {error_text}"
             bucket = {
                 PROBE_STATUS_UNSUPPORTED: unsupported,
                 PROBE_STATUS_UNAVAILABLE: unavailable,
@@ -139,7 +165,7 @@ def run_capability_probes(
                 "error": error_text,
                 "retryable": (
                     status == PROBE_STATUS_INCONCLUSIVE
-                    and code != "CAPABILITY_PROBE_PAYMENT_REQUIRED"
+                    and code not in _PROBE_NON_RETRYABLE
                 ),
             }
             if isinstance(exc, (AIHTTPError, ModelHTTPError)):
@@ -174,6 +200,18 @@ def run_capability_probes(
     }
 
 
+_PROBE_ERROR_HINTS = {
+    "CAPABILITY_PROBE_PAYMENT_REQUIRED": "余额不足或计费不可用，请检查当前账号额度。",
+    "CAPABILITY_PROBE_RATE_LIMITED": "请求过于频繁，请稍后重试。",
+    "CAPABILITY_PROBE_MODEL_UNAVAILABLE": "模型或接口不可用，请刷新模型目录并检查调用权限。",
+    "CAPABILITY_PROBE_ACCESS_DENIED": "没有调用权限，请检查账号或连接配置。",
+    "CAPABILITY_PROBE_TRANSPORT_ERROR": "连接超时或网络异常，请稍后重试。",
+}
+_PROBE_NON_RETRYABLE = {
+    "CAPABILITY_PROBE_PAYMENT_REQUIRED", "CAPABILITY_PROBE_ACCESS_DENIED",
+}
+
+
 def _capability_error_status(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, CapabilityProbeError):
         return exc.status, exc.code
@@ -183,9 +221,16 @@ def _capability_error_status(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, (AIHTTPError, ModelHTTPError)):
         status_code = int(exc.status_code)
     if status_code is not None:
-        if status_code == 402:
+        detail = _capability_error_text(exc).lower()
+        if model_payment_required(status_code, detail):
             return PROBE_STATUS_INCONCLUSIVE, "CAPABILITY_PROBE_PAYMENT_REQUIRED"
-        if status_code in {401, 403, 404, 408, 409, 425, 429} or status_code >= 500:
+        if status_code == 429:
+            return PROBE_STATUS_INCONCLUSIVE, "CAPABILITY_PROBE_RATE_LIMITED"
+        if status_code == 404 or "model_not_found" in detail or "no_available_channel" in detail:
+            return PROBE_STATUS_INCONCLUSIVE, "CAPABILITY_PROBE_MODEL_UNAVAILABLE"
+        if status_code in {401, 403}:
+            return PROBE_STATUS_INCONCLUSIVE, "CAPABILITY_PROBE_ACCESS_DENIED"
+        if status_code in {408, 409, 425} or status_code >= 500:
             return PROBE_STATUS_INCONCLUSIVE, "CAPABILITY_PROBE_PROVIDER_ERROR"
         return PROBE_STATUS_UNSUPPORTED, "CAPABILITY_PROBE_PROTOCOL_REJECTED"
     if isinstance(exc, (TimeoutError, ConnectionError, OSError)) or isinstance(
@@ -543,14 +588,10 @@ def _capability_error_text(exc: Exception) -> str:
         return str(exc)
     if isinstance(exc, AIHTTPError):
         text = f"HTTP {exc.status_code}: {exc.detail or exc.reason}".strip()
-        if int(exc.status_code) == 402:
-            return f"AI Provider 余额不足或计费配置不可用。{text}"
         return text
     if isinstance(exc, ModelHTTPError):
         detail = model_http_error_detail(exc)
         text = f"HTTP {exc.status_code}: {detail}".strip()
-        if int(exc.status_code) == 402:
-            return f"AI Provider 余额不足或计费配置不可用。{text}"
         return text
     if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
         # 无终态事件的可观测性：超时探测明确标注错误码，而不是只留一句 timed out。

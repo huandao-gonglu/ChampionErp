@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """草稿箱 ZIP 导出与导入服务。
 
-导出的 ZIP 包包含 ``manifest.json`` 与 ``assets/<asset_key>`` 原始二进制图片：
+导出的 ZIP 包包含 ``manifest.json`` 与 ``assets/<asset_key>`` 原始图片与视频：
 - 不导出采集箱状态与采集日志（导入后宿主商品固定 ``in_library=False``，不进入接收方采集箱）；
 - 按草稿与 SKU 实际引用裁剪图片池，避免携带多余采集废图；
 - 清空所有 UPC/条码字段（保留 ``master_sku`` 与草稿 ``sku``）、发布运行态及图片平台/S3 托管交付态；
@@ -42,6 +42,7 @@ from erp_web.product_model import (
 from erp_web.product_model.source_facts import validate_draft_facts
 from erp_web.schemas.image_hosting import DELIVERY_FIELDS
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
+from erp_web.services.video_transfer import check_archive_videos, export_video_paths, restore_archive_videos
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.services import export_archive_store, image_service
 from erp_web.services.workspace_files import owned_path
@@ -54,8 +55,8 @@ from erp_web.stores.product_store import (
 )
 
 DRAFT_EXPORT_FORMAT = "champion-erp.drafts"
-DRAFT_EXPORT_VERSION = 1
-SUPPORTED_DRAFT_EXPORT_VERSIONS = frozenset({DRAFT_EXPORT_VERSION})
+DRAFT_EXPORT_VERSION = 2
+SUPPORTED_DRAFT_EXPORT_VERSIONS = frozenset({1, DRAFT_EXPORT_VERSION})
 ZIP_CONTENT_TYPES = frozenset({
     "application/zip",
     "application/x-zip-compressed",
@@ -541,6 +542,7 @@ def export_drafts_archive(
     asset_blobs: dict[str, bytes] = {}
     path_to_key: dict[str, str] = {}
     total_bytes = [0]
+    video_paths: dict[str, Path] = {}
     exported_items: list[dict[str, Any]] = []
 
     for product, group_drafts in grouped.values():
@@ -553,6 +555,8 @@ def export_drafts_archive(
             path_to_key=path_to_key,
             total_bytes=total_bytes,
         )
+        export_video_paths(exported_product["source"], app_dir, video_paths, total_bytes,
+                           MAX_TOTAL_EXPORT_ASSET_BYTES, drafts=group_drafts)
         exported_drafts = [_prepare_draft_for_export(draft) for draft in group_drafts]
         exported_items.append({
             "product": exported_product,
@@ -579,6 +583,8 @@ def export_drafts_archive(
             json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
             compress_type=zipfile.ZIP_DEFLATED,
         )
+        for key, path in video_paths.items():
+            zf.write(path, arcname=f"assets/{key}", compress_type=zipfile.ZIP_STORED)
         for key, raw in asset_blobs.items():
             # 图片本身已压缩，直接存储更快且避免重复压缩开销。
             zf.writestr(f"assets/{key}", raw, compress_type=zipfile.ZIP_STORED)
@@ -841,7 +847,9 @@ def _prevalidate_import_item(
         dry_draft["draft_id"] = "draft_dry_check"
         dry_draft["product_id"] = "prod_dry_check"
         dry_draft["source_product_id"] = "prod_dry_check"
+        from erp_web.product_model.video_model import validate_video_bindings
         validate_draft_facts(dry_draft)
+        validate_video_bindings(normalized_product, dry_draft)
         normalize_platform_draft(dry_draft, platform, normalized_product)
 
     return len(raw_drafts)
@@ -1048,7 +1056,10 @@ def import_drafts_archive(
         if total_drafts > MAX_IMPORT_DRAFTS:
             raise RequestValidationError(f"单次最多导入 {MAX_IMPORT_DRAFTS} 份草稿。")
 
+        videos = check_archive_videos([item["product"] for item in raw_items], zf, total_asset_bytes, MAX_TOTAL_IMPORT_ASSET_BYTES)
+
     # 第二阶段：全部校验通过后再统一写盘与入库。
+    restore_archive_videos(app_dir, videos)
     imported_draft_ids: list[str] = []
     for index, raw_item in enumerate(raw_items, start=1):
         target_product_id = f"prod_{uuid4().hex[:12]}"
@@ -1069,6 +1080,8 @@ def import_drafts_archive(
             )
             saved_product_id = str(saved_product.get("product_id") or target_product_id)
 
+            for item in raw_item["product"].get("source", {}).get("video_pool", []):
+                products_store.update_video_pool(saved_product_id, asset=videos[item["id"]][0])
             for raw_draft in raw_item["drafts"]:
                 prepared_draft = _prepare_draft_for_export(raw_draft)
                 platform = str(prepared_draft.get("platform") or "").strip().lower()

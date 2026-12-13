@@ -173,6 +173,7 @@ def public_app_config(
     for model in public.get("ai_models", []):
         if model.get("api_key_env") == ai_model_config.MANAGED_KEY_SOURCE:
             model["system_managed"] = True
+            model["system_removable"] = ai_model_config.added_system_model(model)
             for field in ("base_url", "api_key", "api_key_env"):
                 model.pop(field, None)
     public.pop("1688_api", None)

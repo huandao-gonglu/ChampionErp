@@ -342,7 +342,26 @@ const shownIssues = computed(() => matchingIssues(topLevelBlockingIssues.value).
         </div>
         <div v-if="props.payloadPreview?.summary?.skuItems?.length" class="mt-3 overflow-auto text-sm">
           <p class="font-semibold">本次发布 {{ props.payloadPreview.summary.skuItems.length }} 个 SKU · {{ props.payloadPreview.summary.groupingMode === 'combined' ? '组合展示' : '独立刊登' }}</p>
-          <table class="mt-2 w-full text-left"><thead><tr><th>卖家编码</th><th>库存</th><th>售价</th></tr></thead><tbody><tr v-for="row in props.payloadPreview.summary.skuItems" :key="String(row.sku_id)"><td class="py-2">{{ row.sku }}</td><td>{{ row.stock }}</td><td>{{ row.price }} {{ row.currency }}<p v-for="(destination, index) in (row.destinations as UnknownRecord[] || [])" :key="index" class="text-xs">{{ destination.site_id }} / {{ destination.logistic_type }}：{{ destination.net_proceeds != null ? '净收入 ' + destination.net_proceeds : destination.price }}</p></td></tr></tbody></table>
+          <table class="mt-2 w-full text-left">
+            <thead><tr><th>卖家编码</th><th>库存</th><th>售价</th></tr></thead>
+            <tbody>
+              <tr v-for="row in props.payloadPreview.summary.skuItems" :key="String(row.sku_id)">
+                <td class="py-2">
+                  {{ row.sku }}
+                  <p v-if="Array.isArray(row.video_names) && row.video_names.length" class="mt-1 break-all text-xs">
+                    视频 {{ row.video_names.join('、') }}
+                  </p>
+                </td>
+                <td>{{ row.stock }}</td>
+                <td>
+                  {{ row.price }} {{ row.currency }}
+                  <p v-for="(destination, index) in (row.destinations as UnknownRecord[] || [])" :key="index" class="text-xs">
+                    {{ destination.site_id }} / {{ destination.logistic_type }}：{{ destination.net_proceeds != null ? '净收入 ' + destination.net_proceeds : destination.price }}
+                  </p>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <p v-if="props.payloadPreview?.warning" class="mt-3 text-sm text-amber-700">{{ props.payloadPreview.warning }}</p>
         <details

@@ -27,6 +27,8 @@ import DraftPublishPrecheckWorkspace from './DraftPublishPrecheckWorkspace.vue'
 import CollectView from '@/views/workflow/CollectView.vue'
 import DashboardView from '@/views/workflow/DashboardView.vue'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
+import ProductVideoPanel from '@/components/domain/ProductVideoPanel.vue'
+import type { VideoPoolResult } from '@/api/productVideos'
 import DraftImageWorkbench from '@/components/domain/DraftImageWorkbench.vue'
 import BundleSkuDialog, { type BundleSkuFormResult } from '@/components/domain/BundleSkuDialog.vue'
 import DraftSkuPanel from '@/components/domain/DraftSkuPanel.vue'
@@ -242,6 +244,7 @@ const draftSync = useAiDraftSync({
       pricingResult.value = null
       for (const row of currentDraft.value.skuItems) row.pricing.applied = false
     } else {
+      currentDraftProductContext.value.videoPool = result.productContext.videoPool
       currentDraftProductContext.value.imagePool = result.productContext.imagePool
     }
   },
@@ -302,7 +305,7 @@ const draftContentDirty = computed(() => draftSync.dirty.value || imageSaveState
 const productSaveBlockedReason = computed(() => {
   if (!productAttributesValid.value) return '请先修正商品属性中的必填或格式错误。'
   if (productEditorDirty.value) return ''
-  if (productEditorTab.value === 'images') return '图片素材操作会自动保存；当前无待保存的商品资料修改。'
+  if (productEditorTab.value === 'images') return '图片和视频素材会自动保存，当前商品资料没有待保存的修改。'
   return '当前商品暂无未保存修改。'
 })
 const productEditorMainImage = computed(() => {
@@ -553,6 +556,21 @@ async function saveProductFacts() {
     }
   } finally {
     productSaving.value = false
+  }
+}
+
+function syncVideoPool(productId: string, result: VideoPoolResult) {
+  const context = currentDraftProductContext.value
+  if (context.productId === productId) {
+    context.videoPool = result.video_pool
+    context.updatedAt = result.updated_at
+  }
+  if (product.value.productId !== productId) return
+  product.value.source.videoPool = result.video_pool
+  if (editorOpen.value && productEditorSnapshot.value) {
+    const baseline = JSON.parse(productEditorSnapshot.value)
+    baseline.source.videoPool = result.video_pool
+    productEditorSnapshot.value = JSON.stringify(baseline)
   }
 }
 
@@ -1039,8 +1057,8 @@ watch(activeNav, key => {
                   v-bind="tabState(productEditorTab === 'images')"
                   @click="productEditorTab = 'images'"
                 >
-                  图片素材
-                  <span class="tab-badge tabular-nums">{{ imagePool.length }}</span>
+                  图片与视频
+                  <span class="tab-badge tabular-nums">{{ imagePool.length + (product.source.videoPool?.length || 0) }}</span>
                 </button>
               </nav>
             </template>
@@ -1083,8 +1101,16 @@ watch(activeNav, key => {
                 @save="saveProductFacts"
                 @assign-upc="() => runProductMutationWithDraftSync(() => store.assignUpc())"
               />
-              <ProductImageEditorPanel
+              <ProductVideoPanel
                 v-else
+                :key="product.productId"
+                :product-id="product.productId"
+                :pool="product.source.videoPool || []"
+                :loading="loading"
+                @pool-change="syncVideoPool(product.productId, $event)"
+              />
+              <ProductImageEditorPanel
+                v-if="productEditorTab === 'images'"
                 ref="productImageEditor"
                 embedded
                 :title="imageEditorTitle"
@@ -1107,6 +1133,7 @@ watch(activeNav, key => {
           <div v-if="draftWorkspaceOpen" v-show="!editorOpen">
             <DraftWorkspacePanel
               :active-tab="draftWorkspaceTab"
+              :video-enabled="currentDraft.platform === 'yandex'"
               :draft-title="draftWorkspaceTitle"
               :draft-id="currentDraft.draftId"
               :sync-message="draftSyncMessage"
@@ -1160,6 +1187,16 @@ watch(activeNav, key => {
               </template>
 
               <template #images>
+                <ProductVideoPanel
+                  v-if="currentDraft.platform === 'yandex'"
+                  :key="currentDraft.draftId"
+                  :product-id="currentDraftProductContext.productId"
+                  :draft="currentDraft"
+                  :skus="currentDraftProductContext.skuItems"
+                  :pool="currentDraftProductContext.videoPool || []"
+                  :loading="draftWorkspaceLoading"
+                  @pool-change="syncVideoPool(currentDraftProductContext.productId, $event)"
+                />
                 <DraftImageWorkbench
                   ref="draftImageEditor"
                   :draft="currentDraft"

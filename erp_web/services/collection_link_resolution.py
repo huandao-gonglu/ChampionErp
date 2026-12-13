@@ -10,6 +10,7 @@ from urllib.request import Request
 
 from pydantic import ValidationError
 
+from erp_shared.collection import collection_link_key
 from erp_web.schemas.collection import CollectionLinkInput, CollectionLinksAddResult
 from erp_web.schemas.external_requests import ExternalRequestBlocked
 from erp_web.schemas.requests import RequestValidationError
@@ -151,4 +152,7 @@ def add_collection_links(
     if before_save is not None:
         before_save()
     counts = store.add(items)
-    return CollectionLinksAddResult(**counts, urls=tuple(dict.fromkeys(item['url'] for item in items)))
+    urls = {}
+    for item in items:
+        urls.setdefault(collection_link_key(item['url']), item['url'])
+    return CollectionLinksAddResult(**counts, urls=tuple(urls.values()))

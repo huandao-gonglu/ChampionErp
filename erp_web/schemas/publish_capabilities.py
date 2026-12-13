@@ -115,6 +115,7 @@ class ProductPublishSkuSummary(BaseModel):
     stock: str = ""
     price: str = ""
     currency: str = ""
+    video_names: tuple[str, ...] = Field(default=(), exclude_if=lambda names: not names)
     destinations: tuple[ProductPublishDestination, ...] = ()
 
 

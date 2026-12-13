@@ -61,16 +61,20 @@ class S3ImageStorage:
 
     def _send(self, request, **kwargs):
         body = request.body
-        if hasattr(body, "read"):
+        # 视频直接从签名文件流发送，审计指纹使用已验证的内容摘要，避免整段读入内存。
+        video = request.headers.get("Content-Type") in ("video/mp4", b"video/mp4")
+        if not video and hasattr(body, "read"):
             body = body.read(MAX_IMAGE_BYTES + 1)
         headers = {key: value.decode("utf-8") if isinstance(value, bytes) else str(value) for key, value in request.headers.items()}
         req = Request(request.url, data=body, headers=headers, method=request.method)
-        ctx = request_context(request.url, method=request.method, data=body, timeout=30,
+        timeout = 180 if video else 30
+        identity = req.get_header("X-amz-meta-sha256", "").encode() if video else body
+        ctx = request_context(request.url, method=request.method, data=identity, timeout=timeout,
                               source=__name__, platform="image_hosting:s3", account_id=self.profile["id"],
                               semantics="read" if request.method == "HEAD" else "write")
         ctx = replace(ctx, credential_id=config_version(self.profile), quota_key=target_fingerprint(self.profile))
         try:
-            with managed_urlopen(req, timeout=30, request_context=ctx, transport=safe_image_urlopen, source=__name__) as response:
+            with managed_urlopen(req, timeout=timeout, request_context=ctx, transport=safe_image_urlopen, source=__name__) as response:
                 raw, status, response_headers = response.read(), response.status, dict(response.headers)
         except HTTPError as exc:
             raw, status, response_headers = exc.read(), exc.code, dict(exc.headers or {})
@@ -174,6 +178,23 @@ class S3ImageStorage:
     def delete_test_image(self, key: str) -> None:
         self._require_test_key(key)
         self.client.delete_object(Bucket=self.profile["bucket"], Key=key)
+
+    def deliver_video(self, path: Path, digest: str) -> str:
+        from erp_web.product_model.video_model import MAX_VIDEO_BYTES, VIDEO_ID
+        if not VIDEO_ID.fullmatch(digest):
+            raise ValueError("视频编号无效")
+        prefix = self.profile["key_prefix"]
+        key = f"{prefix + '/' if prefix else ''}videos/{digest[:2]}/{digest}.mp4"
+        with path.open("rb") as source:
+            length = os.fstat(source.fileno()).st_size
+            if not 0 < length <= MAX_VIDEO_BYTES or hashlib.file_digest(source, "sha256").hexdigest() != digest:
+                raise ValueError("视频内容已变化，请重新上传并确认")
+            if not self._head(key, digest, length):
+                source.seek(0)
+                self.client.put_object(Bucket=self.profile["bucket"], Key=key, Body=source,
+                                       ContentLength=length, ContentType="video/mp4",
+                                       Metadata={"sha256": digest}, CacheControl="public, max-age=31536000, immutable")
+        return public_url(self.profile, key)
 
     def deliver_pdf(self, *, data: bytes, scope: str) -> str:
         """面单使用独立命名空间；复用签名、安全传输与对象完整性核验。"""

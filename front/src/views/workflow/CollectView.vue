@@ -424,7 +424,8 @@ function run(rows: CollectionLink[]) {
       return
     }
   }
-  const targets = rows.map(({ id, revision }) => ({ id, revision }))
+  const targets = rows.map(({ id, revision, status }) =>
+    status === 'success' ? { id, revision, recollect: true } : { id, revision })
   if (rows.some(row => row.mode === 'browser')) {
     if (!hasLocalOperations()) {
       void launchDesktop({ target: '/?tab=collect', state: { workflow: { collectAction: { type: 'batch', targets } } } })

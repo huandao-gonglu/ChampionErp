@@ -216,6 +216,11 @@ class OnlineListing(OnlineProduct):
             content["fields"] = list(dict.fromkeys([*content.get("fields", []), "guarantee_period"]))
             value["capabilities"]["content"] = content
             value["content"] = dict(value.get("content", {}))
+            media = value.get("snapshot", {}).get("offer", {}).get("mediaFiles") or {}
+            if isinstance(media, dict) and isinstance(media.get("videos"), list):
+                value["content"]["video_states"] = [
+                    str(item.get("uploadState") or "UNKNOWN") for item in media["videos"] if isinstance(item, dict)
+                ]
             value["content"].setdefault("guarantee_period", value.get("snapshot", {}).get("offer", {}).get("guaranteePeriod") or {})
         if content and category:
             content = content.model_dump() if isinstance(content, Capability) else dict(content)

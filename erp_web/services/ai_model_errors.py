@@ -64,6 +64,16 @@ def is_fatal_model_http_status(status_code: int | None) -> bool:
     return isinstance(status_code, int) and status_code in AI_FATAL_MODEL_HTTP_STATUSES
 
 
+def model_payment_required(status_code: int, detail: str) -> bool:
+    """New API 部分额度错误使用 403，普通权限拒绝与限流仍按原状态处理。"""
+    if status_code == 402:
+        return True
+    text = detail.lower()
+    return status_code in {400, 403, 429} and any(marker in text for marker in (
+        "insufficient_user_quota", "insufficient_quota", "insufficient_balance", "额度不足", "余额不足",
+    ))
+
+
 def format_model_http_error_message(
     *,
     status_code: int,
@@ -94,11 +104,15 @@ def format_model_http_error_message(
 
     detail = safe_model_error_text(raw_detail)
     suffix = f"（明细：{detail}）" if detail else ""
-    if status_code == 402:
+    if model_payment_required(status_code, detail):
         return (
-            f"{subject}余额不足或计费不可用（HTTP 402），"
+            f"{subject}余额不足或计费不可用（HTTP {status_code}），"
             f"请充值或在「授权配置 → AI 模型」切换绑定。{suffix}"
         )
+    if status_code == 429:
+        return f"{subject}请求过于频繁，请稍后重试。{suffix}"
+    if status_code == 404 or any(code in detail.lower() for code in ("model_not_found", "no_available_channel")):
+        return f"{subject}当前不可用，请刷新模型目录或检查线路。{suffix}"
     if status_code in {401, 403}:
         return (
             f"{subject}鉴权失败或无访问权限（HTTP {status_code}），"
@@ -142,7 +156,7 @@ class AIHTTPError(RuntimeError):
             f"AI 模型请求失败：{model_label} ({api_style}, {endpoint}) "
             f"HTTP {status_code}{detail_text}"
         )
-        if status_code in AI_FATAL_MODEL_HTTP_STATUSES:
+        if status_code in AI_FATAL_MODEL_HTTP_STATUSES or status_code in {404, 429} or model_payment_required(status_code, raw_message):
             message = format_model_http_error_message(
                 status_code=status_code,
                 raw_detail=raw_message,
@@ -231,7 +245,8 @@ def direct_model_error_payload(
         or effective_model_id
     )
     raw_detail = safe_model_error_text(exc.detail or exc.reason or str(exc))
-    if status_code in AI_FATAL_MODEL_HTTP_STATUSES:
+    payment = model_payment_required(status_code, raw_detail)
+    if status_code in AI_FATAL_MODEL_HTTP_STATUSES or status_code in {404, 429} or payment:
         raw_message = (
             f"HTTP {status_code}: {raw_detail}"
             if raw_detail and f"HTTP {status_code}" not in raw_detail
@@ -257,9 +272,9 @@ def direct_model_error_payload(
         ),
     }
     return {
-        "code": "AI_PROVIDER_PAYMENT_REQUIRED" if status_code == 402 else f"HTTP_{status_code}",
+        "code": "AI_PROVIDER_PAYMENT_REQUIRED" if payment else f"HTTP_{status_code}",
         "message": message,
-        "retryable": status_code in {408, 425, 429} or status_code >= 500,
+        "retryable": not payment and (status_code in {408, 425, 429} or status_code >= 500),
         "details": details,
     }
 
@@ -386,6 +401,7 @@ __all__ = [
     "AIModelRequestError",
     "direct_model_error_payload",
     "format_model_http_error_message",
+    "model_payment_required",
     "is_fatal_model_http_status",
     "map_pydantic_model_error",
     "model_error_attribution",

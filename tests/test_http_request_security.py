@@ -568,6 +568,7 @@ def test_file_http_route_only_exposes_image_and_collect_screenshot_roots(
         lambda: SimpleNamespace(
             paths=SimpleNamespace(
                 images_dir=images_dir,
+                data_dir=images_dir.parent,
                 collect_debug_dir=collect_debug_dir,
             )
         ),
@@ -585,6 +586,16 @@ def test_file_http_route_only_exposes_image_and_collect_screenshot_roots(
         handlers.append(handler)
 
     assert [handler.statuses for handler in handlers] == [[200], [200], [404]]
+    digest = "a" * 64
+    directory = images_dir.parent / "videos" / "aa"
+    directory.mkdir(parents=True)
+    for suffix in (".mp4", ".jpg"):
+        (directory / (digest + suffix)).write_bytes(b"video")
+    for query, status in [(f"video={digest}", 200), (f"video={digest}&poster=1", 200),
+                          ("video=../logs/backend.txt", 404), (f"path={directory}/{digest}.mp4", 404)]:
+        handler = StaticHandler()
+        get_routes.handle_file(handler, urllib.parse.urlparse("/file?" + query))
+        assert handler.statuses == [status]
 
 
 def test_ai_config_get_has_no_filesystem_template_side_effect(

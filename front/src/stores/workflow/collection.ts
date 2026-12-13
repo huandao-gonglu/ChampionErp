@@ -84,6 +84,7 @@ export const useWorkflowCollectionStore = defineStore('workflow-collection', () 
           runError.value = '已跳过在其他页面发生变更的链接。'
           continue
         }
+        if (row.status === 'success' && !target.recollect) continue
         runProgress.value = { current: i + 1, total: targets.length, currentId: row.id }
         do {
           if (stopRequested.value || signal.aborted) return
@@ -100,7 +101,7 @@ export const useWorkflowCollectionStore = defineStore('workflow-collection', () 
           }
           if (signal.aborted || stopRequested.value) return
           markLocalRunning(row.id)
-          row = await runLink(row)
+          row = await runLink(target.recollect ? { ...row, recollect: true } : row)
           // 同一版本只投递一次；后续验证使用后台刚刚保存的版本。
           ++sequence
           const index = links.value.findIndex(item => item.id === target.id)

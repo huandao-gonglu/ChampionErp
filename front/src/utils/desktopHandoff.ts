@@ -1,6 +1,7 @@
 import { onScopeDispose, shallowRef } from 'vue'
 import { createDesktopHandoff, fetchDesktopHandoffStatus, confirmDesktopHandoff, desktopBackendOrigin } from '@/api/desktopHandoff'
 import { hasLocalOperations, modelRequiresDesktop } from './desktop'
+import type { LinkTarget } from '@/api/workflow/collectionLinks'
 import type { DraftDetail, DraftProductContext, PricingInput, Product, UnknownRecord } from '@/types/workflow'
 import type { BackendImageSetPlanPayload } from '@/types/workflow.generated'
 import type { FileUIPart } from 'ai'
@@ -30,7 +31,7 @@ export interface DesktopWorkflowState {
   product?: Product
   editorMode?: 'text' | 'images'
   collect?: { mode: string; productUrl: string; platform: string }
-  collectAction?: { type: 'single' } | { type: 'batch'; targets: { id: string; revision: number }[] }
+  collectAction?: { type: 'single' } | { type: 'batch'; targets: LinkTarget[] }
 }
 
 export interface DesktopHandoffContext {
