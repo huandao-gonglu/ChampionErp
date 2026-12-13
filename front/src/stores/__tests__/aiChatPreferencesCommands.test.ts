@@ -1,7 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as aiChatPreferencesApi from '@/api/aiChatPreferences'
-import * as settingsApi from '@/api/workflow/settings'
 import { useAiChatStore } from '@/stores/aiChat'
 import { useAiChatPreferencesStore } from '@/stores/aiChatPreferences'
 import { useWorkflowSettingsStore } from '@/stores/workflow/settings'
@@ -64,22 +63,6 @@ describe('aiChat /model 与 /effort 命令分发', () => {
     useAiChatStore().disconnectEvents()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
-  })
-
-  it('渠道倍率只影响托管模型显示，保留原名匹配和手动调用参数', async () => {
-    const managed = { ...models[0], system_managed: true }
-    vi.spyOn(aiChatPreferencesApi, 'fetchChatModelSettings').mockResolvedValue({
-      models: [managed, models[1]], bindings: {},
-    })
-    vi.spyOn(settingsApi, 'testAiModel').mockResolvedValue({
-      ok: true, message: '', error: '', errorCode: '', nextAction: '',
-      raw: { available_models: [{ id: managed.model, channel_names: ['杭州线路'], group_ratio: '1.25' }] },
-    })
-    const preferences = useAiChatPreferencesStore()
-    await preferences.refresh()
-    await vi.waitFor(() => expect(preferences.activeModelShortLabel).toBe('杭州线路（1.25×）' + managed.name))
-    expect(preferences.filterChatModels(managed.name)[0].id).toBe(managed.id)
-    expect(preferences.chatModels[1].displayPrefix).toBeUndefined()
   })
 
   it('直接输入 /model <名称> 切换模型、同步工作台绑定缓存且不发送聊天请求', async () => {

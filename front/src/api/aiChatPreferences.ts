@@ -34,7 +34,6 @@ export interface ChatModelOption {
   thinking_enabled?: boolean
   canvas_managed?: boolean
   system_managed?: boolean
-  displayPrefix?: string
   generation_capabilities?: {
     status?: string
     provider_id?: string

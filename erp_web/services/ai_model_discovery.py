@@ -7,8 +7,7 @@ Provider 持有的异步 client，避免重新引入 SDK/HTTP 认证旁路。
 from __future__ import annotations
 
 import asyncio
-import math
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 from . import ai_provider_catalog
 
@@ -16,8 +15,6 @@ from . import ai_provider_catalog
 class ModelCatalogEntry(TypedDict):
     id: str
     name: str
-    channel_names: NotRequired[list[str]]
-    group_ratio: NotRequired[str]
 
 
 class AiModelDiscoveryError(RuntimeError):
@@ -46,8 +43,6 @@ async def _list_remote_models(
     )
     options: list[ModelCatalogEntry] = []
     seen: set[str] = set()
-    channels: dict[str, list[str]] = {}
-    group_ratio: str | None = None
     async with provider:
         if spec.discovery_strategy == "google_models":
             aio_client = getattr(provider.client, "aio", None)
@@ -89,26 +84,11 @@ async def _list_remote_models(
             model_ids = [
                 str(getattr(item, "id", "") or "").strip() for item in items
             ]
-            # 仅使用 New API 返回的渠道配置名，owned_by 表示供应商，不能代替渠道名。
-            ratio = getattr(response, "group_ratio", None)
-            if type(ratio) in (int, float) and math.isfinite(ratio) and ratio >= 0:
-                group_ratio = str(ratio)
-            for model_id, item in zip(model_ids, items):
-                names = getattr(item, "channel_names", None)
-                if isinstance(names, list):
-                    channels[model_id] = list(dict.fromkeys(
-                        name.strip() for name in names if isinstance(name, str) and name.strip()
-                    ))
     for model_id in model_ids:
         if not model_id or model_id in seen:
             continue
         seen.add(model_id)
-        entry = ModelCatalogEntry(id=model_id, name=model_id)
-        if channels.get(model_id):
-            entry["channel_names"] = channels[model_id]
-        if group_ratio is not None:
-            entry["group_ratio"] = group_ratio
-        options.append(entry)
+        options.append(ModelCatalogEntry(id=model_id, name=model_id))
     return options
 
 

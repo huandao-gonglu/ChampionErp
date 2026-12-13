@@ -341,8 +341,7 @@ def test_fixed_models_use_only_current_account_credentials(accounts_http, monkey
         def fake_list_remote_models(provider_id, base_url, api_key, timeout=60):
             discovered.append((provider_id, base_url, api_key))
             return [
-                {"id": "deepseek-flash", "name": "deepseek-flash",
-                 "channel_names": ["香港专线", "备用线路"], "group_ratio": "0.75"},
+                {"id": "deepseek-flash", "name": "deepseek-flash"},
                 {"id": "gpt-6-luna", "name": "gpt-6-luna"},
             ]
         monkeypatch.setattr("erp_web.services.ai_model_probe_service.list_remote_models", fake_list_remote_models)
@@ -350,8 +349,6 @@ def test_fixed_models_use_only_current_account_credentials(accounts_http, monkey
         assert list_resp.status_code == 200, list_resp.text
         catalog = list_resp.json()["available_models"]
         assert [m["id"] for m in catalog] == ["deepseek-flash", "gpt-6-luna"]
-        assert catalog[0]["channel_names"] == ["香港专线", "备用线路"]
-        assert catalog[0]["group_ratio"] == "0.75"
         assert discovered == [("openai", "http://127.0.0.1:3000/v1", "sk-erp.v1.test-" + user["id"])]
         switched = [{**m, "model": "gpt-6-luna"} if m["id"] == sys_text["id"] else m for m in rows]
         assert save(switched).status_code == 200

@@ -1,42 +1,23 @@
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { testAiModel } from '@/api/workflow/settings'
 
 interface CatalogItem {
   id: string
-  label: string
-  prefix: string
-}
-
-interface Model {
-  name?: unknown
-  id?: unknown
-  model?: unknown
-  system_managed?: unknown
 }
 
 function catalogItems(raw: unknown): CatalogItem[] {
-  const items = new Map<string, CatalogItem>()
+  const ids = new Set<string>()
   for (const row of Array.isArray(raw) ? raw : []) {
     const id = String(row?.id || '').trim()
-    if (!id || items.has(id)) continue
-    const channel = Array.isArray(row.channel_names)
-      ? row.channel_names.filter((name: unknown) => typeof name === 'string' && name.trim()).join(' / ')
-      : ''
-    const ratio = row.group_ratio
-    const valid = (typeof ratio === 'number' || (typeof ratio === 'string' && ratio.trim()))
-      && Number.isFinite(Number(ratio)) && Number(ratio) >= 0
-    const prefix = channel ? channel + '（' + (valid ? Number(ratio) + '×' : '倍率未知') + '）' : ''
-    items.set(id, { id, prefix, label: prefix + id })
+    if (id) ids.add(id)
   }
-  return [...items.values()]
+  return Array.from(ids, id => ({ id }))
 }
 
-// 目录随当前设置页或对话偏好实例存活，显示前缀不写回模型名和请求 ID。
 export function useNewApiCatalog() {
   const items = ref<CatalogItem[]>([])
   const loading = ref(false)
   const error = ref('')
-  const byId = computed(() => new Map(items.value.map(item => [item.id, item])))
   let pending: Promise<CatalogItem[]> | undefined
   let lastRead = 0
 
@@ -64,12 +45,5 @@ export function useNewApiCatalog() {
     return pending
   }
 
-  function prefix(model: Model): string {
-    if (!model.system_managed) return ''
-    return byId.value.get(String(model.model))?.prefix || ''
-  }
-  function label(model: Model) {
-    return prefix(model) + String(model.name || model.id || '未命名模型')
-  }
-  return { load, items, error, loading, label, prefix }
+  return { load, items, error, loading }
 }

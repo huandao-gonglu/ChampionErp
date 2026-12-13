@@ -37,7 +37,7 @@ def test_model_discovery_dispatches_through_catalog_and_deduplicates(
         response=SimpleNamespace(
             data=[
                 SimpleNamespace(id="model-b"),
-                SimpleNamespace(id="model-a", owned_by="vendor", preferred_channel="OpenAI"),
+                SimpleNamespace(id="model-a"),
                 SimpleNamespace(id="model-b"),
                 SimpleNamespace(id=""),
             ]
@@ -68,39 +68,6 @@ def test_model_discovery_dispatches_through_catalog_and_deduplicates(
         {"id": "model-a", "name": "model-a"},
     ]
     assert provider.closed is True
-
-
-@pytest.mark.parametrize("ratio", [0, 0.75, None, -1, True])
-def test_newapi_catalog_keeps_channel_and_valid_group_ratio(monkeypatch, ratio):
-    provider = _FakeProvider(SimpleNamespace(
-        group_ratio=ratio, data=[SimpleNamespace(
-            id="sample", channel_names=[" 香港一号 ", "备用线路", "", "香港一号", 1],
-        )],
-    ))
-    monkeypatch.setattr(ai_provider_catalog, "create_pydantic_provider", lambda *args, **kwargs: provider)
-    result = ai_model_discovery.list_remote_models("openai", "https://example.invalid/v1", "test", 12)
-    expected = {"id": "sample", "name": "sample", "channel_names": ["香港一号", "备用线路"]}
-    if ratio in (0, 0.75):
-        expected["group_ratio"] = str(ratio)
-    assert result == [expected]
-
-
-def test_openai_sdk_preserves_newapi_catalog_metadata(monkeypatch):
-    import httpx2
-
-    async def handle(transport, request):
-        assert request.url.path == "/v1/models"
-        return httpx2.Response(200, request=request, json={
-            "object": "list", "group_ratio": 0.8, "data": [
-                {"id": "model-a", "object": "model", "owned_by": "vendor", "created": 0,
-                 "channel_names": ["香港一号", "备用线路"]},
-            ],
-        })
-
-    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", handle)
-    assert ai_model_discovery.list_remote_models("openai", "https://example.invalid/v1", "test") == [
-        {"id": "model-a", "name": "model-a", "channel_names": ["香港一号", "备用线路"], "group_ratio": "0.8"},
-    ]
 
 
 def test_model_discovery_sanitizes_sdk_status_error(

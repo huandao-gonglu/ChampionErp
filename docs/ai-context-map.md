@@ -1859,7 +1859,7 @@ Yandex 首次报单以真实平台订单号写入 `order_number`，历史已创�
 - 待处理 Tab 及仪表盘的待处理统计、待办队列已退役，不再按商品索引状态生成待办。采集箱、草稿箱及各领域任务继续使用原有索引和业务状态。
 - 前端页面背景只包含现有页面；`schemas/ai_page_context.py` 保留历史 `pending` 页面快照的读取与校验，不作为当前导航入口。
 
-账号业务上下文通过 `AccountRuntime.context_for` 加入两条不可删除的 New API 默认模型，保留个人连接及功能绑定。用户可从目录添加和移除独立的托管模型。新增项使用 `erp_newapi_extra_` 加 32 位十六进制 ID，由 `ai_model_config.system_template` 和 `ConfigStore.check_system_models` 校验。所有托管项只使用当前账号的连接参数和凭据。目录通过 `ai_model_discovery` 读取 New API 渠道管理中配置的可用渠道名称（按优先级和权重排列）和用户分组计价倍率，前缀只用于显示，不参与模型 ID、路由和计费。
+账号业务上下文通过 `AccountRuntime.context_for` 加入两条不可删除的 New API 默认模型，保留个人连接及功能绑定。用户可从目录添加和移除独立的托管模型。新增项使用 `erp_newapi_extra_` 加 32 位十六进制 ID，由 `ai_model_config.system_template` 和 `ConfigStore.check_system_models` 校验。所有托管项只使用当前账号的连接参数和凭据。同一上游模型需要区分渠道时，在 New API 中为各渠道配置不同的对外模型 ID，再通过各渠道的模型映射将其映射回真实的上游模型名。ERP 模型目录直接显示 New API 返回的模型 ID，调用时原样传递。
 
 模型设置通过 `/api/test-ai-model` 提交单项或一组待测能力，`ai_gateway_probe.run_capability_probes` 在同一次页面操作中逐项检测，进度沿用对话事件和业务回执。前端按逐项结果合并并一次保存当前模型，保留手动关闭项及未能判定的原有能力。检测会解除已有绑定时，先由用户核对再保存。推荐绑定复用 `AI_USE_CASES` 和实测回执。
 

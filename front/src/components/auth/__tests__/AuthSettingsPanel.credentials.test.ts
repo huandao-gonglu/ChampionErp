@@ -113,9 +113,9 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
     errorCode: '',
     nextAction: '',
     raw: { available_models: [
-      { id: 'deepseek-flash', name: 'deepseek-flash', channel_names: ['香港专线'], group_ratio: '0.75' },
-      { id: 'qwen-image-3.0', owned_by: 'OpenAI', preferred_channel: 'OpenAI' },
-      { id: 'gpt-6-luna', name: 'gpt-6-luna', channel_names: ['线路乙'], group_ratio: '0.75' },
+      { id: 'deepseek-flash' },
+      { id: 'qwen-image-3.0' },
+      { id: 'gpt-6-luna' },
     ] },
   })
   try {
@@ -143,7 +143,8 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
     expect(personalTab.attributes('data-pinned')).toBeUndefined()
     expect(personalTab.classes()).toContain('bg-white')
     await flushPromises()
-    expect(pinnedTextTab.get('span[title]').text()).toBe('香港专线（0.75×）dsflash')
+    expect(list).not.toHaveBeenCalled()
+    expect(pinnedTextTab.get('span[title]').text()).toBe('dsflash')
     expect(pinnedImageTab.get('span[title]').text()).toBe('qwenflash')
     expect(personalTab.get('span[title]').text()).toBe('我的模型')
 
@@ -159,7 +160,7 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
     expect(sent).not.toHaveProperty('base_url')
     await wrapper.findAll('[role="option"]').find(o => o.text().includes('gpt-6-luna'))!.trigger('click')
     expect((modelField.element as HTMLInputElement).value).toBe('gpt-6-luna')
-    expect(pinnedTextTab.get('span[title]').text()).toBe('线路乙（0.75×）dsflash')
+    expect(pinnedTextTab.get('span[title]').text()).toBe('dsflash')
 
     await personalTab.trigger('click')
     expect(button('删除当前模型').element.disabled).toBe(false)
@@ -176,12 +177,12 @@ it('同一列表中仅系统模型保护连接与删除，支持下拉切换模�
   }
 })
 
-it('新增系统模型显示真实渠道与倍率，保存保留原始 ID，允许删除新增项', async () => {
+it('按模型 ID 搜索并新增系统模型，保存保留原始 ID，允许删除新增项', async () => {
   const list = vi.spyOn(settingsApi, 'testAiModel').mockResolvedValue({
     ok: true, message: '', error: '', errorCode: '', nextAction: '',
     raw: { available_models: [
-      { id: 'deepseek-flash', channel_names: ['线路甲'], group_ratio: '0' },
-      { id: 'sample', channel_names: ['香港一号', '备用线路'], group_ratio: '0.75' },
+      { id: 'deepseek-flash' },
+      { id: 'sample' },
     ] },
   })
   try {
@@ -190,19 +191,24 @@ it('新增系统模型显示真实渠道与倍率，保存保留原始 ID，允�
     ] })
     const button = (label: string) => wrapper.findAll('button').find(b => b.text().includes(label))!
     await flushPromises()
-    expect(wrapper.text()).toContain('线路甲（0×）dsflash')
+    expect(wrapper.get('span[title="dsflash"]').text()).toBe('dsflash')
     await button('添加系统模型').trigger('click')
     await flushPromises()
-    await button('香港一号 / 备用线路（0.75×）sample').trigger('click')
+    const search = wrapper.get('input[placeholder="搜索模型"]')
+    await search.setValue('missing')
+    expect(wrapper.text()).toContain('没有匹配的可用模型')
+    await search.setValue('SAMP')
+    expect(button('sample').text()).toBe('sample')
+    await button('sample').trigger('click')
     const payload = await save(wrapper)
     const added = (payload.ai_models as Record<string, unknown>[])[1]
     expect(added).toMatchObject({ name: 'sample', model: 'sample', system_managed: true, system_removable: true })
     expect(added.id).toMatch(/^erp_newapi_extra_[0-9a-f]{32}$/)
     expect(added).not.toHaveProperty('api_key')
     expect(added).not.toHaveProperty('base_url')
-    expect(wrapper.find('span[title="香港一号 / 备用线路（0.75×）sample"]').exists()).toBe(true)
+    expect(wrapper.find('span[title="sample"]').exists()).toBe(true)
     await button('删除当前模型').trigger('click')
-    expect(wrapper.find('span[title="香港一号 / 备用线路（0.75×）sample"]').exists()).toBe(false)
+    expect(wrapper.find('span[title="sample"]').exists()).toBe(false)
     expect(button('删除当前模型').element.disabled).toBe(true)
   } finally {
     list.mockRestore()

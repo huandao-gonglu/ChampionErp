@@ -8,7 +8,6 @@ import {
   type ChatUseCaseBinding,
 } from '@/api/aiChatPreferences'
 import { useWorkflowSettingsStore } from '@/stores/workflow/settings'
-import { useNewApiCatalog } from '@/composables/useNewApiCatalog'
 import type { UnknownRecord } from '@/types/workflow'
 
 export interface ChatEffortOption {
@@ -82,9 +81,10 @@ const ALL_KNOWN_EFFORT_ALIASES = new Set([
   ...Object.values(EFFORT_CATALOG).flatMap((item) => item.aliases),
 ])
 
-export function formatChatModelDisplay(model: Pick<ChatModelOption, 'id' | 'name' | 'model' | 'displayPrefix'>): string {
+export function formatChatModelDisplay(model: Pick<ChatModelOption, 'id' | 'name' | 'model'>): string {
   const name = model.name || model.id
-  return (model.displayPrefix || '') + (model.model && model.model !== name ? `${name}（${model.model}）` : name)
+  if (model.model && model.model !== name) return `${name}（${model.model}）`
+  return name
 }
 
 export function formatEffortShortLabel(value: string): string {
@@ -99,7 +99,6 @@ export function formatEffortShortLabel(value: string): string {
 
 export const useAiChatPreferencesStore = defineStore('aiChatPreferences', () => {
   const models = ref<ChatModelOption[]>([])
-  const catalog = useNewApiCatalog()
   const bindings = ref<Record<string, ChatUseCaseBinding>>({})
   const loaded = ref(false)
   const loading = ref(false)
@@ -114,7 +113,7 @@ export const useAiChatPreferencesStore = defineStore('aiChatPreferences', () => 
     && model.canvas_managed !== true
     && model.capabilities.includes('chat')
     && model.capabilities.includes('tool_calling')
-  )).map(model => model.system_managed ? { ...model, displayPrefix: catalog.prefix(model) } : model))
+  )))
 
   const chatBinding = computed<ChatUseCaseBinding>(() => bindings.value['global.chat'] ?? {})
 
@@ -152,7 +151,7 @@ export const useAiChatPreferencesStore = defineStore('aiChatPreferences', () => 
 
   const activeModelShortLabel = computed(() => {
     if (!activeModel.value) return ''
-    return catalog.label(activeModel.value)
+    return activeModel.value.name || activeModel.value.model || activeModel.value.id
   })
 
   const effortUnavailableReason = computed(() => {
@@ -244,8 +243,6 @@ export const useAiChatPreferencesStore = defineStore('aiChatPreferences', () => 
         const data = await fetchChatModelSettings()
         if (seq === requestSeq) {
           models.value = data.models
-          const system = data.models.find(model => model.system_managed)
-          if (system) void catalog.load(system.id, options?.force)
           bindings.value = data.bindings
           loaded.value = true
           error.value = ''
@@ -367,7 +364,7 @@ export const useAiChatPreferencesStore = defineStore('aiChatPreferences', () => 
         loaded.value = true
       }
       syncWorkflowBindings(saved.bindings)
-      const display = catalog.prefix(saved.resolved_model) + formatChatModelDisplay(saved.resolved_model)
+      const display = formatChatModelDisplay(saved.resolved_model)
       const base = modelId
         ? `已切换对话模型：${display}`
         : `已恢复自动匹配模型：${display}`
@@ -397,7 +394,7 @@ export const useAiChatPreferencesStore = defineStore('aiChatPreferences', () => 
         loaded.value = true
       }
       syncWorkflowBindings(saved.bindings)
-      const modelDisplay = catalog.prefix(saved.resolved_model) + formatChatModelDisplay(saved.resolved_model)
+      const modelDisplay = formatChatModelDisplay(saved.resolved_model)
       const message = effort === 'default'
         ? `已重置思考深度为默认（模型：${modelDisplay}）`
         : effort === 'off'

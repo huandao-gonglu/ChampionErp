@@ -116,7 +116,7 @@ const catalogSource = computed(() => aiModels.value.find(row => row.system_manag
 const addingSystem = ref(false)
 const catalogQuery = ref('')
 const catalogMatches = computed(() => catalog.items.value.filter(row =>
-  row.label.toLowerCase().includes(catalogQuery.value.trim().toLowerCase()),
+  row.id.toLowerCase().includes(catalogQuery.value.trim().toLowerCase()),
 ))
 const batch = reactive({
   confirm: false, pending: false, stopping: false, modelId: '', conversation: '',
@@ -599,8 +599,6 @@ function fillFromProps() {
 }
 
 watch(() => [props.appConfig, props.aiConfig, props.storeConfig], fillFromProps, { immediate: true, deep: true })
-watch(() => ['ai_models', 'ai_bindings'].includes(activeAuthSettingsTab.value) && catalogSource.value?.id,
-  id => { if (id) void catalog.load(String(id)) }, { immediate: true })
 
 const selectedAiModel = computed(() => aiModels.value[selectedAiModelIndex.value] || null)
 const orderedAiModelEntries = computed(() => {
@@ -764,7 +762,7 @@ const defaultGeneralModel = computed(() => (
     : null
 ))
 const defaultGeneralModelLabel = computed(() => (
-  defaultGeneralModel.value ? catalog.label(defaultGeneralModel.value) : ''
+  defaultGeneralModel.value ? firstText(defaultGeneralModel.value.name, defaultGeneralModel.value.id) : ''
 ))
 const activeModelOverrideCount = computed(() => (
   overrideBindableUseCases.value.filter(useCase => Boolean(useCaseBindingField(firstText(useCase.id), 'model_id'))).length
@@ -1532,7 +1530,7 @@ function useCaseGenerationModelText(useCase: UnknownRecord): string {
   if (!model) return '没有可用模型，生成参数不会生效'
   const providerId = normalizeProviderId(model.provider_id)
   const provider = providerOptions.value.find((item) => item.id === providerId)
-  return `${catalog.label(model)} · ${model.system_managed ? 'New API' : provider?.label || providerId}`
+  return `${firstText(model.name, model.id)} · ${model.system_managed ? 'New API' : provider?.label || providerId}`
 }
 
 function useCaseCapabilityText(useCase: UnknownRecord): string {
@@ -1767,7 +1765,7 @@ async function loadSelectedModelOptions() {
   if (selectedSystemModel.value) {
     const items = await catalog.load(modelField('id'))
     if (catalog.error.value) throw new Error(catalog.error.value)
-    return items
+    return normalizeModelOptions(items)
   }
   const result = await testAiModel({
     ...aiModelPayloadForCheck(),
@@ -2383,19 +2381,18 @@ function switchSection(next: AuthSettingsTab) {
       </template>
     </PageHeader>
     <WorkspaceDialog :open="addingSystem" title="添加系统模型" width="34rem" :modal="false" @close="addingSystem = false">
-      <input v-model="catalogQuery" class="input" placeholder="搜索模型或渠道" aria-label="搜索模型或渠道" />
-      <p class="muted my-2">前缀显示 New API 渠道名称和当前账号的分组计价倍率。多个渠道按优先级排列，实际调用由 New API 调度。</p>
+      <input v-model="catalogQuery" class="input" placeholder="搜索模型" aria-label="搜索模型" />
       <p v-if="catalog.loading.value" role="status">正在获取可用模型…</p>
       <p v-else-if="catalog.error.value" role="alert">{{ catalog.error.value }} <button type="button" class="btn btn-outline" @click="openSystemCatalog">重试</button></p>
       <p v-else-if="!catalogMatches.length" class="muted">没有匹配的可用模型。</p>
       <div v-else class="max-h-80 overflow-y-auto">
         <button v-for="item in catalogMatches" :key="item.id" class="block w-full break-all rounded-md px-3 py-2 text-left text-sm hover:bg-accent-50 dark:hover:bg-dark-800" type="button" @click="addSystemModel(item.id)">
-          {{ item.label }}
+          {{ item.id }}
         </button>
       </div>
     </WorkspaceDialog>
     <WorkspaceDialog :open="batch.confirm" title="检测模型能力" width="32rem" :modal="false" data-testid="batch-probe-dialog" @close="batch.confirm = false">
-      <p class="text-sm font-semibold">{{ selectedAiModel && catalog.label(selectedAiModel) }}</p>
+      <p class="text-sm font-semibold">{{ firstText(selectedAiModel?.name, selectedAiModel?.id, '未命名模型') }}</p>
       <p class="mt-2 text-sm">{{ batchLabels }}</p>
       <p class="muted mt-3">检测将实际调用模型，可能产生费用。通过的能力将自动勾选并保存当前模型。已手动关闭的能力保持关闭，影响现有绑定的变更需核对后保存。</p>
       <p v-if="batch.keys.some(key => imageCapabilityValues.has(key))" class="mt-2 text-sm text-amber-700 dark:text-amber-300">包含图片调用，可能按张计费。</p>
@@ -2507,7 +2504,7 @@ function switchSection(next: AuthSettingsTab) {
                 :data-testid="entry.model.canvas_managed === true ? 'model-tab-gemini-canvas' : undefined"
                 @click="selectedAiModelIndex = entry.index"
               >
-                <span class="block break-all font-semibold" :title="catalog.label(entry.model)">{{ catalog.label(entry.model) }}</span>
+                <span class="block break-all font-semibold" :title="firstText(entry.model.name, entry.model.id, '未命名模型')">{{ firstText(entry.model.name, entry.model.id, '未命名模型') }}</span>
                 <span
                   class="mt-1 block truncate text-xs"
                   :class="entry.model.canvas_managed === true && expiredCanvasAccounts.length
@@ -2544,13 +2541,6 @@ function switchSection(next: AuthSettingsTab) {
             </div>
 
             <fieldset v-else-if="selectedAiModel" v-desktop="!selectedAiModelIsApi" class="ai-model-form min-w-0 space-y-3" :disabled="localModelBlocked">
-              <p v-if="selectedSystemModel" class="text-sm text-accent-500 dark:text-accent-400">
-                <span v-if="catalog.loading.value" role="status">正在读取 New API 渠道…</span>
-                <span v-else-if="catalog.error.value" role="status">{{ catalog.error.value }}</span>
-                <span v-else-if="catalog.prefix(selectedAiModel)" class="break-all">New API 可用渠道及分组计价倍率为 {{ catalog.prefix(selectedAiModel) }}</span>
-                <span v-else>New API 暂无此模型的渠道信息。</span>
-                <button type="button" class="underline" :disabled="catalog.loading.value || aiControlsLocked" @click="catalog.load(modelField('id'), true)">刷新目录</button>
-              </p>
               <p v-if="desktopShell && !localOperations && !selectedAiModelIsApi" role="status" class="text-sm text-amber-700 dark:text-amber-300">{{ desktopReason }}</p>
               <p v-if="aiSettingsError || (activeAuthSettingsTab === 'ai_models' && props.error)" role="alert" class="text-sm text-rose-700 dark:text-rose-300">{{ aiSettingsError || props.error }}</p>
               <div class="grid gap-3 md:grid-cols-2">
@@ -2819,7 +2809,7 @@ function switchSection(next: AuthSettingsTab) {
                     @change="setUseCaseBinding(String(useCase.id || ''), eventText($event))"
                   >
                     <option value="">{{ useCaseDefaultOptionLabel(useCase) }}</option>
-                    <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ catalog.label(model) }} · {{ model.system_managed ? 'New API' : model.provider }}</option>
+                    <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ firstText(model.name, model.id) }} · {{ model.system_managed ? 'New API' : model.provider }}</option>
                   </select>
                 </label>
                 <p v-if="modelOperationReason(String(useCase.id))" role="status" class="muted mt-2">{{ modelOperationReason(String(useCase.id)) }}</p>
@@ -2881,7 +2871,7 @@ function switchSection(next: AuthSettingsTab) {
                       @change="setUseCaseBinding(String(useCase.id || ''), eventText($event))"
                     >
                       <option value="">{{ useCaseDefaultOptionLabel(useCase) }}</option>
-                      <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ catalog.label(model) }} · {{ model.system_managed ? 'New API' : model.provider }}</option>
+                      <option v-for="model in compatibleModelsForUseCase(useCase)" :key="String(model.id)" :disabled="model.connection_type !== API_CONNECTION_TYPE && ((desktopShell && !localOperations) || !useCase.desktop_capability)" :value="String(model.id)">{{ firstText(model.name, model.id) }} · {{ model.system_managed ? 'New API' : model.provider }}</option>
                     </select>
                   </label>
                   <p v-if="inheritedCapabilityGapText(useCase)" role="status" class="mt-2 text-xs text-amber-700 dark:text-amber-300">{{ inheritedCapabilityGapText(useCase) }}</p>
