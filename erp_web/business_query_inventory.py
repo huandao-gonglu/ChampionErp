@@ -39,6 +39,7 @@ RETAINED_GET_READS = {
     '/api/admin/settings': ('凭据视图', '企业凭据、1688 接入方案选择、共享 Gemini Canvas 项目地址和可能携带访问参数的汇率地址。买家凭据通过个人授权保存，业务默认配置见 settings.pricing_defaults/settings.collection。'),
     '/api/orders/integrations': ('凭据视图', '包含带回调凭据的地址；普通店铺及本地授权状态见 settings.store。'),
     '/api/ai-config': ('本机连接协议', '完整模型设置带本机连接桥接；模型和绑定业务元数据见 settings.models/settings.model_bindings。'),
+    '/api/ai-config/canvas/status': ('本机连接协议', '轮询本机或在线桌面的只读 Gemini Canvas 账号与通道状态，不读取完整模型配置或凭据。'),
     '/api/state': ('受信组合视图', '包含审批凭据、目录和媒体传输引用；普通配置及索引从其统一查询读取。'),
     '/api/system-settings/user-agents': ('用户规则', '设置界面读取可编辑文档；当前账号的偏好正文由原生 Agent 指令加载。'),
     '/api/pricing/exchange-rates': ('显式刷新', 'refresh 参数可访问远端并更新缓存，保留独立刷新入口；缓存配置见 settings.pricing_defaults。'),

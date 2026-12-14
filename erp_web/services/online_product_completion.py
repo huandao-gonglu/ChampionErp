@@ -117,7 +117,7 @@ def validate_online_completion(ctx: RunContext[AiAgentDependencies], output: Any
     if not isinstance(output, str):
         return output
     remaining = ctx.deps.tool_runtime.max_tool_calls - ctx.usage.tool_calls
-    if remaining < 3 or ctx.deps.execution_context.remaining_seconds() < 120:
+    if remaining < 3:
         return output
     pending = recoverable_online_changes(ctx.messages)
     if pending:

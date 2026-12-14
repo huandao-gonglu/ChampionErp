@@ -117,28 +117,47 @@ def collect_skus(raw: Any) -> list[dict[str, str]]:
     return skus
 
 
-def _parse_1688_api_weight_kg(raw: Any, attrs: dict[str, str]) -> str:
-    """将 1688 API 重量归一化为千克；文本属性必须带明确单位，避免把克误当作千克。"""
-    structured = first_text(find_first_key(raw, {"weight", "grossWeight", "netWeight"}))
-    if structured:
-        converted = _weight_text_to_kg(structured)
-        if converted:
-            return converted
-        unit_hint = first_text(
-            find_first_key(raw, {"weightUnit", "grossWeightUnit", "netWeightUnit"})
-        ).lower()
-        cleaned = structured.replace(",", ".").strip()
-        if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
-            number = float(cleaned)
-            if number > 0:
-                if unit_hint in {"g", "gram", "grams", "克"}:
-                    return f"{number / 1000:g}"
-                return f"{number:g}"
-    for key in ("重量", "毛重", "净重", "单品重量"):
-        converted = _weight_text_to_kg(attrs.get(key))
-        if converted:
-            return converted
+def _parse_structured_weight(raw: Any, keys: set[str], unit_keys: set[str]) -> str:
+    structured = first_text(find_first_key(raw, keys))
+    if not structured:
+        return ""
+    converted = _weight_text_to_kg(structured)
+    if converted:
+        return converted
+    unit_hint = first_text(find_first_key(raw, unit_keys)).lower()
+    cleaned = structured.replace(",", ".").strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
+        number = float(cleaned)
+        if number > 0:
+            if unit_hint in {"g", "gram", "grams", "克"}:
+                return f"{number / 1000:g}"
+            return f"{number:g}"
     return ""
+
+
+def _parse_1688_api_weights_kg(raw: Any, attrs: dict[str, str]) -> tuple[str, str]:
+    """区分 1688 API 净重/产品重量与毛重/包装重量，统一归一化为千克。"""
+    package_weight = _parse_structured_weight(raw, {"grossWeight"}, {"grossWeightUnit", "weightUnit"})
+    if not package_weight:
+        for key in ("毛重", "包装重量"):
+            converted = _weight_text_to_kg(attrs.get(key))
+            if converted:
+                package_weight = converted
+                break
+    product_weight = _parse_structured_weight(raw, {"netWeight", "weight"}, {"netWeightUnit", "weightUnit"})
+    if not product_weight:
+        for key in ("净重", "产品重量", "商品重量", "单品重量", "重量"):
+            converted = _weight_text_to_kg(attrs.get(key))
+            if converted:
+                product_weight = converted
+                break
+    return product_weight, package_weight
+
+
+def _parse_1688_api_weight_kg(raw: Any, attrs: dict[str, str]) -> str:
+    """兼容旧调用方：优先返回毛重，否则返回产品重量。"""
+    product_weight, package_weight = _parse_1688_api_weights_kg(raw, attrs)
+    return package_weight or product_weight
 
 
 def parse_1688_api_product(raw: dict[str, Any], source_url: str, offer_id: str) -> dict[str, Any]:
@@ -156,11 +175,24 @@ def parse_1688_api_product(raw: dict[str, Any], source_url: str, offer_id: str) 
     dimensions = parse_dimensions_text(
         first_text(
             find_first_key(raw, {"dimensions", "size", "specification", "规格"}),
+            attrs.get("产品尺寸"),
+            attrs.get("商品尺寸"),
+            attrs.get("外观尺寸"),
+            attrs.get("尺寸"),
             attrs.get("规格"),
         ),
         default_unit="mm",
     )
-    weight_kg = _parse_1688_api_weight_kg(raw, attrs)
+    package_dimensions = parse_dimensions_text(
+        first_text(
+            find_first_key(raw, {"packageDimensions", "packageSize"}),
+            attrs.get("包装尺寸"),
+            attrs.get("包裹尺寸"),
+        ),
+        default_unit="cm",
+    )
+    product_weight_kg, package_weight_kg = _parse_1688_api_weights_kg(raw, attrs)
+    weight_kg = package_weight_kg or product_weight_kg
     material = first_text(find_first_key(raw, {"material", "材质"}), attrs.get("材质"))
     brand = first_text(find_first_key(raw, {"brand", "brandName"}), attrs.get("brand"), attrs.get("brandName"), attrs.get("品牌"))
     model = first_text(find_first_key(raw, {"model", "货号"}), attrs.get("model"), attrs.get("型号"), attrs.get("货号"))
@@ -172,6 +204,9 @@ def parse_1688_api_product(raw: dict[str, Any], source_url: str, offer_id: str) 
         "currency": "CNY" if price else "",
         "images": images,
         "dimensions": dimensions,
+        "package_dimensions": package_dimensions,
+        "product_weight_kg": product_weight_kg,
+        "package_weight_kg": package_weight_kg,
         "weight_kg": weight_kg,
         "material": material,
         "skus": skus,

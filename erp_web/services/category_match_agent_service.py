@@ -216,7 +216,7 @@ class CategoryMatchOutputValidator:
         if self.candidate_detail_loader and output.selected_category_id not in self.verified_paths:
             detail = self.candidate_detail_loader(
                 output.selected_category_id,
-                timeout_seconds=ctx.deps.execution_context.remaining_seconds(),
+                timeout_seconds=ctx.deps.execution_context.bounded_timeout_seconds(),
             )
             self.verified_details[output.selected_category_id] = detail
             self.verified_paths[output.selected_category_id] = [
@@ -391,6 +391,7 @@ def run_category_match_agent(
         business_scope=params.business_scope,
         idempotency_context={"result_version": CATEGORY_MATCH_RESULT_VERSION},
         timeout_seconds=timeout_seconds,
+        domain_deadline_seconds=timeout_seconds,
         model_override=model_override,
     )
     return category_match_run_from_outcome(

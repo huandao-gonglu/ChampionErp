@@ -1,4 +1,4 @@
-"""包装估算覆盖原生人工确认、失效控制、读图护栏、容积自检和区间试算。"""
+"""包装估算覆盖原生人工确认、失效控制、毛重/覆盖、容积自检和区间试算。"""
 import asyncio
 from copy import deepcopy
 import io
@@ -10,27 +10,27 @@ from pydantic import ValidationError
 from pydantic_ai.messages import ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from erp_web.facades.agent_capability_facade import (
-    _read_product_images_in_conversation,
-    build_global_chat_toolset,
-)
+from erp_web.facades.agent_capability_facade import build_global_chat_toolset
 from erp_web.runtime_units.image_capabilities import ImageCapabilityScope, product_image_read
 from erp_web.runtime_units.package_estimate_capabilities import (
     CONFIRM,
     PROPOSE,
+    _prepare_review,
     _size_check,
+    draft_package_estimates_confirm,
     draft_package_estimates_preview,
     draft_package_estimates_propose,
     PackageEstimateScope,
 )
-from erp_web.schemas.ai_trace import AiExecutionContext
-from erp_web.schemas.image_capabilities import ProductImageReadRequest
 from erp_web.schemas.package_estimates import (
     EdgeEstimate,
+    PackageEstimatesConfirmRequest,
     PackageEstimatesProposeRequest,
     PackageEstimatesRequest,
     PackageFreightPreviewRequest,
 )
+from erp_web.schemas.ai_trace import AiExecutionContext
+from erp_web.schemas.image_capabilities import ProductImageReadRequest
 from erp_web.services import ai_direct_request_service
 from erp_web.services.ai_model_factory import PydanticModelBinding
 from erp_web.services.capability_errors import BusinessCapabilityError
@@ -122,6 +122,36 @@ def proposal(app, draft_id):
     }
 
 
+def test_proposal_does_not_require_pre_reading_all_images_when_facts_suffice():
+    """已有可靠依据时，不要求先读完全部关联图片即可生成包装估算提议。"""
+    app, draft_id = seed_draft()
+    product, _ = proposal(app, draft_id)
+    product["sku_items"] = [
+        {"id": f"sku-{i}", "active": True, "name": f"规格{i}", "image_asset_id": f"src-{i}",
+         "package_dimensions": {"weight_kg": "0.1"}}
+        for i in range(17)
+    ]
+    product["source"]["image_pool"] = [
+        {"id": f"src-{i}", "url": f"https://img.example.com/{i}.jpg", "origin": "source", "status": "ready"}
+        for i in range(17)
+    ]
+    for draft in product["drafts"].values():
+        draft["sku_items"] = [{"sku_id": f"sku-{i}", "selected": True} for i in range(17)]
+    saved = app.products.save_product(product)
+    scope = PackageEstimateScope(app.products, app.tariffs.load)
+    execution = AiExecutionContext.create(timeout_seconds=None, budget_profile="test",
+                                          business_scope={"conversation_id": "conv-on-demand-images"})
+    request = PackageEstimatesProposeRequest.model_validate({
+        "draft_id": draft_id, "expected_product_updated_at": saved["updated_at"],
+        "estimates": [{"sku_id": f"sku-{i}", "basis": "来源规格表已标明外盒尺寸，未逐张读图。",
+                       "dimensions": {key: {"low": 9, "suggested": 10, "high": 11}
+                                      for key in ("length_cm", "width_cm", "height_cm")}}
+                      for i in range(17)],
+    })
+    result = draft_package_estimates_propose(request, scope, execution)
+    assert result.sku_count == 17 and result.proposal_id
+
+
 def create_proposal_id(app, draft_id, *, require_full_coverage=False):
     product, args = proposal(app, draft_id)
     result = draft_package_estimates_propose(
@@ -170,7 +200,7 @@ def test_ask_mode_waits_for_package_review(tmp_path, decision):
         return
     row = saved["sku_items"][0]
     assert row["package_dimensions"] == {**original["sku_items"][0]["package_dimensions"], "length_cm": "32.0"}
-    assert row["package_estimates"]["length_cm"] == {**args["estimates"][0]["dimensions"]["length_cm"], "basis": args["estimates"][0]["basis"]}
+    assert row["package_estimates"]["length_cm"] == {**args["estimates"][0]["dimensions"]["length_cm"], "basis": args["estimates"][0]["basis"], "origin": "ai"}
     assert saved["sku_items"][1:] == original["sku_items"][1:]
     assert not app.products.draft_record(draft_id)["sku_items"][0]["pricing"]["applied"]
     # 旧版编辑器不知道估算标记；表单回传不能抹去或伪造服务端的来源。
@@ -206,7 +236,7 @@ def test_auto_and_full_modes_auto_approve_package_estimates(tmp_path, mode):
     saved = read()
     row = saved["sku_items"][0]
     assert row["package_dimensions"] == {**original["sku_items"][0]["package_dimensions"], "length_cm": "32.0"}
-    assert row["package_estimates"]["length_cm"] == {**args["estimates"][0]["dimensions"]["length_cm"], "basis": args["estimates"][0]["basis"]}
+    assert row["package_estimates"]["length_cm"] == {**args["estimates"][0]["dimensions"]["length_cm"], "basis": args["estimates"][0]["basis"], "origin": "ai"}
     assert not app.products.draft_record(draft_id)["sku_items"][0]["pricing"]["applied"]
 
 
@@ -515,89 +545,237 @@ def test_product_image_read_prioritizes_unselected_bundle_child_skus_and_locates
             assert img.width > 500 and img.height > 300
     assert located.scanned_asset_ids[:2] == ["src_sku_25l", "src_sku_175l"]
     assert len(located.scanned_asset_ids) == 20
-    assert "src_sku_25l" in app.pricing_cache.get_read_product_images("conv-locate", saved["product_id"])
 
 
-def test_propose_guardrail_blocks_unread_bundle_child_source_images_until_read_or_located(monkeypatch):
-    """仅选组合 SKU 且图片在未勾选子 SKU 时，未读子 SKU 原图必须被阻断；读图或 locate 后放行。"""
-    app, _ = seed_draft()
-    saved, draft_id = _seed_bundle_only_container_draft(app, extra_gallery_count=4)
-    vision_config = {
-        "ai_models": [{"id": "vision", "capabilities": ["chat", "tool_calling", "image_understanding"]}],
-        "ai_use_case_bindings": {"global.chat": {"model_id": "vision"}},
+def test_weight_estimation_overwrite_summary_and_unit_sanity(tmp_path):
+    """毛重估算、普通 SKU 覆盖旧值审批摘要、规范化保留估算标记与物理密度自检。"""
+    app, draft_id = seed_draft()
+    product, _ = proposal(app, draft_id)
+    product["sku_items"][0]["package_dimensions"] = {
+        "length_cm": "20", "width_cm": "15", "height_cm": "10", "weight_kg": "",
     }
-    img_scope = ImageCapabilityScope(context=app, chat_config=vision_config)
-    pkg_scope = PackageEstimateScope(
-        app.products,
-        app.tariffs.load,
-        proposals=app.pricing_cache.package_proposals,
-        vision_available=lambda: True,
-        read_images_loader=lambda conv_id, prod_id: _read_product_images_in_conversation(app, conv_id, prod_id),
+    product["sku_items"][1]["package_dimensions"] = {
+        "length_cm": "12", "width_cm": "10", "height_cm": "8", "weight_kg": "0.5",
+    }
+    for extra_sku in product["sku_items"][2:]:
+        extra_sku["package_dimensions"] = {
+            **extra_sku.get("package_dimensions", {}),
+            "weight_kg": "0.3",
+        }
+    saved = app.products.save_product(product)
+    scope = PackageEstimateScope(app.products, app.tariffs.load, proposals=app.pricing_cache.package_proposals)
+
+    # 1. 把 350g 误当成 350kg（密度 > 25 g/cm³）必须被拦截。
+    with pytest.raises(BusinessCapabilityError) as bad_density:
+        draft_package_estimates_propose(
+            PackageEstimatesProposeRequest.model_validate({
+                "draft_id": draft_id,
+                "expected_product_updated_at": saved["updated_at"],
+                "require_full_coverage": False,
+                "estimates": [{
+                    "sku_id": "sku-0",
+                    "dimensions": {"weight_kg": {"low": 300, "suggested": 350, "high": 400}},
+                    "basis": "净重 300g + 包材 50g（误填为 kg）",
+                }],
+            }),
+            scope,
+        )
+    assert bad_density.value.code == "PACKAGE_ESTIMATE_MEASUREMENT_SUSPICIOUS"
+
+    # 2. 边长 < 0.1 cm 必须拦截。
+    with pytest.raises(BusinessCapabilityError) as tiny_edge:
+        draft_package_estimates_propose(
+            PackageEstimatesProposeRequest.model_validate({
+                "draft_id": draft_id,
+                "expected_product_updated_at": saved["updated_at"],
+                "require_full_coverage": False,
+                "estimates": [{
+                    "sku_id": "sku-0",
+                    "allow_overwrite": True,
+                    "dimensions": {"height_cm": {"low": 0.02, "suggested": 0.05, "high": 0.08}},
+                    "basis": "误将 0.5mm 膜厚直接填为外包装高",
+                }],
+            }),
+            scope,
+        )
+    assert tiny_edge.value.code == "PACKAGE_ESTIMATE_MEASUREMENT_SUSPICIOUS"
+
+    # 3. 未传 allow_overwrite 时拒绝覆盖普通 SKU 已有毛重。
+    with pytest.raises(BusinessCapabilityError) as exists_exc:
+        draft_package_estimates_propose(
+            PackageEstimatesProposeRequest.model_validate({
+                "draft_id": draft_id,
+                "expected_product_updated_at": saved["updated_at"],
+                "require_full_coverage": False,
+                "estimates": [{
+                    "sku_id": "sku-1",
+                    "dimensions": {"weight_kg": {"low": 0.55, "suggested": 0.6, "high": 0.65}},
+                    "basis": "旧值 0.5kg 为净重，加纸箱约 0.1kg",
+                }],
+            }),
+            scope,
+        )
+    assert exists_exc.value.code == "PACKAGE_DIMENSION_EXISTS"
+
+    # 4. 补齐 sku-0 毛重 + 覆盖纠正 sku-1 毛重：审批摘要须提示覆盖数，确认后保存并保留估算标记。
+    proposed = draft_package_estimates_propose(
+        PackageEstimatesProposeRequest.model_validate({
+            "draft_id": draft_id,
+            "expected_product_updated_at": saved["updated_at"],
+            "estimates": [
+                {
+                    "sku_id": "sku-0",
+                    "dimensions": {"weight_kg": {"low": 0.35, "suggested": 0.4, "high": 0.45}},
+                    "basis": "本体 320g + 瓦楞盒约 80g",
+                },
+                {
+                    "sku_id": "sku-1",
+                    "allow_overwrite": True,
+                    "dimensions": {"weight_kg": {"low": 0.55, "suggested": 0.6, "high": 0.65}},
+                    "basis": "旧值 0.5kg 为净重，含包装箱重约 0.6kg",
+                },
+            ],
+        }),
+        scope,
     )
-    execution = AiExecutionContext.create(
-        budget_profile="test", timeout_seconds=60, business_scope={"conversation_id": "conv-guard"},
-    )
-    valid_req = PackageEstimatesProposeRequest.model_validate({
-        "draft_id": draft_id,
-        "expected_product_updated_at": saved["updated_at"],
-        "estimates": [{
-            "sku_id": "bundle-mix-6",
-            "dimensions": {
-                "length_cm": {"low": 33, "suggested": 34, "high": 36},
-                "width_cm": {"low": 33, "suggested": 34, "high": 36},
-                "height_cm": {"low": 30, "suggested": 31, "high": 33},
-            },
-            "basis": "按 2.5L(17.2×10.7×29.2cm)×3 + 1.75L(17.2×10.7×21.2cm)×3 并排装箱加外箱余量估算。",
-        }],
+    snapshot = _prepare_review(PackageEstimatesConfirmRequest(proposal_id=proposed.proposal_id), scope)
+    assert "其中 1 个规格将覆盖已有值" in snapshot.summary
+    overwrite_items = [
+        item for group in snapshot.canonical_payload["review"]["groups"]
+        for item in group["items"] if item.get("previous_dimensions")
+    ]
+    assert len(overwrite_items) == 1
+    assert overwrite_items[0]["sku_id"] == "sku-1"
+    assert overwrite_items[0]["previous_dimensions"] == {"weight_kg": "0.5"}
+
+    @discovering_tools(CONFIRM)
+    async def model(messages, info):
+        if any(isinstance(part, ToolReturnPart) and part.tool_name == CONFIRM for msg in messages for part in msg.parts):
+            yield "毛重估算已保存。"
+        else:
+            yield {0: DeltaToolCall(name=CONFIRM, json_args=json.dumps({"proposal_id": proposed.proposal_id}), tool_call_id="confirm-w")}
+
+    ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
+    ui.chat_service.approval_mode_reader = lambda: "auto"
+    asyncio.run(ui.prepare_run(body("确认毛重", target_draft_ids=[draft_id])).stream(lambda _: None))
+    reloaded = app.db.load_product_model(saved["product_id"])
+    assert reloaded["sku_items"][0]["package_dimensions"]["weight_kg"] == "0.4"
+    assert reloaded["sku_items"][0]["package_estimates"]["weight_kg"]["suggested"] == 0.4
+    assert reloaded["sku_items"][1]["package_dimensions"]["weight_kg"] == "0.6"
+    assert reloaded["sku_items"][1]["package_estimates"]["weight_kg"]["suggested"] == 0.6
+    # 人工改掉 sku-1 毛重后仅移除该字段估算标记。
+    app.products.update_product_sku_facts({
+        "product_id": reloaded["product_id"],
+        "expected_updated_at": reloaded["updated_at"],
+        "changes": [{"sku_id": "sku-1", "package_dimensions": {"weight_kg": 0.72}}],
     })
+    after_manual = app.db.load_product_model(saved["product_id"])
+    assert "package_estimates" not in after_manual["sku_items"][1]
+    assert "weight_kg" in after_manual["sku_items"][0]["package_estimates"]
 
-    # 1. 读图前必须被阻断并准确点出两张未勾选子 SKU 的 asset_id。
-    with pytest.raises(BusinessCapabilityError) as unread_exc:
-        draft_package_estimates_propose(valid_req, pkg_scope, execution)
-    assert unread_exc.value.code == "UNREAD_SKU_SOURCE_IMAGES"
-    assert unread_exc.value.retryable is True
-    assert set(unread_exc.value.details["unread_asset_ids"]) == {"src_sku_25l", "src_sku_175l"}
 
-    # 2. 非视觉模型不阻断。
-    non_vision_scope = PackageEstimateScope(
-        app.products,
-        app.tariffs.load,
-        proposals=app.pricing_cache.package_proposals,
-        vision_available=lambda: False,
-        read_images_loader=lambda conv_id, prod_id: _read_product_images_in_conversation(app, conv_id, prod_id),
-    )
-    assert draft_package_estimates_propose(valid_req, non_vision_scope, execution).sku_count == 1
+def test_bundle_weight_estimation_targets_atomic_children_without_setting_weight_override(tmp_path):
+    """组合 SKU 不允许直接估算毛重以免冻结 weight_override；应对原子子 SKU 估算并由系统自动求和派生。"""
+    app, _ = seed_draft()
+    saved, draft_id = _seed_bundle_only_container_draft(app, extra_gallery_count=1)
+    # 清空两个未勾选原子子 SKU 的毛重，使组合 SKU 自动派生毛重为空。
+    saved["sku_items"][0]["package_dimensions"]["weight_kg"] = ""
+    saved["sku_items"][1]["package_dimensions"]["weight_kg"] = ""
+    saved = app.products.save_product(saved)
+    scope = PackageEstimateScope(app.products, app.tariffs.load, proposals=app.pricing_cache.package_proposals)
 
-    # 3. 仅读了 1 张子 SKU 原图仍提示剩下 1 张未读；读完两张（或 locate）后顺利放行。
-    monkeypatch.setattr(
-        ai_direct_request_service,
-        "create_pydantic_model_binding",
-        lambda model, **kwargs: PydanticModelBinding(
-            model=FunctionModel(lambda messages, _info: ModelResponse(parts=[TextPart("172x107x292mm")])),
-            model_settings={},
-            model_id="vision",
-            model_name="vision",
-            provider_id="test",
-            provider_family="test",
-            api_style="test",
-        ),
-    )
-    product_image_read(
-        ProductImageReadRequest(product_id=saved["product_id"], asset_id="src_sku_25l", question="读尺寸"),
-        img_scope,
-        execution,
-    )
-    with pytest.raises(BusinessCapabilityError) as partial_exc:
-        draft_package_estimates_propose(valid_req, pkg_scope, execution)
-    assert partial_exc.value.details["unread_asset_ids"] == ["src_sku_175l"]
+    # 1. 直接对组合 SKU 提议毛重必须被拒绝。
+    with pytest.raises(BusinessCapabilityError) as bundle_exc:
+        draft_package_estimates_propose(
+            PackageEstimatesProposeRequest.model_validate({
+                "draft_id": draft_id,
+                "expected_product_updated_at": saved["updated_at"],
+                "require_full_coverage": False,
+                "estimates": [{
+                    "sku_id": "bundle-mix-6",
+                    "dimensions": {"weight_kg": {"low": 1.8, "suggested": 2.0, "high": 2.2}},
+                    "basis": "六件组合估重",
+                }],
+            }),
+            scope,
+        )
+    assert bundle_exc.value.code == "PACKAGE_ESTIMATE_BUNDLE_WEIGHT"
 
-    product_image_read(
-        ProductImageReadRequest(product_id=saved["product_id"], asset_id="src_sku_175l", question="读尺寸"),
-        img_scope,
-        execution,
+    # 2. 只补 1 个子 SKU 时 require_full_coverage 准确报出剩余缺失子 SKU。
+    with pytest.raises(BusinessCapabilityError) as missing_child:
+        draft_package_estimates_propose(
+            PackageEstimatesProposeRequest.model_validate({
+                "draft_id": draft_id,
+                "expected_product_updated_at": saved["updated_at"],
+                "estimates": [{
+                    "sku_id": "sku-25l",
+                    "dimensions": {"weight_kg": {"low": 0.32, "suggested": 0.35, "high": 0.4}},
+                    "basis": "2.5L 罐净重 280g + 包装 70g",
+                }],
+            }),
+            scope,
+        )
+    assert missing_child.value.code == "PACKAGE_ESTIMATE_INCOMPLETE"
+    assert [row["sku_id"] for row in missing_child.value.details["missing_skus"]] == ["sku-175l"]
+
+    # 3. 同时估算两个未勾选原子子 SKU 毛重并确认保存，组合 SKU 自动求和派生且不冻结 weight_override。
+    proposed = draft_package_estimates_propose(
+        PackageEstimatesProposeRequest.model_validate({
+            "draft_id": draft_id,
+            "expected_product_updated_at": saved["updated_at"],
+            "estimates": [
+                {
+                    "sku_id": "sku-25l",
+                    "dimensions": {"weight_kg": {"low": 0.32, "suggested": 0.35, "high": 0.4}},
+                    "basis": "2.5L 罐净重 280g + 包装 70g",
+                },
+                {
+                    "sku_id": "sku-175l",
+                    "dimensions": {"weight_kg": {"low": 0.25, "suggested": 0.28, "high": 0.32}},
+                    "basis": "1.75L 罐净重 220g + 包装 60g",
+                },
+            ],
+        }),
+        scope,
     )
-    proposed = draft_package_estimates_propose(valid_req, pkg_scope, execution)
-    assert proposed.sku_count == 1
+
+    @discovering_tools(CONFIRM)
+    async def model(messages, info):
+        if any(isinstance(part, ToolReturnPart) and part.tool_name == CONFIRM for msg in messages for part in msg.parts):
+            yield "子 SKU 毛重估算已保存。"
+        else:
+            yield {0: DeltaToolCall(name=CONFIRM, json_args=json.dumps({"proposal_id": proposed.proposal_id}), tool_call_id="confirm-children")}
+
+    ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
+    ui.chat_service.approval_mode_reader = lambda: "auto"
+    asyncio.run(ui.prepare_run(body("保存子件毛重", target_draft_ids=[draft_id])).stream(lambda _: None))
+    reloaded = app.db.load_product_model(saved["product_id"])
+    by_id = {row["id"]: row for row in reloaded["sku_items"]}
+    assert by_id["bundle-mix-6"]["package_dimensions"]["weight_kg"] == "1.89"  # 0.35*3 + 0.28*3
+    assert "weight_override" not in by_id["bundle-mix-6"]
+
+
+def test_size_check_evaluates_proposed_weight_interval():
+    """_size_check 须结合本次提议的 weight_kg 上下限判定轻小件门槛。"""
+    app, draft_id = seed_draft()
+    _, args = proposal(app, draft_id)
+    policy = {"max_edge_cm": "60", "max_sum_cm": "90", "max_g": "500"}
+    dims = {"width_cm": "20", "height_cm": "20", "weight_kg": "0.2"}
+
+    def check(weight_est):
+        req = PackageEstimatesRequest.model_validate({
+            **args,
+            "estimates": [{
+                **args["estimates"][0],
+                "dimensions": {**args["estimates"][0]["dimensions"], "weight_kg": weight_est},
+            }],
+        })
+        return _size_check(req.estimates[0], dims, policy)
+
+    assert "整个区间符合" in check({"low": 0.3, "suggested": 0.4, "high": 0.48})
+    assert "跨过" in check({"low": 0.42, "suggested": 0.48, "high": 0.55})
+    assert "包装毛重" in check({"low": 0.42, "suggested": 0.48, "high": 0.55})
+    assert "整个区间已超过" in check({"low": 0.55, "suggested": 0.6, "high": 0.7})
 
 
 def test_propose_capacity_volume_sanity_check_catches_underestimates_without_false_positives():
@@ -782,125 +960,8 @@ def test_propose_capacity_volume_sanity_check_catches_underestimates_without_fal
         ).sku_count == 1
 
 
-def test_propose_guardrail_recovers_from_persisted_history_and_checks_gallery_only_products():
-    """重启清空进程缓存后从原生历史恢复已读记录；无 SKU 绑图但有详情原图时同样禁止盲猜。"""
-    from pydantic_ai.messages import ModelRequest
-
-    app, _ = seed_draft()
-    saved, draft_id = _seed_bundle_only_container_draft(app, extra_gallery_count=2)
-    conv_id = "conv-persisted-history"
-    # 模拟持久化原生历史（含 run_code 嵌套回执）记录了 locate 扫描过的两张子 SKU 原图。
-    app.pydantic_messages.save(
-        conv_id,
-        [
-            ModelRequest(
-                parts=[
-                    ToolReturnPart(
-                        tool_name="run_code",
-                        tool_call_id="code-1",
-                        content={"ok": True},
-                        metadata={
-                            "code_mode": True,
-                            "tool_returns": {
-                                "nested-1": {
-                                    "tool_name": "product_image_read",
-                                    "tool_call_id": "code-1__1",
-                                    "content": {
-                                        "product_id": saved["product_id"],
-                                        "scanned_asset_ids": ["src_sku_25l", "src_sku_175l"],
-                                        "images": [],
-                                        "content": "定位到 #01/#02",
-                                    },
-                                }
-                            },
-                        },
-                    )
-                ]
-            )
-        ],
-    )
-    pkg_scope = PackageEstimateScope(
-        app.products,
-        app.tariffs.load,
-        proposals=app.pricing_cache.package_proposals,
-        vision_available=lambda: True,
-        read_images_loader=lambda cid, pid: _read_product_images_in_conversation(app, cid, pid),
-    )
-    execution = AiExecutionContext.create(
-        budget_profile="test", timeout_seconds=60, business_scope={"conversation_id": conv_id},
-    )
-    req = PackageEstimatesProposeRequest.model_validate({
-        "draft_id": draft_id,
-        "expected_product_updated_at": saved["updated_at"],
-        "estimates": [{
-            "sku_id": "bundle-mix-6",
-            "dimensions": {
-                "length_cm": {"low": 33, "suggested": 34, "high": 36},
-                "width_cm": {"low": 33, "suggested": 34, "high": 36},
-                "height_cm": {"low": 30, "suggested": 31, "high": 33},
-            },
-            "basis": "已精读两张子 SKU 尺寸原图并按并排装箱估算。",
-        }],
-    })
-    # 进程缓存为空但原生历史已有记录 → 顺利通过。
-    assert app.pricing_cache.get_read_product_images(conv_id, saved["product_id"]) == set()
-    assert draft_package_estimates_propose(req, pkg_scope, execution).sku_count == 1
-
-    # 无 SKU 绑图、仅有图库/详情原图的商品：未读任何图前阻断，读图后放行。
-    rel = "data/images/source/gallery_only_0.jpg"
-    (app.paths.app_dir / rel).write_bytes(_make_jpeg_bytes((200, 200, 200)))
-    gal_saved = app.products.save_product({
-        "product_id": "prod_gallery_only",
-        "name": "桌面收纳架",
-        "source": {
-            "platform": "1688",
-            "title": "桌面收纳架",
-            "image_pool": [{
-                "id": "src_detail_only",
-                "url": "https://img.example.com/detail_only.jpg",
-                "path": rel,
-                "usage": "detail",
-                "is_main": True,
-                "origin": "source",
-                "status": "ready",
-            }],
-        },
-        "sku_items": [{
-            "id": "sku-only",
-            "active": True,
-            "name": "标准款",
-            "package_dimensions": {"length_cm": "", "width_cm": "", "height_cm": "", "weight_kg": "0.5"},
-        }],
-        "drafts": {
-            "yandex": {
-                "draft_id": "draft_gallery_only",
-                "platform": "yandex",
-                "site": "RU",
-                "sku_items": [{"sku_id": "sku-only", "selected": True}],
-            },
-        },
-    })
-    gal_draft_id = gal_saved["drafts"]["yandex"]["draft_id"]
-    gal_req = PackageEstimatesProposeRequest.model_validate({
-        "draft_id": gal_draft_id,
-        "expected_product_updated_at": gal_saved["updated_at"],
-        "estimates": [{
-            "sku_id": "sku-only",
-            "dimensions": {
-                "length_cm": {"low": 25, "suggested": 28, "high": 30},
-                "width_cm": {"low": 18, "suggested": 20, "high": 22},
-                "height_cm": {"low": 10, "suggested": 12, "high": 14},
-            },
-            "basis": "按详情图估算",
-        }],
-    })
-    with pytest.raises(BusinessCapabilityError) as gal_exc:
-        draft_package_estimates_propose(gal_req, pkg_scope, execution)
-    assert gal_exc.value.code == "UNREAD_SKU_SOURCE_IMAGES"
-    app.pricing_cache.record_read_product_images(conv_id, gal_saved["product_id"], ["src_detail_only"])
-    assert draft_package_estimates_propose(gal_req, pkg_scope, execution).sku_count == 1
-
-    # ProductImageReadRequest 参数组合校验。
+def test_product_image_read_request_parameter_validation():
+    """ProductImageReadRequest 参数组合校验。"""
     with pytest.raises(ValidationError):
         ProductImageReadRequest(product_id="p1", mode="read")
     with pytest.raises(ValidationError):

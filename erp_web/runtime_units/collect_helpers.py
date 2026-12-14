@@ -187,9 +187,13 @@ def is_amazon_region_blocked_page(html: str, text: str) -> bool:
 
 
 def snapshot_field_flags(source: dict[str, Any]) -> dict[str, Any]:
+    from erp_web.product_model.package_facts import can_allocate_product_dimensions_to_skus
+
     dimensions = source.get("dimensions") if isinstance(source.get("dimensions"), dict) else {}
+    pkg_dimensions = source.get("package_dimensions") if isinstance(source.get("package_dimensions"), dict) else {}
     skus = [row for row in source.get("skus", []) if isinstance(row, dict)] if isinstance(source.get("skus"), list) else []
     packages = [row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {} for row in skus]
+    sku_products = [row.get("product_dimensions") if isinstance(row.get("product_dimensions"), dict) else {} for row in skus]
 
     def positive(value: Any) -> bool:
         try:
@@ -198,15 +202,44 @@ def snapshot_field_flags(source: dict[str, Any]) -> dict[str, Any]:
         except (InvalidOperation, ValueError):
             return False
 
-    # 有规格时逐项检查包装资料，不能拿第一项尺寸代表整组已完整。
-    dimensions_found = all(all(positive(package.get(part)) for part in ("length_cm", "width_cm", "height_cm")) for package in (packages or [dimensions]))
-    weight_found = all(positive(package.get("weight_kg")) for package in packages) if packages else positive(source.get("weight_kg"))
+    def has_edges(mapping: dict[str, Any]) -> bool:
+        return all(positive(mapping.get(part)) for part in ("length_cm", "width_cm", "height_cm"))
+
+    allocate = can_allocate_product_dimensions_to_skus(skus)
+    source_prod_ok = has_edges(dimensions)
+    source_pkg_ok = has_edges(pkg_dimensions)
+    if skus:
+        product_dimensions_found = all(has_edges(prod) or (allocate and source_prod_ok) for prod in sku_products)
+        direct_pkg_found = all(has_edges(pkg) or (allocate and source_pkg_ok) for pkg in packages)
+        dimensions_found = direct_pkg_found or product_dimensions_found
+        any_supplier_origin = any(str(row.get("package_dimensions_origin") or "").lower() == "supplier" for row in skus)
+        if direct_pkg_found:
+            package_status = "declared" if (any_supplier_origin or source_pkg_ok) else "measured"
+        elif product_dimensions_found:
+            package_status = "derived"
+        else:
+            package_status = "missing"
+        weight_found = all(
+            positive(pkg.get("weight_kg"))
+            or positive(prod.get("weight_kg"))
+            or (allocate and (positive(source.get("package_weight_kg")) or positive(source.get("product_weight_kg")) or positive(source.get("weight_kg"))))
+            for pkg, prod in zip(packages, sku_products)
+        )
+    else:
+        product_dimensions_found = source_prod_ok
+        direct_pkg_found = source_pkg_ok
+        dimensions_found = direct_pkg_found or product_dimensions_found
+        package_status = "declared" if direct_pkg_found else ("derived" if product_dimensions_found else "missing")
+        weight_found = positive(source.get("package_weight_kg")) or positive(source.get("product_weight_kg")) or positive(source.get("weight_kg"))
+
     return {
         "images_found_count": len(normalize_list(source.get("images"))),
         "title_found": bool(str(source.get("title") or "").strip()),
         "price_found": bool(str(source.get("price") or "").strip()),
         "sku_found_count": len(skus),
         "dimensions_found": dimensions_found,
+        "product_dimensions_found": product_dimensions_found,
+        "package_dimensions_status": package_status,
         "weight_found": weight_found,
     }
 
@@ -234,13 +267,18 @@ def collect_next_action(platform: str, error_code: str) -> str:
 
 
 def finalize_collect_diagnostics(diagnostics: dict[str, Any], source: dict[str, Any], platform: str) -> dict[str, Any]:
-    diagnostics.update(snapshot_field_flags(source))
+    flags = snapshot_field_flags(source)
+    diagnostics.update(flags)
     diagnostics.update(collect_field_summary(source))
     diagnostics["next_action"] = collect_next_action(platform, str(diagnostics.get("error_code") or ""))
     if diagnostics.get("success"):
         missing_package = [label for field, label in (("dimensions", "包装长宽高"), ("weight", "包装重量")) if field in diagnostics["missing_fields"]]
         if missing_package:
             diagnostics["next_action"] = "采集已完成，本次未采到完整的" + "、".join(missing_package) + "。请在商品或草稿的 SKU 页补齐后再核价、发布。"
+        elif flags.get("package_dimensions_status") == "derived":
+            diagnostics["next_action"] = "采集已完成，已按产品尺寸估算包装区间，核价将按上端点保守计算；确认实测后可锁定。"
+        elif flags.get("package_dimensions_status") == "declared":
+            diagnostics["next_action"] = "采集已完成，已录入供应商申报包装（未核实），核价将按上端点保守计算；确认实测后可锁定。"
     diagnostics["checked_at"] = collect_time_iso()
     return diagnostics
 

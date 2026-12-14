@@ -20,7 +20,7 @@ const session = useListSessionsStore().get('workflow:tasks', () => ({ filters: d
 const { filters, applied } = session
 const { page, expanded } = toRefs(session)
 const tableRef = ref<InstanceType<typeof WorkspaceTable>>()
-let linkSource: { previous: string; previousPage: number; top: number; value: string } | undefined
+let linkSource: { previous: string; previousPage: number; top: number; value: string; others: string } | undefined
 const total = ref(0), tasks = ref<BackendQueueTask[]>([]), accounts = ref<string[]>([])
 const selectedId = ref(props.initialTaskId || ''), selected = ref<BackendTaskQueueDetail | null>(null)
 const loading = ref(false), checking = ref(false), error = ref(''), notice = ref('')
@@ -43,16 +43,24 @@ function resetFilters() {
   session.top = 0
   void load()
 }
+function nonSourceSignature() {
+  return JSON.stringify(Object.entries(applied).filter(([key]) => key !== 'source'))
+}
 function restoreLinkSource() {
   if (!linkSource) return
   if (filters.source === linkSource.value) {
-    filters.source = linkSource.previous; applied.source = linkSource.previous; page.value = linkSource.previousPage; session.top = linkSource.top
+    filters.source = linkSource.previous
+    applied.source = linkSource.previous
+    if (nonSourceSignature() === linkSource.others) {
+      page.value = linkSource.previousPage
+      session.top = linkSource.top
+    }
   }
   linkSource = undefined
 }
 function openLink(id?: string, source?: string) {
   if (source && ['publish', 'online'].includes(source)) {
-    linkSource ||= { previous: filters.source, previousPage: page.value, top: session.top, value: source }
+    linkSource ||= { previous: filters.source, previousPage: page.value, top: session.top, value: source, others: nonSourceSignature() }
     linkSource.value = source; filters.source = source; applied.source = source; page.value = 1; session.top = 0
   }
   selectedId.value = id || ''; selected.value = null
@@ -230,6 +238,10 @@ watch(() => Object.entries(filters).filter(([key]) => key !== 'q').map(([, value
   void load()
 })
 onMounted(() => {
+  if (filters.q !== applied.q) {
+    filters.q = applied.q
+    cancelSearch()
+  }
   openLink(props.initialTaskId, props.initialSource)
   void load()
   timer = setInterval(() => { if (!document.hidden) void load(true) }, 5000)
@@ -306,7 +318,7 @@ const statusLabels: Record<string, string> = {
           </label>
           <template #actions>
             <button class="btn btn-outline toolbar-icon" :disabled="loading || checking" aria-label="刷新列表" title="刷新列表" @click="load()">
-              <PhArrowsClockwise :size="17" :class="{ 'animate-spin': loading }" />
+              <PhArrowsClockwise :size="17" aria-hidden="true" :class="{ 'animate-spin': loading }" />
             </button>
           </template>
           <template #more>
@@ -384,7 +396,7 @@ const statusLabels: Record<string, string> = {
 
       <tr v-for="task in tasks" :key="task.id" :data-row-key="task.id" :data-active="task.id === selectedId || undefined">
         <td class="min-w-0">
-          <button class="block max-w-full truncate text-left font-semibold text-accent-950 hover:underline dark:text-white" :disabled="checking" @click="select(task)">{{ task.title }}</button>
+          <button type="button" tabindex="-1" class="block max-w-full truncate text-left font-semibold text-accent-950 hover:underline dark:text-white" :disabled="checking" @click="select(task)">{{ task.title }}</button>
           <p class="mt-0.5 truncate font-mono text-caption text-accent-500 dark:text-accent-400">{{ task.job_id }} · {{ operationLabels[task.operation] }}</p>
         </td>
         <td>

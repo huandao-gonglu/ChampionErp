@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useSlots, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, ref, useSlots, useTemplateRef } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 
 export type WorkspaceTableDensity = 'compact' | 'comfortable'
@@ -53,7 +53,10 @@ const props = withDefaults(
   },
 )
 
-const emit = defineEmits<{ 'scroll-position': [top: number] }>()
+const emit = defineEmits<{
+  'scroll-position': [top: number]
+  'update:position': [value: { top: number; left: number; key?: string; offset?: number }]
+}>()
 const slots = useSlots()
 
 const hasCustomBodies = computed(() => Boolean(slots.bodies))
@@ -65,17 +68,43 @@ const showBlockEmpty = computed(() => props.empty && !showInlineEmptyRow.value)
 
 // 只有实际需要滚动时才增加 Tab 停靠点，避免每个短表多停一次。
 const viewport = useTemplateRef<HTMLDivElement>('viewport')
+let scrollMeasureFrame: number | undefined
+
+function measureScrollAnchor() {
+  scrollMeasureFrame = undefined
+  const el = viewport.value
+  const position = props.position
+  if (!el || !position) return
+  const edge = el.getBoundingClientRect().top + (table.value?.tHead?.clientHeight || 0)
+  const row = Array.from(el.querySelectorAll<HTMLElement>('[data-row-key]')).find(row => row.getBoundingClientRect().bottom > edge)
+  const next = {
+    top: el.scrollTop,
+    left: el.scrollLeft,
+    key: row?.dataset.rowKey,
+    offset: row ? row.getBoundingClientRect().top - edge : 0,
+  }
+  Object.assign(position, next)
+  emit('update:position', next)
+}
+
 function rememberScroll() {
   const el = viewport.value
   if (!el) return
   emit('scroll-position', el.scrollTop)
   const position = props.position
   if (!position) return
-  const edge = el.getBoundingClientRect().top + (table.value?.tHead?.clientHeight || 0)
-  const row = Array.from(el.querySelectorAll<HTMLElement>('[data-row-key]')).find(row => row.getBoundingClientRect().bottom > edge)
-  Object.assign(position, { top: el.scrollTop, left: el.scrollLeft, key: row?.dataset.rowKey,
-    offset: row ? row.getBoundingClientRect().top - edge : 0 })
+  position.top = el.scrollTop
+  position.left = el.scrollLeft
+  if (scrollMeasureFrame !== undefined) return
+  scrollMeasureFrame = requestAnimationFrame(measureScrollAnchor)
 }
+
+onBeforeUnmount(() => {
+  if (scrollMeasureFrame !== undefined) {
+    cancelAnimationFrame(scrollMeasureFrame)
+    scrollMeasureFrame = undefined
+  }
+})
 function restoreScroll(top = props.position?.top || 0) {
   const el = viewport.value
   if (!el) return

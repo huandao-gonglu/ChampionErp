@@ -64,7 +64,7 @@ def test_agent_budget_instructions_stay_static_across_normal_turns():
     exhausted = agent_budget_instructions(fake_ctx(240))
     assert "已耗尽" in exhausted and "已关闭" in exhausted
     ending = agent_budget_instructions(fake_ctx(10, remaining_seconds=90))
-    assert "不足 2 分钟" in ending
+    assert ending == normal_0
 
 
 def test_matching_deprioritizes_already_discovered_tools_and_ranks_name_hits():
@@ -166,7 +166,8 @@ def test_full_catalog_starts_small_and_restores_only_discovered_tools(tmp_path, 
         if len(requests) == 1:
             assert names <= {"search_tools", "run_code", "request_user_input", "business_data_catalog", "business_data_read"}
             assert sum(len(t.description or "") + len(json.dumps(t.parameters_json_schema)) for t in info.function_tools) < 7000
-            assert len(info.instructions or "") < 14000
+            # 保留包装证据与净毛重规则；此上限只防止误注入完整工具目录。
+            assert len(info.instructions or "") < 16000
             record_property('initial_instruction_chars', len(info.instructions or ''))
             record_property('initial_tool_contract_chars', len(json.dumps([
                 {'name': tool.name, 'description': tool.description, 'parameters': tool.parameters_json_schema}

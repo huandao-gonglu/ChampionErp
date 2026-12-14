@@ -60,6 +60,24 @@ export async function saveProduct(product: Product): Promise<ProductMutationResp
   return normalizeProductMutation(response.data)
 }
 
+export async function confirmSkuPackageMeasured(
+  productId: string,
+  expectedUpdatedAt: string,
+  skuIds: string[],
+  fields?: string[],
+): Promise<ProductMutationResponse> {
+  const payload: Record<string, unknown> = {
+    product_id: requiredProductId({ productId }),
+    expected_updated_at: String(expectedUpdatedAt || '').trim(),
+    sku_ids: skuIds,
+  }
+  if (fields && fields.length) {
+    payload.fields = fields
+  }
+  const response = await apiClient.post('/api/products/sku-package-confirm', payload)
+  return normalizeProductMutation(response.data)
+}
+
 export async function loadProduct(productId: string, productFilePath = ''): Promise<Pick<ProductMutationResponse, 'product'>> {
   const response = await apiClient.post('/api/load-product', { product_id: productId, product_file_path: productFilePath, editor_only: true })
   const data = asRecord(response.data)

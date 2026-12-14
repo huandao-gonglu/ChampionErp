@@ -159,6 +159,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         ("GET", "/api/wechat/status"), ("POST", "/api/wechat/login"), ("POST", "/api/wechat/verify"),
         ("POST", "/api/wechat/unbind"), ("POST", "/api/wechat/settings"),
     )),
+    AiCapabilityCoverageEntry(
+        method="POST",
+        path="/api/products/sku-package-confirm",
+        business_domain="商品包装实测确认",
+        disposition="internal_only",
+        reason="商品 SKU 编辑器内的人工「确认为实测」动作，清除估算标记以按实值核价；AI 写入实测事实继续使用 product_sku_facts_update。",
+    ),
     *(AiCapabilityCoverageEntry(method="POST", path=path, business_domain="列表范围核对", disposition="internal_only",
         reason="仅核对工作台勾选及删除候选，不发布为 AI 资源。普通读取复用业务查询目录。")
       for path in ("/api/catalog/selection", "/api/catalog/delete-preview", "/api/online-products/selection")),
@@ -423,6 +430,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         business_domain="配置基础设施",
         disposition="excluded",
         reason="AI 模型配置读取，配置管理基础设施。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="GET",
+        path="/api/ai-config/canvas/status",
+        business_domain="配置基础设施",
+        disposition="excluded",
+        reason="Gemini Canvas 账号状态轻量轮询，配置管理基础设施。",
     ),
     AiCapabilityCoverageEntry(
         method="GET",

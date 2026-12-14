@@ -1,4 +1,27 @@
-import type { DraftSku, PricingTargetInput, ProductSku, UnknownRecord } from '@/types/workflow'
+import type { BackendConfirmedEdgeEstimate, DraftSku, PricingTargetInput, ProductSku, UnknownRecord } from '@/types/workflow'
+
+export interface PackageEstimateEndpointSummary {
+  package: Record<string, string>
+  route: string
+  warehouse_id: string
+  applied_price: UnknownRecord
+  shipping_cost_cny?: number | null
+  is_loss?: boolean
+  error?: string
+  skipped_reason?: string
+}
+
+export interface PackageEstimateCheck {
+  status: 'locked' | 'pending_review'
+  priced_endpoint: 'high'
+  fields: string[]
+  field_origins: Record<string, string>
+  tolerance_percent?: number
+  price_diff_percent?: number | null
+  reason?: string
+  low: PackageEstimateEndpointSummary
+  high: PackageEstimateEndpointSummary
+}
 
 export function pricingRecord(value: unknown): UnknownRecord {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as UnknownRecord : {}
@@ -23,6 +46,10 @@ export interface SkuPricingEntry {
   name: string
   cost: unknown
   dimensions: UnknownRecord
+  productDimensions: UnknownRecord
+  packagingProfile: string
+  packageEstimates: Record<string, BackendConfirmedEdgeEstimate>
+  packageEstimateCheck: PackageEstimateCheck | null
   quote: UnknownRecord | null
   errors: string[]
   status: 'pending' | 'error' | 'loss' | 'applied' | 'preview'
@@ -57,12 +84,20 @@ export function buildSkuPricingEntries(rows: DraftSku[], skus: ProductSku[], tar
         && !pricingRecord(pricingRecord(pricingRecord(quote.calculation_basis).shipping_evidence).fulfillment_plan).fingerprint) {
         errors.push('此报价缺少仓库物流方案，请配置后重新核价')
       }
+      const rawCheck = pricingRecord(quote?.package_estimate_check)
+      const packageEstimateCheck = (rawCheck.status === 'locked' || rawCheck.status === 'pending_review')
+        ? rawCheck as unknown as PackageEstimateCheck
+        : null
       return {
         key: `${row.sku_id}:${target.targetKey}`,
         row, target,
         name: sku?.name || row.sku || row.sku_id,
         cost: sku?.cost_cny,
         dimensions: { ...sku?.package_dimensions },
+        productDimensions: { ...sku?.product_dimensions },
+        packagingProfile: sku?.packaging_profile || 'auto',
+        packageEstimates: { ...(sku?.package_estimates || {}) },
+        packageEstimateCheck,
         quote, errors,
         status: !quote ? 'pending' : errors.length ? 'error' : quote.is_loss ? 'loss' : row.pricing.applied ? 'applied' : 'preview',
       }

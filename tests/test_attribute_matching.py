@@ -34,11 +34,11 @@ def test_matches_common_category_descriptions(attributes: dict[str, str], expect
         ({"商品 外观-尺寸（mm）": "220*92*85"}, {"length_cm": "22", "width_cm": "9.2", "height_cm": "8.5"}, "product", "mm", False),
         ({"机身规格": "90×60×30毫米"}, {"length_cm": "9", "width_cm": "6", "height_cm": "3"}, "product", "mm", False),
         ({"产品长宽高": "18 x 12 x 6 cm"}, {"length_cm": "18", "width_cm": "12", "height_cm": "6"}, "product", "cm", False),
-        ({"外箱尺寸": "0.4×0.3×0.2 m"}, {"length_cm": "40", "width_cm": "30", "height_cm": "20"}, "package", "m", False),
+        ({"物流尺寸": "0.4×0.3×0.2 m"}, {"length_cm": "40", "width_cm": "30", "height_cm": "20"}, "package", "m", False),
         ({"包装尺寸": "30*20*10cm"}, {"length_cm": "30", "width_cm": "20", "height_cm": "10"}, "package", "cm", False),
         ({"本体尺寸": "220*92*85"}, {"length_cm": "22", "width_cm": "9.2", "height_cm": "8.5"}, "product", "mm", True),
     ],
-    ids=["外观毫米", "机身毫米", "长宽高厘米", "外箱米", "包装厘米", "本体默认毫米"],
+    ids=["外观毫米", "机身毫米", "长宽高厘米", "物流米", "包装厘米", "本体默认毫米"],
 )
 def test_matches_common_dimension_descriptions(
     attributes: dict[str, str],

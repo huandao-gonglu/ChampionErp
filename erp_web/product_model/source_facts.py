@@ -82,6 +82,20 @@ def migrate_source_facts(product: dict, drafts: list[dict]) -> tuple[dict, list[
     return result, [clean_draft_facts(draft) for draft in drafts], report
 
 
+def _normalized_dims_snapshot(value: Any) -> dict[str, str]:
+    raw = value if isinstance(value, dict) else {}
+    return {k: str(raw.get(k) or "").strip() for k in ("length_cm", "width_cm", "height_cm", "weight_kg")}
+
+
+def _normalized_profile(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    return raw or "auto"
+
+
+def _normalized_estimates(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def invalidate_source_changes(
     previous: dict,
     current: dict,
@@ -99,7 +113,16 @@ def invalidate_source_changes(
     for row in draft.get("sku_items", []):
         sku_id = row["sku_id"]
         old, new = before.get(sku_id, {}), after.get(sku_id, {})
-        pricing_changed = any(old.get(key) != new.get(key) for key in ("cost_cny", "package_dimensions", "battery", "liquid", "bundle_components"))
+        pricing_changed = (
+            str(old.get("cost_cny") or "").strip() != str(new.get("cost_cny") or "").strip()
+            or bool(old.get("battery")) != bool(new.get("battery"))
+            or bool(old.get("liquid")) != bool(new.get("liquid"))
+            or (old.get("bundle_components") or []) != (new.get("bundle_components") or [])
+            or _normalized_dims_snapshot(old.get("package_dimensions")) != _normalized_dims_snapshot(new.get("package_dimensions"))
+            or _normalized_dims_snapshot(old.get("product_dimensions")) != _normalized_dims_snapshot(new.get("product_dimensions"))
+            or _normalized_profile(old.get("packaging_profile")) != _normalized_profile(new.get("packaging_profile"))
+            or _normalized_estimates(old.get("package_estimates")) != _normalized_estimates(new.get("package_estimates"))
+        )
         # 包装尺寸/毛重属于物流核价事实（已使核价与预检失效），不影响颜色/材质/件数等类目属性，不误标全量属性待复核。
         source_changed = any(old.get(key) != new.get(key) for key in ("name", "options", "barcode", "battery", "liquid", "active", "bundle_components"))
         if pricing_changed and row.get("pricing"):

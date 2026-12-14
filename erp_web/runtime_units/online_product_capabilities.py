@@ -2,6 +2,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 import json
+import time
 from typing import Annotated, Any
 
 from erp_web.schemas.ai_tools import JobReferenceResult, ToolApprovalSnapshot
@@ -58,7 +59,7 @@ def _key(execution: AiExecutionContext) -> str:
 
 def _detail_read_context(execution: AiExecutionContext) -> dict[str, Any]:
     return {"read_scope": (execution.tenant_id, execution.actor_id, execution.task_run_id, execution.attempt_id),
-            "expires_at": execution.deadline_at.timestamp()}
+            "expires_at": time.time() + execution.bounded_timeout_seconds()}
 
 
 def _reference(response: dict[str, Any]) -> JobReferenceResult:

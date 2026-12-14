@@ -45,6 +45,7 @@ from erp_web.schemas.image_hosting import ImageHostingError
 from erp_web.schemas.external_requests import ExternalRequestBlocked, ExternalRequestNotSent
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
+from erp_web.services.image_batch_service import emit_image_batch_started
 from erp_web.runtime_units.image_processing import process_selected_images
 from erp_web.services.operation_availability import ImageDesktopRequired
 from erp_web.schemas.requests import RequestValidationError
@@ -360,8 +361,6 @@ def product_image_read(
             height=_positive_int(item.get("height")),
         )
 
-    conversation_id = _text(execution.business_scope.get("conversation_id"))
-
     if effective_mode == "read":
         matched = [item for item in pool if item["id"] == request.asset_id]
         if len(matched) != 1:
@@ -378,7 +377,6 @@ def product_image_read(
                 timeout=execution.bounded_timeout_seconds(30),
             )
         except (ImageHostingError, OSError, ExternalRequestBlocked, ExternalRequestNotSent):
-            context.pricing_cache.record_read_product_images(conversation_id, request.product_id, [item["id"]])
             raise BusinessCapabilityError("IMAGE_SOURCE_UNAVAILABLE", "图片无法读取，请检查商品原图或重新上传。") from None
         binding = ai_model_config.ai_use_case_binding(config, "global.chat")
         timeout = binding.get("timeout_override_seconds") or model.get("timeout_seconds") or 60
@@ -397,7 +395,6 @@ def product_image_read(
         )
         if not text:
             raise BusinessCapabilityError("IMAGE_RESPONSE_EMPTY", "模型未返回图片识别结果。")
-        context.pricing_cache.record_read_product_images(conversation_id, request.product_id, [item["id"]])
         return result.model_copy(update={"content": text, "scanned_asset_ids": [item["id"]]})
 
     if effective_mode == "list":
@@ -470,7 +467,6 @@ def product_image_read(
         legend_lines.append(f"- #{idx:02d}: asset_id={aid} | " + " | ".join(meta_parts))
 
     if not tiles:
-        context.pricing_cache.record_read_product_images(conversation_id, request.product_id, failed_ids)
         raise BusinessCapabilityError("IMAGE_SOURCE_UNAVAILABLE", "图片无法读取，请检查商品原图或重新上传。")
 
     sheets = build_contact_sheets(tiles, per_sheet=16, columns=4)
@@ -503,7 +499,6 @@ def product_image_read(
     )
     if not text:
         raise BusinessCapabilityError("IMAGE_RESPONSE_EMPTY", "模型未返回图片识别结果。")
-    context.pricing_cache.record_read_product_images(conversation_id, request.product_id, [*scanned_ids, *failed_ids])
     return ProductImageReadResult(
         product_id=request.product_id,
         images=scanned_choices,
@@ -805,8 +800,16 @@ def _generate_selected_images(scope, request, execution):
     operation_key = execution.idempotency_context.get("operation_key")
     if operation_key:
         body["request_id"] = f"ai_image_{uuid5(NAMESPACE_URL, operation_key).hex}"
+    live_draft_id = str(body.get("draft_id") or "") if body.get("apply_to_draft") else ""
     try:
-        result = process_selected_images(context, product, body, translate=translate, actor="ai")
+        result = process_selected_images(
+            context,
+            product,
+            body,
+            translate=translate,
+            actor="ai",
+            on_created=lambda batch_id: emit_image_batch_started(batch_id, live_draft_id),
+        )
     except ImageDesktopRequired as exc:
         raise _desktop_action(execution, body, exc) from None
     except RequestValidationError as exc:

@@ -728,7 +728,7 @@ def product_profile_patch(
 
 @ai_tool(
     name="product_sku_facts_update",
-    description="批量修改指定商品 SKU 的采购成本、包装 cm/kg、条码、规格、供应商库存和电池/液体属性。先用 product_read 读取商品版本和 SKU ID，传 expected_updated_at；只提供明确要修改的字段。商品资料由所有引用草稿共享，修改后须重新核价和复核相关平台属性；不得猜测缺失事实。",
+    description="批量修改指定商品 SKU 的采购成本、产品本体尺寸/净重（product_dimensions 与 product_dimension_basis）、包装形态（packaging_profile）、实测发货包装 cm/kg（package_dimensions）、条码、规格、供应商库存和电池/液体属性。先用 product_read 读取商品版本和 SKU ID，传 expected_updated_at；只提供明确要修改的字段。从规格表或原图读到商品本体尺寸/净重时写入 product_dimensions（系统会按包装形态自动派生发货包装区间并走保守核价，不要把产品本体尺寸或净重误填进 package_dimensions）；仅当确认为该 SKU 实际发货外包装实测值时写入 package_dimensions。商品资料由所有引用草稿共享，修改后须重新核价和复核相关平台属性；不得猜测缺失事实。",
     permission="product.write", side_effect="write", approval_required=False,
     idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual", version="1",
 )

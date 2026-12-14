@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import math
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, TypedDict
 from uuid import uuid4
@@ -25,8 +26,9 @@ class AiExecutionContext:
 
     task_run_id: str
     attempt_id: str
-    deadline_at: datetime
+    deadline_at: datetime | None
     budget_profile: str
+    io_timeout_seconds: float = 300
     actor_id: str = "local-user"
     tenant_id: str = "local"
     permissions: frozenset[str] = frozenset()
@@ -47,8 +49,10 @@ class AiExecutionContext:
             raise ValueError("task_run_id 不能为空")
         if not self.attempt_id:
             raise ValueError("attempt_id 不能为空")
-        if self.deadline_at.tzinfo is None:
+        if self.deadline_at is not None and self.deadline_at.tzinfo is None:
             raise ValueError("deadline_at 必须包含时区")
+        if not math.isfinite(self.io_timeout_seconds) or self.io_timeout_seconds <= 0:
+            raise ValueError("io_timeout_seconds 必须是有限正数")
         if not self.budget_profile:
             raise ValueError("budget_profile 不能为空")
         if not str(self.tenant_id or "").strip():
@@ -86,8 +90,9 @@ class AiExecutionContext:
     def create(
         cls,
         *,
-        timeout_seconds: float,
+        timeout_seconds: float | None,
         budget_profile: str,
+        io_timeout_seconds: float | None = None,
         task_run_id: str = "",
         attempt_id: str = "",
         workflow_run_id: str | None = None,
@@ -106,9 +111,9 @@ class AiExecutionContext:
         cancellation_check: Callable[[], None] | None = None,
         now: datetime | None = None,
     ) -> "AiExecutionContext":
-        safe_timeout = float(timeout_seconds)
-        if safe_timeout <= 0:
-            raise ValueError("timeout_seconds 必须大于 0")
+        safe_timeout = float(timeout_seconds) if timeout_seconds is not None else None
+        if safe_timeout is not None and (not math.isfinite(safe_timeout) or safe_timeout <= 0):
+            raise ValueError("timeout_seconds 必须是有限正数")
         safe_revision = int(approval_revision)
         if safe_revision < 0:
             raise ValueError("approval_revision 不能为负数")
@@ -125,7 +130,8 @@ class AiExecutionContext:
             permissions=frozenset(permissions),
             business_scope=dict(business_scope or {}),
             idempotency_context=dict(idempotency_context or {}),
-            deadline_at=started_at + timedelta(seconds=safe_timeout),
+            deadline_at=started_at + timedelta(seconds=safe_timeout) if safe_timeout is not None else None,
+            io_timeout_seconds=io_timeout_seconds if io_timeout_seconds is not None else (safe_timeout or 300),
             budget_profile=budget_profile,
             approved_tool_call_ids=frozenset(approved_tool_call_ids),
             allow_write=bool(allow_write),
@@ -134,14 +140,18 @@ class AiExecutionContext:
             cancellation_check=cancellation_check,
         )
 
-    def remaining_seconds(self, *, now: datetime | None = None) -> float:
+    def remaining_seconds(self, *, now: datetime | None = None) -> float | None:
+        """只有显式设置截止时间的领域操作才有剩余时限；Agent 对话不设总时限。"""
         current = now or datetime.now(timezone.utc)
         if current.tzinfo is None:
             raise ValueError("now 必须包含时区")
+        if self.deadline_at is None:
+            return None
         return max(0.0, (self.deadline_at - current).total_seconds())
 
     def expired(self, *, now: datetime | None = None) -> bool:
-        return self.remaining_seconds(now=now) <= 0
+        remaining = self.remaining_seconds(now=now)
+        return remaining is not None and remaining <= 0
 
     def bounded_timeout_seconds(
         self,
@@ -149,23 +159,22 @@ class AiExecutionContext:
         *,
         now: datetime | None = None,
     ) -> float:
-        """返回受总 deadline 限制的 I/O timeout。
+        """返回单次 I/O 时限，同时检查取消及显式领域截止时间。
 
-        同步 Python Runtime 无法安全杀死阻塞线程；executor 必须把这个值传给
-        每一个网络、浏览器或外部进程调用，才能满足 cooperative deadline。
+        Agent 不随运行时间压缩后续请求的可用时间。同步线程不能安全强杀，
+        executor 仍须将时限传给每次网络或外部进程调用。
         """
 
         if self.cancellation_check is not None:
             self.cancellation_check()
         remaining = self.remaining_seconds(now=now)
-        if remaining <= 0:
+        if remaining is not None and remaining <= 0:
             raise TimeoutError("AI Task 总 deadline 已耗尽")
-        if maximum_seconds is None:
-            return remaining
-        safe_maximum = float(maximum_seconds)
-        if safe_maximum <= 0:
-            raise ValueError("maximum_seconds 必须大于 0")
-        return min(remaining, safe_maximum)
+        safe_maximum = self.io_timeout_seconds if maximum_seconds is None else float(maximum_seconds)
+        if not math.isfinite(safe_maximum) or safe_maximum <= 0:
+            raise ValueError("maximum_seconds 必须是有限正数")
+        timeout = min(self.io_timeout_seconds, safe_maximum)
+        return min(remaining, timeout) if remaining is not None else timeout
 
     def trace_payload(self) -> dict[str, Any]:
         return {
@@ -175,7 +184,8 @@ class AiExecutionContext:
             "parent_task_run_id": self.parent_task_run_id,
             "actor_id": self.actor_id,
             "tenant_id": self.tenant_id,
-            "deadline_at": self.deadline_at.isoformat(),
+            "deadline_at": self.deadline_at.isoformat() if self.deadline_at is not None else None,
+            "io_timeout_seconds": self.io_timeout_seconds,
             "budget_profile": self.budget_profile,
         }
 

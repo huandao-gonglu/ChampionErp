@@ -288,8 +288,17 @@ def continue_image_operation(body: dict[str, Any]) -> ResponseWithStatus:
 
 
 def image_batch_payload(conversation_id: str) -> dict:
-    batch = get_context().image_batches.get(conversation_id)
-    return {"ok": True, "image_batch": batch.snapshot() if batch else None}
+    store = get_context().image_batches
+    # 先读准备状态，再读逐图快照；预检失败尚未建批时也能展示真实原因并停止等待。
+    preparation = store.preparation(conversation_id)
+    batch = store.get(conversation_id)
+    return {
+        "ok": True,
+        "image_batch": batch.snapshot() if batch else None,
+        "image_preparation": preparation.model_dump(include={
+            "batch_id", "draft_id", "status", "message", "planned_count",
+        }) if preparation else None,
+    }
 
 
 def confirm_keep_draft_images_payload(body: dict[str, Any]) -> ResponseWithStatus:

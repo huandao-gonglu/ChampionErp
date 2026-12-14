@@ -253,7 +253,7 @@ class AgentJobService:
             return
         meta = json.loads(row["execution_json"])
         context = AiExecutionContext.create(
-            # 一次完整目标可含数百个 SKU；各 focused Agent 仍受自身 deadline 限制。
+            # 一次完整目标可含数百个 SKU；此处是领域后台操作时限，不是 Agent 整轮倒计时。
             # 后台业务预算独立于主对话，覆盖来源翻译及有限批次，避免再次卡在 15 分钟。
             timeout_seconds=3600,
             budget_profile="global.chat.jobs",

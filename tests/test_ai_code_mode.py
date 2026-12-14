@@ -780,40 +780,39 @@ def test_run_code_and_search_tools_close_when_tool_budget_exhausted(tmp_path, mo
     assert ui.dump_ui_messages(CONVERSATION)["run_status"] == "completed"
 
 
-def test_run_code_closes_when_deadline_reserve_reached(tmp_path, monkeypatch):
-    """进入最后收尾保留时间窗口后，即使仍有工具额度也必须关闭 run_code 并设置 tool_choice。"""
-    from pydantic_ai.settings import ToolOrOutput
-    from erp_web.schemas.ai_trace import AiExecutionContext
+def test_long_chat_keeps_tools_available_and_each_request_gets_its_own_timeout(tmp_path, monkeypatch):
+    """慢工具完成后继续处理剩余工作；不撤掉工具，也不压缩下一次请求时间。"""
+    from erp_web.services.external_request_context import request_context
 
-    phase = {"closing": False}
     monkeypatch.setattr(
-        AiExecutionContext,
-        "remaining_seconds",
-        lambda self, *, now=None: 45.0 if phase["closing"] else 900.0,
+        global_agent_chat_service, "GLOBAL_CHAT_PROFILE",
+        replace(global_agent_chat_service.GLOBAL_CHAT_PROFILE, timeout_seconds=0.05),
     )
-    seen_tools: list[list[str]] = []
-    seen_tool_choices: list[object] = []
+    seen_tools, seen_settings, calls = [], [], []
 
     def lookup(args, ctx):
-        del args, ctx
-        phase["closing"] = True
+        assert ctx.deadline_at is None
+        assert request_context("https://example.com").deadline_at is None
+        time.sleep(0.08)
+        assert ctx.bounded_timeout_seconds() == pytest.approx(0.05)
+        calls.append(args["draft_id"])
         return {"ok": True}
 
     async def model(messages, info):
         seen_tools.append([tool.name for tool in info.function_tools])
-        seen_tool_choices.append((info.model_settings or {}).get("tool_choice"))
-        if len(seen_tools) == 1:
-            yield {0: DeltaToolCall(name="lookup_row", json_args='{"draft_id":"d1"}', tool_call_id="c1")}
+        seen_settings.append(info.model_settings)
+        if len(calls) < 2:
+            yield {0: DeltaToolCall(name="lookup_row", json_args=json.dumps({"draft_id": f"d{len(calls)}"}), tool_call_id=f"c{len(calls)}")}
         else:
-            yield "进入收尾窗口，直接输出当前进度。"
+            yield "两条草稿均已核对。"
 
     ui = service(tmp_path, FunctionModel(stream_function=model), tools(binding("lookup_row", lookup)))
-    asyncio.run(ui.prepare_run(body("检查一条草稿")).stream(lambda _: None))
+    asyncio.run(ui.prepare_run(body("检查两条草稿")).stream(lambda _: None))
 
-    assert len(seen_tools) == 2
-    assert "run_code" in seen_tools[0] and "lookup_row" in seen_tools[0]
-    assert seen_tools[1] == []
-    assert seen_tool_choices[1] == ToolOrOutput(function_tools=[])
+    assert calls == ["d0", "d1"]
+    assert len(seen_tools) == 3
+    assert all({"run_code", "lookup_row"} <= set(names) for names in seen_tools)
+    assert all(settings["timeout"] == pytest.approx(0.05) and "tool_choice" not in settings for settings in seen_settings)
     assert ui.dump_ui_messages(CONVERSATION)["run_status"] == "completed"
 
 

@@ -948,6 +948,20 @@ export interface BackendImageBatchSnapshot {
   image_set?: BackendImageSetPlanPayload | null
 }
 
+export interface BackendImagePreparationProgress {
+  batch_id: string
+  draft_id: string
+  status: "queued" | "needs_confirmation" | "needs_sku_visual_facts" | "kept" | "generated" | "failed" | "needs_selection"
+  message: string
+  planned_count: number
+}
+
+export interface BackendImageBatchState {
+  ok: boolean
+  image_batch: BackendImageBatchSnapshot | null
+  image_preparation: BackendImagePreparationProgress | null
+}
+
 export interface BackendImagePresetSlotPayload {
   key: string
   title: string
@@ -1086,6 +1100,7 @@ export interface BackendConfirmedEdgeEstimate {
   suggested: number
   high: number
   basis: string
+  origin: "ai" | "derived" | "supplier"
 }
 
 export interface BackendProductSkuBundleComponent {
@@ -1105,6 +1120,9 @@ export interface BackendProductSku {
   supplier_stock?: string
   image_asset_id?: string
   barcode?: string
+  product_dimensions?: Record<string, string>
+  product_dimension_basis?: string
+  packaging_profile?: "auto" | "soft_bag" | "carton" | "fragile" | "retail_box" | "manual"
   package_dimensions?: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>
   battery?: boolean
@@ -1140,6 +1158,9 @@ export interface BackendProductSource {
   attributes?: Record<string, unknown>
   attribute_matches?: Record<string, unknown>
   dimensions?: Record<string, string>
+  package_dimensions?: Record<string, string>
+  product_weight_kg?: string
+  package_weight_kg?: string
   weight_kg?: string
   images?: Array<string>
   image_pool?: Array<BackendImageItem>

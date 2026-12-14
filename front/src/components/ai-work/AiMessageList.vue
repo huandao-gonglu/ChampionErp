@@ -4,13 +4,14 @@ import type { UIMessage } from 'ai'
 import AiMessagePart from './AiMessagePart.vue'
 import AiAssistantTurn from './AiAssistantTurn.vue'
 import AiManualActionReceipt from './AiManualActionReceipt.vue'
-import type { CodeProgressSnapshot, PendingToolCall } from '@/types/aiWork'
+import type { CodeProgressSnapshot, LiveImageBatchHint, PendingToolCall } from '@/types/aiWork'
 import { groupAiMessages } from '@/utils/aiMessagePresentation'
 
 const props = defineProps<{
   messages: UIMessage[]
   pendingToolCalls?: PendingToolCall[]
   codeProgress?: Record<string, CodeProgressSnapshot>
+  liveImageBatches?: Record<string, LiveImageBatchHint[]>
   active?: boolean
   allowBranch?: boolean
 }>()
@@ -37,6 +38,7 @@ const groups = computed(() => groupAiMessages(props.messages))
           :parts="message.parts"
           :write-receipts="message.writeReceipts"
           :code-progress="groupIndex === groups.length - 1 ? codeProgress : undefined"
+          :live-image-batches="groupIndex === groups.length - 1 ? liveImageBatches : undefined"
           :pending-tool-calls="pendingToolCalls"
           :active="active && groupIndex === groups.length - 1"
           :timing="message.timing"

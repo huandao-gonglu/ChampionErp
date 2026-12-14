@@ -3,12 +3,15 @@
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 from threading import BoundedSemaphore, Condition, Event, Lock
 from uuid import uuid4
+
+from pydantic_ai.messages import CapabilityEvent
 
 
 from erp_shared.image_trace import normalize_image_trace
@@ -200,6 +203,40 @@ class _ImageSlotScheduler:
 _slot_scheduler = _ImageSlotScheduler()
 
 
+@dataclass(kw_only=True)
+class ImageBatchStartedEvent(CapabilityEvent, namespace="image_batch_started"):
+    """修图/翻译工具建批后立即通知前端轮询该领域批次；瞬态不写入历史。"""
+
+    parent_tool_call_id: str
+    batch_id: str
+    draft_id: str = ""
+
+
+_image_batch_started_emitter: ContextVar[Callable[[str, str], None] | None] = ContextVar(
+    "image_batch_started_emitter",
+    default=None,
+)
+
+
+@contextmanager
+def bind_image_batch_started_emitter(emitter: Callable[[str, str], None] | None):
+    token = _image_batch_started_emitter.set(emitter)
+    try:
+        yield
+    finally:
+        _image_batch_started_emitter.reset(token)
+
+
+def emit_image_batch_started(batch_id: str, draft_id: str = "") -> None:
+    emitter = _image_batch_started_emitter.get()
+    if emitter is None or not str(batch_id or "").strip():
+        return
+    try:
+        emitter(str(batch_id).strip(), str(draft_id or "").strip())
+    except Exception:
+        pass
+
+
 def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
                     sources: list[dict], process: Callable[[dict], dict],
                     persist: Callable[[dict], None], draft_id: str = "",
@@ -207,6 +244,7 @@ def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
                     image_set: ImageSetPlan | None = None,
                     retained_items: dict[str, ImageBatchItem] | None = None,
                     request_fingerprint: str = "", before_create: Callable[[], None] | None = None,
+                    on_created: Callable[[str], None] | None = None,
                     preparation_fingerprint: str = "", prepare_workers: Callable[[], int] | None = None,
                     max_workers: int = 3, slot_scope: str = "") -> dict:
     conversation_id = request_id or f"image_batch_{uuid4().hex}"
@@ -235,6 +273,11 @@ def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
                     or existing.request_fingerprint != request_fingerprint):
                 raise ValueError("图片请求标识已用于其他操作。")
             snapshot = existing.snapshot()
+            if on_created is not None and not snapshot["terminal"]:
+                try:
+                    on_created(conversation_id)
+                except Exception:
+                    pass
             return {"ok": bool(snapshot["success"] or not snapshot["terminal"]), "imagePoolItems": [], "image_batch": snapshot,
                     "conversation_id": conversation_id, "message": "已恢复原图片任务。"}
         if before_create is not None:
@@ -245,6 +288,12 @@ def run_image_batch(*, store, app_dir, product_id: str, prompt: str,
             scope=effective_scope,
             max_workers=max_workers,
         )
+
+    if on_created is not None:
+        try:
+            on_created(conversation_id)
+        except Exception:
+            pass
 
     stopped = Event()
     item_results: list[list[dict]] = [[] for _ in sources]

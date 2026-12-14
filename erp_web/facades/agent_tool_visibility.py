@@ -8,7 +8,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 from pydantic_ai.tools import ToolDefinition
 
-from erp_web.product_model.sku_model import PACKAGE_FIELDS, positive_measurement
+from erp_web.product_model.package_facts import sku_missing_unresolvable_package
 from erp_web.services.ai_agent_dependencies import AiAgentDependencies
 from erp_web.services.ai_code_mode import iter_message_parts
 from erp_web.stores.product_store import ProductStore
@@ -47,9 +47,7 @@ def prepare_chat_tools(products: ProductStore):
                 continue
             selected = {row["sku_id"] for row in content["draft"]["sku_items"] if row.get("selected")}
             for sku in content["product"]["sku_items"]:
-                if sku["id"] in selected and sku.get("active", True) and any(
-                    positive_measurement(sku["package_dimensions"].get(edge)) is None for edge in PACKAGE_FIELDS[:3]
-                ):
+                if sku["id"] in selected and sku.get("active", True) and sku_missing_unresolvable_package(content["product"], sku):
                     return True
         return False
 

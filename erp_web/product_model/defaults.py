@@ -21,6 +21,13 @@ def default_source() -> dict[str, Any]:
             "width_cm": "",
             "height_cm": "",
         },
+        "package_dimensions": {
+            "length_cm": "",
+            "width_cm": "",
+            "height_cm": "",
+        },
+        "product_weight_kg": "",
+        "package_weight_kg": "",
         "weight_kg": "",
         "material": "",
         "package_contents": [],

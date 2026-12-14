@@ -1,11 +1,11 @@
-"""草稿中缺失包装边长的估算提议、确认审批与试算结果。"""
+"""草稿包装尺寸与毛重的估算、纠正提议、确认审批与区间试算。"""
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .product_facts import Identity, Measurement
 
-Edge = Literal["length_cm", "width_cm", "height_cm"]
+PackageField = Literal["length_cm", "width_cm", "height_cm", "weight_kg"]
 
 
 class EstimateModel(BaseModel):
@@ -13,6 +13,7 @@ class EstimateModel(BaseModel):
 
 
 class EdgeEstimate(EstimateModel):
+    """包装量的区间；边长使用 cm，毛重使用 kg。"""
     low: Measurement
     suggested: Measurement
     high: Measurement
@@ -31,13 +32,13 @@ class SkuPackageEstimate(EstimateModel):
         max_length=500,
         description="可省略；提供时必须与 sku_id 对应的商品规格原名完全一致，不得缩写、翻译或省略材质等差异。仅需用 ID 定位时省略此字段。",
     )
-    dimensions: dict[Edge, EdgeEstimate] = Field(min_length=1, max_length=3)
+    dimensions: dict[PackageField, EdgeEstimate] = Field(min_length=1, max_length=4)
     basis: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] = Field(
-        description="写明此规格的资料来源、读到的数值及从商品到装箱外尺寸的假设（组合 SKU 须写明可叠放/嵌套或并排装箱逻辑）。"
+        description="逐规格说明来源、原始数值/单位、适用范围及包装假设。毛重区分商品/配件/包材的已知值与估算增量；组合说明件数、套叠或并排方式。纠正已有值时说明旧值疑点及新依据。证据可来自有效资料、规格表或已读图片，不以图片读取数量代替证据。"
     )
     allow_overwrite: bool = Field(
         default=False,
-        description="仅组合 SKU 支持传 true 以重估并覆盖已有外箱边长；普通单品 SKU 始终保留已有正数边长。",
+        description="默认不覆盖已有有效值；确需纠正普通或组合 SKU 的包装尺寸/毛重时传 true，并在 basis 说明原因。旧值与新建议均进入审批明细。",
     )
 
 
@@ -46,13 +47,13 @@ class SkuPackageEstimateGroup(EstimateModel):
         description="该组规格的简短中文分组名，如「100只盒装」「儿童款」。"
     )
     sku_ids: list[Identity] = Field(min_length=1, max_length=2000)
-    dimensions: dict[Edge, EdgeEstimate] = Field(min_length=1, max_length=3)
+    dimensions: dict[PackageField, EdgeEstimate] = Field(min_length=1, max_length=4)
     basis: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] = Field(
-        description="写明该组规格的资料来源、读到的数值及从商品到装箱外尺寸的假设（组合 SKU 须写明叠放/并排装箱逻辑）。"
+        description="说明来源、原始数值/单位及包装假设，明确为何同一估算适用于本组全部规格；毛重分清已知重量与包材等估算增量，组合说明数量与装箱方式，纠正已有值时说明原因。"
     )
     allow_overwrite: bool = Field(
         default=False,
-        description="仅组合 SKU 分组支持传 true 以覆盖已有外箱边长。",
+        description="确需纠正本组已有尺寸或毛重时传 true，并在 basis 说明旧值疑点；旧值与新建议均进入审批明细。",
     )
 
     @model_validator(mode="after")
@@ -69,7 +70,7 @@ class PackageEstimatesProposeRequest(EstimateModel):
     estimates: list[SkuPackageEstimate] = Field(default_factory=list, max_length=2000)
     require_full_coverage: bool = Field(
         default=True,
-        description="默认校验覆盖当前草稿所有已选且缺边长的 SKU；仅补充部分规格时显式传 false。",
+        description="默认按本次估算内容检查全范围：包含边长时覆盖所有已选且缺边长的 SKU，包含毛重时覆盖所有已选且缺毛重的 SKU。仅处理部分规格或纠正局部错误时传 false。",
     )
 
     @model_validator(mode="after")
@@ -80,11 +81,11 @@ class PackageEstimatesProposeRequest(EstimateModel):
         for group in self.groups:
             for sku_id in group.sku_ids:
                 if sku_id in seen:
-                    raise ValueError("同一 SKU 的边长建议必须合并。")
+                    raise ValueError("同一 SKU 的包装建议必须合并。")
                 seen.add(sku_id)
         for item in self.estimates:
             if item.sku_id in seen:
-                raise ValueError("同一 SKU 的边长建议必须合并。")
+                raise ValueError("同一 SKU 的包装建议必须合并。")
             seen.add(item.sku_id)
         return self
 
@@ -93,7 +94,7 @@ class PackageEstimateGroupSummary(EstimateModel):
     label: str
     sku_count: int = Field(ge=1)
     sample_names: list[str] = Field(default_factory=list, max_length=3)
-    dimensions: dict[Edge, EdgeEstimate]
+    dimensions: dict[PackageField, EdgeEstimate]
     basis: str
 
 
@@ -146,6 +147,21 @@ class FreightScenario(EstimateModel):
     errors: list[str] = Field(max_length=20)
 
 
+class PackageTierVerdict(EstimateModel):
+    sku_id: str
+    market: str
+    verdict: Literal["locked", "crosses"]
+    low_route: str = ""
+    high_route: str = ""
+    low_warehouse: str = ""
+    high_warehouse: str = ""
+    low_amount: float | None = None
+    high_amount: float | None = None
+    currency: str = ""
+    reason: str = ""
+
+
 class PackageFreightPreview(EstimateModel):
     yandex_extra_small_checks: dict[str, str] = Field(default_factory=dict)
+    tier_verdicts: list[PackageTierVerdict] = Field(default_factory=list)
     scenarios: list[FreightScenario]

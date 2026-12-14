@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   save: []
   assignUpc: []
+  confirmMeasured: [payload: { skuIds: string[]; fields?: string[] }]
   validityChange: [valid: boolean]
 }>()
 
@@ -66,19 +67,24 @@ function fillBlankSkusFromReference() {
   let touched = 0
   for (const sku of props.product.skuItems) {
     if (!sku.active) continue
-    if (!sku.package_dimensions) sku.package_dimensions = {}
+    if (!sku.product_dimensions) sku.product_dimensions = {}
     let changed = false
     for (const [key, value] of mapping) {
       if (!value) continue
-      const current = String(sku.package_dimensions?.[key] ?? '').trim()
+      const current = String(sku.product_dimensions?.[key] ?? '').trim()
       if (!current || Number(current) <= 0) {
-        sku.package_dimensions[key] = value
+        sku.product_dimensions[key] = value
         changed = true
       }
     }
-    if (changed) touched++
+    if (changed) {
+      if (!sku.product_dimension_basis) sku.product_dimension_basis = '来源参考产品尺寸同步'
+      touched++
+    }
   }
-  syncHint.value = touched ? `已将来源参考尺寸同步到 ${touched} 个空白 SKU，记得点击「保存商品」。` : '所有启用 SKU 均已填写对应尺寸与重量，无需覆盖。'
+  syncHint.value = touched
+    ? `已将来源参考尺寸同步到 ${touched} 个空白 SKU 的产品本体尺寸，点击「保存商品」后自动派生包装区间。`
+    : '所有启用 SKU 均已填写对应产品本体尺寸与净重，无需覆盖。'
 }
 
 watch(attributesValid, (valid) => {
@@ -230,6 +236,7 @@ watch(() => props.product.productId, () => {
         :show-assign-upc="embedded"
         :assign-upc-disabled="!attributesValid"
         @assign-upc="emit('assignUpc')"
+        @confirm-measured="emit('confirmMeasured', $event)"
       />
     </div>
 

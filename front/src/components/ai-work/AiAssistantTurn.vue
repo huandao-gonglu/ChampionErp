@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { PhCaretRight, PhCheck, PhCopy, PhGitBranch } from '@phosphor-icons/vue'
-import type { AiTurnTiming, AiUiPart, BusinessWriteReceipt, CodeProgressSnapshot, PendingToolCall } from '@/types/aiWork'
+import type { AiTurnTiming, AiUiPart, BusinessWriteReceipt, CodeProgressSnapshot, LiveImageBatchHint, PendingToolCall } from '@/types/aiWork'
 import {
   aiToolName,
   displayToolStatus,
@@ -23,17 +23,21 @@ import {
 } from '@/utils/aiDeerMotion'
 import AiMessagePart from './AiMessagePart.vue'
 import AiRunningDeer from './AiRunningDeer.vue'
+import AiImageBatchProgress from './AiImageBatchProgress.vue'
+import { collectAiImageBatches } from '@/utils/aiImageBatches'
 
 const props = defineProps<{
   parts: AiUiPart[]
   writeReceipts?: BusinessWriteReceipt[]
   codeProgress?: Record<string, CodeProgressSnapshot>
+  liveImageBatches?: Record<string, LiveImageBatchHint[]>
   active?: boolean
   pendingToolCalls?: PendingToolCall[]
   timing?: AiTurnTiming
   allowBranch?: boolean
 }>()
 const emit = defineEmits<{ branch: [] }>()
+const imageBatches = computed(() => collectAiImageBatches(props.parts, props.writeReceipts, props.liveImageBatches))
 const processOpen = ref(false)
 const earlierOpen = ref(false)
 function toggleProcess(event: Event) {
@@ -285,7 +289,17 @@ const deerMotion = computed(() => {
         >{{ liveStepBadge }}</span>
       </div>
     </div>
-    <template v-else>
+    <section v-if="imageBatches.length" class="space-y-2" aria-label="本轮图片任务" data-testid="ai-turn-image-tasks">
+      <AiImageBatchProgress
+        v-for="batch in imageBatches"
+        :key="batch.batchId"
+        :conversation-id="batch.batchId"
+        :active="batch.active"
+        :label="batch.draftId ? `草稿 ${batch.draftId}` : '图片处理'"
+        collapsible
+      />
+    </section>
+    <template v-if="!display.live">
       <details
         v-if="process.length"
         class="group/process min-w-0"

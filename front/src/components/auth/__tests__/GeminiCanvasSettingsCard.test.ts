@@ -1,12 +1,87 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as settingsApi from '@/api/workflow/settings'
 import GeminiCanvasSettingsCard from '../GeminiCanvasSettingsCard.vue'
 import { formatDateTime } from '@/utils/format'
 
+enableAutoUnmount(afterEach)
+
 describe('GeminiCanvasSettingsCard', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.useFakeTimers()
+  })
+  afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+
+  const pollingProps = {
+    model: { id: 'canvas', canvas_managed: true },
+    canvasStatus: { scope: 'desktop', desktop_online: true, accounts: [
+      { id: 'a', profile: 'a', email: 'a@example.com', enabled: true, status: 'signed_in' as const, busy: false },
+    ] },
+    isBoundToImageTranslate: true, desktopShell: true, localOperations: true, desktopReason: '', locked: false,
+  }
+
+  it('自动刷新账号占用，失败或桌面繁忙返回空列表时保留原列表，恢复后清除提示，卸载停止刷新', async () => {
+    const status = { ...pollingProps.canvasStatus, accounts: [{ ...pollingProps.canvasStatus.accounts[0], busy: true }] }
+    const fetch = vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockResolvedValue(status)
+    const wrapper = mount(GeminiCanvasSettingsCard, { props: pollingProps })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('accountsUpdated')?.[0]?.[0]).toEqual(status)
+    await wrapper.setProps({ canvasStatus: status })
+    expect(wrapper.text()).toContain('修图中')
+    // 桌面繁忙超时回落 desktop_online=false 且空列表时不得清空已有账号。
+    fetch.mockResolvedValueOnce({ scope: 'desktop', desktop_online: false, accounts: [] })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.emitted('accountsUpdated')).toHaveLength(1)
+    expect(wrapper.text()).toContain('状态暂未更新')
+    expect(wrapper.text()).toContain('a@example.com')
+    fetch.mockRejectedValueOnce(new Error('暂时断网'))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.text()).toContain('状态暂未更新')
+    expect(wrapper.text()).toContain('a@example.com')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(wrapper.text()).not.toContain('状态暂未更新')
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('后台查询不重叠，登录操作的最新回执不会被迟到的旧查询覆盖', async () => {
+    let resolveOld!: (value: Awaited<ReturnType<typeof settingsApi.fetchCanvasAccountsStatus>>) => void
+    const fetch = vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockReturnValue(new Promise(resolve => { resolveOld = resolve }))
+    const status = { ...pollingProps.canvasStatus, accounts: [...pollingProps.canvasStatus.accounts,
+      { id: 'b', profile: 'b', email: 'b@example.com', enabled: true, status: 'signed_in' as const, busy: false },
+    ] }
+    vi.spyOn(settingsApi, 'loginCanvasAccount').mockResolvedValue({ ok: true, accounts: status.accounts, canvasStatus: status })
+    const wrapper = mount(GeminiCanvasSettingsCard, { props: pollingProps })
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="canvas-add-account"]').trigger('click')
+    await flushPromises()
+    resolveOld(pollingProps.canvasStatus)
+    await flushPromises()
+    expect(wrapper.emitted('accountsUpdated')).toEqual([[status]])
+  })
+
+  it('页面隐藏暂停刷新，回到页面立即获取状态', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const fetch = vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockResolvedValue(pollingProps.canvasStatus)
+    const wrapper = mount(GeminiCanvasSettingsCard, { props: pollingProps })
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(fetch).not.toHaveBeenCalled()
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ active: false })
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await wrapper.setProps({ active: true })
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('登录请求遇到网关 524 超时时自动回读账号状态，桌面已完成登录则显示成功且不清空列表', async () => {
@@ -17,23 +92,19 @@ describe('GeminiCanvasSettingsCard', () => {
       gatewayError: true,
       error: '等待登录响应超时（HTTP 524），若已在弹出窗口完成登录，请稍候或刷新查看账号状态。',
     })
-    vi.spyOn(settingsApi, 'fetchAiConfig').mockResolvedValueOnce({
-      raw: {
-        canvas_status: {
-          scope: 'desktop',
-          desktop_online: true,
-          accounts: [
-            {
-              id: 'acct_1',
-              profile: 'acct_1',
-              email: 'gongluhuandao@gmail.com',
-              name: 'gonglu huandao',
-              enabled: true,
-              status: 'signed_in',
-            },
-          ],
+    vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockResolvedValueOnce({
+      scope: 'desktop',
+      desktop_online: true,
+      accounts: [
+        {
+          id: 'acct_1',
+          profile: 'acct_1',
+          email: 'gongluhuandao@gmail.com',
+          name: 'gonglu huandao',
+          enabled: true,
+          status: 'signed_in',
         },
-      },
+      ],
     })
 
     const wrapper = mount(GeminiCanvasSettingsCard, {
@@ -52,7 +123,7 @@ describe('GeminiCanvasSettingsCard', () => {
     await addButton.trigger('click')
     await flushPromises()
 
-    expect(settingsApi.fetchAiConfig).toHaveBeenCalledTimes(1)
+    expect(settingsApi.fetchCanvasAccountsStatus).toHaveBeenCalledTimes(1)
     const emitted = wrapper.emitted('accountsUpdated')
     expect(emitted).toHaveLength(1)
     expect(emitted![0][0]).toMatchObject({
@@ -72,7 +143,7 @@ describe('GeminiCanvasSettingsCard', () => {
       gatewayError: true,
       error: '等待登录响应超时（HTTP 524）',
     })
-    vi.spyOn(settingsApi, 'fetchAiConfig').mockRejectedValueOnce(new Error('network down'))
+    vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockRejectedValueOnce(new Error('network down'))
 
     const existing = {
       scope: 'desktop',
@@ -225,17 +296,13 @@ describe('GeminiCanvasSettingsCard', () => {
         ],
       },
     })
-    const fetchSpy = vi.spyOn(settingsApi, 'fetchAiConfig').mockResolvedValueOnce({
-      raw: {
-        canvas_status: {
-          scope: 'desktop',
-          desktop_online: true,
-          accounts: [
-            { id: 'acct_ok', profile: 'acct_ok', email: 'freefall405@gmail.com', enabled: true, status: 'signed_in' },
-            { id: 'acct_exp', profile: 'acct_exp', email: 'huandaogonglu@gmail.com', enabled: true, status: 'login_required' },
-          ],
-        },
-      },
+    const fetchSpy = vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockResolvedValueOnce({
+      scope: 'desktop',
+      desktop_online: true,
+      accounts: [
+        { id: 'acct_ok', profile: 'acct_ok', email: 'freefall405@gmail.com', enabled: true, status: 'signed_in' },
+        { id: 'acct_exp', profile: 'acct_exp', email: 'huandaogonglu@gmail.com', enabled: true, status: 'login_required' },
+      ],
     })
 
     const wrapper = mount(GeminiCanvasSettingsCard, {

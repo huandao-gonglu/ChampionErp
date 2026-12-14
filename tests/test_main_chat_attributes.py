@@ -190,6 +190,41 @@ def test_scoped_sku_read_filters_before_paging_and_keeps_all_attributes(subject)
     assert second.skus[0]["options"] == {"规格": "套装"}
 
 
+def test_filled_package_anomalies_are_reported_across_pages_without_rewriting_facts(subject):
+    app, draft_id, _ = subject
+    product = app.products.load_product_from_index("product-native-0")
+    product["sku_items"][0]["package_dimensions"] = {"length_cm": "32", "width_cm": "63", "height_cm": "0.01", "weight_kg": "0.03"}
+    product["sku_items"][1]["package_dimensions"] = {"length_cm": "14", "width_cm": "11", "height_cm": "6", "weight_kg": "0.231"}
+    app.products.save_product(product)
+    before = app.products.load_product_from_index("product-native-0")
+    scope = ProductCapabilityScope(app.products)
+    summary = draft_attributes_read(DraftAttributesReadRequest(draft_id=draft_id), scope)
+    assert summary.missing_package_sku_count == 0
+    assert summary.suspicious_package_sku_count == 1 and summary.skus == []
+    for offset in (0, 1):
+        page = draft_attributes_read(DraftAttributesReadRequest(draft_id=draft_id, scope="sku", offset=offset, limit=1), scope)
+        assert page.suspicious_package_sku_count == 1
+        warnings = page.skus[0].get("package_warnings", [])
+        assert bool(warnings) == (offset == 0)
+        if offset == 0:
+            assert any("0.1 cm" in item for item in warnings)
+    subset = draft_attributes_read(DraftAttributesReadRequest(draft_id=draft_id, scope="sku", sku_ids=["s1"]), scope)
+    assert subset.suspicious_package_sku_count == 0
+    assert app.products.load_product_from_index("product-native-0") == before
+
+
+@pytest.mark.parametrize("values,expected", [
+    ({"length_cm": "1", "width_cm": "1", "height_cm": "1", "weight_kg": "1"}, "g/cm³"),
+    ({"length_cm": "300", "width_cm": "2", "height_cm": "2"}, "100 倍"),
+    ({"length_cm": "0.0", "width_cm": "NaN", "height_cm": "", "weight_kg": "Infinity"}, ""),
+])
+def test_package_sanity_warnings_distinguish_missing_and_suspicious_values(values, expected):
+    from erp_web.product_model.sku_model import package_measurement_warnings
+
+    warnings = package_measurement_warnings(values)
+    assert any(expected in warning for warning in warnings) if expected else not warnings
+
+
 @pytest.mark.parametrize("case", ["unknown", "unselected", "inactive"])
 def test_scoped_sku_read_rejects_unavailable_ids_without_partial_result(subject, case):
     app, draft_id, _ = subject

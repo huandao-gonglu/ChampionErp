@@ -543,6 +543,15 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
             "bundle_components",
         ),
     ),
+    "/api/products/sku-package-confirm": _contract(
+        fields={
+            "product_id": STRING,
+            "expected_updated_at": STRING,
+            "sku_ids": STRING_ARRAY,
+            "fields": STRING_ARRAY,
+        },
+        required=("product_id", "expected_updated_at", "sku_ids"),
+    ),
     "/api/save-product": _contract(required=("product",)),
     "/api/save-settings": _EMPTY,
     "/api/store-auth/clear": _contract(required=("platform",)),

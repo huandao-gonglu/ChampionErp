@@ -275,6 +275,120 @@ def test_batch_progress_route_uses_domain_record_without_auxiliary_conversation(
     assert ui["error_code"] == "PYDANTIC_MESSAGE_HISTORY_NOT_FOUND"
 
 
+def test_batch_progress_includes_preparation_before_batch_and_after_preflight_failure():
+    from erp_web.facades.image_facade import image_batch_payload
+    from erp_web.schemas.image_capabilities import DraftImagesPrepareResult
+
+    store = get_context().image_batches
+    queued = DraftImagesPrepareResult(
+        draft_id="draft-progress", batch_id="prep-progress", status="queued",
+        fingerprint="f", message="已提交套图", planned_count=6,
+    )
+    store.start_preparation(queued, "{}")
+    progress = image_batch_payload(queued.batch_id)
+    assert progress["image_batch"] is None
+    assert progress["image_preparation"]["planned_count"] == 6
+    assert progress["image_preparation"]["status"] == "queued"
+    store.finish_preparation(queued.model_copy(update={"status": "failed", "message": "图片通道连接失败，图片尚未发送。"}))
+    progress = image_batch_payload(queued.batch_id)
+    assert progress["image_batch"] is None
+    assert progress["image_preparation"]["status"] == "failed"
+    assert "尚未发送" in progress["image_preparation"]["message"]
+    assert image_batch_payload("missing")["image_preparation"] is None
+
+
+def test_run_image_batch_on_created_fires_before_processing_and_canvas_status_route_is_lightweight(monkeypatch):
+    from urllib.parse import urlparse
+    from erp_web.http_route_units import get_routes
+    from erp_web.services import gemini_canvas_runtime
+
+    events = []
+
+    def process(source):
+        events.append(("process", source["id"]))
+        return {"ok": True, "imagePoolItems": [{"preview_url": "/file?path=result.png"}]}
+
+    result = run_image_batch(
+        **arguments(process, lambda _: None, count=1),
+        on_created=lambda batch_id: events.append(("created", batch_id)),
+    )
+    assert events == [("created", result["conversation_id"]), ("process", "0")]
+
+    monkeypatch.setattr(
+        gemini_canvas_runtime,
+        "canvas_accounts_status",
+        lambda: {"scope": "desktop", "desktop_online": True, "accounts": [{"id": "a1", "status": "signed_in"}]},
+    )
+    responses = []
+    handler = SimpleNamespace(send_json=lambda payload, *args: responses.append(payload))
+    assert get_routes.handle_get(handler, urlparse("/api/ai-config/canvas/status"))
+    assert responses == [{
+        "ok": True,
+        "canvas_status": {"scope": "desktop", "desktop_online": True, "accounts": [{"id": "a1", "status": "signed_in"}]},
+    }]
+
+
+def test_image_edit_emits_transient_data_image_batch_sse_before_tool_completes(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+    from erp_web.facades.agent_capability_facade import build_global_chat_toolset
+    from erp_web.runtime_units import image_capabilities
+    from erp_web.services.image_batch_service import emit_image_batch_started
+    from tests.ai_code_mode_helpers import discovering_tools
+    from tests.test_draft_edit_capabilities import seed_draft
+    from tests.test_native_agent_integration import body, service
+
+    app, _draft_id = seed_draft()
+    product_id = app.products.load_products_index()[0]["product_id"]
+    product = app.db.load_product_model(product_id)
+    product["source"]["image_pool"] = [
+        {"id": "img-1", "url": "https://img.example.com/1.jpg", "origin": "source", "status": "ready"}
+    ]
+    app.products.save_product(product)
+
+    def fake_process(context, prod, req_body, *, translate, actor="user", on_created=None):
+        batch_id = req_body.get("request_id") or "ai_image_test_live"
+        if on_created is not None:
+            on_created(batch_id)
+        return {
+            "ok": True,
+            "imagePoolItems": [{"id": "gen-1", "preview_url": "/file?path=gen-1.png"}],
+            "message": "已生成 1 张。",
+            "image_batch": {
+                "conversation_id": batch_id,
+                "draft_id": "",
+                "total": 1,
+                "success": 1,
+                "failed": 0,
+                "terminal": True,
+                "items": [{"index": 0, "source_id": "img-1", "status": "success", "outcome_unknown": False, "result_asset_ids": ["gen-1"]}],
+            },
+        }
+
+    monkeypatch.setattr(image_capabilities, "process_selected_images", fake_process)
+
+    @discovering_tools("image_edit")
+    async def model(messages, info):
+        if any(isinstance(part, ToolReturnPart) and part.tool_name == "image_edit" for msg in messages for part in msg.parts):
+            yield "修图已完成。"
+        else:
+            yield {0: DeltaToolCall(
+                name="image_edit",
+                json_args=json.dumps({"product_id": product_id, "source_image_ids": ["img-1"], "prompt": "去背景"}),
+                tool_call_id="edit-live-1",
+            )}
+
+    chunks: list[bytes] = []
+    ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
+    asyncio.run(ui.prepare_run(body("帮我把主图去掉背景")).stream(chunks.append))
+    raw_sse = b"".join(chunks).decode("utf-8", errors="ignore")
+    assert '"type":"data-image-batch"' in raw_sse or '"type": "data-image-batch"' in raw_sse
+    assert "edit-live-1" in raw_sse
+    assert "ai_image_" in raw_sse
+
+
 def test_superseded_image_keeps_provider_result_without_applying_old_request():
     from pydantic_ai import CancellationToken
     from erp_web.services.ai_run_cancellation import bind_cancellation_token

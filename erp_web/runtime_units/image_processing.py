@@ -31,7 +31,7 @@ def _draft_bindings(draft, product):
     ])
 
 
-def process_selected_images(context, product, body, *, translate, background=False, actor="user"):
+def process_selected_images(context, product, body, *, translate, background=False, actor="user", on_created=None):
     product_id = str(product["product_id"])
     draft_id = str(body.get("draft_id") or "") if body.get("apply_to_draft") else ""
     platform = str(body.get("platform") or "mercadolibre")
@@ -144,6 +144,7 @@ def process_selected_images(context, product, body, *, translate, background=Fal
         request_fingerprint=signature if not existing or existing.request_fingerprint else "",
         prepare_workers=lambda: image_translate_service.check_batch_connection(app_dir, config),
         before_create=before_create,
+        on_created=on_created,
         slot_scope=image_translate_service.batch_slot_scope(app_dir, config),
     )
     result.update(prompt=prompt, platform=platform, mode=mode, source_image_ids=[item["id"] for item in sources])

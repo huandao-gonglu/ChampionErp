@@ -110,3 +110,55 @@ describe('商品 SKU 图片展示', () => {
     expect(JSON.stringify(rows)).toBe(before)
   })
 })
+
+describe('产品本体尺寸与发货包装语义及确认实测', () => {
+  it('切换显示产品本体尺寸、修改包装形态、展示估算状态并触发确认为实测事件', async () => {
+    const rows = reactive<ProductSku[]>([
+      {
+        id: 'sku-est',
+        source_sku_id: 'single',
+        name: '标准款',
+        options: {},
+        cost_cny: '20',
+        supplier_stock: '50',
+        image_asset_id: '',
+        barcode: '',
+        product_dimensions: { length_cm: '18', width_cm: '12', height_cm: '8', weight_kg: '0.2' },
+        packaging_profile: 'carton',
+        package_dimensions: { length_cm: '20', width_cm: '14', height_cm: '10', weight_kg: '0.3' },
+        package_estimates: {
+          length_cm: { low: 19, suggested: 20, high: 22, basis: '普通纸箱规则派生', origin: 'derived' },
+          weight_kg: { low: 0.25, suggested: 0.3, high: 0.4, basis: '1688 件重尺申报', origin: 'supplier' },
+        },
+        battery: false,
+        liquid: false,
+        active: true,
+        source_snapshot: {},
+      },
+    ])
+    const wrapper = mount(ProductSkuEditor, { props: { modelValue: rows } })
+    expect(wrapper.get('[data-testid="pkg-state-sku-est-length_cm"]').text()).toContain('规则派生')
+    expect(wrapper.get('[data-testid="pkg-state-sku-est-width_cm"]').text()).toContain('实测')
+    expect(wrapper.get('[data-testid="pkg-state-sku-est-weight_kg"]').text()).toContain('供应商申报')
+
+    // 切换显示产品本体尺寸并修改
+    expect(wrapper.find('input[aria-label="产品长 cm"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="toggle-product-dimensions"]').trigger('click')
+    const prodLen = wrapper.get('input[aria-label="产品长 cm"]')
+    await prodLen.setValue('21')
+    expect(rows[0].product_dimensions?.length_cm).toBe('21')
+
+    // 修改包装形态
+    await wrapper.get('select[aria-label="包装形态"]').setValue('fragile')
+    expect(rows[0].packaging_profile).toBe('fragile')
+
+    // 点击单字段「确认为实测」与「整行实测」
+    await wrapper.get('[data-testid="confirm-measured-sku-est-length_cm"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-row-measured-sku-est"]').trigger('click')
+    const emitted = wrapper.emitted('confirmMeasured')
+    expect(emitted).toEqual([
+      [{ skuIds: ['sku-est'], fields: ['length_cm'] }],
+      [{ skuIds: ['sku-est'], fields: ['length_cm', 'weight_kg'] }],
+    ])
+  })
+})

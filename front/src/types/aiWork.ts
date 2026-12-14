@@ -73,6 +73,13 @@ export interface CodeProgressSnapshot {
   fatal_errors?: CodeProgressFatalError[]
 }
 
+/** 服务端经瞬态 data-image-batch 事件推送的修图/翻译进行中批次标识。 */
+export interface LiveImageBatchHint {
+  tool_call_id: string
+  batch_id: string
+  draft_id?: string
+}
+
 /** 服务端经瞬态 data-context-usage 事件推送的实时上下文占用快照。 */
 export interface ContextUsageSnapshot {
   used_tokens: number

@@ -23,6 +23,7 @@ from erp_web.product_model.sku_model import (
     editable_selected_skus,
     effective_sku,
     positive_measurement,
+    package_measurement_warnings,
 )
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.category import category_attribute_value_is_valid
@@ -719,6 +720,7 @@ def _read_draft_attributes(
         selected = [(source, row) for source, row in selected if row["sku_id"] in requested_ids]
     missing_stock_sku_count = 0
     missing_package_sku_count = 0
+    package_warnings_by_sku = {}
     for source, row in selected:
         if not _text(row.get("stock")).isdigit():
             missing_stock_sku_count += 1
@@ -726,18 +728,32 @@ def _read_draft_attributes(
         pkg = fact.get("package_dimensions") if isinstance(fact.get("package_dimensions"), dict) else {}
         if any(positive_measurement(pkg.get(field)) is None for field in PACKAGE_FIELDS):
             missing_package_sku_count += 1
+        warnings = package_measurement_warnings(pkg)
+        if warnings:
+            package_warnings_by_sku[row["sku_id"]] = warnings
     items = []
     if request.scope == "sku":
-        from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+        from erp_web.product_model.bundle_model import build_bundle_basis, bundle_package_bounds, is_bundle_sku
+        from erp_web.product_model.package_facts import (
+            normalize_packaging_profile,
+            resolve_packaging_profile,
+            sku_package_states,
+        )
 
         key = f"{target_facts[0].platform}:{target_facts[0].site}".lower()
         stop = request.offset + request.limit if request.limit is not None else None
         for source, row in selected[request.offset:stop]:
             fact = effective_sku(source, row)
+            resolved_profile, _ = resolve_packaging_profile(product, fact)
             sku_entry: dict[str, Any] = {
                 "sku_id": row["sku_id"], "sku": row.get("sku", ""), "barcode": fact.get("barcode", ""), "name": fact.get("name", ""),
                 "options": deepcopy(fact.get("options") or {}),
+                "product_dimensions": deepcopy(fact.get("product_dimensions") or {}),
+                "product_dimension_basis": _text(fact.get("product_dimension_basis")),
+                "packaging_profile": normalize_packaging_profile(fact.get("packaging_profile")),
+                "resolved_packaging_profile": resolved_profile,
                 "package_dimensions": deepcopy(fact.get("package_dimensions") or {}),
+                "package_field_states": sku_package_states(fact),
                 "cost_cny": _text(fact.get("cost_cny")),
                 "cost_source": "bundle_components" if is_bundle_sku(fact) else "product_sku",
                 "stock": _text(row.get("stock")),
@@ -761,6 +777,13 @@ def _read_draft_attributes(
                     }
                     for comp in basis.get("components") or []
                 ]
+                bounds = bundle_package_bounds(product, fact, nestable=False, prefer_source="product")
+                if bounds:
+                    sku_entry["bundle_package_bounds"] = bounds
+            if row["sku_id"] in package_warnings_by_sku:
+                sku_entry["package_warnings"] = package_warnings_by_sku[row["sku_id"]]
+            if fact.get("package_estimates"):
+                sku_entry["package_estimates"] = deepcopy(fact["package_estimates"])
             items.append(sku_entry)
     end = request.offset + len(items)
     return DraftAttributesReadResult(
@@ -768,6 +791,7 @@ def _read_draft_attributes(
         skus=items, sku_count=len(selected),
         missing_stock_sku_count=missing_stock_sku_count,
         missing_package_sku_count=missing_package_sku_count,
+        suspicious_package_sku_count=len(package_warnings_by_sku),
         next_offset=end if request.scope == "sku" and end < len(selected) else None,
     )
 
@@ -788,7 +812,7 @@ def draft_attributes_read(
     name="draft_attributes_read_batch",
     description=(
         "批量并发读取多份草稿的商品主档事实（含 product_id、updated_at、weight_kg、dimensions、source_attributes）、"
-        "目标类目、已填公共属性及全范围 missing_stock_sku_count/missing_package_sku_count；scope=sku 时额外返回每份草稿全部已选启用 SKU 事实与属性。"
+        "目标类目、已填公共属性及全范围 missing_stock_sku_count/missing_package_sku_count/suspicious_package_sku_count（缺失数为零不表示已核实）；scope=sku 时额外返回每份草稿全部已选启用 SKU 事实与属性。"
         "多草稿 scope=common 可直接顶层调用；多草稿 scope=sku 请在 run_code 内调用并保留在 REPL 变量中计算（脚本仅返回缺口与必要样本），避免顶层直调把大量 SKU 原文整份灌入对话上下文。"
     ),
     permission="product.read", side_effect="none", recovery_policy="retry_safe", version="1",

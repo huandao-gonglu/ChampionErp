@@ -223,8 +223,10 @@ def test_collect_extension_snapshot_parses_1688_html_downloads_images_and_dedupl
             assert saved["source"]["brand"] == "阳江精工"
             assert saved["source"]["material"] == "304不锈钢"
             assert saved["source"]["weight_kg"] == "0.26"
-            assert saved["source"]["dimensions"] == {"length_cm": "25", "width_cm": "10", "height_cm": "2"}
+            assert saved["source"]["dimensions"] == {"length_cm": "", "width_cm": "", "height_cm": ""}
             assert len(saved["sku_items"]) == 2
+            assert saved["sku_items"][0]["package_dimensions"] == {"length_cm": "25", "width_cm": "10", "height_cm": "2", "weight_kg": "0.26"}
+            assert saved["sku_items"][0]["package_estimates"]["length_cm"]["origin"] == "supplier"
             assert all(item["status"] == "ready" for item in saved["source"]["image_pool"])
             assert all(item["origin"] == "extension" for item in saved["source"]["image_pool"])
 

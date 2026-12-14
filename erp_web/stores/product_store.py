@@ -1904,6 +1904,8 @@ class ProductStore:
                     if origins or row.get("package_estimates"):
                         row["package_estimates"] = origins
                         estimate_updates[change.sku_id] = origins
+                elif key == "product_dimensions":
+                    row[key] = {**row.get(key, {}), **{field: str(v) for field, v in value.items()}}
                 else:
                     row[key] = value if key in {"battery", "liquid", "options"} else str(value)
             changed += row != before
@@ -1916,6 +1918,82 @@ class ProductStore:
         )
         return {"product_id": request.product_id, "changed_count": changed,
                 "updated_at": saved["updated_at"], "sku_ids": [item.sku_id for item in request.changes]}
+
+    @product_mutation("product")
+    def confirm_sku_package_measured(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """在商品锁内清除指定 SKU 与字段的估算标记，将其锁定为实测包装值（不改动数值本身）。"""
+        from erp_web.product_model.package_facts import PACKAGE_FIELDS
+        from erp_web.product_model.sku_model import positive_measurement
+
+        product_id = str(payload.get("product_id") or "").strip()
+        expected_updated_at = str(payload.get("expected_updated_at") or "").strip()
+        raw_sku_ids = payload.get("sku_ids")
+        if not product_id or not expected_updated_at:
+            raise ValueError("缺少 product_id 或 expected_updated_at。")
+        if not isinstance(raw_sku_ids, list) or not raw_sku_ids:
+            raise ValueError("请指定需要确认为实测的 SKU ID 列表。")
+        sku_ids = list(dict.fromkeys(str(item or "").strip() for item in raw_sku_ids if str(item or "").strip()))
+        if not sku_ids:
+            raise ValueError("请指定需要确认为实测的 SKU ID 列表。")
+        raw_fields = payload.get("fields")
+        if raw_fields is None:
+            fields = list(PACKAGE_FIELDS)
+        else:
+            if not isinstance(raw_fields, list) or not raw_fields:
+                raise ValueError("fields 必须是非空字段数组。")
+            fields = list(dict.fromkeys(str(item or "").strip() for item in raw_fields))
+            invalid = [item for item in fields if item not in PACKAGE_FIELDS]
+            if invalid:
+                raise ValueError("包含不支持的包装字段：" + "、".join(invalid))
+
+        product = self.load_product_from_index(product_id, include_drafts=False)
+        if product.get("product_id") != product_id:
+            raise ValueError("商品不存在。")
+        if product.get("updated_at") != expected_updated_at:
+            raise ValueError("商品资料已更新，请刷新后重试。")
+        rows = {row["id"]: row for row in product.get("sku_items", [])}
+        missing = [sid for sid in sku_ids if sid not in rows]
+        if missing:
+            raise ValueError("指定 SKU 不属于当前商品：" + "、".join(missing[:5]))
+
+        changed = 0
+        confirmed_count = 0
+        estimate_updates: dict[str, dict[str, ConfirmedEdgeEstimate]] = {}
+        for sid in sku_ids:
+            row = rows[sid]
+            dims = row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {}
+            origins = dict(row.get("package_estimates") or {})
+            row_changed = False
+            for field in fields:
+                if field in origins and positive_measurement(dims.get(field)) is not None:
+                    origins.pop(field, None)
+                    row_changed = True
+                    confirmed_count += 1
+                    if is_bundle_sku(row) and field == "weight_kg":
+                        row["weight_override"] = True
+            if row_changed:
+                changed += 1
+                if origins:
+                    row["package_estimates"] = origins
+                else:
+                    row.pop("package_estimates", None)
+                estimate_updates[sid] = origins
+
+        saved = (
+            self.save_product_profile(
+                product, estimate_updates=estimate_updates, include_drafts=False
+            )
+            if changed
+            else product
+        )
+        return {
+            "product_id": product_id,
+            "updated_at": saved["updated_at"],
+            "changed_count": changed,
+            "confirmed_field_count": confirmed_count,
+            "sku_ids": sku_ids,
+            "product": saved,
+        }
 
     def _save_draft_bundle_items(
         self,

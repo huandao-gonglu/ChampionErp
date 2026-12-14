@@ -328,4 +328,59 @@ describe('原生工具审批与步进问答卡', () => {
       wrapper.unmount()
     }
   })
+
+  it('包装估算审批正确展示毛重 kg 单位及覆盖已有值对比', () => {
+    const store = useAiChatStore()
+    store.chat = new Chat<UIMessage>({
+      id: 'weight-overwrite-proposal',
+      messages: [{
+        id: 'assistant',
+        role: 'assistant',
+        parts: [{
+          type: 'tool-draft_package_estimates_confirm',
+          toolCallId: 'weight-call',
+          state: 'approval-requested',
+          input: { proposal_id: 'pkg_w1' },
+          approval: { id: 'weight-call' },
+        }],
+      }],
+    })
+    store.pendingToolCalls = [{
+      tool_call_id: 'weight-call',
+      tool_name: 'draft_package_estimates_confirm',
+      kind: 'approval',
+      summary: '将建议的包装尺寸或毛重保存到 标准款（1 个），其中 1 个规格将覆盖已有值的商品资料',
+      review: {
+        proposal_id: 'pkg_w1',
+        sku_count: 1,
+        groups: [{
+          label: '标准款',
+          sku_count: 1,
+          sample_names: ['标准款'],
+          dimensions: {
+            weight_kg: { low: 0.55, suggested: 0.6, high: 0.65 },
+          },
+          basis: '旧值 0.5kg 为净重，含纸箱毛重约 0.6kg',
+          items: [
+            { sku_id: 'sku-w1', sku_name: '标准款', previous_dimensions: { weight_kg: '0.5' } },
+          ],
+        }],
+      },
+    }]
+
+    const wrapper = mount(AiChatPanel, {
+      props: { layout: 'page', messages: store.messages, busy: false, input: '' },
+      global: { stubs: { AiChatComposer: true } },
+    })
+    try {
+      const text = wrapper.get('[data-testid="package-estimate-groups"]').text()
+      expect(text).toContain('包装毛重 0.6 kg')
+      expect(text).toContain('0.55–0.65 kg')
+      expect(text).not.toContain('0.6 cm')
+      expect(wrapper.get('[data-testid="package-estimate-overwrite-badge"]').text()).toContain('覆盖 1 个已有值')
+      expect(wrapper.get('[data-testid="package-estimate-previous-summary"]').text()).toContain('毛重 0.5 kg')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

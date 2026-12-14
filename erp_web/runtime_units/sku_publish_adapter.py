@@ -168,6 +168,22 @@ class SkuGroupPublishingAdapter:
                         self._issue("PRICING_STALE", "pricing", message, self._pricing_next_action(message))
                         for message in sku_quote_errors(fact, row, context.draft, t_key, product=context.product)
                     ]
+                    if not own_errors:
+                        applied_quote = record(record(record(row.get("pricing")).get("targets")).get(t_key))
+                        est_check = record(applied_quote.get("package_estimate_check"))
+                        if est_check.get("status") == "pending_review":
+                            reason_text = text(est_check.get("reason"))
+                            reason_suffix = f"（{reason_text}）" if reason_text else ""
+                            warnings.add(
+                                self._issue(
+                                    "PACKAGE_ESTIMATE_PENDING",
+                                    "package_dimensions",
+                                    f"当前包装仍为估算区间，核价已按上端点保守计算并标记为待核定{reason_suffix}",
+                                    "可正常发布，建议取得实测包装后前往商品 SKU 页确认为实测并重新核价",
+                                ),
+                                sku_id=sku_id,
+                                severity="warning",
+                            )
                     has_missing_bundle_child = False
                     if is_bundle_sku(fact):
                         b_basis = build_bundle_basis(context.product, fact, compact=False)

@@ -297,6 +297,18 @@ def _selected_price_errors(product: dict[str, Any], draft: dict[str, Any], *, se
     if product_cost not in (None, "") and _normalized_number(product_cost) != _normalized_number(basis.get("cost_cny")):
         return [precheck_item("PRICING_STALE", "pricing", "商品成本已变化，旧核价结果已失效", "error", "前往核价页重新计算并应用售价")]
     package = draft.get("package_dimensions") if isinstance(draft.get("package_dimensions"), dict) else {}
+    draft_sku_rows = draft.get("sku_items") if isinstance(draft.get("sku_items"), list) else []
+    selected_rows = [row for row in draft_sku_rows if isinstance(row, dict) and row.get("selected")]
+    if len(selected_rows) == 1 and isinstance(product, dict):
+        from erp_web.product_model.package_facts import pricing_package_dimensions
+
+        target_sku_id = str(selected_rows[0].get("sku_id") or "").strip()
+        fact_row = next(
+            (row for row in (product.get("sku_items") or []) if isinstance(row, dict) and str(row.get("id") or "").strip() == target_sku_id),
+            None,
+        )
+        if fact_row is not None:
+            package = pricing_package_dimensions(product, fact_row)
     for package_key, basis_key in (
         ("weight_kg", "weight_kg"),
         ("length_cm", "length_cm"),

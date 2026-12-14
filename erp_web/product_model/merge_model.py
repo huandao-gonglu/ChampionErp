@@ -20,6 +20,7 @@ from .defaults import default_collect_diagnostics, default_draft, default_pricin
 from .draft_image_model import normalize_draft_image_refs
 from .image_pool_model import image_pool_refs, normalize_image_pool
 from .sku_model import normalize_product_skus, normalize_draft_skus, merge_collected_skus
+from .package_facts import derive_package_estimates
 from .sku_image_model import migrate_sku_image_addresses
 from .source_facts import clean_draft_facts, migrate_source_facts, validate_draft_facts
 
@@ -574,19 +575,36 @@ def _merge_source(product: dict[str, Any]) -> dict[str, Any]:
     )
     source["attributes"] = deepcopy(incoming.get("attributes") if isinstance(incoming.get("attributes"), dict) else product.get("attributes") if isinstance(product.get("attributes"), dict) else {})
     source["attribute_matches"] = infer_source_attribute_matches(source["attributes"])
-    dimension_match = source["attribute_matches"].get("dimensions") if isinstance(source["attribute_matches"].get("dimensions"), dict) else {}
-    matched_dimensions = dimension_match.get("normalized") if isinstance(dimension_match.get("normalized"), dict) else {}
+    matches = source["attribute_matches"]
+    product_match = matches.get("product_dimensions") if isinstance(matches.get("product_dimensions"), dict) else {}
+    if not product_match:
+        dim_match = matches.get("dimensions") if isinstance(matches.get("dimensions"), dict) else {}
+        if dim_match.get("scope") == "product":
+            product_match = dim_match
+    matched_product_dims = product_match.get("normalized") if isinstance(product_match.get("normalized"), dict) else {}
+    package_match = matches.get("package_dimensions") if isinstance(matches.get("package_dimensions"), dict) else {}
+    matched_package_dims = package_match.get("normalized") if isinstance(package_match.get("normalized"), dict) else {}
     raw_dimensions = incoming.get("dimensions") if isinstance(incoming.get("dimensions"), dict) else {}
     fallback_dimensions = parse_dimensions_text(
         product.get("dimensions"),
         default_unit="mm" if source["source_platform"].lower() == "1688" else "cm",
     )
     source["dimensions"] = {
-        "length_cm": str(raw_dimensions.get("length_cm") or fallback_dimensions["length_cm"] or matched_dimensions.get("length_cm") or "").strip(),
-        "width_cm": str(raw_dimensions.get("width_cm") or fallback_dimensions["width_cm"] or matched_dimensions.get("width_cm") or "").strip(),
-        "height_cm": str(raw_dimensions.get("height_cm") or fallback_dimensions["height_cm"] or matched_dimensions.get("height_cm") or "").strip(),
+        "length_cm": str(raw_dimensions.get("length_cm") or fallback_dimensions["length_cm"] or matched_product_dims.get("length_cm") or "").strip(),
+        "width_cm": str(raw_dimensions.get("width_cm") or fallback_dimensions["width_cm"] or matched_product_dims.get("width_cm") or "").strip(),
+        "height_cm": str(raw_dimensions.get("height_cm") or fallback_dimensions["height_cm"] or matched_product_dims.get("height_cm") or "").strip(),
     }
-    source["weight_kg"] = str(incoming.get("weight_kg") or product.get("weight_kg") or "").strip()
+    raw_pkg_dimensions = incoming.get("package_dimensions") if isinstance(incoming.get("package_dimensions"), dict) else {}
+    source["package_dimensions"] = {
+        "length_cm": str(raw_pkg_dimensions.get("length_cm") or matched_package_dims.get("length_cm") or "").strip(),
+        "width_cm": str(raw_pkg_dimensions.get("width_cm") or matched_package_dims.get("width_cm") or "").strip(),
+        "height_cm": str(raw_pkg_dimensions.get("height_cm") or matched_package_dims.get("height_cm") or "").strip(),
+    }
+    prod_weight_match = matches.get("product_weight") if isinstance(matches.get("product_weight"), dict) else {}
+    pkg_weight_match = matches.get("package_weight") if isinstance(matches.get("package_weight"), dict) else {}
+    source["product_weight_kg"] = str(incoming.get("product_weight_kg") or prod_weight_match.get("weight_kg") or "").strip()
+    source["package_weight_kg"] = str(incoming.get("package_weight_kg") or pkg_weight_match.get("weight_kg") or "").strip()
+    source["weight_kg"] = str(incoming.get("weight_kg") or product.get("weight_kg") or source["package_weight_kg"] or source["product_weight_kg"] or "").strip()
     source["material"] = str(incoming.get("material") or ((product.get("materials") or [""])[0]) or "").strip()
     source["package_contents"] = normalize_list(incoming.get("package_contents") or product.get("package_includes"))
     source["variants"] = deepcopy(incoming.get("variants") or [])
@@ -990,7 +1008,7 @@ def merge_source_partial_result(
             return
         target[key] = deepcopy(value)
 
-    for field in ["source_url", "source_platform", "title", "price", "currency", "weight_kg", "material", "brand", "model", "sku", "collect_status"]:
+    for field in ["source_url", "source_platform", "title", "price", "currency", "weight_kg", "product_weight_kg", "package_weight_kg", "material", "brand", "model", "sku", "collect_status"]:
         apply_if_present(source, field, updates.get(field))
     for field in ["images", "image_pool", "package_contents", "variants", "skus", "collect_logs"]:
         apply_if_present(source, field, updates.get(field))
@@ -1002,6 +1020,8 @@ def merge_source_partial_result(
     else:
         apply_if_present(source, "attributes", updates.get("attributes"))
     apply_if_present(source, "dimensions", updates.get("dimensions"))
+    apply_if_present(source, "package_dimensions", updates.get("package_dimensions"))
+    source["attribute_matches"] = infer_source_attribute_matches(source.get("attributes"))
     if should_clear_collect_images:
         kept_pool: list[dict[str, Any]] = []
         for item in source.get("image_pool") if isinstance(source.get("image_pool"), list) else []:
@@ -1058,6 +1078,7 @@ def merge_source_partial_result(
     normalized["materials"] = normalize_list(normalized.get("materials") or [source.get("material")])
     normalized["package_includes"] = normalize_list(normalized.get("package_includes") or source.get("package_contents"))
     normalized["weight_kg"] = str(normalized.get("weight_kg") or source.get("weight_kg") or "").strip()
+    derive_package_estimates(normalized)
     normalized["collect_status"] = str(normalized.get("collect_status") or source.get("collect_status") or "").strip()
     normalized["collect_logs"] = deepcopy(normalized.get("collect_logs") or source.get("collect_logs") or [])
     dimensions = source.get("dimensions") if isinstance(source.get("dimensions"), dict) else {}
@@ -1111,6 +1132,7 @@ def normalize_product_model(product: dict[str, Any] | None) -> dict[str, Any]:
     normalized["category"] = str(normalized.get("category") or (category_match.get("value") if isinstance(category_match, dict) else "") or "").strip()
     normalized["materials"] = normalize_list(normalized.get("materials") or [normalized["source"].get("material")])
     normalized["package_includes"] = normalize_list(normalized.get("package_includes") or normalized["source"].get("package_contents"))
+    derive_package_estimates(normalized)
 
     normalized["collect_status"] = str(normalized.get("collect_status") or normalized["source"].get("collect_status") or "").strip()
     normalized["collect_logs"] = deepcopy(normalized.get("collect_logs") or normalized["source"].get("collect_logs") or [])

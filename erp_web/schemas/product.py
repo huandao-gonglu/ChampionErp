@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from .image import DraftImageRef, ImageItem
 from .mercadolibre import MercadoLibrePublication
@@ -8,12 +8,17 @@ from .mercadolibre import MercadoLibrePublication
 
 PRODUCT_SCHEMA_VERSION = 5
 
+PackageEstimateOrigin = Literal["ai", "derived", "supplier"]
+PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "manual"]
+
 
 class ConfirmedEdgeEstimate(TypedDict):
+    """已确认的包装量区间与依据，适用于 cm 边长和 kg 毛重。"""
     low: float
     suggested: float
     high: float
     basis: str
+    origin: NotRequired[PackageEstimateOrigin]
 
 
 class ProductSkuBundleComponent(TypedDict):
@@ -35,6 +40,9 @@ class ProductSku(TypedDict, total=False):
     supplier_stock: str
     image_asset_id: str
     barcode: str
+    product_dimensions: dict[str, str]
+    product_dimension_basis: str
+    packaging_profile: PackagingProfile
     package_dimensions: dict[str, str]
     package_estimates: dict[str, ConfirmedEdgeEstimate]
     battery: bool
@@ -70,6 +78,9 @@ class ProductSource(TypedDict, total=False):
     attributes: dict[str, Any]
     attribute_matches: dict[str, Any]
     dimensions: dict[str, str]
+    package_dimensions: dict[str, str]
+    product_weight_kg: str
+    package_weight_kg: str
     weight_kg: str
     images: list[str]
     image_pool: list[ImageItem]
@@ -211,6 +222,8 @@ class Product(TypedDict, total=False):
 
 __all__ = [
     "PRODUCT_SCHEMA_VERSION",
+    "PackageEstimateOrigin",
+    "PackagingProfile",
     "DraftCategoryBlock",
     "DraftTargetSite",
     "MercadoLibreSiteToSell",

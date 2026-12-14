@@ -50,6 +50,7 @@ FRONTEND_PAGE_ROUTES = {
 GET_API_ROUTES = {
     "/api/system-settings/user-agents",
     "/api/ai-config",
+    "/api/ai-config/canvas/status",
     "/api/state",
 }
 
@@ -110,6 +111,18 @@ def handle_ai_config(handler: JsonRequestHandler, parsed: object) -> None:
     )
 
 
+def handle_canvas_status(handler: JsonRequestHandler, parsed: object) -> None:
+    del parsed
+    from erp_web.services.gemini_canvas_runtime import canvas_accounts_status
+
+    handler.send_json(
+        {
+            "ok": True,
+            "canvas_status": canvas_accounts_status(),
+        }
+    )
+
+
 def handle_file(handler: JsonRequestHandler, parsed: object) -> None:
     paths = get_context().paths
     static_routes.serve_file(
@@ -151,6 +164,7 @@ GET_HANDLERS: dict[str, GetHandler] = {
     "/licenses/THIRD-PARTY-NOTICES.txt": handle_assets,
     "/api/state": handle_state,
     "/api/ai-config": handle_ai_config,
+    "/api/ai-config/canvas/status": handle_canvas_status,
     "/file": handle_file,
     "/auth/mercadolibre": handle_mercadolibre_auth_page,
     "/auth/ozon": handle_ozon_auth_page,

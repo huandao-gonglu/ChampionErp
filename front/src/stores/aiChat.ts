@@ -10,7 +10,7 @@ import { apiClient } from '@/api/client'
 import { matchChatCommand } from '@/services/chatCommands'
 import type { ChatCommandContext } from '@/services/chatCommands'
 import { GLOBAL_CHAT_CONVERSATION_PREFIX } from '@/types/aiWork'
-import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
+import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, LiveImageBatchHint, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { useAiPageContextStore } from './aiPageContext'
 import { useAiChatPreferencesStore } from './aiChatPreferences'
 import { useAppStore } from './app'
@@ -58,6 +58,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const latestMessageId = ref<string | null>(null)
   const pendingToolCalls = ref<PendingToolCall[]>([])
   const codeProgress = ref<Record<string, CodeProgressSnapshot>>({})
+  const liveImageBatches = ref<Record<string, LiveImageBatchHint[]>>({})
   const contextUsage = ref<ContextUsageSnapshot | null>(null)
   const receivedNotice = ref('')
   const localError = ref<AiChatError>()
@@ -446,6 +447,25 @@ export const useAiChatStore = defineStore('aiChat', () => {
           }
           return
         }
+        if (part.type === 'data-image-batch') {
+          const payload = part.data as Partial<LiveImageBatchHint> | undefined
+          if (!payload || typeof payload.tool_call_id !== 'string' || !payload.tool_call_id || typeof payload.batch_id !== 'string' || !payload.batch_id.trim()) return
+          const batchId = payload.batch_id.trim()
+          const existing = liveImageBatches.value[payload.tool_call_id] ?? []
+          if (existing.some(item => item.batch_id === batchId)) return
+          liveImageBatches.value = {
+            ...liveImageBatches.value,
+            [payload.tool_call_id]: [
+              ...existing,
+              {
+                tool_call_id: payload.tool_call_id,
+                batch_id: batchId,
+                ...(typeof payload.draft_id === 'string' && payload.draft_id.trim() ? { draft_id: payload.draft_id.trim() } : {}),
+              },
+            ],
+          }
+          return
+        }
         if (part.type !== 'data-code-progress') return
         const payload = part.data as Partial<CodeProgressSnapshot> | undefined
         if (!payload || typeof payload.tool_call_id !== 'string' || !payload.tool_call_id) return
@@ -481,7 +501,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
             runActive.value = true
           }
         }
-        if (activeConversationId.value === conversationId) codeProgress.value = {}
+        if (activeConversationId.value === conversationId) {
+          codeProgress.value = {}
+          liveImageBatches.value = {}
+        }
         if (!stopping.value) void nextTick().then(() => resyncFromServer(conversationId))
       },
       onError: (cause) => {
@@ -511,6 +534,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     attemptedDesktopLaunchKeys.clear()
     activeDesktopLaunch = null
     codeProgress.value = {}
+    liveImageBatches.value = {}
     receivedMessages.value = []
     parallelReplies.value = []
     queueAction.value = ''
@@ -895,6 +919,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     attemptedDesktopLaunchKeys.clear()
     activeDesktopLaunch = null
     codeProgress.value = {}
+    liveImageBatches.value = {}
     localError.value = detail.run_error ? Object.assign(new Error(detail.run_error.message), { code: detail.run_error.code }) : undefined
     targetDraftIds.value = storedInput?.draftIds ?? []
     directRunMessageId = null
@@ -1057,7 +1082,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   })
   function clearError(): void { localError.value = undefined; chat.value?.clearError() }
   return { images, resumeOpen, openResume, activeTitle, conversationListVersion, applyConversationChange, activeConversationId, conversationLinkId, chat, input, floatingOpen, historyVersion, stopping, canStop, status, messages,
-    error, isBusy, isRunning, canSend, pendingToolCalls, pendingDesktopGroups, pendingUserActionsCount, codeProgress, contextUsage, receivedNotice, receivedMessages, startConversation,
+    error, isBusy, isRunning, canSend, pendingToolCalls, pendingDesktopGroups, pendingUserActionsCount, codeProgress, liveImageBatches, contextUsage, receivedNotice, receivedMessages, startConversation,
     restoring, restoreError, restoreConversation, actOnQueue, queueAction, queueRows, parallelReplies, stopParallelReply, respondToParallelApproval,
     sendMessage, stopStreaming, respondToApproval, answerQuestion, retryDesktopLaunchForPending, cancelDesktopWait, clearError, openConversation, connectEvents, disconnectEvents,
     prepareDrafts, estimatePackageDimensions, restoreDesktopInput, refreshHistory, startManualAction, finishManualAction, forking, forkConversation,

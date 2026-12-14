@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 from typing import Any
 
 MAX_BUNDLE_COMPONENTS = 20
@@ -163,11 +164,43 @@ def validate_and_recompute_bundle_skus(sku_items: list[dict[str, Any]]) -> list[
         else:
             row["cost_cny"] = ""
 
+        # 组合 SKU 产品净重按子件产品净重相加派生（全部子件有净重时）。
+        prod_dims = dict(_record(row.get("product_dimensions")))
+        net_weights = [
+            _positive_decimal(_record(child.get("product_dimensions")).get("weight_kg"))
+            for child, _ in children
+        ]
+        all_have_net_weight = bool(net_weights) and all(value is not None for value in net_weights)
+        if all_have_net_weight:
+            total_net_weight = sum(
+                (w * qty for w, (_, qty) in zip(net_weights, children) if w is not None),
+                Decimal(0),
+            )
+            prod_dims["weight_kg"] = _format_decimal(total_net_weight)
+        else:
+            prod_dims["weight_kg"] = ""
+        if any(prod_dims.get(k) for k in (*_EDGE_FIELDS, "weight_kg")) or "product_dimensions" in row:
+            row["product_dimensions"] = {
+                field: _text(prod_dims.get(field))
+                for field in (*_EDGE_FIELDS, "weight_kg")
+            }
+
         # 重量默认按子件相加派生；weight_override=True 时保留人工微调重量。
+        # 若所有子件具备产品净重且当前组合毛重采用单包规则派生（origin="derived"），留给 derive_package_estimates 按单包重算，避免重复叠加子件包材。
         dims = dict(_record(row.get("package_dimensions")))
         weight_override = row.get("weight_override") is True
+        estimates = _record(row.get("package_estimates"))
+        weight_est = estimates.get("weight_kg") if isinstance(estimates.get("weight_kg"), dict) else {}
+        keep_derived_bundle_weight = (
+            not weight_override
+            and all_have_net_weight
+            and weight_est.get("origin") == "derived"
+            and _positive_decimal(dims.get("weight_kg")) is not None
+        )
         if weight_override and _positive_decimal(dims.get("weight_kg")) is not None:
             row["weight_override"] = True
+        elif keep_derived_bundle_weight:
+            row.pop("weight_override", None)
         else:
             row.pop("weight_override", None)
             weights = [_positive_decimal(_record(child.get("package_dimensions")).get("weight_kg")) for child, _ in children]
@@ -179,6 +212,13 @@ def validate_and_recompute_bundle_skus(sku_items: list[dict[str, Any]]) -> list[
                 dims["weight_kg"] = _format_decimal(total_weight)
             else:
                 dims["weight_kg"] = ""
+            if weight_est.get("origin") == "derived" and not all_have_net_weight:
+                next_est = dict(estimates)
+                next_est.pop("weight_kg", None)
+                if next_est:
+                    row["package_estimates"] = next_est
+                else:
+                    row.pop("package_estimates", None)
         row["package_dimensions"] = dims
 
         # 供应商参考库存取各子件可组成的最大完整套数。
@@ -301,6 +341,109 @@ def clear_bundle_edge_dimensions(row: dict[str, Any]) -> bool:
     return cleared
 
 
+def _round_cm(value: float) -> float:
+    return round(max(0.1, float(value)), 1)
+
+
+def bundle_package_bounds(
+    product: dict[str, Any],
+    sku: dict[str, Any],
+    *,
+    nestable: bool = False,
+    prefer_source: str = "product",
+) -> dict[str, Any] | None:
+    """根据子 SKU 已知三边计算组合 SKU 的内尺寸下界与可行装箱外形（不含包材余量）。
+
+    prefer_source="product" 时优先使用全部子件的 product_dimensions；不完整时回退到全部子件的 package_dimensions。
+    """
+    if not is_bundle_sku(sku):
+        return None
+    by_id = {
+        _text(row.get("id")): row
+        for row in (product.get("sku_items") or [])
+        if isinstance(row, dict) and _text(row.get("id"))
+    }
+    components = sku.get("bundle_components") or []
+    if not components:
+        return None
+
+    def _collect(field_key: str) -> list[tuple[float, float, float, int]] | None:
+        triples: list[tuple[float, float, float, int]] = []
+        for comp in components:
+            if not isinstance(comp, dict):
+                return None
+            child = by_id.get(_text(comp.get("sku_id")))
+            if not child:
+                return None
+            qty = int(comp.get("quantity") or 0)
+            if qty < 1:
+                return None
+            dims = _record(child.get(field_key))
+            vals = [_positive_decimal(dims.get(edge)) for edge in _EDGE_FIELDS]
+            if any(v is None for v in vals):
+                return None
+            ordered = sorted((float(v) for v in vals if v is not None), reverse=True)
+            triples.append((ordered[0], ordered[1], ordered[2], qty))
+        return triples
+
+    order = (
+        ("product_dimensions", "product"),
+        ("package_dimensions", "package"),
+    ) if prefer_source == "product" else (
+        ("package_dimensions", "package"),
+        ("product_dimensions", "product"),
+    )
+    items: list[tuple[float, float, float, int]] | None = None
+    source_kind = ""
+    for field_key, kind in order:
+        items = _collect(field_key)
+        if items:
+            source_kind = kind
+            break
+    if not items:
+        return None
+
+    total_units = sum(qty for _, _, _, qty in items)
+    max_l = max(l for l, _, _, _ in items)
+    max_w = max(w for _, w, _, _ in items)
+    max_h = max(h for _, _, h, _ in items)
+    total_vol = sum(qty * l * w * h for l, w, h, qty in items)
+    max_single_vol = max(l * w * h for l, w, h, _ in items)
+    eff_vol = max_single_vol if nestable else total_vol
+    h_lower = max(max_h, eff_vol / (max_l * max_w))
+    lower_sorted = sorted((max_l, max_w, h_lower), reverse=True)
+
+    stack_dims = sorted((max_l, max_w, sum(qty * h for _, _, h, qty in items)), reverse=True)
+    if nestable:
+        feasible_sorted = list(lower_sorted)
+        arrangement = "nestable"
+    else:
+        candidates = [
+            ("stack_shortest", stack_dims),
+            ("side_by_side_width", sorted((max_l, sum(qty * w for _, w, _, qty in items), max_h), reverse=True)),
+        ]
+        if total_units >= 2:
+            rows_half = math.ceil(total_units / 2)
+            candidates.append(
+                ("two_row_stack", sorted((max_l, 2.0 * max_w, rows_half * max_h), reverse=True))
+            )
+        arrangement, feasible_sorted = min(
+            candidates,
+            key=lambda pair: (pair[1][0] * pair[1][1] * pair[1][2], pair[1][0]),
+        )
+
+    return {
+        "source_kind": source_kind,
+        "nestable": bool(nestable),
+        "total_units": total_units,
+        "min_edges_cm": [_round_cm(v) for v in lower_sorted],
+        "min_volume_cm3": round(eff_vol, 1),
+        "feasible_cm": [_round_cm(v) for v in feasible_sorted],
+        "feasible_arrangement": arrangement,
+        "stack_upper_cm": [_round_cm(v) for v in stack_dims],
+    }
+
+
 def format_bundle_label(product: dict[str, Any], sku: dict[str, Any]) -> str:
     """生成易读的组合构成摘要，如：红色×1 + 蓝色×1。"""
     basis = build_bundle_basis(product, sku, compact=True)
@@ -316,6 +459,7 @@ __all__ = [
     "MAX_BUNDLE_COMPONENT_QUANTITY",
     "build_bundle_basis",
     "bundle_components_equal",
+    "bundle_package_bounds",
     "bundle_signature",
     "bundle_total_units",
     "clear_bundle_edge_dimensions",

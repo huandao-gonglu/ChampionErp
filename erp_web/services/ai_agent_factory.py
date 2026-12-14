@@ -21,7 +21,7 @@ from pydantic_ai import (
     UsageLimits,
     capture_run_messages,
 )
-from pydantic_ai.capabilities import HandleDeferredToolCalls, Hooks, PrepareTools, ToolSearch
+from pydantic_ai.capabilities import AbstractCapability, HandleDeferredToolCalls, Hooks, PrepareTools, ToolSearch
 from pydantic_ai.usage import RunUsage
 from .agent_run_storage import checkpoint_model_inputs, receive_user_updates
 from .ai_approval_policy import handle_configured_tool_approvals
@@ -80,6 +80,63 @@ from .ai_tool_bridge import (
 )
 from .ai_tool_registry import AiToolSet
 from .ai_tool_runtime import AiToolRuntime
+from .image_batch_service import ImageBatchStartedEvent, bind_image_batch_started_emitter
+
+
+_IMAGE_BATCH_TOOL_NAMES = frozenset({"image_edit", "image_translate", "run_code"})
+
+
+@dataclass
+class _ImageBatchProgressCapability(AbstractCapability[AiAgentDependencies]):
+    """在图片编辑/翻译工具建批后立即经原生 CapabilityEvent 推送 batch_id 给前端。"""
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[AiAgentDependencies],
+        *,
+        call: Any,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: Callable[[dict[str, Any]], Any],
+    ) -> Any:
+        del tool_def
+        if getattr(call, "tool_name", "") not in _IMAGE_BATCH_TOOL_NAMES:
+            return await handler(args)
+        loop = asyncio.get_running_loop()
+        raw_call_id = str(getattr(call, "tool_call_id", "") or "")
+        parent_call_id = (
+            raw_call_id.split("__", 1)[0]
+            if "__" in raw_call_id and getattr(call, "tool_name", "") != "run_code"
+            else raw_call_id
+        )
+        pending_tasks: list[asyncio.Task[Any]] = []
+
+        def notify(batch_id: str, draft_id: str = "") -> None:
+            event = ImageBatchStartedEvent(
+                parent_tool_call_id=parent_call_id,
+                batch_id=batch_id,
+                draft_id=draft_id,
+            )
+
+            def _schedule() -> None:
+                async def _emit() -> None:
+                    try:
+                        await ctx.emit(event)
+                    except Exception:
+                        pass
+
+                pending_tasks.append(loop.create_task(_emit()))
+
+            try:
+                loop.call_soon_threadsafe(_schedule)
+            except RuntimeError:
+                pass
+
+        with bind_image_batch_started_emitter(notify):
+            result = await handler(args)
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        return result
 
 
 _logger = logging.getLogger(__name__)
@@ -89,17 +146,6 @@ OutputValidator = Callable[[RunContext[AiAgentDependencies], OutputT], OutputT]
 ModelBindingFactory = Callable[..., PydanticModelBinding]
 
 
-def _deadline_reserve_reached(ctx: RunContext[AiAgentDependencies]) -> bool:
-    support = ctx.deps.tool_runtime.run_support
-    if support is None:
-        return False
-    # 在原生工具准备阶段保留收尾时间；不另建重试循环或超时状态机。
-    execution = ctx.deps.execution_context
-    if not hasattr(support, "deadline_reserve_seconds"):
-        support.deadline_reserve_seconds = min(90, execution.remaining_seconds() / 10)
-    return execution.remaining_seconds() < support.deadline_reserve_seconds
-
-
 def _prepare_tools_within_usage_limit(
     ctx: RunContext[AiAgentDependencies],
     tool_defs: list[ToolDefinition],
@@ -107,8 +153,6 @@ def _prepare_tools_within_usage_limit(
     """用原生使用量停用已耗尽的工具，保留最终输出工具供模型提交结果。"""
     limit = ctx.deps.tool_runtime.max_tool_calls
     if limit is not None and ctx.usage.tool_calls >= limit:
-        return []
-    if _deadline_reserve_reached(ctx):
         return []
     return tool_defs
 
@@ -127,7 +171,7 @@ class AiAgentExecutionProfile(Generic[OutputT]):
     toolset_id: str
     budget_profile: str
     permissions: frozenset[str]
-    timeout_seconds: float
+    timeout_seconds: float  # 单次模型或工具 I/O 时限，不限制 Agent 整轮运行时长。
     max_model_requests: int
     max_tool_calls: int
     max_tool_output_bytes: int
@@ -218,6 +262,7 @@ def _safe_agent_error(
     use_case_id: str = "",
     model_id: str = "",
     model_name: str = "",
+    domain_deadline_expired: bool = False,
 ) -> AiAgentExecutionError:
     correlation = {
         "conversation_id": conversation_id,
@@ -359,9 +404,16 @@ def _safe_agent_error(
             **correlation,
         )
     if isinstance(exc, (TimeoutError,)):
+        if domain_deadline_expired:
+            return AiAgentExecutionError(
+                "TASK_DEADLINE_EXCEEDED",
+                "领域操作截止时间已到，本次任务尚未完成。",
+                retryable=True,
+                **correlation,
+            )
         return AiAgentExecutionError(
-            "TASK_DEADLINE_EXCEEDED",
-            "AI Agent 总 deadline 已耗尽。",
+            "AI_REQUEST_TIMEOUT",
+            "AI 请求或工具等待超时，本次任务尚未完成。",
             retryable=True,
             **correlation,
         )
@@ -534,31 +586,41 @@ class AiAgentStreamSession(Generic[OutputT]):
             except Exception:
                 pass
 
+    @asynccontextmanager
+    async def _domain_deadline_scope(self) -> AsyncIterator[None]:
+        if self._execution_context.deadline_at is None:
+            yield
+            return
+        remaining = self._execution_context.remaining_seconds()
+        async with asyncio.timeout(max(0.0, float(remaining or 0.0))):
+            yield
+
     async def _stream(
         self,
         new_messages: list[ModelMessage],
     ) -> AsyncIterator[AgentStreamEvent | AgentRunResultEvent[Any]]:
         try:
-            # Provider timeout 通常只限制网络等待；原生流由总时限退出并负责关闭。
+            # 交互主对话不设整轮倒计时；仅显式携带 domain_deadline_seconds 的后台 focused Agent 施加静音截止保护。
             with bind_ai_conversation(self._conversation_id):
-                async with asyncio.timeout(self._execution_context.remaining_seconds()), self._agent.run_stream_events(
-                    None,
-                    message_history=[*self._message_history, *new_messages],
-                    deferred_tool_results=self._deferred_tool_results,
-                    conversation_id=self._conversation_id,
-                    run_id=self._execution_context.attempt_id,
-                    cancellation_token=current_cancellation_token(),
-                    deps=self._dependencies,
-                    usage=self._usage,
-                    usage_limits=UsageLimits(
-                        request_limit=self._profile.max_model_requests,
-                        tool_calls_limit=self._profile.max_tool_calls,
-                    ),
-                ) as native_events:
-                    async for event in native_events:
-                        if isinstance(event, AgentRunResultEvent):
-                            self._complete_with_result(event.result)
-                        yield event
+                async with self._domain_deadline_scope():
+                    async with self._agent.run_stream_events(
+                        None,
+                        message_history=[*self._message_history, *new_messages],
+                        deferred_tool_results=self._deferred_tool_results,
+                        conversation_id=self._conversation_id,
+                        run_id=self._execution_context.attempt_id,
+                        cancellation_token=current_cancellation_token(),
+                        deps=self._dependencies,
+                        usage=self._usage,
+                        usage_limits=UsageLimits(
+                            request_limit=self._profile.max_model_requests,
+                            tool_calls_limit=self._profile.max_tool_calls,
+                        ),
+                    ) as native_events:
+                        async for event in native_events:
+                            if isinstance(event, AgentRunResultEvent):
+                                self._complete_with_result(event.result)
+                            yield event
         except RunCancelled as exc:
             self.cancelled = True
             # 原生快照保留部分输出与已完成工具结果；悬空调用由框架在下轮修复。
@@ -580,6 +642,7 @@ class AiAgentStreamSession(Generic[OutputT]):
                 use_case_id=self._profile.use_case_id,
                 model_id=self._model_id,
                 model_name=self._model_name,
+                domain_deadline_expired=self._execution_context.expired(),
             )
             if self._run_support is not None:
                 summary = self._run_support.failure_summary()
@@ -676,15 +739,15 @@ class AiAgentFactory:
         base_settings = dict(base)
 
         def settings(ctx: RunContext[AiAgentDependencies]) -> ModelSettings:
-            remaining = ctx.deps.execution_context.bounded_timeout_seconds()
+            request_timeout = ctx.deps.execution_context.bounded_timeout_seconds()
             configured = base_settings.get("timeout")
             if isinstance(configured, (int, float)) and configured > 0:
-                remaining = min(remaining, float(configured))
-            current = ModelSettings(**{**base_settings, "timeout": remaining})
+                request_timeout = min(request_timeout, float(configured))
+            current = ModelSettings(**{**base_settings, "timeout": request_timeout})
             limit = ctx.deps.tool_runtime.max_tool_calls
             if limit is not None and limit - ctx.usage.tool_calls <= 1:
                 current["parallel_tool_calls"] = False
-            if allow_text_output and ((limit is not None and ctx.usage.tool_calls >= limit) or _deadline_reserve_reached(ctx)):
+            if allow_text_output and limit is not None and ctx.usage.tool_calls >= limit:
                 # 文本输出 Agent 在收尾时约束 tool_choice，避免模型继续调用历史里已隐藏的查询工具或空壳 run_code。
                 # 纯结构化输出 Agent 已由 PrepareTools 清空 function_tools，只保留 output_tools；
                 # 若显式传 ToolOrOutput(function_tools=[])，思考/不支持 required 的模型会被 SDK 视为强制 tool_choice 而抛 UserError。
@@ -755,6 +818,7 @@ class AiAgentFactory:
                       model_request=project_model_request),
                 HandleDeferredToolCalls(handler=handle_configured_tool_approvals),
                 PrepareTools(_prepare_tools_within_usage_limit),
+                _ImageBatchProgressCapability(),
                 *(build_python_capabilities(
                     toolset, max_tool_calls=profile.max_tool_calls, retries=profile.python_retries,
                     max_output_bytes=profile.max_tool_output_bytes,
@@ -781,6 +845,7 @@ class AiAgentFactory:
         business_scope: Mapping[str, str] | None = None,
         idempotency_context: Mapping[str, str] | None = None,
         timeout_seconds: float | None = None,
+        domain_deadline_seconds: float | None = None,
         model_override: Model | None = None,
     ) -> AiAgentRunOutcome[OutputT]:
         """执行 focused Agent，消费原生事件并返回结果；业务调用不创建会话。"""
@@ -792,7 +857,9 @@ class AiAgentFactory:
                 conversation_id=conversation_id, use_case_state=use_case_state,
                 output_validator=output_validator, actor_id=actor_id, tenant_id=tenant_id,
                 business_scope=business_scope, idempotency_context=idempotency_context,
-                timeout_seconds=timeout_seconds, model_override=model_override,
+                timeout_seconds=timeout_seconds,
+                domain_deadline_seconds=domain_deadline_seconds,
+                model_override=model_override,
             ) as session:
                 async for _event in session.events([ModelRequest(parts=[UserPromptPart(user_prompt)])]):
                     pass
@@ -825,6 +892,7 @@ class AiAgentFactory:
         business_scope: Mapping[str, str] | None = None,
         idempotency_context: Mapping[str, str] | None = None,
         timeout_seconds: float | None = None,
+        domain_deadline_seconds: float | None = None,
         model_override: Model | None = None,
     ) -> AsyncIterator[AiAgentStreamSession[OutputT]]:
         """协议无关的流式运行入口，装配语义与 ``run_sync`` 完全一致。
@@ -856,7 +924,8 @@ class AiAgentFactory:
         )
         effective_business_scope: dict[str, str] = dict(business_scope or {})
         execution_context = AiExecutionContext.create(
-            timeout_seconds=effective_timeout,
+            timeout_seconds=domain_deadline_seconds,
+            io_timeout_seconds=effective_timeout,
             budget_profile=profile.budget_profile,
             cancellation_check=check_cancellation,
             actor_id=actor_id,
@@ -961,6 +1030,7 @@ class AiAgentFactory:
                 use_case_id=profile.use_case_id,
                 model_id=binding_model_id,
                 model_name=binding_model_name,
+                domain_deadline_expired=execution_context.expired(),
             )
             if session is None and run_support is not None:
                 run_support.fail([], run_id, error={

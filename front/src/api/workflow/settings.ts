@@ -43,6 +43,16 @@ export async function fetchAiConfig(): Promise<AiPublicConfig> {
   return { raw: asRecord(data.config) }
 }
 
+export async function fetchCanvasAccountsStatus(): Promise<BackendCanvasAccountStatus> {
+  const response = await apiClient.get('/api/ai-config/canvas/status')
+  const data = asRecord(response.data)
+  ensureOk(data, '读取 Gemini Canvas 账号状态失败')
+  if (!isPlainRecord(data.canvas_status)) {
+    throw new Error('返回的 Gemini Canvas 账号状态格式无效')
+  }
+  return normalizeCanvasStatus(data.canvas_status)
+}
+
 export async function saveAiConfig(config: UnknownRecord): Promise<AiPublicConfig> {
   const prepared = { ...config }
   if (Array.isArray(config.ai_models)) prepared.ai_models = await Promise.all(config.ai_models.map(model => prepareLocalModel(asRecord(model))))

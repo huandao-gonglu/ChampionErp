@@ -50,7 +50,7 @@ class AiAgentDependencies:
         return self.execution_context.business_scope
 
     @property
-    def deadline_at(self) -> datetime:
+    def deadline_at(self) -> datetime | None:
         return self.execution_context.deadline_at
 
     @property

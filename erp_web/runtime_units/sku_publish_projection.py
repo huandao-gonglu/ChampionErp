@@ -12,6 +12,7 @@ from erp_web.schemas.category_grouping import (
     apply_listing_grouping_attributes, is_listing_grouping_attribute, listing_group_name,
 )
 from erp_web.product_model.bundle_model import build_bundle_basis, is_bundle_sku
+from erp_web.product_model.package_facts import pricing_package_dimensions
 from erp_web.product_model.sku_model import PACKAGE_FIELDS, record, selected_skus, sku_fingerprint, text
 from erp_web.product_model.sku_image_model import sku_image_asset
 from erp_web.services.pricing_service import has_official_commission
@@ -57,7 +58,10 @@ def sku_quote_errors(
         attributes = {**record(draft.get("attributes")), **record(record(row.get("attributes_by_target")).get(key))}
         if attributes.get("85") != evidence["brand_attribute"]:
             return ["品牌属性已变化，请重新查询官方佣金并应用售价"]
-    expected = {"cost_cny": fact.get("cost_cny"), **record(fact.get("package_dimensions"))}
+    expected = {
+        "cost_cny": fact.get("cost_cny"),
+        **pricing_package_dimensions(product if product is not None else {"sku_items": [fact]}, fact),
+    }
     shared = record(record(draft.get("pricing")).get("common"))
     own = record(record(row.get("pricing_overrides")).get("common"))
     for field in ("battery", "liquid"):

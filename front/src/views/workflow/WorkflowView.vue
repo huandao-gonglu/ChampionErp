@@ -1100,6 +1100,7 @@ watch(activeNav, key => {
                 @validity-change="productAttributesValid = $event"
                 @save="saveProductFacts"
                 @assign-upc="() => runProductMutationWithDraftSync(() => store.assignUpc())"
+                @confirm-measured="(payload) => runProductMutationWithDraftSync(() => store.confirmSkuPackageMeasured(payload.skuIds, payload.fields))"
               />
               <ProductVideoPanel
                 v-else

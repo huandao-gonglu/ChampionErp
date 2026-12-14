@@ -56,6 +56,13 @@ def handle_save_product(handler: JsonRequestHandler) -> None:
     )
 
 
+def handle_confirm_sku_package_measured(handler: JsonRequestHandler) -> None:
+    result, status = product_facade.confirm_sku_package_measured_payload(
+        validate_request_payload(handler.read_body(), endpoint=handler.path)
+    )
+    handler.send_json(result, status)
+
+
 def handle_load_product(handler: JsonRequestHandler) -> None:
     result, status = product_facade.load_product_payload(
         validate_request_payload(handler.read_body(), endpoint=handler.path)
@@ -163,6 +170,7 @@ POST_HANDLERS: dict[str, PostHandler] = {
     "/api/assign-upc": handle_assign_upc,
     "/api/upc-pool/import": handle_import_upcs,
     "/api/save-product": handle_save_product,
+    "/api/products/sku-package-confirm": handle_confirm_sku_package_measured,
     "/api/save-draft": handle_save_draft,
     "/api/drafts/bundle-sku": handle_save_draft_bundle_sku,
     "/api/load-product": handle_load_product,

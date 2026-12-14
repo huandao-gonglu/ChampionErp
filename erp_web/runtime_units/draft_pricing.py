@@ -12,6 +12,13 @@ from typing import Any, Protocol
 
 from erp_web.context import get_context
 from erp_web.product_model import mercadolibre_sales_condition_basis
+from erp_web.product_model.package_facts import (
+    PACKAGE_FIELDS,
+    estimated_package_fields,
+    package_endpoint_product,
+    package_field_state,
+    pricing_package_dimensions,
+)
 from erp_web.product_model.sku_model import compact_persisted_exchange_rates, selected_skus
 from erp_web.runtime_units.draft_publish_context import draft_for_publish_target
 from erp_web.runtime_units.market_capability_support import load_draft, raise_store_error
@@ -93,7 +100,7 @@ def _default_template(request: DraftPricingRequest, draft: dict[str, Any]) -> di
 
 
 def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[str, Any],
-             default_template: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+             default_template: dict[str, Any] | None = None, *, use_high_endpoint: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
     rows = {row["sku_id"]: row for row in draft.get("sku_items", [])}
     seen: set[str] = set()
     for update in getattr(request, "sku_updates", []):
@@ -172,7 +179,12 @@ def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[
                     "message": f"组合 SKU {row['sku_id']} 包含已停用或不存在的子 SKU（{bad}），请先调整组合或启用子 SKU。",
                 })
             sku_common["bundle_basis"] = build_bundle_basis(product, fact, compact=True)
-        facts = {"cost_cny": fact.get("cost_cny"), "battery": fact.get("battery", False), "liquid": fact.get("liquid", False), **(fact.get("package_dimensions") or {})}
+        pkg_dims = (
+            pricing_package_dimensions(product, fact)
+            if use_high_endpoint
+            else {field: str((fact.get("package_dimensions") or {}).get(field) or "") for field in PACKAGE_FIELDS}
+        )
+        facts = {"cost_cny": fact.get("cost_cny"), "battery": fact.get("battery", False), "liquid": fact.get("liquid", False), **pkg_dims}
         for field in ("cost_cny", "length_cm", "width_cm", "height_cm", "weight_kg"):
             value = facts.get(field)
             try:
@@ -216,9 +228,256 @@ def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[
     return items, {"common": common, "targets": templates, "template_source": source}, selected_targets
 
 
-def prepare_pricing_inputs(request: DraftPricingRequest, draft: dict[str, Any], product: dict[str, Any]):
+def prepare_pricing_inputs(
+    request: DraftPricingRequest,
+    draft: dict[str, Any],
+    product: dict[str, Any],
+    *,
+    use_high_endpoint: bool = True,
+):
     """按当前草稿与默认模板构造试算输入，不创建可应用预览。"""
-    return _prepare(request, draft, product, _default_template(request, draft))
+    return _prepare(request, draft, product, _default_template(request, draft), use_high_endpoint=use_high_endpoint)
+
+
+_SAME_TIER_PRICE_TOLERANCE = 0.01
+
+
+def _sku_field_origins(product: dict[str, Any], fact: dict[str, Any], fields: tuple[str, ...]) -> dict[str, str]:
+    by_id = {
+        str(row.get("id") or "").strip(): row
+        for row in (product.get("sku_items") or [])
+        if isinstance(row, dict)
+    }
+    origins: dict[str, str] = {}
+    for field in fields:
+        state = package_field_state(fact, field)
+        if state in {"ai", "derived", "supplier"}:
+            origins[field] = state
+        elif field == "weight_kg" and fact.get("bundle_components"):
+            child_origins = [
+                package_field_state(child, "weight_kg")
+                for comp in fact.get("bundle_components") or []
+                if isinstance(comp, dict)
+                and (child := by_id.get(str(comp.get("sku_id") or "").strip())) is not None
+            ]
+            hit = next((o for o in child_origins if o in {"ai", "derived", "supplier"}), "derived")
+            origins[field] = hit
+        else:
+            origins[field] = "derived"
+    return origins
+
+
+def _build_estimate_plan(
+    inputs: list[dict[str, Any]],
+    product: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """针对草稿内含估算包装的 SKU 构造下端点试算输入与元数据；Mercado 跳过远端下端点请求。"""
+    by_id = {
+        str(row.get("id") or "").strip(): row
+        for row in (product.get("sku_items") or [])
+        if isinstance(row, dict)
+    }
+    estimate_meta: dict[str, dict[str, Any]] = {}
+    for item in inputs:
+        sku_id = item["sku_id"]
+        fields = estimated_package_fields(product, sku_id)
+        if not fields:
+            continue
+        fact = by_id.get(sku_id) or {}
+        high_pkg = {f: str(item["input"].get(f) or "") for f in PACKAGE_FIELDS}
+        estimate_meta[sku_id] = {
+            "fields": list(fields),
+            "field_origins": _sku_field_origins(product, fact, fields),
+            "high_package": high_pkg,
+            "low_package": dict(high_pkg),
+        }
+    if not estimate_meta:
+        return [], {}
+
+    low_product = package_endpoint_product(product, "low")
+    low_by_id = {
+        str(row.get("id") or "").strip(): row
+        for row in (low_product.get("sku_items") or [])
+        if isinstance(row, dict)
+    }
+    for sku_id, meta in estimate_meta.items():
+        low_row = low_by_id.get(sku_id) or {}
+        low_dims = low_row.get("package_dimensions") if isinstance(low_row.get("package_dimensions"), dict) else {}
+        meta["low_package"] = {f: str(low_dims.get(f) or "") for f in PACKAGE_FIELDS}
+
+    has_non_mercado = any(
+        str(target.get("platform") or "").lower() != "mercadolibre"
+        for item in inputs
+        for target in item["input"].get("targets") or []
+    )
+    if not has_non_mercado:
+        return [], estimate_meta
+
+    low_inputs: list[dict[str, Any]] = []
+    for item in inputs:
+        sku_id = item["sku_id"]
+        non_mercado_targets = [
+            deepcopy(target)
+            for target in item["input"].get("targets") or []
+            if str(target.get("platform") or "").lower() != "mercadolibre"
+        ]
+        if not non_mercado_targets:
+            continue
+        low_row = low_by_id.get(sku_id) or {}
+        low_dims = low_row.get("package_dimensions") if isinstance(low_row.get("package_dimensions"), dict) else {}
+        low_common = deepcopy(item["input"]["common"])
+        for field in PACKAGE_FIELDS:
+            if low_dims.get(field) not in (None, ""):
+                low_common[field] = str(low_dims[field])
+        if sku_id in estimate_meta and "bundle_basis" in low_common and low_row.get("bundle_components"):
+            from erp_web.product_model.bundle_model import build_bundle_basis
+            low_common["bundle_basis"] = build_bundle_basis(low_product, low_row, compact=True)
+        low_inputs.append({
+            "sku_id": sku_id,
+            "input": {**low_common, "common": low_common, "targets": non_mercado_targets},
+        })
+    return low_inputs, estimate_meta
+
+
+def _quote_endpoint_summary(quote: dict[str, Any] | None, package_dict: dict[str, str]) -> dict[str, Any]:
+    if not isinstance(quote, dict):
+        return {
+            "package": dict(package_dict),
+            "route": "",
+            "warehouse_id": "",
+            "applied_price": {},
+            "shipping_cost_cny": None,
+            "is_loss": False,
+            "error": "缺少下端点报价结果",
+        }
+    basis = quote.get("calculation_basis") if isinstance(quote.get("calculation_basis"), dict) else {}
+    evidence = basis.get("shipping_evidence") if isinstance(basis.get("shipping_evidence"), dict) else {}
+    plan = evidence.get("fulfillment_plan") if isinstance(evidence.get("fulfillment_plan"), dict) else {}
+    route = str(
+        evidence.get("route")
+        or plan.get("route_name")
+        or ("手动运费" if quote.get("shipping_quote_mode") == "manual" else "")
+    )
+    warehouse_id = str(plan.get("publish_warehouse_id") or "")
+    applied = deepcopy(quote.get("applied_price")) if isinstance(quote.get("applied_price"), dict) else {}
+    err_msgs = [
+        str(err.get("message") if isinstance(err, dict) else err)
+        for err in (quote.get("errors") or [])
+        if err
+    ]
+    if quote.get("ok") is False and not err_msgs:
+        err_msgs.append("报价未成功")
+    return {
+        "package": dict(package_dict),
+        "route": route,
+        "warehouse_id": warehouse_id,
+        "applied_price": applied,
+        "shipping_cost_cny": quote.get("shipping_cost_cny"),
+        "is_loss": bool(quote.get("is_loss")),
+        "error": "；".join(dict.fromkeys(err_msgs)),
+    }
+
+
+def _attach_package_estimate_checks(
+    batch: dict[str, Any],
+    low_batch: dict[str, Any] | None,
+    estimate_meta: dict[str, dict[str, Any]],
+) -> None:
+    """将上端点报价与下端点报价对比，给估算 SKU 报价挂上 package_estimate_check（不改动 calculation_basis）。"""
+    if not estimate_meta:
+        return
+    low_by_sku_target: dict[tuple[str, str], dict[str, Any]] = {}
+    if isinstance(low_batch, dict):
+        for row in low_batch.get("items") or []:
+            sid = str(row.get("sku_id") or "")
+            res = row.get("result") if isinstance(row.get("result"), dict) else {}
+            for quote in res.get("results") or []:
+                if isinstance(quote, dict):
+                    low_by_sku_target[(sid, target_key(quote))] = quote
+
+    for row in batch.get("items") or []:
+        sid = str(row.get("sku_id") or "")
+        meta = estimate_meta.get(sid)
+        if not meta:
+            continue
+        res = row.get("result") if isinstance(row.get("result"), dict) else {}
+        for quote in res.get("results") or []:
+            if not isinstance(quote, dict):
+                continue
+            t_key = target_key(quote)
+            platform = str(quote.get("platform") or "").lower()
+            high_summary = _quote_endpoint_summary(quote, meta["high_package"])
+            if platform == "mercadolibre":
+                quote["package_estimate_check"] = {
+                    "status": "pending_review",
+                    "priced_endpoint": "high",
+                    "fields": list(meta["fields"]),
+                    "field_origins": dict(meta["field_origins"]),
+                    "tolerance_percent": round(_SAME_TIER_PRICE_TOLERANCE * 100, 2),
+                    "price_diff_percent": None,
+                    "reason": "Mercado 远端试算不重复请求下端点，按上端点保守报价并标待核定",
+                    "low": {
+                        "package": dict(meta["low_package"]),
+                        "route": "",
+                        "warehouse_id": "",
+                        "applied_price": {},
+                        "shipping_cost_cny": None,
+                        "is_loss": False,
+                        "error": "",
+                        "skipped_reason": "Mercado 远端试算不重复请求下端点",
+                    },
+                    "high": high_summary,
+                }
+                continue
+
+            low_quote = low_by_sku_target.get((sid, t_key))
+            low_summary = _quote_endpoint_summary(low_quote, meta["low_package"])
+            if high_summary["error"] or low_summary["error"]:
+                status = "pending_review"
+                diff_pct: float | None = None
+                reason = low_summary["error"] or high_summary["error"] or "存在端点报价异常，按上端点保守核价"
+            else:
+                same_route = high_summary["route"] == low_summary["route"]
+                same_wh = high_summary["warehouse_id"] == low_summary["warehouse_id"]
+                high_cur = str(high_summary["applied_price"].get("currency") or "")
+                low_cur = str(low_summary["applied_price"].get("currency") or "")
+                same_cur = bool(high_cur) and high_cur == low_cur
+                try:
+                    high_amt = float(high_summary["applied_price"].get("amount") or 0)
+                    low_amt = float(low_summary["applied_price"].get("amount") or 0)
+                except (TypeError, ValueError):
+                    high_amt, low_amt = 0.0, 0.0
+                denom = max(abs(high_amt), abs(low_amt))
+                diff_ratio = (abs(high_amt - low_amt) / denom) if denom > 0 else 0.0
+                diff_pct = round(diff_ratio * 100, 2)
+                same_price = same_cur and diff_ratio <= _SAME_TIER_PRICE_TOLERANCE
+                same_loss = high_summary["is_loss"] == low_summary["is_loss"]
+                locked = same_route and same_wh and same_price and same_loss
+                status = "locked" if locked else "pending_review"
+                if locked:
+                    reason = "上下端点渠道、发布仓与售价在容差（≤1%）内一致，档内锁定"
+                else:
+                    reasons: list[str] = []
+                    if not same_route:
+                        reasons.append(f"渠道变化（{low_summary['route']} → {high_summary['route']}）")
+                    if not same_wh:
+                        reasons.append(f"发布仓变化（{low_summary['warehouse_id']} → {high_summary['warehouse_id']}）")
+                    if not same_cur or not same_price:
+                        reasons.append(f"两端售价差 {diff_pct}%（{low_amt:g} → {high_amt:g} {high_cur}）")
+                    if not same_loss:
+                        reasons.append("两端盈亏状态不同")
+                    reason = "；".join(reasons)
+            quote["package_estimate_check"] = {
+                "status": status,
+                "priced_endpoint": "high",
+                "fields": list(meta["fields"]),
+                "field_origins": dict(meta["field_origins"]),
+                "tolerance_percent": round(_SAME_TIER_PRICE_TOLERANCE * 100, 2),
+                "price_diff_percent": diff_pct,
+                "reason": reason,
+                "low": low_summary,
+                "high": high_summary,
+            }
 
 
 def _validate_results(batch: dict[str, Any], inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -362,6 +621,7 @@ def price_draft(request: DraftPricingRequest, *, product_store: DraftPricingStor
         default_template = _default_template(request, draft)
         try:
             inputs, template, targets = _prepare(request, draft, product, default_template)
+            low_inputs, estimate_meta = _build_estimate_plan(inputs, product)
         except BusinessCapabilityError as exc:
             if restore and exc.code in {"PRICING_INPUT_INVALID", "PRICING_SKU_SELECTION_REQUIRED"}:
                 return {"applied": False, "preview_id": ""}
@@ -371,6 +631,7 @@ def price_draft(request: DraftPricingRequest, *, product_store: DraftPricingStor
     environment = _pricing_environment()
     # 普通保存、文案和预检不改变报价；版本快照仍保护本次操作的并发读写。
     binding = pricing_calculation_fingerprint({"draft_id": request.draft_id, "inputs": inputs,
+        "low_inputs": low_inputs, "estimate_meta": estimate_meta,
         "template": template, "config": config, "routing": routing, "environment": environment})
     cache = get_context().pricing_cache.previews
     restored_id = ""
@@ -389,6 +650,8 @@ def price_draft(request: DraftPricingRequest, *, product_store: DraftPricingStor
         batch = cached["batch"]
     else:
         batch = calculator({"items": inputs})
+        low_batch = calculator({"items": low_inputs}) if low_inputs else None
+        _attach_package_estimate_checks(batch, low_batch, estimate_meta)
     errors = _validate_results(batch, inputs)
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     pricing_rows, by_target = _build_pricing_rows(
@@ -503,6 +766,7 @@ def price_drafts_batch(
                 draft = deepcopy(original)
                 default_template = _default_template(single_req, draft)
                 inputs, template, targets = _prepare(single_req, draft, product, default_template)
+                low_inputs, estimate_meta = _build_estimate_plan(inputs, product)
         except BusinessCapabilityError as exc:
             details_errors = (exc.details or {}).get("errors")
             outcomes[draft_id] = {
@@ -525,6 +789,8 @@ def price_drafts_batch(
             "snapshot": snapshot,
             "default_template": default_template,
             "inputs": inputs,
+            "low_inputs": low_inputs,
+            "estimate_meta": estimate_meta,
             "template": template,
             "targets": targets,
         })
@@ -548,16 +814,30 @@ def price_drafts_batch(
             flat_inputs.extend(entry["inputs"])
             slices.append((start, len(flat_inputs)))
 
+        flat_low_inputs: list[dict[str, Any]] = []
+        low_slices: list[tuple[int, int]] = []
+        for entry in prepared:
+            l_start = len(flat_low_inputs)
+            flat_low_inputs.extend(entry["low_inputs"])
+            low_slices.append((l_start, len(flat_low_inputs)))
+
         session = (session_factory or PricingSession)()
         all_calculated = session.calculate_many([item["input"] for item in flat_inputs])
+        all_low_calculated = (
+            session.calculate_many([item["input"] for item in flat_low_inputs])
+            if flat_low_inputs
+            else []
+        )
         check_cancellation()
 
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         batch_id = uuid4().hex[:12]
-        for entry, (start, end) in zip(prepared, slices, strict=True):
+        for entry, (start, end), (l_start, l_end) in zip(prepared, slices, low_slices, strict=True):
             check_cancellation()
             draft_id = entry["draft_id"]
             inputs = entry["inputs"]
+            low_inputs = entry["low_inputs"]
+            estimate_meta = entry["estimate_meta"]
             targets = entry["targets"]
             template = entry["template"]
             draft_calculated = unify_yandex_warehouse(session, inputs, all_calculated[start:end])
@@ -578,10 +858,23 @@ def price_drafts_batch(
                     "ozon_discovery_ms": round(getattr(session.shipping.module, "ozon_discovery_ms", 0.0), 1),
                 },
             }
+            low_batch = None
+            if low_inputs:
+                draft_low_calculated = unify_yandex_warehouse(session, low_inputs, all_low_calculated[l_start:l_end])
+                low_batch = {
+                    "ok": True,
+                    "items": [
+                        {"sku_id": item["sku_id"], "result": result}
+                        for item, result in zip(low_inputs, draft_low_calculated, strict=True)
+                    ],
+                }
+            _attach_package_estimate_checks(batch, low_batch, estimate_meta)
             draft_routing = shared_routing if any(t.get("platform") == "yandex" for t in targets) else None
             binding = pricing_calculation_fingerprint({
                 "draft_id": draft_id,
                 "inputs": inputs,
+                "low_inputs": low_inputs,
+                "estimate_meta": estimate_meta,
                 "template": template,
                 "config": config,
                 "routing": draft_routing,

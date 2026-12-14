@@ -116,4 +116,41 @@ describe('WorkspaceTable 统一表格组件', () => {
     expect(wrapper.get('table').attributes('data-density')).toBe('comfortable')
     expect(wrapper.get('.ws-table-scroll').attributes('style')).toContain('max-height: 420px')
   })
+
+  it('连续滚动时将行锚点测量合并到单次动画帧，卸载时清理待执行帧', async () => {
+    let scheduled: FrameRequestCallback | null = null
+    const raf = vi.fn((cb: FrameRequestCallback) => {
+      scheduled = cb
+      return 42
+    })
+    const caf = vi.fn()
+    vi.stubGlobal('requestAnimationFrame', raf)
+    vi.stubGlobal('cancelAnimationFrame', caf)
+    try {
+      const position = { top: 0, left: 0 }
+      const wrapper = mount(WorkspaceTable, {
+        props: { caption: '长列表', position, maxHeight: '200px' },
+        slots: {
+          head: '<tr><th>名称</th></tr>',
+          default: '<tr data-row-key="r1"><td>行 1</td></tr><tr data-row-key="r2"><td>行 2</td></tr>',
+        },
+      })
+      const viewport = wrapper.get('.ws-table-scroll')
+      const querySpy = vi.spyOn(viewport.element, 'querySelectorAll')
+      Object.defineProperty(viewport.element, 'scrollTop', { value: 60, configurable: true })
+      await viewport.trigger('scroll')
+      Object.defineProperty(viewport.element, 'scrollTop', { value: 120, configurable: true })
+      await viewport.trigger('scroll')
+      expect(position.top).toBe(120)
+      expect(raf).toHaveBeenCalledTimes(1)
+      expect(querySpy).not.toHaveBeenCalled()
+      scheduled!(16)
+      expect(querySpy).toHaveBeenCalledTimes(1)
+      await viewport.trigger('scroll')
+      wrapper.unmount()
+      expect(caf).toHaveBeenCalledWith(42)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

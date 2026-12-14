@@ -39,6 +39,7 @@ from erp_web.services.chat_images import (
 )
 from erp_web.schemas.chat_conversations import is_global_id
 from erp_web.services.ai_code_mode import CodeProgressEvent
+from erp_web.services.image_batch_service import ImageBatchStartedEvent
 from erp_web.services.chat_conversation_service import (
     AcceptedChatInput, ChatConversationError as VercelUiProtocolError,
     ChatConversationRun, ChatConversationService, MAX_USER_TEXT_CHARS,
@@ -78,6 +79,17 @@ class _ErpVercelAIEventStream(VercelAIEventStream):
                     "active": event.active,
                     "tools": event.tools,
                     **({"fatal_errors": event.fatal_errors} if event.fatal_errors else {}),
+                },
+                transient=True,
+            )
+            return
+        if isinstance(event, ImageBatchStartedEvent):
+            yield DataChunk(
+                type="data-image-batch",
+                data={
+                    "tool_call_id": event.parent_tool_call_id,
+                    "batch_id": event.batch_id,
+                    "draft_id": event.draft_id,
                 },
                 transient=True,
             )

@@ -189,6 +189,7 @@ export const useWorkflowStore = defineStore('workflow', () => {
     saveCurrentDraft: combined.saveCurrentDraft,
     prepareDraftForSave: combined.prepareDraftForSave,
     assignUpc: combined.assignUpc,
+    confirmSkuPackageMeasured: combined.confirmSkuPackageMeasured,
     generateCopy: combined.generateCopy,
     generateImagePromptPack: combined.generateImagePromptPack,
     translateImages: combined.translateImages,

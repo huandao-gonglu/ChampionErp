@@ -560,3 +560,25 @@ def test_execution_context_bounds_cooperative_io_timeout() -> None:
     assert context.bounded_timeout_seconds(1, now=now) == pytest.approx(1)
     with pytest.raises(TimeoutError, match="deadline"):
         context.bounded_timeout_seconds(now=now + timedelta(seconds=4))
+
+
+def test_unlimited_agent_context_keeps_io_timeout_and_cancellation() -> None:
+    checks = []
+    context = AiExecutionContext.create(
+        timeout_seconds=None, io_timeout_seconds=25, budget_profile="test.chat",
+        cancellation_check=lambda: checks.append(True),
+    )
+    later = datetime.now(timezone.utc) + timedelta(days=1)
+    assert context.remaining_seconds(now=later) is None
+    assert not context.expired(now=later)
+    assert context.bounded_timeout_seconds(now=later) == 25
+    assert context.bounded_timeout_seconds(5, now=later) == 5
+    assert context.trace_payload()["deadline_at"] is None
+    assert checks == [True, True]
+
+    def cancelled():
+        raise RuntimeError("用户已停止")
+
+    from dataclasses import replace
+    with pytest.raises(RuntimeError, match="用户已停止"):
+        replace(context, cancellation_check=cancelled).bounded_timeout_seconds(now=later)

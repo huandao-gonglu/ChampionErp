@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from erp_web.schemas.publish_capabilities import ProductPublishValidateRequest, PublishValidationIssue
+from erp_web.schemas.product import ConfirmedEdgeEstimate
 
 
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
@@ -222,13 +223,21 @@ class DraftAttributeSku(TypedDict):
     sku_id: str
     name: str
     options: Annotated[dict[str, JsonValue], Field(description="该 SKU 的商品规格原文，按规格名称映射到值；编码等提取优先使用此字段。")]
+    product_dimensions: NotRequired[dict[str, JsonValue]]
+    product_dimension_basis: NotRequired[str]
+    packaging_profile: NotRequired[str]
+    resolved_packaging_profile: NotRequired[str]
     package_dimensions: dict[str, JsonValue]
+    package_field_states: NotRequired[dict[str, str]]
+    package_warnings: NotRequired[list[str]]
+    package_estimates: NotRequired[dict[str, ConfirmedEdgeEstimate]]
     stock: str
     attributes: dict[str, JsonValue]
     is_bundle: NotRequired[bool]
     total_units: NotRequired[int]
     weight_override: NotRequired[bool]
     bundle_components: NotRequired[list[dict[str, JsonValue]]]
+    bundle_package_bounds: NotRequired[dict[str, JsonValue]]
 
 
 class DraftAttributesReadResult(BaseModel):
@@ -240,7 +249,8 @@ class DraftAttributesReadResult(BaseModel):
     skus: list[DraftAttributeSku] = Field(default_factory=list)
     sku_count: int = Field(description="本次读取范围内的 SKU 总数，不受分页影响；提供 sku_ids 时为该指定范围数量，否则为全部已选启用 SKU 数量。")
     missing_stock_sku_count: int = Field(default=0, ge=0, description="本次读取范围内未填有效可售库存的 SKU 数量（不受 scope 或分页影响）。")
-    missing_package_sku_count: int = Field(default=0, ge=0, description="本次读取范围内缺少包装长/宽/高/重量任一正数项的 SKU 数量（不受 scope 或分页影响）。")
+    missing_package_sku_count: int = Field(default=0, ge=0, description="本次读取范围内缺少包装长/宽/高/重量任一正数项的 SKU 数量（不受 scope 或分页影响）。为零仅表示已填，不代表单位、净毛重及规格对应关系正确。")
+    suspicious_package_sku_count: int = Field(default=0, ge=0, description="本次读取范围内触发包装量级疑点的 SKU 数量（不受 scope 或分页影响）；scope=sku 的 package_warnings 给出原因。只作复核提示，不自动更正；为零也不代表已核实。")
     next_offset: int | None = Field(default=None, description="在同一 sku_ids 范围内继续分页的位置；null 表示已读完。")
 
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { computed, inject, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { routerKey } from 'vue-router'
-import { fetchAiConfig, loginCanvasAccount, logoutCanvasAccount, toggleCanvasAccount } from '@/api/workflow/settings'
+import { fetchCanvasAccountsStatus, loginCanvasAccount, logoutCanvasAccount, toggleCanvasAccount } from '@/api/workflow/settings'
 import { formatDateTime } from '@/utils/format'
 import type {
   BackendCanvasAccountStatus,
@@ -42,7 +42,7 @@ const FALLBACK_CANVAS_THINKING_LEVELS: BackendCanvasThinkingLevelOption[] = [
   },
 ]
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   model: UnknownRecord
   canvasStatus: BackendCanvasAccountStatus
   canvasImageModels?: BackendCanvasImageModelOption[]
@@ -53,7 +53,8 @@ const props = defineProps<{
   desktopReason: string
   locked: boolean
   isAdmin?: boolean
-}>()
+  active?: boolean
+}>(), { active: true, canvasImageModels: () => [], canvasThinkingLevels: () => [] })
 
 const router = inject(routerKey, undefined)
 
@@ -67,6 +68,64 @@ const emit = defineEmits<{
 const pendingAction = ref('')
 const feedback = ref<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
 const customModelMode = ref(false)
+const statusRefreshFailed = ref(false)
+let statusRequestSequence = 0
+let statusTimer: ReturnType<typeof setTimeout> | undefined
+let pollingEnabled = false
+let pollingInFlight = false
+
+function scheduleStatusRefresh() {
+  clearTimeout(statusTimer)
+  if (pollingEnabled && props.active !== false && document.visibilityState !== 'hidden') {
+    statusTimer = setTimeout(() => { void refreshStatusInBackground() }, 5000)
+  }
+}
+
+async function refreshStatusInBackground() {
+  if (!pollingEnabled || props.active === false || document.visibilityState === 'hidden') return
+  if (!pendingAction.value && !pollingInFlight) {
+    pollingInFlight = true
+    try { await reconcileCanvasStatusFromServer({ background: true }) }
+    finally { pollingInFlight = false }
+  }
+  scheduleStatusRefresh()
+}
+
+function stopStatusRefresh() {
+  pollingEnabled = false
+  statusRequestSequence += 1
+  clearTimeout(statusTimer)
+}
+
+function startStatusRefresh() {
+  pollingEnabled = true
+  scheduleStatusRefresh()
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    statusRequestSequence += 1
+    clearTimeout(statusTimer)
+  } else if (pollingEnabled) void refreshStatusInBackground()
+}
+
+// 操作回执优先于先前发出的后台查询，避免登录/退出后被旧状态覆盖。
+watch(pendingAction, () => { statusRequestSequence += 1 }, { flush: 'sync' })
+watch(() => props.active, active => {
+  statusRequestSequence += 1
+  clearTimeout(statusTimer)
+  if (active !== false && pollingEnabled) void refreshStatusInBackground()
+})
+onMounted(() => {
+  startStatusRefresh()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onActivated(startStatusRefresh)
+onDeactivated(stopStatusRefresh)
+onBeforeUnmount(() => {
+  stopStatusRefresh()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 
 const accounts = computed<BackendCanvasAccountSummary[]>(() => props.canvasStatus.accounts || [])
 const enabledAccounts = computed(() => accounts.value.filter(item => item.enabled !== false))
@@ -209,20 +268,28 @@ function requireDesktopOrRun(action: () => Promise<void>) {
   void action()
 }
 
-async function reconcileCanvasStatusFromServer(): Promise<BackendCanvasAccountStatus | null> {
+async function reconcileCanvasStatusFromServer(
+  options: { background?: boolean } = {},
+): Promise<BackendCanvasAccountStatus | null> {
+  const sequence = ++statusRequestSequence
   try {
-    const config = await fetchAiConfig()
-    const raw = config.raw?.canvas_status
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    const record = raw as Record<string, unknown>
-    const status: BackendCanvasAccountStatus = {
-      scope: typeof record.scope === 'string' ? record.scope : 'web_offline',
-      desktop_online: record.desktop_online === true,
-      accounts: Array.isArray(record.accounts) ? record.accounts as BackendCanvasAccountSummary[] : [],
+    const status = await fetchCanvasAccountsStatus()
+    if (sequence !== statusRequestSequence) return null
+    // 桌面端修图繁忙时偶发 RPC 超时会回落 desktop_online=false 且空列表；保留已有账号列表，避免闪空。
+    if (
+      options.background
+      && !status.desktop_online
+      && status.accounts.length === 0
+      && accounts.value.length > 0
+    ) {
+      statusRefreshFailed.value = true
+      return null
     }
     emit('accountsUpdated', status)
+    statusRefreshFailed.value = false
     return status
   } catch {
+    if (sequence === statusRequestSequence) statusRefreshFailed.value = true
     return null
   }
 }
@@ -550,6 +617,10 @@ function handleMaxConcurrencyChange(event: Event) {
           </button>
         </div>
       </div>
+
+      <p v-if="statusRefreshFailed" role="status" class="mt-2 text-xs text-amber-700 dark:text-amber-300">
+        账号状态暂未更新，正在自动重试。
+      </p>
 
       <div
         v-if="expiredAccounts.length"

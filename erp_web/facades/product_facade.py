@@ -47,6 +47,27 @@ def save_product_payload(body: dict[str, Any]) -> ApiResponse:
     }
 
 
+def confirm_sku_package_measured_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    products = get_context().products
+    try:
+        result = products.confirm_sku_package_measured(body)
+    except ValueError as exc:
+        message = str(exc)
+        status = 409 if "已更新" in message else 400
+        return {"ok": False, "error": message, "error_code": "SKU_PACKAGE_CONFIRM_FAILED"}, status
+    return {
+        "ok": True,
+        "product_id": result["product_id"],
+        "updated_at": result["updated_at"],
+        "changed_count": result["changed_count"],
+        "confirmed_field_count": result["confirmed_field_count"],
+        "sku_ids": result["sku_ids"],
+        "product": result["product"],
+        "productsIndex": products.load_products_index(),
+        "draftsIndex": products.load_draft_list_rows(scope="all"),
+    }, 200
+
+
 def load_product_payload(body: dict[str, Any]) -> ResponseWithStatus:
     products = get_context().products
     product = products.find_indexed_product(
@@ -253,6 +274,7 @@ def import_upcs_payload(body: dict[str, Any]) -> ResponseWithStatus:
 __all__ = [
     "assign_upc",
     "catalog_selection_payload",
+    "confirm_sku_package_measured_payload",
     "delete_draft_payload",
     "delete_products_payload",
     "duplicate_draft_payload",

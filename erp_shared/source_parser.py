@@ -251,15 +251,19 @@ def extract_1688_context_data(html: str) -> dict[str, Any]:
     for sku in skus:
         row = pack_by_id.get(sku["id"], {})
         try:
-            package_weight = f"{float(row["weight"]) / 1000:g}" if row.get("weight") is not None else ""
+            package_weight = f"{float(row['weight']) / 1000:g}" if row.get("weight") is not None else ""
         except (ValueError, TypeError):
             package_weight = ""
-        sku["package_dimensions"] = {
+        sku_pkg = {
             **{f"{key}_cm": str(row.get(key) if row.get(key) is not None else "") for key in ("length", "width", "height")},
             "weight_kg": package_weight,
         }
-    weight_kg = ""
-    dimensions_text = ""
+        sku["package_dimensions"] = sku_pkg
+        if any(sku_pkg.values()):
+            sku["package_dimensions_origin"] = "supplier"
+            sku["package_dimensions_source"] = "1688 件重尺"
+    package_weight_kg = ""
+    package_dimensions_text = ""
     for item in pack_rows:
         if not isinstance(item, dict):
             continue
@@ -268,8 +272,8 @@ def extract_1688_context_data(html: str) -> dict[str, Any]:
             weight_value = float(raw_weight)
         except (TypeError, ValueError):
             weight_value = 0.0
-        if weight_value > 0 and not weight_kg:
-            weight_kg = f"{weight_value / 1000:g}"
+        if weight_value > 0 and not package_weight_kg:
+            package_weight_kg = f"{weight_value / 1000:g}"
         dims = []
         for key in ["length", "width", "height"]:
             try:
@@ -278,9 +282,9 @@ def extract_1688_context_data(html: str) -> dict[str, Any]:
                 number = 0.0
             if number > 0:
                 dims.append(f"{number:g}")
-        if len(dims) == 3 and not dimensions_text:
-            dimensions_text = " x ".join(dims) + " cm"
-        if weight_kg and dimensions_text:
+        if len(dims) == 3 and not package_dimensions_text:
+            package_dimensions_text = " x ".join(dims) + " cm"
+        if package_weight_kg and package_dimensions_text:
             break
 
     prices = []
@@ -304,8 +308,10 @@ def extract_1688_context_data(html: str) -> dict[str, Any]:
         "skus": skus,
         "price": price,
         "currency": "CNY" if price else "",
-        "weight_kg": weight_kg,
-        "dimensions_text": dimensions_text,
+        "weight_kg": package_weight_kg,
+        "package_weight_kg": package_weight_kg,
+        "dimensions_text": "",
+        "package_dimensions_text": package_dimensions_text,
         "image_urls": list(dict.fromkeys([url for url in image_urls if url])),
         "main_image_urls": main_image_urls,
         "detail_url": str(description_fields.get("detailUrl") or "").strip(),

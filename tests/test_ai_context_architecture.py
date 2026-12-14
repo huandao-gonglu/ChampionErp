@@ -509,8 +509,14 @@ def test_online_changes_complete_on_submission_without_remote_job_wait():
 def test_online_completion_reuses_native_validation_without_another_agent_loop():
     """完成检查仅读原生回执，领域恢复和写入仍由既有工具执行。"""
     source = (ROOT / "erp_web/services/online_product_completion.py").read_text()
-    for required in ("ModelRetry", "UserPromptPart", "ToolReturnPart", "remaining_seconds"):
+    for required in ("ModelRetry", "UserPromptPart", "ToolReturnPart"):
         assert required in source
+    assert "remaining_seconds" not in source
+    factory = (ROOT / "erp_web/services/ai_agent_factory.py").read_text()
+    assert "_deadline_reserve_reached" not in factory
+    assert "if self._execution_context.deadline_at is None:" in factory
+    chat_service = (ROOT / "erp_web/services/global_agent_chat_service.py").read_text()
+    assert "domain_deadline_seconds" not in chat_service
     for forbidden in ("Agent(", "run_sync(", "run_stream", "sqlite3", "while ", "re.search", "re.match"):
         assert forbidden not in source
     chat = (ROOT / "erp_web/services/global_agent_chat_service.py").read_text()

@@ -421,4 +421,15 @@ describe('列表查询节奏和会话恢复', () => {
     expect(wrapper.text()).toContain('测试商品')
     expect(wrapper.get('[role="alert"]').text()).toContain('重试')
   })
+
+  it('输入防抖未生效前离开页面，再次挂载时搜索框回正为已生效条件', async () => {
+    wrapper = render(); await flushPromises()
+    const input = wrapper.get('input[aria-label="搜索任务号或商品"]')
+    await input.setValue('未提交词')
+    // 未满 300ms 即卸载，applied.q 仍为 ''。
+    wrapper.unmount()
+    wrapper = render(); await flushPromises()
+    expect((wrapper.get('input[aria-label="搜索任务号或商品"]').element as HTMLInputElement).value).toBe('')
+    expect(fetchTasks).toHaveBeenLastCalledWith(expect.objectContaining({ q: '' }))
+  })
 })

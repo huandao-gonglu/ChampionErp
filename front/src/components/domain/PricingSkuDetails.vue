@@ -58,6 +58,28 @@ const currency = computed(() => String(quote.value.listing_currency || props.ent
 const step = computed(() => currency.value === 'RUB' ? 100 : currency.value === 'MXN' ? 10 : 1)
 const factIssues = computed(() => pricingFactsIssues(props.entry.cost, props.entry.dimensions))
 const fresh = computed(() => !!props.entry.quote && !props.loading && !props.stale && !props.entry.errors.length && !factIssues.value.length)
+const estimateCheck = computed(() => props.entry.packageEstimateCheck)
+const originLabels: Record<string, string> = {
+  derived: '规则派生',
+  supplier: '供应商申报',
+  ai: 'AI 估算',
+}
+const fieldLabels: Record<string, string> = {
+  length_cm: '长',
+  width_cm: '宽',
+  height_cm: '高',
+  weight_kg: '毛重',
+}
+const estimateFieldSummary = computed(() => {
+  if (!estimateCheck.value) return ''
+  return estimateCheck.value.fields.map(field => {
+    const origin = estimateCheck.value?.field_origins?.[field] || 'ai'
+    return `${fieldLabels[field] || field}（${originLabels[origin] || origin}）`
+  }).join('、')
+})
+function formatEndpointPkg(pkg: Record<string, string>) {
+  return `${['length_cm', 'width_cm', 'height_cm'].map(k => pkg[k] || '—').join(' × ')} cm / ${pkg.weight_kg || '—'} kg`
+}
 const manualPricing = computed(() => !!overrides.value.manual_price || quote.value.pricing_mode === 'manual')
 const fees = computed(() => [
   { label: '采购成本', value: basis.value.cost_cny ?? props.entry.cost },
@@ -109,6 +131,31 @@ function adjustPrice(multiplier: number) {
       </p>
       <p v-if="Number(returnLoss.return_rate_percent) > 0" class="pricing-subtle mt-3 text-xs" data-testid="return-loss-detail">货损为本地预估：退货率 {{ returnLoss.return_rate_percent }}%，{{ returnLoss.return_disposition === 'resell' ? '退回再售（采购成本完整回收）' : '弃货' }}，每次损失 {{ money(returnLoss.single_loss_cny) }}。分摊＝退货率 ÷（1－退货率）× 每次损失；利润已扣除分摊金额。</p>
       <p class="pricing-subtle mt-3 text-xs">盈亏平衡估算（按本次费率）：{{ price(quote.minimum_price) }}</p>
+    </section>
+    <section v-if="fresh && estimateCheck" class="pricing-detail-section" data-testid="package-estimate-check-detail">
+      <div class="pricing-section-heading">
+        <h4>估算包装保守核价</h4>
+        <span class="pricing-tag" :class="estimateCheck.status === 'pending_review' ? 'pricing-tag-amber' : ''">{{ estimateCheck.status === 'pending_review' ? '待核定' : '档内锁定' }}</span>
+      </div>
+      <p class="pricing-subtle mt-2 text-xs">估算字段：{{ estimateFieldSummary }}</p>
+      <p v-if="estimateCheck.reason" class="mt-1.5 text-xs">{{ estimateCheck.reason }}</p>
+      <div class="mt-3 grid gap-2 text-xs">
+        <div class="rounded-lg border border-accent-200/80 bg-accent-50/70 p-2.5 dark:border-dark-700 dark:bg-dark-800/60">
+          <p class="font-semibold">上端点（本次核价采用）</p>
+          <p class="pricing-subtle mt-1">包装：{{ formatEndpointPkg(estimateCheck.high.package) }}</p>
+          <p class="pricing-subtle mt-0.5">渠道：{{ estimateCheck.high.route || '—' }}<span v-if="estimateCheck.high.warehouse_id"> · 仓 {{ estimateCheck.high.warehouse_id }}</span> · 售价 {{ price(estimateCheck.high.applied_price) }}</p>
+        </div>
+        <div class="rounded-lg border border-accent-200/80 bg-accent-50/70 p-2.5 dark:border-dark-700 dark:bg-dark-800/60">
+          <p class="font-semibold">下端点（判档对照）</p>
+          <p class="pricing-subtle mt-1">包装：{{ formatEndpointPkg(estimateCheck.low.package) }}</p>
+          <p v-if="estimateCheck.low.skipped_reason" class="pricing-subtle mt-0.5">{{ estimateCheck.low.skipped_reason }}</p>
+          <p v-else-if="estimateCheck.low.error" class="mt-0.5 text-amber-700 dark:text-amber-300">{{ estimateCheck.low.error }}</p>
+          <p v-else class="pricing-subtle mt-0.5">渠道：{{ estimateCheck.low.route || '—' }}<span v-if="estimateCheck.low.warehouse_id"> · 仓 {{ estimateCheck.low.warehouse_id }}</span> · 售价 {{ price(estimateCheck.low.applied_price) }}</p>
+        </div>
+      </div>
+      <div class="mt-3">
+        <button type="button" class="pricing-button text-xs" :disabled="loading" @click="emit('repair')">去商品确认实测</button>
+      </div>
     </section>
     <section v-if="fresh && Object.keys(commission).length" class="pricing-detail-evidence">
       <PhSealCheck :size="20" class="shrink-0 text-primary-600" /><div class="min-w-0 flex-1"><h4 class="text-sm font-semibold">{{ commissionSource }}</h4><p class="pricing-subtle mt-1 text-xs">已匹配当前类目与本次售价</p><details class="pricing-subtle mt-3 text-xs"><summary class="cursor-pointer">佣金查询依据</summary><p class="mt-2 break-all">类目：{{ commission.category_id || '—' }} · 查询时间：{{ formatDateTime(commission.quoted_at ? String(commission.quoted_at) : '', '—') }}</p><p v-if="commission.file_url" class="mt-2"><a class="underline" :href="String(commission.file_url)" target="_blank" rel="noopener noreferrer">查看官方费率表</a> · 生效日期：{{ commission.effective_from }}</p><p v-if="commission.category_page" class="mt-2"><a class="underline" :href="String(commission.category_page)" target="_blank" rel="noopener noreferrer">查看官方类目费率</a><a v-if="commission.pricing_page" class="ml-3 underline" :href="String(commission.pricing_page)" target="_blank" rel="noopener noreferrer">查看固定收费标准</a></p><p v-if="commission.scope" class="mt-2">适用范围：{{ commission.scope }} · 品牌规则：{{ commission.brand_rule }}</p><p v-if="commission.limitation" class="mt-2">{{ commission.limitation }}</p></details></div>

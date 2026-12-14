@@ -296,8 +296,8 @@ def deps(seconds=600, limit=240):
         execution_context=replace(_execution(), deadline_at=datetime.now(timezone.utc) + timedelta(seconds=seconds)))
 
 
-def test_completion_respects_budget_deadline_and_deferred_output():
-    for seconds, limit, usage in [(600, 2, 0), (20, 240, 0), (600, 240, 239)]:
+def test_completion_respects_budget_and_deferred_output_without_time_shortcut():
+    for seconds, limit, usage in [(600, 2, 0), (600, 240, 239)]:
         ctx = SimpleNamespace(deps=deps(seconds, limit), usage=RunUsage(tool_calls=usage), messages=transcript())
         assert validate_online_completion(ctx, "任务尚未完成") == "任务尚未完成"
     ctx = SimpleNamespace(deps=deps(), usage=RunUsage(), messages=transcript())
@@ -305,6 +305,9 @@ def test_completion_respects_budget_deadline_and_deferred_output():
     assert validate_online_completion(ctx, deferred) is deferred
     with pytest.raises(ModelRetry, match="1 个"):
         validate_online_completion(ctx, "仍需解锁，请下次继续")
+    ctx.deps = deps(seconds=20)
+    with pytest.raises(ModelRetry, match="1 个"):
+        validate_online_completion(ctx, "时间不够，下次继续")
 
 
 def test_native_output_retry_continues_tools_instead_of_ending_after_partial():

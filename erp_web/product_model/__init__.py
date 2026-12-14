@@ -14,7 +14,17 @@ from .common import (
     parse_dimensions_text,
     text_or_empty,
 )
-from .attribute_matching import source_package_dimensions
+from .attribute_matching import source_package_dimensions, source_product_dimensions
+from .package_facts import (
+    derive_package_estimates,
+    estimated_package_fields,
+    package_endpoint_product,
+    package_field_state,
+    pricing_package_dimensions,
+    resolve_packaging_profile,
+    sku_missing_unresolvable_package,
+    sku_package_states,
+)
 from .defaults import (
     default_collect_diagnostics,
     default_draft,
@@ -114,9 +124,18 @@ __all__ = [
     "normalize_platform_draft",
     "normalize_platforms",
     "normalize_product_model",
+    "derive_package_estimates",
+    "estimated_package_fields",
+    "package_endpoint_product",
+    "package_field_state",
     "parse_dimension_measurement",
     "parse_dimensions_text",
+    "pricing_package_dimensions",
+    "resolve_packaging_profile",
+    "sku_missing_unresolvable_package",
+    "sku_package_states",
     "source_package_dimensions",
+    "source_product_dimensions",
     "text_or_empty",
     "unresolved_required_category_attributes",
     "validate_category_precheck",

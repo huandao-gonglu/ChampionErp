@@ -1,10 +1,11 @@
 """商品 SKU 资料局部写入，字段缺省时保持原值。"""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 Identity = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Measurement = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
+PackagingProfileInput = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "manual"]
 
 
 class PackageDimensionsPatch(BaseModel):
@@ -25,6 +26,9 @@ class ProductSkuFactsChange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     sku_id: Identity
     cost_cny: Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)] | None = None
+    product_dimensions: PackageDimensionsPatch | None = None
+    product_dimension_basis: Annotated[str, Field(max_length=500)] | None = None
+    packaging_profile: PackagingProfileInput | None = None
     package_dimensions: PackageDimensionsPatch | None = None
     name: str | None = None
     options: dict[str, str] | None = None

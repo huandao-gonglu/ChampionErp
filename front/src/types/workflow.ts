@@ -94,6 +94,8 @@ export {
   type BackendDraftImageRef,
   type BackendImageBatchItemPayload,
   type BackendImageBatchSnapshot,
+  type BackendImagePreparationProgress,
+  type BackendImageBatchState,
   type BackendImagePresetSlotPayload,
   type BackendImageStylePresetPayload,
   type BackendImagePresetsConfigurationPayload,
@@ -398,6 +400,9 @@ export interface ProductSku extends UnknownRecord {
   supplier_stock: string
   image_asset_id: string
   barcode: string
+  product_dimensions?: Record<string, string>
+  product_dimension_basis?: string
+  packaging_profile?: 'auto' | 'soft_bag' | 'carton' | 'fragile' | 'retail_box' | 'manual'
   package_dimensions: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>
   battery?: boolean

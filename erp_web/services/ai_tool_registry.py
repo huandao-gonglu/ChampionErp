@@ -21,7 +21,7 @@ _DEADLINE_AWARE_ATTRIBUTE = "__ai_tool_deadline_aware__"
 
 
 def deadline_aware_tool_executor(executor: AiToolExecutor) -> AiToolExecutor:
-    """显式确认 executor 会把 context deadline 应用于全部阻塞调用。
+    """显式确认 executor 会把上下文的取消检查及 I/O 时限应用于全部阻塞调用。
 
     这是注册守卫，不是线程取消器。Runtime 不接受未声明该契约的真实 executor，
     避免把事后超时检测误认为可中止同步阻塞调用。

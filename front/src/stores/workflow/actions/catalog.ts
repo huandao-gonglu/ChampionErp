@@ -2,6 +2,7 @@ import { useListSessionsStore } from '@/stores/listSessions'
 import { draftContextTitle, draftListTitle } from '@/utils/draftDisplayTitle'
 import {
   claimProducts as claimProductsApi,
+  confirmSkuPackageMeasured as confirmSkuPackageMeasuredApi,
   deleteDraft as deleteDraftApi,
   deleteProducts as deleteProductsApi,
   duplicateDraft as duplicateDraftApi,
@@ -731,6 +732,26 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     }
   }
 
+  async function confirmSkuPackageMeasured(skuIds: string[], fields?: string[]) {
+    if (!product.value.productId || !skuIds.length) return
+    loading.value = true
+    setError('')
+    try {
+      const saved = await saveProductApi(product.value)
+      product.value = saved.product
+      applyMutationIndexes(saved)
+      const updatedAt = String((product.value.raw as { updated_at?: string } | undefined)?.updated_at || '').trim()
+      const result = await confirmSkuPackageMeasuredApi(product.value.productId, updatedAt, skuIds, fields)
+      product.value = result.product
+      applyMutationIndexes(result)
+      addLog(`已将 ${skuIds.length} 个 SKU 的包装尺寸确认为实测，核价将按实测值计算。`)
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : '确认为实测失败')
+    } finally {
+      loading.value = false
+    }
+  }
+
   async function assignUpc() {
     loading.value = true
     setError('')
@@ -845,6 +866,6 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip,
     claimProductsToDrafts,
     uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,
-    saveCurrentProduct, saveCurrentDraft, assignUpc, generateCopy, generateImagePromptPack, translateImages,
+    saveCurrentProduct, saveCurrentDraft, assignUpc, confirmSkuPackageMeasured, generateCopy, generateImagePromptPack, translateImages,
   }
 }

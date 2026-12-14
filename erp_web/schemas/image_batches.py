@@ -39,6 +39,28 @@ class ImageBatchSnapshot(TypedDict):
     image_set: NotRequired[ImageSetPlanPayload | None]
 
 
+class ImagePreparationProgress(TypedDict):
+    batch_id: str
+    draft_id: str
+    status: Literal[
+        "queued",
+        "needs_confirmation",
+        "needs_sku_visual_facts",
+        "kept",
+        "generated",
+        "failed",
+        "needs_selection",
+    ]
+    message: str
+    planned_count: int
+
+
+class ImageBatchState(TypedDict):
+    ok: bool
+    image_batch: ImageBatchSnapshot | None
+    image_preparation: ImagePreparationProgress | None
+
+
 class ImageBatchItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     index: int

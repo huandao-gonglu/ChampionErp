@@ -45,7 +45,7 @@ def _executor_error_details(
     """只公开显式安全错误；未知异常不得穿透工具边界。"""
 
     if isinstance(exc, TimeoutError):
-        return "TASK_DEADLINE_EXCEEDED", "工具执行超时。", True, None
+        return "TOOL_EXECUTION_TIMEOUT", "工具请求或等待超时。", True, None
     if isinstance(exc, AiToolExecutionError):
         return exc.code, str(exc), exc.retryable, exc.details
     if isinstance(exc, AiToolSchemaError):
@@ -57,7 +57,7 @@ class AiToolRuntime:
     """查找、校验、授权、去重并执行一个 ToolSet 中的调用。
 
     Runtime 不创建无法安全取消的后台线程。同步 executor 必须在注册时声明
-    cooperative deadline，并把 execution context 给出的 timeout 用于全部阻塞 I/O。
+    取消及 I/O 时限契约，并把 execution context 给出的 timeout 用于全部阻塞 I/O。
     """
 
     def __init__(
@@ -165,7 +165,7 @@ class AiToolRuntime:
             "ai_tool:" + command.tool_name,
             operation_id=execution.task_run_id,
             trigger="agent_tool",
-            deadline_at=execution.deadline_at.timestamp(),
+            deadline_at=execution.deadline_at.timestamp() if execution.deadline_at is not None else None,
             cancellation_check=execution.cancellation_check,
             max_operation_requests=40,
         ):
@@ -195,7 +195,7 @@ class AiToolRuntime:
                 self._error_result(
                     command,
                     code="TASK_DEADLINE_EXCEEDED",
-                    message="AI Task 总 deadline 已耗尽",
+                    message="领域操作截止时间已到",
                     retryable=True,
                 ),
                 cache_signature=False,

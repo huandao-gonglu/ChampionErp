@@ -262,4 +262,68 @@ def extract_measurements(html: str) -> tuple[str, str]:
 
     return dimensions, weight_kg
 
-__all__ = ['normalize_space', 'html_to_text', 'clean_price_number', 'normalize_image_url', 'extract_product_image_urls', 'upscale_amazon_image_url', 'extract_page_title', 'infer_product_from_title', 'extract_price_currency', 'inch_to_cm', 'ounce_to_kg', 'pound_to_kg', 'format_cm', 'extract_measurements']
+def extract_semantic_measurements(html: str) -> dict[str, str]:
+    """区分提取页面中的产品本体尺寸/净重与包装尺寸/毛重。"""
+    text = normalize_space(html_to_text(html))
+    raw = unescape(html)
+    search_text = normalize_space(f"{text} {raw}")
+
+    def _match_dim(patterns: list[str]) -> str:
+        for pattern in patterns:
+            match = re.search(pattern, search_text, flags=re.I)
+            if match:
+                values = [float(match.group(i).replace(",", ".")) for i in range(1, 4)]
+                unit = match.group(4).lower()
+                if unit in {"inches", "inch", "in"}:
+                    values = [inch_to_cm(value) for value in values]
+                return " x ".join(format_cm(value) for value in values) + " cm"
+        return ""
+
+    def _match_weight(patterns: list[str]) -> str:
+        for pattern in patterns:
+            match = re.search(pattern, search_text, flags=re.I)
+            if match:
+                value = float(match.group(1).replace(",", "."))
+                unit = match.group(2).lower()
+                if unit in {"grams", "gram", "g", "克"}:
+                    value = value / 1000
+                elif unit in {"ounces", "ounce", "oz"}:
+                    value = ounce_to_kg(value)
+                elif unit in {"pounds", "pound", "lbs", "lb", "磅"}:
+                    value = pound_to_kg(value)
+                return f"{value:.3f}".rstrip("0").rstrip(".")
+        return ""
+
+    product_dims = _match_dim([
+        r"(?:Product Dimensions|Item Dimensions|Product size|Assembled Dimensions|商品尺寸|产品尺寸|外观尺寸|机身尺寸)[^0-9]{0,80}([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(inches|inch|in|cm|centimeters|厘米)",
+        r'"(?:item_dimensions|product_dimensions)"[^{}]{0,300}?"length"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"width"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"height"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"unit"[^A-Za-z]{0,20}"?(inches|inch|in|cm|centimeters)',
+        r"(?:尺寸|规格)[^0-9]{0,30}([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(inches|inch|in|cm|centimeters|厘米)",
+    ])
+    package_dims = _match_dim([
+        r"(?:Package Dimensions|Package size|Shipping Dimensions|包装尺寸|包裹尺寸|物流尺寸)[^0-9]{0,80}([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(inches|inch|in|cm|centimeters|厘米)",
+        r'"package_dimensions"[^{}]{0,300}?"length"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"width"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"height"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"unit"[^A-Za-z]{0,20}"?(inches|inch|in|cm|centimeters)',
+    ])
+    if not product_dims and not package_dims:
+        product_dims = _match_dim([
+            r"([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(?:x|×|\*)\s*([0-9.,]+)\s*(inches|inch|in|cm|centimeters|厘米)",
+        ])
+
+    product_weight = _match_weight([
+        r"(?:Item Weight|Product Weight|商品重量|产品重量|净重)[^0-9]{0,80}([0-9.,]+)\s*(kilograms|kilogram|kg|grams|gram|g|ounces|ounce|oz|pounds|pound|lbs|lb|千克|克|磅)",
+        r'"(?:item_weight|product_weight)"[^{}]{0,200}?"value"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"unit"[^A-Za-z]{0,20}"?(kilograms|kilogram|kg|grams|gram|g|ounces|ounce|oz|pounds|pound|lbs|lb)',
+        r"([0-9.,]+)\s*(kilograms|kilogram|kg|grams|gram|g|ounces|ounce|oz|pounds|pound|lbs|lb|千克|克|磅)\s*(?:Item Weight|Product Weight|商品重量|产品重量)",
+    ])
+    package_weight = _match_weight([
+        r"(?:Package Weight|Shipping Weight|包装重量|毛重)[^0-9]{0,80}([0-9.,]+)\s*(kilograms|kilogram|kg|grams|gram|g|ounces|ounce|oz|pounds|pound|lbs|lb|千克|克|磅)",
+        r'"package_weight"[^{}]{0,200}?"value"[^0-9]{0,40}([0-9.]+)[^{}]{0,120}?"unit"[^A-Za-z]{0,20}"?(kilograms|kilogram|kg|grams|gram|g|ounces|ounce|oz|pounds|pound|lbs|lb)',
+        r"([0-9.,]+)\s*(kilograms|kilogram|kg|grams|gram|g|ounces|ounce|oz|pounds|pound|lbs|lb|千克|克|磅)\s*(?:Package Weight|Shipping Weight|包装重量)",
+    ])
+    return {
+        "product_dimensions": product_dims,
+        "package_dimensions": package_dims,
+        "product_weight_kg": product_weight,
+        "package_weight_kg": package_weight,
+    }
+
+
+__all__ = ['normalize_space', 'html_to_text', 'clean_price_number', 'normalize_image_url', 'extract_product_image_urls', 'upscale_amazon_image_url', 'extract_page_title', 'infer_product_from_title', 'extract_price_currency', 'inch_to_cm', 'ounce_to_kg', 'pound_to_kg', 'format_cm', 'extract_measurements', 'extract_semantic_measurements']

@@ -24,10 +24,14 @@ const props = defineProps<{
   showAssignUpc?: boolean
   assignUpcDisabled?: boolean
 }>()
-const emit = defineEmits<{ assignUpc: [] }>()
+const emit = defineEmits<{
+  assignUpc: []
+  confirmMeasured: [payload: { skuIds: string[]; fields?: string[] }]
+}>()
 
 const expanded = ref('')
 const skuFilter = ref<'all' | 'missing' | 'inactive'>('all')
+const showProductDimensions = ref(false)
 const preview = ref<{ url: string; name: string } | null>(null)
 const bundleDialogOpen = ref(false)
 const editingBundleId = ref('')
@@ -145,23 +149,98 @@ const batchFields = [
   ['width_cm', '包装宽 cm'],
   ['height_cm', '包装高 cm'],
   ['weight_kg', '包装重量 kg'],
+  ['product:length_cm', '产品长 cm'],
+  ['product:width_cm', '产品宽 cm'],
+  ['product:height_cm', '产品高 cm'],
+  ['product:weight_kg', '产品净重 kg'],
+  ['packaging_profile', '包装形态'],
   ['supplier_stock', '供应商库存'],
   ['battery', '含电池'],
   ['liquid', '含液体'],
 ]
+const productFields = [
+  ['length_cm', '产品长 cm'],
+  ['width_cm', '产品宽 cm'],
+  ['height_cm', '产品高 cm'],
+  ['weight_kg', '产品净重 kg'],
+] as const
 const fields = [
   ['length_cm', '包装长 cm'],
   ['width_cm', '包装宽 cm'],
   ['height_cm', '包装高 cm'],
   ['weight_kg', '包装重 kg'],
 ] as const
+const packagingProfileOptions = [
+  { value: 'auto', label: '自动' },
+  { value: 'soft_bag', label: '软袋/快递袋' },
+  { value: 'carton', label: '普通纸箱' },
+  { value: 'fragile', label: '易碎缓冲' },
+  { value: 'retail_box', label: '自带彩盒' },
+  { value: 'manual', label: '手动' },
+] as const
 
 const batchBoolean = computed(() => ['battery', 'liquid'].includes(batchField.value))
-const batchValid = computed(() => batchValue.value !== '' && (batchBoolean.value
-  ? ['true', 'false'].includes(batchValue.value)
-  : Number.isFinite(Number(batchValue.value)) && Number(batchValue.value) >= 0
-    && (!['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(batchField.value) || Number(batchValue.value) > 0)
-    && (batchField.value !== 'supplier_stock' || Number.isInteger(Number(batchValue.value)))))
+const batchProfile = computed(() => batchField.value === 'packaging_profile')
+const batchValid = computed(() => {
+  if (batchValue.value === '') return false
+  if (batchBoolean.value) return ['true', 'false'].includes(batchValue.value)
+  if (batchProfile.value) return packagingProfileOptions.some(opt => opt.value === batchValue.value)
+  const num = Number(batchValue.value)
+  if (!Number.isFinite(num) || num < 0) return false
+  const isMeasurement = ['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(batchField.value)
+    || batchField.value.startsWith('product:')
+  if (isMeasurement && num <= 0) return false
+  if (batchField.value === 'supplier_stock' && !Number.isInteger(num)) return false
+  return true
+})
+
+type PackageFieldState = 'measured' | 'derived' | 'supplier' | 'ai' | 'missing'
+
+function packageFieldState(row: ProductSku, key: string): PackageFieldState {
+  if (!isPositiveNumber(row.package_dimensions?.[key])) return 'missing'
+  const est = row.package_estimates?.[key]
+  if (est && Number(row.package_dimensions[key]) === est.suggested) {
+    return est.origin || 'ai'
+  }
+  return 'measured'
+}
+
+function packageStateLabel(state: PackageFieldState): string {
+  return ({
+    measured: '实测',
+    derived: '规则派生',
+    supplier: '供应商申报',
+    ai: 'AI 估算',
+    missing: '缺失',
+  })[state]
+}
+
+function rowHasActiveEstimates(row: ProductSku): boolean {
+  return fields.some(([key]) => {
+    const state = packageFieldState(row, key)
+    return state === 'derived' || state === 'supplier' || state === 'ai'
+  })
+}
+
+function setProductDimension(row: ProductSku, key: string, value: string) {
+  if (!row.product_dimensions) row.product_dimensions = {}
+  row.product_dimensions[key] = value
+}
+
+function confirmFieldMeasured(row: ProductSku, fieldKey: string) {
+  emit('confirmMeasured', { skuIds: [row.id], fields: [fieldKey] })
+}
+
+function confirmRowMeasured(row: ProductSku) {
+  const targetFields = fields
+    .map(([key]) => key)
+    .filter(key => {
+      const state = packageFieldState(row, key)
+      return state === 'derived' || state === 'supplier' || state === 'ai'
+    })
+  if (!targetFields.length) return
+  emit('confirmMeasured', { skuIds: [row.id], fields: targetFields })
+}
 
 function isPositiveNumber(value: unknown) {
   const text = String(value ?? '').trim()
@@ -225,7 +304,12 @@ watch(() => props.focusSkuId, async id => {
 function applyBatch() {
   if (props.disabled || !batchValid.value || !selected.value.length) return
   for (const row of rows.value.filter(row => selected.value.includes(row.id))) {
-    if (['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(batchField.value)) {
+    if (batchField.value.startsWith('product:')) {
+      const key = batchField.value.slice('product:'.length)
+      setProductDimension(row, key, String(batchValue.value))
+    } else if (batchField.value === 'packaging_profile') {
+      row.packaging_profile = batchValue.value as ProductSku['packaging_profile']
+    } else if (['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(batchField.value)) {
       row.package_dimensions[batchField.value] = String(batchValue.value)
     } else {
       row[batchField.value] = batchBoolean.value ? batchValue.value === 'true' : String(batchValue.value)
@@ -296,6 +380,15 @@ function add() {
 
       <div class="flex flex-wrap items-center gap-2">
         <button
+          type="button"
+          class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1 text-xs"
+          :aria-pressed="showProductDimensions"
+          data-testid="toggle-product-dimensions"
+          @click="showProductDimensions = !showProductDimensions"
+        >
+          {{ showProductDimensions ? '隐藏产品本体尺寸' : '显示产品本体尺寸' }}
+        </button>
+        <button
           v-if="showAssignUpc"
           type="button"
           class="btn btn-outline !min-h-8 !rounded-xl !px-3 !py-1 text-xs"
@@ -352,6 +445,10 @@ function add() {
         <option value="true">是</option>
         <option value="false">否</option>
       </select>
+      <select v-else-if="batchProfile" v-model="batchValue" class="input h-8 !w-auto !rounded-lg !py-0 text-xs" aria-label="批量设置值">
+        <option value="">请选择包装形态</option>
+        <option v-for="opt in packagingProfileOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+      </select>
       <input
         v-else
         v-model="batchValue"
@@ -386,8 +483,12 @@ function add() {
             <th class="min-w-48 px-2 py-2.5">名称 / 规格</th>
             <th class="w-28 px-1.5 py-2.5">采购成本 CNY</th>
             <th class="w-24 px-1.5 py-2.5">供应商库存</th>
-            <th v-for="field in fields" :key="field[0]" class="w-24 px-1.5 py-2.5">{{ field[1] }}</th>
-            <th class="w-20 px-2 py-2.5 text-right">详情</th>
+            <template v-if="showProductDimensions">
+              <th v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 px-1.5 py-2.5">{{ field[1] }}</th>
+            </template>
+            <th class="w-28 px-1.5 py-2.5">包装形态</th>
+            <th v-for="field in fields" :key="field[0]" class="w-28 px-1.5 py-2.5">{{ field[1] }}</th>
+            <th class="w-24 px-2 py-2.5 text-right">详情</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-accent-200/70 dark:divide-dark-700/70">
@@ -466,7 +567,32 @@ function add() {
               <td class="w-24 px-1.5 py-2">
                 <input v-model="row.supplier_stock" class="input h-8 !rounded-lg !py-0 text-xs tabular-nums" aria-label="供应商库存" :disabled="disabled" />
               </td>
-              <td v-for="field in fields" :key="field[0]" class="w-24 px-1.5 py-2">
+              <template v-if="showProductDimensions">
+                <td v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 px-1.5 py-2">
+                  <input
+                    :value="row.product_dimensions?.[field[0]] ?? ''"
+                    class="input h-8 !rounded-lg !py-0 text-xs tabular-nums"
+                    type="number"
+                    min="0"
+                    step="any"
+                    :aria-label="field[1]"
+                    :disabled="disabled || (isBundleRow(row) && field[0] === 'weight_kg')"
+                    @input="setProductDimension(row, field[0], ($event.target as HTMLInputElement).value)"
+                  />
+                </td>
+              </template>
+              <td class="w-28 px-1.5 py-2">
+                <select
+                  :value="row.packaging_profile || 'auto'"
+                  class="input h-8 !rounded-lg !py-0 text-xs"
+                  aria-label="包装形态"
+                  :disabled="disabled"
+                  @change="row.packaging_profile = ($event.target as HTMLSelectElement).value as ProductSku['packaging_profile']"
+                >
+                  <option v-for="opt in packagingProfileOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
+              </td>
+              <td v-for="field in fields" :key="field[0]" class="w-28 px-1.5 py-2">
                 <input
                   v-model="row.package_dimensions[field[0]]"
                   class="input h-8 !rounded-lg !py-0 text-xs tabular-nums"
@@ -482,18 +608,44 @@ function add() {
                   v-if="isBundleRow(row) && field[0] === 'weight_kg'"
                   class="mt-0.5 block text-caption leading-tight text-accent-500 dark:text-accent-400"
                 >
-                  {{ row.weight_override ? '手动微调' : '自动求和' }}
+                  {{ row.weight_override ? '手动微调' : packageFieldState(row, field[0]) === 'derived' ? '单包派生' : '自动求和' }}
                 </small>
-                <small
-                  v-if="row.package_estimates?.[field[0]] && Number(row.package_dimensions[field[0]]) === row.package_estimates[field[0]].suggested"
-                  class="mt-0.5 block text-caption leading-tight text-accent-500 dark:text-accent-400"
-                  :title="row.package_estimates[field[0]].basis"
-                >
-                  估算 {{ row.package_estimates[field[0]].low }}–{{ row.package_estimates[field[0]].high }}
-                </small>
+                <div class="mt-0.5 flex flex-wrap items-center gap-1 text-caption leading-tight">
+                  <span
+                    :class="packageFieldState(row, field[0]) === 'measured'
+                      ? 'text-primary-700 dark:text-primary-300'
+                      : packageFieldState(row, field[0]) === 'missing'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-amber-700 dark:text-amber-300'"
+                    :title="row.package_estimates?.[field[0]]?.basis"
+                    :data-testid="`pkg-state-${row.id}-${field[0]}`"
+                  >
+                    {{ packageStateLabel(packageFieldState(row, field[0])) }}<template v-if="packageFieldState(row, field[0]) !== 'measured' && packageFieldState(row, field[0]) !== 'missing' && row.package_estimates?.[field[0]]"> {{ row.package_estimates[field[0]].low }}–{{ row.package_estimates[field[0]].high }}</template>
+                  </span>
+                  <button
+                    v-if="packageFieldState(row, field[0]) !== 'measured' && packageFieldState(row, field[0]) !== 'missing'"
+                    type="button"
+                    class="underline text-primary-700 hover:text-primary-900 dark:text-primary-300"
+                    :disabled="disabled"
+                    :data-testid="`confirm-measured-${row.id}-${field[0]}`"
+                    @click="confirmFieldMeasured(row, field[0])"
+                  >
+                    确认为实测
+                  </button>
+                </div>
               </td>
               <td class="whitespace-nowrap px-2 py-2 text-right">
                 <div class="inline-flex items-center gap-1">
+                  <button
+                    v-if="rowHasActiveEstimates(row)"
+                    type="button"
+                    class="btn btn-outline !h-7 !rounded-lg !px-2 !py-0 text-caption"
+                    :disabled="disabled"
+                    :data-testid="`confirm-row-measured-${row.id}`"
+                    @click="confirmRowMeasured(row)"
+                  >
+                    整行实测
+                  </button>
                   <button
                     v-if="isBundleRow(row)"
                     type="button"
@@ -530,7 +682,7 @@ function add() {
               </td>
             </tr>
             <tr v-if="expanded === row.id">
-              <td colspan="11" class="bg-accent-50/70 p-4 dark:bg-dark-950/70">
+              <td :colspan="showProductDimensions ? 16 : 12" class="bg-accent-50/70 p-4 dark:bg-dark-950/70">
                 <div class="grid gap-3 md:grid-cols-3">
                   <SkuImagePicker v-model="row.image_asset_id" :images="images" :disabled="disabled" :label="`${row.name} 的图片`" />
                   <label class="block text-xs font-medium text-accent-700 dark:text-accent-200">

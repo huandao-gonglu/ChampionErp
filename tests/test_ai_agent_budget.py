@@ -21,32 +21,59 @@ from erp_web.services.ai_tool_registry import AiToolSet, deadline_aware_tool_exe
 from tests.test_category_match_agent_service import factory_for
 
 
-def test_total_deadline_closes_a_model_stream_that_keeps_producing_chunks():
+def test_active_model_stream_is_not_stopped_by_the_request_timeout():
+    """请求超时交给 Provider，持续产出内容的整轮运行不设墙钟截止时间。"""
     chunks = []
     closed = []
 
     async def stream(messages, info):
+        assert info.model_settings["timeout"] == pytest.approx(0.03)
         try:
-            for index in range(50):
+            for index in range(6):
                 chunks.append(index)
                 yield "继续生成"
                 await asyncio.sleep(0.02)
         finally:
             closed.append(True)
 
-    factory = factory_for(FunctionModel(stream_function=stream))
+    factory_for(FunctionModel(stream_function=stream)).run_sync(
+        profile=AiAgentExecutionProfile(
+            use_case_id="test.budget", output_type=str, toolset_id="test.stream",
+            permissions=frozenset(), budget_profile="test.budget", timeout_seconds=0.03,
+            max_model_requests=2, max_tool_calls=1, max_tool_output_bytes=4096,
+        ),
+        instructions="持续返回文本。", user_prompt="完成持续输出。",
+        toolset=AiToolSet("test.stream", {}),
+    )
+    assert chunks == list(range(6))
+    assert closed == [True]
+
+
+def test_focused_agent_domain_deadline_closes_stream_with_deadline_exceeded():
+    """显式传入 domain_deadline_seconds 的后台 focused Agent 到达截止后立即中止流并返回 TASK_DEADLINE_EXCEEDED。"""
+    closed = []
+
+    async def slow_stream(messages, info):
+        try:
+            for index in range(10):
+                yield f"chunk-{index}"
+                await asyncio.sleep(0.05)
+        finally:
+            closed.append(True)
+
     with pytest.raises(AiAgentExecutionError) as captured:
-        factory.run_sync(
+        factory_for(FunctionModel(stream_function=slow_stream)).run_sync(
             profile=AiAgentExecutionProfile(
-                use_case_id="test.budget", output_type=str, toolset_id="test.deadline",
-                permissions=frozenset(), budget_profile="test.budget", timeout_seconds=0.12,
+                use_case_id="test.focused", output_type=str, toolset_id="test.deadline",
+                permissions=frozenset(), budget_profile="test.focused", timeout_seconds=5,
                 max_model_requests=2, max_tool_calls=1, max_tool_output_bytes=4096,
             ),
-            instructions="持续返回文本。", user_prompt="测试总时限。",
+            instructions="持续返回文本。", user_prompt="测试领域截止。",
             toolset=AiToolSet("test.deadline", {}),
+            domain_deadline_seconds=0.04,
         )
     assert captured.value.code == "TASK_DEADLINE_EXCEEDED"
-    assert 0 < len(chunks) < 50
+    assert captured.value.retryable is True
     assert closed == [True]
 
 

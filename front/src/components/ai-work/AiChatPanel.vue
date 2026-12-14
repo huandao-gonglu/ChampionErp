@@ -205,6 +205,7 @@ onBeforeUnmount(() => { disposed = true; resizeObserver?.disconnect() })
               <AiMessageList
                 :messages="turn.messages" :pending-tool-calls="turn.reply?.pending_tool_calls ?? chatStore.pendingToolCalls"
                 :code-progress="turn.reply ? undefined : chatStore.codeProgress"
+                :live-image-batches="turn.reply ? undefined : chatStore.liveImageBatches"
                 :active="turn.active" :allow-branch="!turn.reply && !chatStore.canStop && !chatStore.forking" @branch="chatStore.forkConversation"
               />
               <template v-if="turn.reply && turn.messages.at(-1)?.id === turn.reply.messages.at(-1)?.id">

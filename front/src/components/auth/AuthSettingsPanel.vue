@@ -2523,6 +2523,7 @@ function switchSection(next: AuthSettingsTab) {
                 <span role="status" class="muted">{{ batch.pending ? '正在检测图像编辑…' : batch.error || asRecord(batch.results.image_edit).error || batch.summary || capabilityStatus('image_edit') }}</span>
               </div>
               <GeminiCanvasSettingsCard
+                :active="activeAuthSettingsTab === 'ai_models'"
                 :model="selectedAiModel"
                 :canvas-status="canvasStatus"
                 :canvas-image-models="canvasImageModels"

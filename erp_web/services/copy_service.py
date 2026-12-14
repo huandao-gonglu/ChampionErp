@@ -517,6 +517,7 @@ def generate_copy(
             instructions=prompt_pair["system"],
             user_prompt=prompt_pair["user"],
             toolset=COPY_TOOLSET,
+            domain_deadline_seconds=COPY_TIMEOUT_SECONDS,
             business_scope={
                 "product_id": str(product.get("product_id") or ""),
                 "draft_id": str(product.get("current_draft_id") or ""),

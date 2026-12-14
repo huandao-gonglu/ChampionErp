@@ -56,6 +56,7 @@ from erp_shared.html import (
     pound_to_kg,
     format_cm,
     extract_measurements,
+    extract_semantic_measurements,
 )
 
 

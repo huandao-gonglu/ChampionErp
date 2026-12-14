@@ -53,6 +53,17 @@ function status(entry: SkuPricingEntry) {
   if (props.stale) return '等待重新核价'
   return ({ pending: '待核价', error: '核价异常', loss: '亏损', applied: '已应用', preview: '未应用' })[entry.status]
 }
+function estimateCheck(entry: SkuPricingEntry) {
+  return showQuote(entry) ? entry.packageEstimateCheck : null
+}
+function groupEstimateCheck(group: SkuPricingEntry[]) {
+  return group.map(estimateCheck).find(item => item?.status === 'pending_review')
+    || group.map(estimateCheck).find(Boolean)
+    || null
+}
+function formatPackageLine(pkg: Record<string, unknown>) {
+  return ['length_cm', 'width_cm', 'height_cm'].map(key => pkg[key] || '—').join(' × ')
+}
 </script>
 
 <template>
@@ -80,13 +91,14 @@ function status(entry: SkuPricingEntry) {
           <tr v-for="(entry, index) in group" :key="entry.key" :data-sku-id="entry.row.sku_id" :data-target-key="entry.target.targetKey">
             <th v-if="index === 0" :rowspan="group.length" scope="rowgroup" class="pricing-sku-cell">
               <p class="font-semibold">{{ entry.name }}</p><p class="pricing-subtle mt-1 break-all text-caption">{{ entry.row.sku || entry.row.sku_id }}</p>
-              <p class="mt-5 text-xs font-normal">采购 {{ money(entry.cost) }}</p><p class="pricing-subtle mt-2 whitespace-nowrap text-caption">{{ ['length_cm', 'width_cm', 'height_cm'].map(key => entry.dimensions[key] || '—').join(' × ') }} cm</p><p class="pricing-subtle mt-1.5 text-caption">{{ entry.dimensions.weight_kg || '—' }} kg</p>
-              <button v-if="factIssues(entry).length" type="button" class="pricing-tag pricing-tag-amber mt-2" :disabled="loading" @click="emit('repair', entry)">补充资料</button><span v-else class="pricing-tag mt-2">资料完整</span>
+              <p class="mt-5 text-xs font-normal">采购 {{ money(entry.cost) }}</p><p class="pricing-subtle mt-2 whitespace-nowrap text-caption">{{ formatPackageLine(entry.dimensions) }} cm</p><p class="pricing-subtle mt-1.5 text-caption">{{ entry.dimensions.weight_kg || '—' }} kg</p>
+              <p v-if="groupEstimateCheck(group)" class="mt-1.5 whitespace-nowrap text-caption text-amber-700 dark:text-amber-300" data-testid="pricing-high-endpoint">按上端点 {{ formatPackageLine(groupEstimateCheck(group)!.high.package) }} cm / {{ groupEstimateCheck(group)!.high.package.weight_kg || '—' }} kg 核价</p>
+              <button v-if="factIssues(entry).length" type="button" class="pricing-tag pricing-tag-amber mt-2" :disabled="loading" @click="emit('repair', entry)">补充资料</button><span v-else-if="groupEstimateCheck(group)?.status === 'pending_review'" class="pricing-tag pricing-tag-amber mt-2" :title="groupEstimateCheck(group)?.reason" data-testid="pricing-pending-review-badge">待核定</span><span v-else-if="groupEstimateCheck(group)?.status === 'locked'" class="pricing-tag mt-2" :title="groupEstimateCheck(group)?.reason" data-testid="pricing-locked-badge">估算·档内锁定</span><span v-else class="pricing-tag mt-2">资料完整</span>
             </th>
             <td><p class="font-medium">{{ marketName(entry.target) }}</p><p class="pricing-subtle mt-1 text-caption">{{ marketSite(entry.target) }}</p></td>
             <td><template v-if="showQuote(entry)"><p class="whitespace-nowrap">{{ money(shippingCostCny(entry.quote || {})) }}</p><p class="pricing-subtle mt-1 text-caption">CNY · {{ entry.quote?.shipping_quote_mode === 'auto' ? '自动' : '手动' }}</p><p v-if="logistics(entry).route_name" class="pricing-subtle mt-1 text-caption">{{ logistics(entry).route_name }}</p><p v-if="logistics(entry).publish_warehouse_name" class="pricing-subtle mt-1 text-caption">发布仓：{{ logistics(entry).publish_warehouse_name }}</p></template><span v-else class="pricing-subtle text-xs">{{ status(entry) }}</span></td>
             <td><template v-if="showQuote(entry)"><p>{{ entry.quote?.commission_percent ?? '—' }}%</p><p class="pricing-subtle mt-1 text-caption">{{ money(entry.quote?.commission_cny) }}<span v-if="entry.quote?.commission_cny !== undefined" class="sr-only"> CNY</span></p></template><span v-else class="pricing-subtle">—</span></td>
-            <td><template v-if="showQuote(entry)"><p class="whitespace-nowrap text-[0.9375rem] font-bold">{{ price(entry.quote?.applied_price) }}</p><p class="pricing-subtle mt-1 text-caption">{{ entry.quote?.applied_net_proceeds ? `到账 ${price(entry.quote.applied_net_proceeds)}` : `发布币种 ${entry.quote?.listing_currency || entry.target.listingCurrency}` }}</p><span v-if="skuHasPricingOverrides(entry.row, entry.target.targetKey)" class="mt-1 block text-caption text-primary-700 dark:text-primary-300">有单独设置</span></template><span v-else class="pricing-subtle">—</span></td>
+            <td><template v-if="showQuote(entry)"><p class="whitespace-nowrap text-[0.9375rem] font-bold">{{ price(entry.quote?.applied_price) }}</p><p class="pricing-subtle mt-1 text-caption">{{ entry.quote?.applied_net_proceeds ? `到账 ${price(entry.quote.applied_net_proceeds)}` : `发布币种 ${entry.quote?.listing_currency || entry.target.listingCurrency}` }}</p><span v-if="estimateCheck(entry)?.status === 'pending_review'" class="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-caption font-medium text-amber-800 dark:bg-amber-500/20 dark:text-amber-300" :title="estimateCheck(entry)?.reason">待核定</span><span v-else-if="estimateCheck(entry)?.status === 'locked'" class="pricing-subtle mt-1 block text-caption" :title="estimateCheck(entry)?.reason">估算·档内锁定</span><span v-if="skuHasPricingOverrides(entry.row, entry.target.targetKey)" class="mt-1 block text-caption text-primary-700 dark:text-primary-300">有单独设置</span></template><span v-else class="pricing-subtle">—</span></td>
             <td :class="entry.status === 'loss' ? 'text-rose-600 dark:text-rose-300' : 'text-primary-700 dark:text-primary-300'"><template v-if="showQuote(entry)"><p class="whitespace-nowrap font-semibold">{{ money(entry.quote?.profit_cny) }}</p><p class="mt-1 text-caption">{{ formatPercent(Number(entry.quote?.margin_percent || 0)) }}<span v-if="entry.status === 'loss'"> · 亏损</span><span v-else-if="entry.status === 'applied'"> · 已应用</span></p></template><span v-else class="pricing-subtle">—</span></td>
             <td class="!px-1"><button type="button" class="pricing-detail-button" :aria-label="`查看 ${entry.name} ${marketName(entry.target)} 核价明细`" @click="detailKey = entry.key"><PhCaretRight :size="16" /><span class="sr-only">查看明细</span></button></td>
           </tr>

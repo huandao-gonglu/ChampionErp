@@ -41,9 +41,13 @@ const selectedSkus = computed(() => props.skuItems.filter(row => row.selected))
 const targets = computed(() => selectedPricingTargets(props.input))
 const tariffVersions = ref<Record<string, string>>({})
 const entries = computed(() => buildSkuPricingEntries(props.skuItems, props.productContext.skuItems, targets.value, tariffVersions.value))
-const missingSizeIds = computed(() => [...new Set(entries.value.filter(entry =>
-  ['length_cm', 'width_cm', 'height_cm'].some(key => !Number.isFinite(Number(entry.dimensions[key])) || Number(entry.dimensions[key]) <= 0),
-).map(entry => entry.row.sku_id))])
+const missingSizeIds = computed(() => [...new Set(entries.value.filter(entry => {
+  const pkgMissing = ['length_cm', 'width_cm', 'height_cm'].some(key => !Number.isFinite(Number(entry.dimensions[key])) || Number(entry.dimensions[key]) <= 0)
+  if (!pkgMissing) return false
+  if (entry.packagingProfile === 'manual') return true
+  const prodComplete = ['length_cm', 'width_cm', 'height_cm'].every(key => Number.isFinite(Number(entry.productDimensions[key])) && Number(entry.productDimensions[key]) > 0)
+  return !prodComplete
+}).map(entry => entry.row.sku_id))])
 function estimateDimensions() {
   useAiChatStore().estimatePackageDimensions(props.draftId, missingSizeIds.value, targets.value.map(target => target.targetKey))
 }
@@ -76,7 +80,7 @@ const now = useNow({ interval: 1000 })
 const startedAt = ref(Date.now())
 const elapsedSeconds = computed(() => Math.max(0, Math.floor((now.value.getTime() - startedAt.value) / 1000)))
 const fingerprint = computed(() => pricingWorkspaceFingerprint(props.input, props.skuItems)
-  + JSON.stringify(props.productContext.skuItems.map(sku => [sku.id, sku.cost_cny, sku.package_dimensions, sku.battery, sku.liquid])))
+  + JSON.stringify(props.productContext.skuItems.map(sku => [sku.id, sku.cost_cny, sku.package_dimensions, sku.package_estimates, sku.product_dimensions, sku.packaging_profile, sku.battery, sku.liquid])))
 function quoteSnapshot() {
   return {
     draftId: props.draftId,
