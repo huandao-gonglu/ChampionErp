@@ -23,6 +23,7 @@ from .sku_model import normalize_product_skus, normalize_draft_skus, merge_colle
 from .package_facts import derive_package_estimates
 from .sku_image_model import migrate_sku_image_addresses
 from .source_facts import clean_draft_facts, migrate_source_facts, validate_draft_facts
+from .video_model import normalize_source_videos
 
 
 _REMOVED_PRODUCT_FIELDS = {
@@ -559,6 +560,7 @@ def _merge_source(product: dict[str, Any]) -> dict[str, Any]:
     ).strip()
     source["currency"] = str(incoming.get("currency") or "").strip()
     image_pool = incoming.get("image_pool") if isinstance(incoming.get("image_pool"), list) else []
+    source["source_videos"] = normalize_source_videos(incoming.get("source_videos"))
     source["video_pool"] = deepcopy(incoming.get("video_pool") or [])
     source_images = (
         incoming.get("images")
@@ -1012,6 +1014,10 @@ def merge_source_partial_result(
         apply_if_present(source, field, updates.get(field))
     for field in ["images", "image_pool", "package_contents", "variants", "skus", "collect_logs"]:
         apply_if_present(source, field, updates.get(field))
+    if diagnostics.get("success") and isinstance(updates.get("source_videos"), list):
+        source["source_videos"] = normalize_source_videos(updates["source_videos"])
+    else:
+        apply_if_present(source, "source_videos", normalize_source_videos(updates.get("source_videos")))
     if diagnostics.get("success") and isinstance(updates.get("skus"), list):
         source["skus"] = deepcopy(updates["skus"])
     if diagnostics.get("success") and isinstance(updates.get("attributes"), dict):

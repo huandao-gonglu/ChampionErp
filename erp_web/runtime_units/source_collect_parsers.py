@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from erp_web.product_model.sku_model import collected_skus
+from erp_web.product_model.video_model import normalize_source_videos
 from erp_web.product_model import (
     default_product_model,
     normalize_image_pool,
@@ -37,6 +38,8 @@ from erp_shared.source_parser import (
     collect_product_image_urls,
     _DetailImageParser,
     extract_1688_detail_images,
+    extract_1688_videos,
+    extract_html_videos,
 )
 
 
@@ -76,6 +79,7 @@ def finalize_collected_product(
     page_url: str = "",
     *,
     image_refs: list[Any] | None = None,
+    video_refs: list[Any] | None = None,
     price: str = "",
     currency: str = "",
 ) -> dict[str, Any]:
@@ -106,6 +110,7 @@ def finalize_collected_product(
             "currency": str(source.get("currency") or currency or "").strip(),
             "images": normalize_list(normalized_refs),
             "image_pool": normalize_image_pool(normalized_refs, platform),
+            "source_videos": normalize_source_videos(video_refs if video_refs is not None else source.get("source_videos")),
             "dimensions": parsed_dims,
             "package_dimensions": parsed_pkg_dims,
             "product_weight_kg": str(source.get("product_weight_kg") or "").strip(),
@@ -275,10 +280,12 @@ def parse_1688_product(raw_data: str | dict[str, Any], page_url: str = "") -> di
         public_images = [url for url in collect_product_image_urls(html, page_url, image_urls)
                          if url not in sku_images]
     detail_url = context.get("detail_url")
+    collected_videos = list(context.get("videos") or [])
     if detail_url:
         payload = (raw_data.get("detail_html") if isinstance(raw_data, dict) and "detail_html" in raw_data
                    else html_extract_service.fetch_1688_detail_html(detail_url))
         public_images.extend(extract_1688_detail_images(payload, detail_url))
+        collected_videos.extend(extract_html_videos(payload, detail_url, default_position="detail"))
     public_images = list(dict.fromkeys(
         html_extract_service.normalize_image_url(url, page_url) for url in public_images if url
     ))
@@ -288,6 +295,7 @@ def parse_1688_product(raw_data: str | dict[str, Any], page_url: str = "") -> di
         "1688",
         page_url,
         image_refs=public_images,
+        video_refs=collected_videos,
         price=price,
         currency=currency,
     )
@@ -338,6 +346,7 @@ def parse_amazon_product(raw_data: str | dict[str, Any], page_url: str = "") -> 
         "amazon",
         page_url,
         image_refs=extracted_image_urls,
+        video_refs=extract_html_videos(html, page_url),
         price=price,
         currency=currency,
     )
@@ -387,6 +396,7 @@ def parse_generic_product(raw_data: str | dict[str, Any], page_url: str = "") ->
         "unknown",
         page_url,
         image_refs=image_urls,
+        video_refs=extract_html_videos(html, page_url),
         price=price,
         currency=currency,
     )
@@ -395,6 +405,8 @@ def parse_generic_product(raw_data: str | dict[str, Any], page_url: str = "") ->
 __all__ = [
     "collect_product_image_urls",
     "extract_1688_detail_images",
+    "extract_1688_videos",
+    "extract_html_videos",
     "extract_1688_attribute_table",
     "extract_1688_attributes",
     "extract_1688_context_data",

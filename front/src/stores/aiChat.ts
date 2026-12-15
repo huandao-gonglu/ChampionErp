@@ -931,10 +931,25 @@ export const useAiChatStore = defineStore('aiChat', () => {
     connectEvents(id)
     if (runActive.value || parallelPolling.value || hasExternalPending.value || watchingActionJob.value) scheduleResync(id, 200)
   }
-  function estimatePackageDimensions(draftId: string, skuIds: string[], markets: string[]): void {
+  function estimatePackageDimensions(
+    draftId: string,
+    skuIds: string[],
+    markets: string[],
+    missingWeightIds: string[] = [],
+  ): void {
     startConversation()
     targetDraftIds.value = [draftId]
-    input.value = `请估算草稿 ${draftId} 中下列 SKU 缺失的包装外尺寸：${skuIds.join('、')}。按已保存的核价设置比较${markets.join('、')}的物流影响，列出区间和建议值供我确认。`
+    const sizeSet = [...new Set(skuIds.filter(Boolean))]
+    const weightSet = [...new Set(missingWeightIds.filter(Boolean))]
+    const marketText = markets.length ? markets.join('、') : '已选市场'
+    const sameScope = sizeSet.length > 0 && sizeSet.length === weightSet.length && sizeSet.every(id => weightSet.includes(id))
+    const missingDesc = sameScope
+      ? `下列 SKU 缺失的尺寸与重量：${sizeSet.join('、')}`
+      : [
+          sizeSet.length ? `缺失尺寸的 SKU：${sizeSet.join('、')}` : '',
+          weightSet.length ? `缺失重量的 SKU：${weightSet.join('、')}` : '',
+        ].filter(Boolean).join('；')
+    input.value = `请核查草稿 ${draftId} 中${missingDesc}。请先查原图和规格资料，读到明确产品本体尺寸或净重时优先补齐产品本体资料并按包装形态自动派生包装区间；无本体标注再估算外包装尺寸与毛重区间。请按已保存的核价设置一次比较${marketText}的物流档位影响，列出产品尺寸、包装区间和建议值供我确认。`
     floatingOpen.value = true
     sendMessage()
   }

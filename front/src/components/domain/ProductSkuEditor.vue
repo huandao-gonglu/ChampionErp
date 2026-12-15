@@ -474,21 +474,21 @@ function add() {
     <p v-if="!rows.length" class="py-8 text-center text-sm text-accent-500 dark:text-accent-400">暂无 SKU，请采集商品或添加一个规格。</p>
     <p v-else-if="!visibleRows.length" class="py-8 text-center text-sm text-accent-500 dark:text-accent-400">当前筛选下没有匹配的 SKU。</p>
     <div v-else class="mt-3 overflow-x-auto rounded-xl border border-accent-200/90 dark:border-dark-700">
-      <table class="w-full min-w-[880px] text-left text-xs">
+      <table class="w-full text-left text-xs" :class="showProductDimensions ? 'min-w-[1440px]' : 'min-w-[1120px]'">
         <thead class="border-b border-accent-200/80 bg-accent-50/90 text-xs font-semibold text-accent-600 dark:border-dark-700 dark:bg-dark-900/80 dark:text-accent-300">
           <tr>
             <th class="w-9 px-2 py-2.5 text-center">选择</th>
             <th class="w-12 px-2 py-2.5 text-center">启用</th>
             <th class="w-20 px-2 py-2.5">图片</th>
             <th class="min-w-48 px-2 py-2.5">名称 / 规格</th>
-            <th class="w-28 px-1.5 py-2.5">采购成本 CNY</th>
-            <th class="w-24 px-1.5 py-2.5">供应商库存</th>
+            <th class="w-28 min-w-[6.5rem] px-1.5 py-2.5">采购成本 CNY</th>
+            <th class="w-24 min-w-[6rem] px-1.5 py-2.5">供应商库存</th>
             <template v-if="showProductDimensions">
-              <th v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 px-1.5 py-2.5">{{ field[1] }}</th>
+              <th v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 min-w-[5.5rem] px-1.5 py-2.5 whitespace-nowrap">{{ field[1] }}</th>
             </template>
-            <th class="w-28 px-1.5 py-2.5">包装形态</th>
-            <th v-for="field in fields" :key="field[0]" class="w-28 px-1.5 py-2.5">{{ field[1] }}</th>
-            <th class="w-24 px-2 py-2.5 text-right">详情</th>
+            <th class="w-32 min-w-[7.5rem] px-1.5 py-2.5 whitespace-nowrap">包装形态</th>
+            <th v-for="field in fields" :key="field[0]" class="w-32 min-w-[7rem] px-1.5 py-2.5 whitespace-nowrap">{{ field[1] }}</th>
+            <th class="w-28 px-2 py-2.5 text-right whitespace-nowrap">详情</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-accent-200/70 dark:divide-dark-700/70">
@@ -568,7 +568,7 @@ function add() {
                 <input v-model="row.supplier_stock" class="input h-8 !rounded-lg !py-0 text-xs tabular-nums" aria-label="供应商库存" :disabled="disabled" />
               </td>
               <template v-if="showProductDimensions">
-                <td v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 px-1.5 py-2">
+                <td v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 min-w-[5.5rem] px-1.5 py-2">
                   <input
                     :value="row.product_dimensions?.[field[0]] ?? ''"
                     class="input h-8 !rounded-lg !py-0 text-xs tabular-nums"
@@ -581,7 +581,7 @@ function add() {
                   />
                 </td>
               </template>
-              <td class="w-28 px-1.5 py-2">
+              <td class="w-32 min-w-[7.5rem] px-1.5 py-2">
                 <select
                   :value="row.packaging_profile || 'auto'"
                   class="input h-8 !rounded-lg !py-0 text-xs"
@@ -592,7 +592,7 @@ function add() {
                   <option v-for="opt in packagingProfileOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
                 </select>
               </td>
-              <td v-for="field in fields" :key="field[0]" class="w-28 px-1.5 py-2">
+              <td v-for="field in fields" :key="field[0]" class="w-32 min-w-[7rem] px-1.5 py-2">
                 <input
                   v-model="row.package_dimensions[field[0]]"
                   class="input h-8 !rounded-lg !py-0 text-xs tabular-nums"
@@ -610,22 +610,21 @@ function add() {
                 >
                   {{ row.weight_override ? '手动微调' : packageFieldState(row, field[0]) === 'derived' ? '单包派生' : '自动求和' }}
                 </small>
-                <div class="mt-0.5 flex flex-wrap items-center gap-1 text-caption leading-tight">
+                <div class="mt-1 flex flex-col items-start gap-0.5 text-caption leading-tight">
                   <span
+                    class="whitespace-nowrap tabular-nums"
                     :class="packageFieldState(row, field[0]) === 'measured'
                       ? 'text-primary-700 dark:text-primary-300'
-                      : packageFieldState(row, field[0]) === 'missing'
-                        ? 'text-amber-700 dark:text-amber-300'
-                        : 'text-amber-700 dark:text-amber-300'"
+                      : 'text-amber-700 dark:text-amber-300'"
                     :title="row.package_estimates?.[field[0]]?.basis"
                     :data-testid="`pkg-state-${row.id}-${field[0]}`"
                   >
-                    {{ packageStateLabel(packageFieldState(row, field[0])) }}<template v-if="packageFieldState(row, field[0]) !== 'measured' && packageFieldState(row, field[0]) !== 'missing' && row.package_estimates?.[field[0]]"> {{ row.package_estimates[field[0]].low }}–{{ row.package_estimates[field[0]].high }}</template>
+                    {{ packageStateLabel(packageFieldState(row, field[0])) }}<span v-if="packageFieldState(row, field[0]) !== 'measured' && packageFieldState(row, field[0]) !== 'missing' && row.package_estimates?.[field[0]]" class="ml-1 opacity-85">{{ row.package_estimates[field[0]].low }}–{{ row.package_estimates[field[0]].high }}</span>
                   </span>
                   <button
                     v-if="packageFieldState(row, field[0]) !== 'measured' && packageFieldState(row, field[0]) !== 'missing'"
                     type="button"
-                    class="underline text-primary-700 hover:text-primary-900 dark:text-primary-300"
+                    class="whitespace-nowrap underline text-primary-700 hover:text-primary-900 dark:text-primary-300"
                     :disabled="disabled"
                     :data-testid="`confirm-measured-${row.id}-${field[0]}`"
                     @click="confirmFieldMeasured(row, field[0])"

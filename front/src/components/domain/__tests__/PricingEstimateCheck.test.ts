@@ -186,7 +186,17 @@ describe('估算包装核价展示（上端点报价与待核定/档内锁定）
     expect(card.text()).toContain('22 × 14 × 10 cm')
     expect(card.text()).toContain('19 × 14 × 10 cm')
     expect(card.text()).toContain('去商品确认实测')
-    await card.findAll('button').find(b => b.text().includes('去商品确认实测'))!.trigger('click')
+    await card.get('[data-testid="pricing-go-confirm-package"]').trigger('click')
     expect(detailWrapper.emitted('repair')).toHaveLength(1)
+
+    // 验证通过核价结果表打开明细抽屉后点击「去商品确认实测」会先关闭抽屉再跳转商品页，不残留遮罩
+    const detailBtn = resultsWrapper.find('button[aria-label*="跨档规格"]')
+    await detailBtn.trigger('click')
+    expect(resultsWrapper.findComponent({ name: 'WorkspaceDialog' }).props('open')).toBe(true)
+    const goConfirm = resultsWrapper.findComponent(PricingSkuDetails).get('[data-testid="pricing-go-confirm-package"]')
+    await goConfirm.trigger('click')
+    expect(resultsWrapper.emitted('repair')).toHaveLength(1)
+    expect(resultsWrapper.emitted('repair')![0][0]).toEqual(entries[0])
+    expect(resultsWrapper.findComponent({ name: 'WorkspaceDialog' }).props('open')).toBe(false)
   })
 })

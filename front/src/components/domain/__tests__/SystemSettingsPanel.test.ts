@@ -16,6 +16,12 @@ import { fetchForbiddenCategories } from '@/api/forbiddenCategories'
 import { fetchManagedSettings, saveManagedSettings } from '@/api/managedSettings'
 import { fetchOneBoundQuota } from '@/api/alibabaAuthorization'
 import { loadImageHosting } from '@/api/imageHosting'
+import { loadVideoBgmLibrary, uploadBuiltinVideoBgm, removeBuiltinVideoBgm } from '@/api/productVideos'
+vi.mock('@/api/productVideos', () => ({
+  loadVideoBgmLibrary: vi.fn(),
+  uploadBuiltinVideoBgm: vi.fn(),
+  removeBuiltinVideoBgm: vi.fn(),
+}))
 vi.mock('@/api/forbiddenCategories', () => ({ fetchForbiddenCategories: vi.fn(), importForbiddenCategories: vi.fn() }))
 vi.mock('@/api/yandexWarehouses', () => ({ fetchYandexWarehouses: vi.fn(), saveYandexWarehouses: vi.fn() }))
 vi.mock('@/api/systemSettings', () => ({ fetchSystemSettings: vi.fn(), saveSystemSettings: vi.fn() }))
@@ -51,6 +57,26 @@ beforeEach(() => {
     buyer: null, buyers: [], key: null, entries: [],
   })
   vi.mocked(loadImageHosting).mockResolvedValue({ default_profile_id: '', profiles: [] })
+  vi.mocked(loadVideoBgmLibrary).mockResolvedValue({
+    builtin: [{ id: 'builtin:warm_epiano', name: '温暖电钢琴', source: 'builtin', removable: false, duration: 24, size_bytes: 380000, created_at: '' }],
+    history: [],
+    items: [{ id: 'builtin:warm_epiano', name: '温暖电钢琴', source: 'builtin', removable: false, duration: 24, size_bytes: 380000, created_at: '' }],
+  })
+  vi.mocked(uploadBuiltinVideoBgm).mockResolvedValue({
+    bgm_id: 'shared:' + 'a'.repeat(64),
+    item: { id: 'shared:' + 'a'.repeat(64), name: '企业配乐', source: 'builtin', removable: true, duration: 15, size_bytes: 200000, created_at: '2026-12-15T00:00:00Z' },
+    builtin: [
+      { id: 'shared:' + 'a'.repeat(64), name: '企业配乐', source: 'builtin', removable: true, duration: 15, size_bytes: 200000, created_at: '2026-12-15T00:00:00Z' },
+      { id: 'builtin:warm_epiano', name: '温暖电钢琴', source: 'builtin', removable: false, duration: 24, size_bytes: 380000, created_at: '' },
+    ],
+    history: [],
+    items: [],
+  })
+  vi.mocked(removeBuiltinVideoBgm).mockResolvedValue({
+    builtin: [{ id: 'builtin:warm_epiano', name: '温暖电钢琴', source: 'builtin', removable: false, duration: 24, size_bytes: 380000, created_at: '' }],
+    history: [],
+    items: [],
+  })
 })
 afterEach(() => {
   useAppStore().setTheme('light')
@@ -58,6 +84,22 @@ afterEach(() => {
 })
 const global = { stubs: { teleport: true } }
 describe('系统设置入口与同步间隔', () => {
+  it('管理员配置分区在页签、窄屏菜单和当前分区入口均使用黄色文字', async () => {
+    useAccountStore().user = { id: 'a1', email: 'admin@example.com', display_name: '管理员', role: 'admin', status: 'enabled', created_at: 0, updated_at: 0 }
+    const wrapper = mount(SystemSettingsPanel, { global })
+    await flushPromises()
+    const labels = ['禁售类目', '国际物流运费表', '企业共享配置']
+    const yellowLabels = (selector: string) => wrapper.findAll(`${selector} > .admin-settings-tab-label`).map(label => label.text())
+
+    expect(yellowLabels('[role="tab"]')).toEqual(labels)
+    await wrapper.get('button[aria-label="选择分区 · 通用设置"]').trigger('click')
+    expect(yellowLabels('[role="dialog"] button')).toEqual(labels)
+    await wrapper.findAll('[role="dialog"] button').find(button => button.text().startsWith('企业共享配置'))!.trigger('click')
+    await flushPromises()
+    expect(yellowLabels('[aria-selected="true"]')).toEqual(['企业共享配置'])
+    expect(yellowLabels('button[aria-label="选择分区 · 企业共享配置"]')).toEqual(['企业共享配置'])
+  })
+
   it('窄屏分区可按说明搜索，切换后与宽屏页签共用选中状态', async () => {
     const wrapper = mount(SystemSettingsPanel, { global })
     await flushPromises()
@@ -212,12 +254,18 @@ describe('系统设置入口与同步间隔', () => {
     const adminWrapper = mount(SystemSettingsPanel, { global: { ...global, provide: { [routeLocationKey as symbol]: adminRoute } } })
     await flushPromises()
     expect(adminWrapper.find('#system-settings-tab-managed').exists()).toBe(true)
+    expect(adminWrapper.find('#system-settings-panel-general .admin-settings-card').exists()).toBe(false)
     expect(loadImageHosting).not.toHaveBeenCalled()
     adminRoute.query.settings_section = 'managed'
     await flushPromises()
     expect(adminWrapper.get('#system-settings-tab-managed').attributes('aria-selected')).toBe('true')
-    expect(adminWrapper.get('#system-settings-panel-managed').text()).toContain('企业共享配置')
-    expect(adminWrapper.get('#system-settings-panel-managed').text()).toContain('图片托管（管理员共享）')
+    const managed = adminWrapper.get('#system-settings-panel-managed')
+    expect(managed.text()).toContain('企业共享配置')
+    expect(managed.text()).toContain('图片托管（管理员共享）')
+    for (const card of managed.findAll('fieldset > section, :scope > section')) {
+      expect(card.classes(), card.get('h3, h4').text()).toContain('admin-settings-card')
+    }
+    expect(managed.find('.admin-settings-card .admin-settings-card').exists()).toBe(false)
     expect(loadImageHosting).toHaveBeenCalledTimes(1)
   })
 
@@ -342,5 +390,37 @@ describe('系统设置入口与同步间隔', () => {
     expect(saveUserAgents).toHaveBeenCalledWith('# 自定义规则\n简洁回复', 'a'.repeat(64))
     expect(saveBtn().attributes('disabled')).toBeDefined()
     expect(header().get('[data-testid="page-save-feedback"]').text()).toContain('已保存')
+  })
+
+  it('管理员在企业共享配置页可上传与删除系统内置视频背景音乐，普通用户无此入口', async () => {
+    const account = useAccountStore()
+    account.user = { id: 'u1', email: 'u@example.com', display_name: '普通', role: 'user', status: 'enabled', created_at: 0, updated_at: 0 }
+    const route = reactive({ query: { settings_section: 'managed' } })
+    const userWrapper = mount(SystemSettingsPanel, {
+      global: { ...global, provide: { [routeLocationKey as symbol]: route } },
+    })
+    await flushPromises()
+    expect(userWrapper.find('[data-testid="admin-video-bgm-panel"]').exists()).toBe(false)
+
+    account.user = { id: 'a1', email: 'admin@example.com', display_name: '管理员', role: 'admin', status: 'enabled', created_at: 0, updated_at: 0 }
+    const adminWrapper = mount(SystemSettingsPanel, {
+      global: { ...global, provide: { [routeLocationKey as symbol]: route } },
+    })
+    await flushPromises()
+    const bgmPanel = adminWrapper.get('[data-testid="admin-video-bgm-panel"]')
+    expect(bgmPanel.text()).toContain('温暖电钢琴')
+    expect(bgmPanel.find('button[aria-label="删除系统音源 温暖电钢琴"]').exists()).toBe(false)
+
+    const fileInput = bgmPanel.get('input[type=file]')
+    const file = new File([new Uint8Array(64)], '企业配乐.mp3', { type: 'audio/mpeg' })
+    Object.defineProperty(fileInput.element, 'files', { value: [file] })
+    await fileInput.trigger('change')
+    await flushPromises()
+    expect(uploadBuiltinVideoBgm).toHaveBeenCalledWith(file)
+    expect(bgmPanel.text()).toContain('企业配乐')
+
+    await bgmPanel.get('button[aria-label="删除系统音源 企业配乐"]').trigger('click')
+    await flushPromises()
+    expect(removeBuiltinVideoBgm).toHaveBeenCalledWith('shared:' + 'a'.repeat(64))
   })
 })

@@ -53,6 +53,13 @@ class ProductSku(TypedDict, total=False):
     weight_override: bool
 
 
+class SourceVideoAsset(TypedDict, total=False):
+    url: str
+    cover_url: str
+    title: str
+    position: str
+
+
 class VideoAsset(TypedDict):
     id: str
     filename: str
@@ -84,6 +91,7 @@ class ProductSource(TypedDict, total=False):
     weight_kg: str
     images: list[str]
     image_pool: list[ImageItem]
+    source_videos: list[SourceVideoAsset]
     video_pool: list[VideoAsset]
     collect_status: str
     collect_logs: list[Any]

@@ -92,6 +92,8 @@ def serve_file(
     parsed: urllib.parse.ParseResult,
     media_roots: Iterable[Path],
     *, video_root: Path | None = None,
+    bgm_root: Path | None = None,
+    shared_bgm_root: Path | None = None,
 ) -> None:
     params = urllib.parse.parse_qs(parsed.query)
     raw_path = urllib.parse.unquote(params.get("path", [""])[0])
@@ -111,6 +113,12 @@ def serve_file(
                 raise FileNotFoundError
             target_path = path
             content_type = "image/jpeg" if poster else "video/mp4"
+        elif "bgm" in params and bgm_root is not None:
+            from erp_web.services.video_bgm_service import resolve_bgm_path
+            if variant:
+                raise FileNotFoundError
+            target_path, _ = resolve_bgm_path(bgm_root, params["bgm"][0], shared_root=shared_bgm_root)
+            content_type = "audio/mpeg"
         else:
             path = Path(raw_path).resolve()
             roots = [root.resolve() for root in media_roots]

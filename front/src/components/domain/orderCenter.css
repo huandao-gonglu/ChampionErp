@@ -77,10 +77,6 @@ dialog.order-ui .order-primary:disabled {
   border-color: var(--order-border);
   color: var(--order-muted);
 }
-.order-ui :is(button, a, input, select):focus-visible {
-  outline: 2px solid var(--focus-color);
-  outline-offset: 2px;
-}
 .order-ui .order-link {
   border: 0;
   background: transparent;

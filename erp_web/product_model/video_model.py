@@ -1,10 +1,56 @@
 """商品共享视频素材。SKU 未指定时继承，显式空列表表示不使用视频。"""
 import re
+from typing import Any
+from urllib.parse import urlsplit
 
 MAX_VIDEOS = 6
+MAX_SOURCE_VIDEOS = 20
 MAX_VIDEO_BYTES = 100_000_000
 VIDEO_ID = re.compile(r"[a-f0-9]{64}")
 PENDING_VIDEO = "pending-video:"
+VIDEO_AUDIO_MODES = ("keep", "mute", "replace_bgm")
+
+
+def normalize_source_videos(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            raw_url, cover_url, title, position = item, "", "", ""
+        elif isinstance(item, dict):
+            raw_url = item.get("url") or item.get("video_url") or ""
+            cover_url = item.get("cover_url") or item.get("coverUrl") or ""
+            title = item.get("title") or ""
+            position = item.get("position") or ""
+        else:
+            continue
+        url = str(raw_url or "").strip()
+        if url.startswith("//"):
+            url = f"https:{url}"
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or len(url) > 2048 or url in seen:
+            continue
+        cover = str(cover_url or "").strip()
+        if cover.startswith("//"):
+            cover = f"https:{cover}"
+        cover_parsed = urlsplit(cover)
+        if cover_parsed.scheme not in {"http", "https"} or not cover_parsed.hostname or len(cover) > 2048:
+            cover = ""
+        pos = str(position or "").strip().lower()
+        if pos not in {"main", "detail"}:
+            pos = ""
+        seen.add(url)
+        result.append({
+            "url": url,
+            "cover_url": cover,
+            "title": str(title or "").strip()[:240],
+            "position": pos,
+        })
+        if len(result) >= MAX_SOURCE_VIDEOS:
+            break
+    return result
 
 
 def video_ids(draft: dict, row: dict) -> list[str]:

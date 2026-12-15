@@ -1133,6 +1133,13 @@ export interface BackendProductSku {
   weight_override?: boolean
 }
 
+export interface BackendSourceVideoAsset {
+  url?: string
+  cover_url?: string
+  title?: string
+  position?: string
+}
+
 export interface BackendVideoAsset {
   id: string
   filename: string
@@ -1164,6 +1171,7 @@ export interface BackendProductSource {
   weight_kg?: string
   images?: Array<string>
   image_pool?: Array<BackendImageItem>
+  source_videos?: Array<BackendSourceVideoAsset>
   video_pool?: Array<BackendVideoAsset>
   collect_status?: string
   collect_logs?: Array<unknown>

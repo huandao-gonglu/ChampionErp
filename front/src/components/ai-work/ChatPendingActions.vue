@@ -290,7 +290,7 @@ function onTextareaKeydown(event: KeyboardEvent, item: PendingItem) {
 
             <div
               v-if="customOpen[activeItem.key]"
-              class="rounded-lg border border-primary-500/50 bg-white p-2 dark:border-primary-500/40 dark:bg-dark-800"
+              class="input-shell rounded-lg border border-primary-500/50 bg-white p-2 dark:border-primary-500/40 dark:bg-dark-800"
             >
               <div class="mb-1 flex items-center justify-between text-caption text-slate-400 dark:text-accent-400">
                 <span>自定义回复</span>
@@ -311,7 +311,7 @@ function onTextareaKeydown(event: KeyboardEvent, item: PendingItem) {
                 maxlength="32000"
                 placeholder="输入你的自定义回复…"
                 :disabled="submitting.has(activeItem.key)"
-                class="block w-full resize-y bg-transparent text-xs leading-5 text-slate-900 outline-none placeholder:text-slate-400 dark:text-white dark:placeholder:text-accent-400"
+                class="block w-full resize-y bg-transparent text-xs leading-5 text-slate-900 placeholder:text-slate-400 dark:text-white dark:placeholder:text-accent-400"
                 @keydown="onTextareaKeydown($event, activeItem)"
               />
             </div>
@@ -338,7 +338,7 @@ function onTextareaKeydown(event: KeyboardEvent, item: PendingItem) {
             maxlength="32000"
             placeholder="输入你的回复…"
             :disabled="submitting.has(activeItem.key)"
-            class="block w-full resize-y rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm leading-5 text-slate-900 outline-none transition focus:border-primary-400 focus:bg-white focus:ring-2 focus:ring-primary-200/50 dark:border-dark-600 dark:bg-dark-800 dark:text-white dark:placeholder:text-accent-400 dark:focus:border-primary-500/60 dark:focus:ring-primary-500/15"
+            class="block w-full resize-y rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-sm leading-5 text-slate-900 transition-colors focus:bg-white dark:border-dark-600 dark:bg-dark-800 dark:text-white dark:placeholder:text-accent-400"
             @keydown="onTextareaKeydown($event, activeItem)"
           />
         </form>

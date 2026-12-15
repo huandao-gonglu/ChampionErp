@@ -11,6 +11,7 @@ from erp_web.services.pricing_data import draft_pricing_data
 from erp_web.services import config_queries
 from erp_web.services.alibaba_authorization_service import onebound_quota_view
 from erp_web.services.operation_availability import operation_availability
+from erp_web.services.video_bgm_service import list_bgm_library
 from erp_web.schemas.platform_query_capabilities import PublishJobsQueryRequest, PublishJobStatusQueryRequest, PublishLogsQueryRequest
 
 
@@ -129,6 +130,18 @@ BUSINESS_QUERIES = BusinessQueries((
                   QuotaParameters, onebound_quota_view,
                   '', ('active_provider', 'configured', 'authorized', 'buyer', 'key'),
                   permission='order.read'),
+    BusinessQuery('video.bgm_library',
+                  '商品视频可用的背景音乐列表：包含系统内置轻音乐（含管理员上传的共享音源）与当前账号上传的历史音频。',
+                  NoDataParameters,
+                  lambda context, _: {
+                      'ok': True,
+                      **list_bgm_library(
+                          context.paths.data_dir / 'video_bgm',
+                          shared_root=context.shared_paths.data_dir / 'video_bgm_builtin',
+                      ),
+                  },
+                  'items', ('id', 'name', 'source', 'removable', 'duration', 'size_bytes'),
+                  permission='product.read'),
 ))
 
 

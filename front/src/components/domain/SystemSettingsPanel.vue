@@ -15,6 +15,7 @@ import WatermarkSettingsPanel from '@/components/settings/WatermarkSettingsPanel
 import WechatSettingsPanel from '@/components/settings/WechatSettingsPanel.vue'
 import ForbiddenCategoriesPanel from '@/components/settings/ForbiddenCategoriesPanel.vue'
 import ManagedSettingsPanel from '@/components/settings/ManagedSettingsPanel.vue'
+import AdminVideoBgmPanel from '@/components/settings/AdminVideoBgmPanel.vue'
 import ImageHostingSettingsPanel from '@/components/auth/ImageHostingSettingsPanel.vue'
 import TariffSettingsPanel from '@/components/settings/TariffSettingsPanel.vue'
 import UserAgentsSettingsPanel from '@/components/settings/UserAgentsSettingsPanel.vue'
@@ -35,7 +36,7 @@ const tabs = computed(() => [
   { key: 'watermark', label: '图片水印', summary: '发布水印、文字与自定义图片' },
   { key: 'forbidden_categories', label: '禁售类目', summary: '导入 Yandex 禁售名单并在预检时拦截' },
   { key: 'tariffs', label: '国际物流运费表', summary: 'FBS 默认费率、个人导入与版本升级' },
-  ...(account.isAdmin ? [{ key: 'managed', label: '企业共享配置', summary: '企业应用凭据、汇率 API、Canvas 地址与图片托管' }] as const : []),
+  ...(account.isAdmin ? [{ key: 'managed', label: '企业共享配置', summary: '企业应用凭据、汇率 API、Canvas 地址、图片托管与系统视频背景音乐' }] as const : []),
   { key: 'yandex_warehouses', label: 'Yandex 发布仓库', summary: '同步远端仓库并指定运输模式' },
   { key: 'about', label: '关于', summary: '版本信息、开源许可证、软件许可与服务协议、隐私政策' },
 ] as const)
@@ -48,6 +49,12 @@ watch(() => route?.query.settings_section, value => {
   else section.value = value === 'user_agents' || value === 'image_presets' || value === 'wechat' || value === 'about' || value === 'yandex_warehouses' || value === 'watermark' || value === 'forbidden_categories' || value === 'tariffs' ? value : 'general'
 }, { immediate: true })
 const activeTab = computed(() => tabs.value.find(tab => tab.key === section.value) || tabs.value[0])
+
+function tabLabelClass(key: typeof section.value) {
+  return key === 'managed' || key === 'forbidden_categories' || key === 'tariffs'
+    ? 'admin-settings-tab-label'
+    : undefined
+}
 
 const sectionSearch = ref('')
 const matchingSections = computed(() => {
@@ -136,12 +143,12 @@ onMounted(load)
           :aria-controls="`system-settings-panel-${tab.key}`"
           @click="switchSection(tab.key)"
         >
-          <span class="font-semibold">{{ tab.label }}</span>
+          <span class="font-semibold" :class="tabLabelClass(tab.key)">{{ tab.label }}</span>
         </button>
       </nav>
       <div class="xl:hidden">
         <ToolbarPopover :label="'选择分区 · ' + activeTab.label" :width="344" @update:open="sectionSearch = ''">
-          <template #trigger>{{ activeTab.label }}</template>
+          <template #trigger><span :class="tabLabelClass(activeTab.key)">{{ activeTab.label }}</span></template>
           <template #default="{ close }">
             <input v-model="sectionSearch" class="input mb-2" type="search" aria-label="搜索设置分区" placeholder="搜索设置分区" />
             <button
@@ -151,7 +158,7 @@ onMounted(load)
               :disabled="busy"
               @click="switchSection(tab.key); close()"
             >
-              <span class="font-semibold">{{ tab.label }}</span>
+              <span class="font-semibold" :class="tabLabelClass(tab.key)">{{ tab.label }}</span>
               <span class="muted block">{{ tab.summary }}</span>
             </button>
             <p v-if="!matchingSections.length" class="muted p-2">没有匹配的设置分区</p>
@@ -179,6 +186,7 @@ onMounted(load)
       <section v-if="section === 'managed' && account.isAdmin" id="system-settings-panel-managed" class="mt-5 space-y-6" role="tabpanel" aria-labelledby="system-settings-tab-managed">
         <ManagedSettingsPanel />
         <ImageHostingSettingsPanel />
+        <AdminVideoBgmPanel />
       </section>
       <section v-if="section === 'about'" id="system-settings-panel-about" class="mt-3" role="tabpanel" aria-labelledby="system-settings-tab-about">
         <AboutSettingsPanel />

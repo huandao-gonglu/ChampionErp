@@ -1,4 +1,4 @@
-import type { BackendConfirmedEdgeEstimate, BackendVideoAsset } from './workflow.generated'
+import type { BackendConfirmedEdgeEstimate, BackendSourceVideoAsset, BackendVideoAsset } from './workflow.generated'
 
 // <schema-generated-types>
 export {
@@ -112,6 +112,7 @@ export {
   type BackendConfirmedEdgeEstimate,
   type BackendProductSkuBundleComponent,
   type BackendProductSku,
+  type BackendSourceVideoAsset,
   type BackendVideoAsset,
   type BackendProductSource,
   type BackendMercadoLibreSiteToSell,
@@ -375,6 +376,7 @@ export interface ProductSource {
     heightCm: string
   }
   weightKg: string
+  sourceVideos?: BackendSourceVideoAsset[]
   videoPool?: BackendVideoAsset[]
   imagePool: ImageAsset[]
   attributes: UnknownRecord
@@ -509,6 +511,7 @@ export interface DraftProductContext {
     widthCm: string
     heightCm: string
   }
+  sourceVideos?: BackendSourceVideoAsset[]
   videoPool?: BackendVideoAsset[]
   imagePool: ImageAsset[]
   raw: UnknownRecord

@@ -135,7 +135,12 @@ function adjustPrice(multiplier: number) {
     <section v-if="fresh && estimateCheck" class="pricing-detail-section" data-testid="package-estimate-check-detail">
       <div class="pricing-section-heading">
         <h4>估算包装保守核价</h4>
-        <span class="pricing-tag" :class="estimateCheck.status === 'pending_review' ? 'pricing-tag-amber' : ''">{{ estimateCheck.status === 'pending_review' ? '待核定' : '档内锁定' }}</span>
+        <span
+          class="inline-flex items-center rounded px-2 py-0.5 text-caption font-medium"
+          :class="estimateCheck.status === 'pending_review'
+            ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+            : 'bg-primary-100 text-primary-800 dark:bg-primary-500/20 dark:text-primary-300'"
+        >{{ estimateCheck.status === 'pending_review' ? '待核定' : '档内锁定' }}</span>
       </div>
       <p class="pricing-subtle mt-2 text-xs">估算字段：{{ estimateFieldSummary }}</p>
       <p v-if="estimateCheck.reason" class="mt-1.5 text-xs">{{ estimateCheck.reason }}</p>
@@ -154,7 +159,7 @@ function adjustPrice(multiplier: number) {
         </div>
       </div>
       <div class="mt-3">
-        <button type="button" class="pricing-button text-xs" :disabled="loading" @click="emit('repair')">去商品确认实测</button>
+        <button type="button" class="pricing-button text-xs" data-testid="pricing-go-confirm-package" :disabled="loading" @click="emit('repair')">去商品确认实测</button>
       </div>
     </section>
     <section v-if="fresh && Object.keys(commission).length" class="pricing-detail-evidence">

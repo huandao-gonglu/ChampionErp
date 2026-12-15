@@ -111,13 +111,37 @@ def _saved_product_response(product: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _resolve_requested_bgm(context: Any, audio_mode: str, bgm_id: str):
+    if audio_mode != "replace_bgm":
+        return None, ""
+    if not str(bgm_id or "").strip():
+        raise RequestValidationError("请选择背景音乐后再继续")
+    from erp_web.services.video_bgm_service import resolve_bgm_path
+    try:
+        return resolve_bgm_path(
+            context.paths.data_dir / "video_bgm",
+            str(bgm_id),
+            shared_root=context.shared_paths.data_dir / "video_bgm_builtin",
+        )
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
 def upload_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
     from erp_web.services.video_service import receive_chunk
     context = get_context()
     if not body["offset"] and not context.products.find_indexed_product(body["product_id"], include_drafts=False):
         raise RequestValidationError("商品不存在，请先保存商品", status_code=404)
+    audio_mode = str(body.get("audio_mode") or "keep")
+    bgm_path, bgm_name = _resolve_requested_bgm(context, audio_mode, str(body.get("bgm_id") or ""))
     try:
-        asset = receive_chunk(context.paths.data_dir / "videos", body, body["chunk"])
+        asset = receive_chunk(
+            context.paths.data_dir / "videos",
+            body,
+            body["chunk"],
+            bgm_path=bgm_path,
+            bgm_name=bgm_name,
+        )
         if asset is None:
             return {"ok": True, "offset": body["offset"] + len(body["chunk"])}, 200
         result = context.products.update_video_pool(body["product_id"], asset=asset)
@@ -131,6 +155,123 @@ def upload_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
 def remove_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
     try:
         result = get_context().products.update_video_pool(body["product_id"], remove_id=body["video_id"])
+        return {"ok": True, **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def import_source_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_service import import_source_video
+    context = get_context()
+    product = context.products.find_indexed_product(body["product_id"], include_drafts=False)
+    if not product:
+        raise RequestValidationError("商品不存在，请先保存商品", status_code=404)
+    source_url = str(body["source_url"]).strip()
+    source_videos = (product.get("source") or {}).get("source_videos") or []
+    matched = next(
+        (item for item in source_videos if isinstance(item, dict) and str(item.get("url") or "").strip() == source_url),
+        None,
+    )
+    if not matched:
+        raise RequestValidationError("该视频链接不属于当前采集商品，请刷新页面后重试")
+    audio_mode = str(body.get("audio_mode") or "keep")
+    bgm_path, bgm_name = _resolve_requested_bgm(context, audio_mode, str(body.get("bgm_id") or ""))
+    try:
+        asset = import_source_video(
+            context.paths.data_dir / "videos",
+            source_url,
+            title=str(matched.get("title") or ""),
+            audio_mode=audio_mode,
+            bgm_path=bgm_path,
+            bgm_name=bgm_name,
+        )
+        result = context.products.update_video_pool(body["product_id"], asset=asset)
+        return {"ok": True, "video_id": asset["id"], **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def reprocess_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_service import reprocess_pool_video
+    context = get_context()
+    product = context.products.find_indexed_product(body["product_id"], include_drafts=False)
+    if not product:
+        raise RequestValidationError("商品不存在，请先保存商品", status_code=404)
+    video_id = str(body["video_id"]).strip()
+    pool = (product.get("source") or {}).get("video_pool") or []
+    matched = next((item for item in pool if isinstance(item, dict) and str(item.get("id") or "") == video_id), None)
+    if not matched:
+        raise RequestValidationError("该视频不属于当前商品，请刷新后重试")
+    audio_mode = str(body.get("audio_mode") or "")
+    bgm_path, bgm_name = _resolve_requested_bgm(context, audio_mode, str(body.get("bgm_id") or ""))
+    try:
+        asset = reprocess_pool_video(
+            context.paths.data_dir / "videos",
+            video_id,
+            str(matched.get("filename") or "视频.mp4"),
+            audio_mode=audio_mode,
+            bgm_path=bgm_path,
+            bgm_name=bgm_name,
+        )
+        result = context.products.update_video_pool(body["product_id"], asset=asset)
+        return {"ok": True, "video_id": asset["id"], **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def upload_video_bgm_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_bgm_service import save_uploaded_bgm
+    context = get_context()
+    try:
+        result = save_uploaded_bgm(
+            context.paths.data_dir / "video_bgm",
+            body["raw"],
+            body["filename"],
+            shared_root=context.shared_paths.data_dir / "video_bgm_builtin",
+        )
+        return {"ok": True, **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def remove_video_bgm_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_bgm_service import remove_user_bgm
+    context = get_context()
+    try:
+        result = remove_user_bgm(
+            context.paths.data_dir / "video_bgm",
+            body["bgm_id"],
+            shared_root=context.shared_paths.data_dir / "video_bgm_builtin",
+        )
+        return {"ok": True, **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def upload_builtin_video_bgm_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_bgm_service import save_shared_bgm
+    context = get_context()
+    try:
+        result = save_shared_bgm(
+            context.shared_paths.data_dir / "video_bgm_builtin",
+            body["raw"],
+            body["filename"],
+            user_root=context.paths.data_dir / "video_bgm",
+        )
+        return {"ok": True, **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def remove_builtin_video_bgm_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.services.video_bgm_service import remove_shared_bgm
+    context = get_context()
+    try:
+        result = remove_shared_bgm(
+            context.shared_paths.data_dir / "video_bgm_builtin",
+            body["bgm_id"],
+            user_root=context.paths.data_dir / "video_bgm",
+        )
         return {"ok": True, **result}, 200
     except ValueError as exc:
         raise RequestValidationError(str(exc)) from exc
@@ -628,7 +769,13 @@ IMAGE_PAYLOAD_HANDLERS: dict[str, ImagePayloadHandler] = {
     "/api/image-presets/save": save_image_presets_payload,
     "/api/image-processing/continue": continue_image_operation,
     "/api/video-pool/upload": upload_video_payload,
+    "/api/video-pool/import-source": import_source_video_payload,
+    "/api/video-pool/reprocess": reprocess_video_payload,
     "/api/video-pool/remove": remove_video_payload,
+    "/api/video-bgm/upload": upload_video_bgm_payload,
+    "/api/video-bgm/remove": remove_video_bgm_payload,
+    "/api/video-bgm/builtin/upload": upload_builtin_video_bgm_payload,
+    "/api/video-bgm/builtin/remove": remove_builtin_video_bgm_payload,
     "/api/image-pool/upload": upload_images_payload,
     "/api/image-pool/save": save_image_pool_payload,
     "/api/image-pool/action": apply_image_action_payload,

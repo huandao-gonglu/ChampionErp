@@ -300,6 +300,7 @@ def extract_1688_context_data(html: str) -> dict[str, Any]:
     image_urls.extend(sku_image_lookup.values())
     description = _json_object_after(html, '"description":')
     description_fields = description.get("fields") if isinstance(description.get("fields"), dict) else {}
+    videos = extract_1688_videos(html, gallery_fields)
 
     return {
         "title": title,
@@ -314,6 +315,7 @@ def extract_1688_context_data(html: str) -> dict[str, Any]:
         "package_dimensions_text": package_dimensions_text,
         "image_urls": list(dict.fromkeys([url for url in image_urls if url])),
         "main_image_urls": main_image_urls,
+        "videos": videos,
         "detail_url": str(description_fields.get("detailUrl") or "").strip(),
         "offer_id": _clean_attribute_value((data_json.get("offerBaseInfo") or {}).get("offerId") if isinstance(data_json.get("offerBaseInfo"), dict) else temp_model.get("offerId"), 80),
     }
@@ -475,6 +477,128 @@ def extract_1688_detail_images(payload: str, page_url: str) -> list[str]:
     parser = _DetailImageParser(page_url)
     parser.feed(content)
     return parser.urls
+
+
+def _normalize_media_url(raw: Any, page_url: str = "") -> str:
+    text = html_module.unescape(str(raw or "")).replace("\\/", "/").strip()
+    if not text:
+        return ""
+    if text.startswith("//"):
+        text = f"https:{text}"
+    elif page_url and not text.startswith(("http://", "https://")):
+        text = urllib.parse.urljoin(page_url, text)
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return ""
+    return text
+
+
+def _is_direct_video_url(url: str, media_type: str = "") -> bool:
+    lowered_type = str(media_type or "").lower()
+    if "video/mp4" in lowered_type:
+        return True
+    path = urllib.parse.urlsplit(url).path.lower()
+    return path.endswith(".mp4")
+
+
+class _VideoTagParser(HTMLParser):
+    """提取 HTML 中的直链视频标签，不执行任何脚本。"""
+
+    def __init__(self, page_url: str = "", default_position: str = "") -> None:
+        super().__init__(convert_charrefs=True)
+        self.page_url = page_url
+        self.default_position = default_position
+        self.items: list[dict[str, str]] = []
+        self._in_video = False
+        self._video_poster = ""
+        self._video_title = ""
+
+    def _record(self, raw_src: Any, media_type: str = "", poster: str = "", title: str = "") -> None:
+        url = _normalize_media_url(raw_src, self.page_url)
+        if not url or not _is_direct_video_url(url, media_type):
+            return
+        self.items.append({
+            "url": url,
+            "cover_url": _normalize_media_url(poster, self.page_url),
+            "title": _clean_attribute_value(title, 240),
+            "position": self.default_position,
+        })
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        values = {k.lower(): (v or "") for k, v in attrs}
+        if lower == "video":
+            self._in_video = True
+            self._video_poster = values.get("poster", "")
+            self._video_title = values.get("title") or values.get("aria-label") or ""
+            raw_src = values.get("src") or values.get("data-src") or ""
+            if raw_src:
+                self._record(raw_src, values.get("type", ""), self._video_poster, self._video_title)
+        elif lower == "source" and self._in_video:
+            raw_src = values.get("src") or values.get("data-src") or ""
+            if raw_src:
+                self._record(raw_src, values.get("type", ""), self._video_poster, self._video_title)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "video":
+            self._in_video = False
+            self._video_poster = ""
+            self._video_title = ""
+
+
+def extract_html_videos(html: str, page_url: str = "", *, default_position: str = "") -> list[dict[str, str]]:
+    if not html or "<video" not in html.lower():
+        return []
+    parser = _VideoTagParser(page_url, default_position=default_position)
+    try:
+        parser.feed(html)
+    except Exception:
+        return []
+    deduped: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in parser.items:
+        url = item["url"]
+        if url in seen:
+            continue
+        seen.add(url)
+        deduped.append(item)
+    return deduped
+
+
+def extract_1688_videos(html: str, gallery_fields: dict[str, Any] | None = None, page_url: str = "") -> list[dict[str, str]]:
+    """提取 1688 主图结构化视频与页面内直链详情视频，按 URL 去重。"""
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(raw_url: Any, *, cover_url: Any = "", title: Any = "", position: str = "") -> None:
+        url = _normalize_media_url(raw_url, page_url)
+        if not url or url in seen:
+            return
+        seen.add(url)
+        results.append({
+            "url": url,
+            "cover_url": _normalize_media_url(cover_url, page_url),
+            "title": _clean_attribute_value(title, 240),
+            "position": position,
+        })
+
+    fields = gallery_fields if isinstance(gallery_fields, dict) else {}
+    raw_gallery_video = fields.get("video")
+    candidates = raw_gallery_video if isinstance(raw_gallery_video, list) else ([raw_gallery_video] if raw_gallery_video else [])
+    for entry in candidates:
+        if isinstance(entry, str):
+            add(entry, position="main")
+        elif isinstance(entry, dict):
+            add(
+                entry.get("videoUrl") or entry.get("url") or entry.get("playUrl"),
+                cover_url=entry.get("coverUrl") or entry.get("poster") or entry.get("picUrl") or "",
+                title=entry.get("title") or entry.get("name") or "",
+                position="main",
+            )
+
+    for item in extract_html_videos(html, page_url, default_position="detail"):
+        add(item["url"], cover_url=item.get("cover_url", ""), title=item.get("title", ""), position=item.get("position", "detail"))
+    return results
 
 
 def validated_1688_detail_url(url: str) -> str:

@@ -1719,12 +1719,10 @@
           font-size: 11.5px;
           background: var(--ce-surface-card);
           color: var(--ce-text-primary);
-          outline: none;
-          transition: border-color 0.15s, box-shadow 0.15s;
         }
         .ce-input:focus, .ce-select:focus {
-          border-color: var(--ce-primary-500);
-          box-shadow: 0 0 0 2px var(--ce-primary-100);
+          outline: 2px solid var(--ce-primary-600);
+          outline-offset: -1px;
         }
         .ce-select.compact { width: auto; flex: 0 0 auto; }
         .ce-checks { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--ce-text-secondary); align-items: center; }
@@ -1853,7 +1851,7 @@
         .ce-toast.success { background: var(--ce-primary-700); }
         .ce-toast.warn { background: #b45309; }
         .ce-toast.error { background: #be123c; }
-        :is(input, select, textarea, button, a):focus-visible {
+        :is(input[type="checkbox"], button, a):focus-visible {
           outline: 2px solid var(--ce-primary-600);
           outline-offset: 2px;
         }

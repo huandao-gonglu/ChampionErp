@@ -167,6 +167,7 @@ def _authenticate(handler, stack, public_pages):
             "/api/alibaba/authorization/self-use-token", "/api/alibaba/onebound/key/restore",
             "/api/image-hosting/save", "/api/image-hosting/default",
             "/api/image-hosting/delete", "/api/image-hosting/test",
+            "/api/video-bgm/builtin/upload", "/api/video-bgm/builtin/remove",
         })
     )
     if admin_only and (session is None or session.user["role"] != "admin"):

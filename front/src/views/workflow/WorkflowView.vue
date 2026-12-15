@@ -244,6 +244,7 @@ const draftSync = useAiDraftSync({
       pricingResult.value = null
       for (const row of currentDraft.value.skuItems) row.pricing.applied = false
     } else {
+      currentDraftProductContext.value.sourceVideos = result.productContext.sourceVideos
       currentDraftProductContext.value.videoPool = result.productContext.videoPool
       currentDraftProductContext.value.imagePool = result.productContext.imagePool
     }
@@ -1107,6 +1108,7 @@ watch(activeNav, key => {
                 :key="product.productId"
                 :product-id="product.productId"
                 :pool="product.source.videoPool || []"
+                :source-videos="product.source.sourceVideos || []"
                 :loading="loading"
                 @pool-change="syncVideoPool(product.productId, $event)"
               />
@@ -1195,6 +1197,7 @@ watch(activeNav, key => {
                   :draft="currentDraft"
                   :skus="currentDraftProductContext.skuItems"
                   :pool="currentDraftProductContext.videoPool || []"
+                  :source-videos="currentDraftProductContext.sourceVideos || []"
                   :loading="draftWorkspaceLoading"
                   @pool-change="syncVideoPool(currentDraftProductContext.productId, $event)"
                 />

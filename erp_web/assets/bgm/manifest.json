@@ -1,0 +1,20 @@
+[
+  {
+    "slug": "warm_epiano",
+    "name": "温暖电钢琴",
+    "filename": "warm_epiano.mp3",
+    "duration": 24.0
+  },
+  {
+    "slug": "fresh_showcase",
+    "name": "轻快展示",
+    "filename": "fresh_showcase.mp3",
+    "duration": 20.0
+  },
+  {
+    "slug": "calm_ambient",
+    "name": "静谧氛围",
+    "filename": "calm_ambient.mp3",
+    "duration": 24.0
+  }
+]

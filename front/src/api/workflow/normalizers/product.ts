@@ -1,6 +1,6 @@
 import { createEmptyDraft, createEmptyProduct } from '@/constants/initialState'
 import { listingLanguageValue } from '@/constants/locales'
-import type { BackendProduct, BackendProductSource, BackendVideoAsset } from '@/types/workflow.generated'
+import type { BackendProduct, BackendProductSource, BackendSourceVideoAsset, BackendVideoAsset } from '@/types/workflow.generated'
 import type {
 
   DraftDetail,
@@ -176,6 +176,7 @@ export function normalizeBackendProduct(value: unknown, imagePoolOverride?: unkn
       currency: getString(source, ['currency']),
       dimensions,
       weightKg: getString(source, ['weight_kg']),
+      sourceVideos: (Array.isArray(source.source_videos) ? source.source_videos : []) as BackendSourceVideoAsset[],
       videoPool: (Array.isArray(source.video_pool) ? source.video_pool : []) as BackendVideoAsset[],
       imagePool: imagePoolRaw.map(normalizeImageAsset),
       attributes: { ...asRecord(source.attributes) },
@@ -296,6 +297,7 @@ export function normalizeDraftProductContext(value: unknown): DraftProductContex
     currency: getString(record, ['currency']),
     weightKg: getString(record, ['weight_kg']),
     dimensions,
+    sourceVideos: (Array.isArray(record.source_videos) ? record.source_videos : []) as BackendSourceVideoAsset[],
     videoPool: (Array.isArray(record.video_pool) ? record.video_pool : []) as BackendVideoAsset[],
     imagePool: imagePoolRaw.map(normalizeImageAsset),
     raw: record,
@@ -381,6 +383,7 @@ export function toBackendProduct(product: Product): BackendProduct {
         height_cm: product.source.dimensions.heightCm,
       },
       weight_kg: product.source.weightKg,
+      source_videos: product.source.sourceVideos || [],
       image_pool: product.source.imagePool.map(toBackendImageAsset),
       attributes: product.source.attributes,
       attribute_matches: product.source.attributeMatches,

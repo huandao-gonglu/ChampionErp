@@ -50,12 +50,12 @@
 - SKU 明确区分两套尺寸：**产品本体尺寸/净重**（`product_dimensions`）与**发货包装尺寸/毛重**（`package_dimensions`），后者每个字段分为实测（`measured`）、规则派生（`derived`）、供应商申报未核实（`supplier`）、AI 估算（`ai`）和缺失（`missing`）五种状态。平台类目属性填写商品本体长宽高/净重时直接复用 `product_dimensions`，填写包裹长宽高/毛重时使用 `package_dimensions`，两者不得混用。
 - 完整准备或核价需要包装尺寸时，先核对目标草稿全部已选规格的 `product_dimensions`、`package_dimensions`、`package_field_states` 及疑点告警：
   - 已有产品本体尺寸时，系统会按包装形态（`packaging_profile`）确定性派生发货包装区间（`origin=derived`），核价自动按**上端点（high）保守报价**并与下端点（low）对比判档（渠道、发布仓一致且两端售价差 ≤ 1% 标为档内锁定，跨档标为「待核定」，不阻断应用与发布）。因此无须再自行对已有产品尺寸走 `propose/confirm`，也不用自行决定按哪端报价。
-  - 连产品本体尺寸都缺失，或已有尺寸触发量级/物理疑点时，才按证据缺口读图核查：`product_image_read(product_id=..., draft_id=...)` 列出原图（>4 张先 `mode="locate"` 联系表快筛，再高清精读命中图块）。读到商品本体尺寸或净重标注时，直接用 `product_sku_facts_update` 写入 `product_dimensions` 与 `product_dimension_basis`（并可指定 `packaging_profile`），由系统自动派生包装区间，**严禁把商品本体尺寸或净重写进 `package_dimensions`**。
+  - 连产品本体尺寸都缺失，或已有尺寸触发量级/物理疑点时，才按证据缺口读图核查：`product_image_read(product_id=..., draft_id=...)` 列出原图（>4 张先 `mode="locate"` 联系表快筛，再高清精读命中图块）。**即使用户要求“估算包装尺寸”**，只要从原图或资料读到明确商品本体尺寸或净重标注，应**先**调用 `product_sku_facts_update` 写入 `product_dimensions` 与 `product_dimension_basis`（包装形态明确时一并设 `packaging_profile`，回执会返回系统派生的 `derived_packages` 区间），**严禁绕过 `product_dimensions` 直接走 `propose`，也不得把本体尺寸或净重写进 `package_dimensions`**。
 - 仅在以下两种场景才使用 `draft_package_estimates_propose` → `draft_package_estimates_confirm`（写入 `origin=ai`）：
-  1. 原图和资料均无产品本体尺寸标注，只能结合图片外观比例、凸起结构（盖子、提手、量杯、锁扣、底座等）、容量、材质和装箱方式直接估算外包装区间；
+  1. 原图和资料均无产品本体尺寸标注（或缺少净重需估算毛重），只能结合图片外观比例、凸起结构（盖子、提手、量杯、锁扣、底座等）、容量、材质和装箱方式直接估算外包装尺寸/毛重区间；
   2. 需要纠正已有派生值、供应商申报值或可疑已有包装值（传 `allow_overwrite=true` 并在 `basis` 说明旧值疑点与新依据）。
   刚性容器外包体积须满足物理下限（通常为标称容积的 1.4–2.3 倍）；组合 SKU 外尺寸须不低于子件尺寸推导的物理下界（`bundle_package_bounds`），可套叠或拆装发货的须在 `basis` 明确说明；组合毛重全部子件有净重时由系统按单包派生，否则按原子子 SKU 毛重自动求和。
-- 需要比较估算区间的运费影响时调用 `draft_package_estimates_preview`，其返回逐市场代码判定 `tier_verdicts`（`locked` / `crosses`）：若 `locked`（档内锁定），可直接提交提议，不必为缩小区间继续读图；若 `crosses`（跨档），向用户说明两端差价并询问是否提供实测包装尺寸或装箱方式。
+- 需要比较估算或派生区间的运费影响时调用 `draft_package_estimates_preview`（支持传 `sku_ids` 直接试算已派生 SKU，也可与待提议的 `estimates` 一次混传），其返回逐市场代码判定 `tier_verdicts`（`locked` / `crosses`）。**目标 SKU 同时缺毛重时**：读到净重优先写入 `product_dimensions.weight_kg` 自动派生；无净重但有可靠估算依据时，须在同一次 `draft_package_estimates_preview` 的 `estimates` 中一并传入 `weight_kg` 区间，一次性算出档位判定，避免先因缺重失败再多跑一轮；确无可靠估重依据再回报尺寸结果并集中补问毛重。若 `locked`（档内锁定），可直接提交提议，不必为缩小区间继续读图；若 `crosses`（跨档），向用户说明两端差价并询问是否提供实测包装尺寸或装箱方式。
 - 采集字段名不保证原单位与含义正确；外箱/箱规属于整箱参考不得写入单件包装；不同尺寸、件数、电池配置禁止把单个主档值复制到全部规格。只有能确定为该 SKU 实际发货包装实测值时才用 `product_sku_facts_update` 写入 `package_dimensions`。
 
 ## 业务数据读取

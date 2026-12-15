@@ -124,7 +124,9 @@ def handle_canvas_status(handler: JsonRequestHandler, parsed: object) -> None:
 
 
 def handle_file(handler: JsonRequestHandler, parsed: object) -> None:
-    paths = get_context().paths
+    context = get_context()
+    paths = context.paths
+    shared_paths = getattr(context, "shared_paths", None) or paths
     static_routes.serve_file(
         handler,
         parsed,
@@ -135,6 +137,8 @@ def handle_file(handler: JsonRequestHandler, parsed: object) -> None:
             paths.collect_debug_dir,
         ),
         video_root=paths.data_dir / "videos",
+        bgm_root=paths.data_dir / "video_bgm",
+        shared_bgm_root=shared_paths.data_dir / "video_bgm_builtin",
     )
 
 

@@ -67,6 +67,55 @@ def collect_image_urls(raw: Any) -> list[str]:
     return images[:30]
 
 
+def collect_video_items(raw: Any) -> list[dict[str, str]]:
+    videos: list[dict[str, str]] = []
+    seen: set[str] = set()
+    video_keys = {
+        "mainvideo", "detailvideo", "video", "videos", "videourl",
+        "videourls", "offervideo", "productvideo", "mainvideourl", "detailvideourl",
+    }
+
+    def add(raw_url: Any, *, cover_url: Any = "", title: Any = "", position: str = "") -> None:
+        url = str(raw_url or "").strip()
+        if url.startswith("//"):
+            url = f"https:{url}"
+        if not url.startswith(("http://", "https://")) or url in seen:
+            return
+        cover = str(cover_url or "").strip()
+        if cover.startswith("//"):
+            cover = f"https:{cover}"
+        if not cover.startswith(("http://", "https://")):
+            cover = ""
+        seen.add(url)
+        videos.append({
+            "url": url,
+            "cover_url": cover,
+            "title": str(title or "").strip()[:240],
+            "position": position,
+        })
+
+    for node in nested_values(raw):
+        if not isinstance(node, dict):
+            continue
+        for key, value in node.items():
+            lowered = str(key).lower()
+            if lowered not in video_keys:
+                continue
+            position = "main" if "main" in lowered else ("detail" if "detail" in lowered else "")
+            candidates = value if isinstance(value, list) else [value]
+            for candidate in candidates:
+                if isinstance(candidate, dict):
+                    add(
+                        first_text(candidate.get("videoUrl"), candidate.get("url"), candidate.get("playUrl"), candidate.get("src")),
+                        cover_url=first_text(candidate.get("coverUrl"), candidate.get("poster"), candidate.get("picUrl"), candidate.get("cover")),
+                        title=first_text(candidate.get("title"), candidate.get("name")),
+                        position=position,
+                    )
+                elif isinstance(candidate, str):
+                    add(candidate, position=position)
+    return videos[:20]
+
+
 def collect_attributes(raw: Any) -> dict[str, str]:
     attrs: dict[str, str] = {}
     attr_payload = find_first_key(raw, {"attributes", "productAttribute", "productAttributes", "saleInfo", "productFeatureList"})
@@ -168,6 +217,7 @@ def parse_1688_api_product(raw: dict[str, Any], source_url: str, offer_id: str) 
     price = first_text(find_first_key(raw, {"price", "priceRange", "salePrice", "consignPrice", "promotionPrice"}))
     attrs = collect_attributes(raw)
     images = collect_image_urls(raw)
+    source_videos = collect_video_items(raw)
     skus = collect_skus(raw)
     collected_offer = first_text(find_first_key(raw, {"productID", "productId", "offerId"}), offer_id)
     for sku in skus:
@@ -203,6 +253,7 @@ def parse_1688_api_product(raw: dict[str, Any], source_url: str, offer_id: str) 
         "price": price,
         "currency": "CNY" if price else "",
         "images": images,
+        "source_videos": source_videos,
         "dimensions": dimensions,
         "package_dimensions": package_dimensions,
         "product_weight_kg": product_weight_kg,

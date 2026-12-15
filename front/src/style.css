@@ -100,6 +100,7 @@
     --surface-subtle: rgb(var(--color-accent-50));
     --text-primary: rgb(var(--color-accent-950));
     --text-secondary: rgb(var(--color-accent-700));
+    --text-admin-settings: #896900;
     --muted-ink: 96 97 106;
     --danger-ink: var(--color-danger-700);
     --warning-ink: var(--color-warning-800);
@@ -146,6 +147,7 @@
     --surface-subtle: rgb(var(--color-dark-800));
     --text-primary: rgb(var(--color-accent-100));
     --text-secondary: rgb(var(--color-accent-200));
+    --text-admin-settings: theme('colors.yellow.400');
     --muted-ink: 175 175 185;
     --danger-ink: var(--color-danger-300);
     --warning-ink: var(--color-warning-300);
@@ -251,6 +253,14 @@
     @apply rounded-2xl border border-accent-200 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-900;
   }
 
+  .admin-settings-card {
+    @apply rounded-lg border border-yellow-400 p-4 dark:border-yellow-400/70;
+  }
+
+  .admin-settings-tab-label {
+    color: var(--text-admin-settings);
+  }
+
   .card-title {
     @apply text-base font-semibold text-accent-950 dark:text-white;
   }
@@ -296,7 +306,7 @@
   }
 
   .input {
-    @apply w-full rounded-md border border-accent-300 bg-white px-3 py-2 text-sm text-accent-950 outline-none transition focus:border-primary-600 focus:ring-2 focus:ring-primary-100 dark:focus:border-primary-400 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:focus:ring-primary-500/20;
+    @apply w-full rounded-md border border-accent-300 bg-white px-3 py-2 text-sm text-accent-950 transition-colors dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100;
   }
 
   /* 单行控件独立定高，避免被同排的标签、提示文字或原生日期按钮撑高。 */
@@ -575,16 +585,31 @@
 }
 
 /* 覆盖局部 outline-none。键盘焦点在深浅两种表面都应可见。 */
-:root :is(a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]):focus-visible {
+:root a[href]:focus-visible,
+:root :is(button, input, summary, [tabindex], [contenteditable]):focus-visible {
   outline: 2px solid var(--focus-color);
   outline-offset: 2px;
 }
 
-/* 下拉框的轮廓覆盖原有 1px 边框，避免与输入框的聚焦阴影叠成两圈。 */
-:root :is(select, input[list], [role='combobox']):focus {
+/* 用一圈轮廓覆盖控件原有的 1px 边框，鼠标和键盘聚焦共用同一效果。 */
+:root input:not(
+  [type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'],
+  [type='button'], [type='submit'], [type='reset'], [type='image']
+):focus,
+:root :is(select, textarea, [role='combobox']):focus,
+:root .input-shell:has(> :is(input, select, textarea):focus) {
   outline: 2px solid var(--focus-color);
   outline-offset: -1px;
   box-shadow: none;
+}
+
+/* 组合框由外层承接输入焦点，内部按钮仍独立显示键盘焦点。 */
+:root .input-shell > :is(input, select, textarea):focus {
+  outline: none;
+}
+
+:root :is(input, select, textarea)[aria-invalid='true']:focus {
+  outline-color: var(--tone-danger-text);
 }
 
 :root [role='tab']:focus-visible,

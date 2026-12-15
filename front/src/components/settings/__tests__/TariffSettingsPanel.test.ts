@@ -45,6 +45,7 @@ describe('国际物流运费表', () => {
     const wrapper = open(); await flushPromises()
     expect(wrapper.text()).toContain('管理员已发布更新')
     expect(wrapper.text()).not.toContain('发布默认运费表')
+    expect(wrapper.get('article').classes()).not.toContain('admin-settings-card')
     await click(wrapper, '升级并覆盖个人表')
     expect(upgradeTariff).not.toHaveBeenCalled()
     await click(wrapper, '继续使用个人表')
@@ -54,6 +55,7 @@ describe('国际物流运费表', () => {
     await click(wrapper, '确认覆盖并跟随')
     expect(upgradeTariff).toHaveBeenCalledWith(custom)
     expect(wrapper.text()).toContain('管理员默认 · 自动更新')
+    expect(wrapper.get('article').classes()).toContain('admin-settings-card')
   })
 
   it('管理员发布也先校验预览，确认时使用同一文件及预期版本', async () => {

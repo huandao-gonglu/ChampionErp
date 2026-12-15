@@ -16,6 +16,7 @@ from erp_web.product_model.package_facts import (
     NON_RIGID_OR_ACCESSORY_KEYWORDS as _NON_RIGID_OR_ACCESSORY_KEYWORDS,
     package_endpoint_product,
     parse_capacity_text_ml as _parse_capacity_text_ml,
+    sku_has_active_estimate,
     sku_rated_capacity_ml as _sku_rated_capacity_ml,
 )
 from erp_web.product_model.sku_model import PACKAGE_FIELDS, positive_measurement
@@ -545,8 +546,9 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
     version="1",
     description=(
         "生成包装尺寸（cm）或毛重（kg）估算及纠正提议，不写入商品，返回 proposal_id 供 "
-        "draft_package_estimates_confirm 审批保存。小量可直接调用，批量优先 run_code/groups。"
-        "校验范围、版本、区间、按本次字段类型的缺失覆盖及容积物理下限。"
+        "draft_package_estimates_confirm 审批保存。仅用于原图与资料均无产品本体尺寸标注或需纠正已有包装值时；"
+        "若读到明确产品本体尺寸或净重，应先调用 product_sku_facts_update 写入 product_dimensions 由系统自动派生。"
+        "小量可直接调用，批量优先 run_code/groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及容积物理下限。"
         "先复用可靠且适用的资料；证据不足或冲突时按需读图，数值模糊时精读，不要求读完所有关联图片。"
         "basis 写明来源、原值单位、对应规格与包装假设；毛重须区分净重、配件及包材估算增量。"
         "不同规格仅在同一估算确实适用时分组；组合须说明数量、套叠/并排方式，组合毛重对原子子 SKU 估算由系统自动求和派生。"
@@ -694,29 +696,30 @@ def draft_package_estimates_confirm(
         )
 
 
-def _size_check(item, dims, policy):
+def _size_check_endpoints(
+    low_dims: dict[str, Any],
+    high_dims: dict[str, Any],
+    *,
+    has_weight_interval: bool,
+    policy: dict[str, Any],
+) -> str:
     max_g = Decimal(policy["max_g"])
-    weight_est = item.dimensions.get("weight_kg")
+    weight_low = positive_measurement(low_dims.get("weight_kg"))
+    weight_high = positive_measurement(high_dims.get("weight_kg"))
     weight_crossed = False
-    if weight_est is not None:
-        weight_low = Decimal(str(weight_est.low))
-        weight_high = Decimal(str(weight_est.high))
+    if has_weight_interval and weight_low is not None and weight_high is not None:
         if weight_low * 1000 > max_g:
             return "包装毛重整个区间已超过轻小件上限"
         weight_crossed = weight_high * 1000 > max_g
-    else:
-        weight = positive_measurement(dims.get("weight_kg"))
-        if weight is not None and weight * 1000 > max_g:
-            return "包装毛重已超过轻小件上限"
+    elif weight_low is not None and weight_low * 1000 > max_g:
+        return "包装毛重已超过轻小件上限"
     low, high = [], []
     for key in PACKAGE_FIELDS[:3]:
-        edge = item.dimensions.get(key)
-        if edge:
-            low.append(Decimal(str(edge.low)))
-            high.append(Decimal(str(edge.high)))
-        elif (known := positive_measurement(dims.get(key))) is not None:
-            low.append(known)
-            high.append(known)
+        low_val = positive_measurement(low_dims.get(key))
+        high_val = positive_measurement(high_dims.get(key))
+        if low_val is not None and high_val is not None:
+            low.append(low_val)
+            high.append(high_val)
         else:
             return "缺少有效的包装边长，且毛重区间跨过轻小件上限" if weight_crossed else "缺少有效的包装边长"
     if extra_small_size_excess(low, policy):
@@ -727,9 +730,23 @@ def _size_check(item, dims, policy):
     if crossed:
         kind = "轻小件门槛" if weight_crossed else "尺寸门槛"
         return f"区间跨过{kind}，请核实" + "、".join(crossed)
-    if weight_est is not None:
+    if has_weight_interval:
         return "整个区间符合轻小件尺寸与毛重限制，货值及渠道另行核对"
     return "整个区间符合轻小件尺寸限制，重量、货值及渠道另行核对"
+
+
+def _size_check(item, dims, policy):
+    low_dims = dict(dims or {})
+    high_dims = dict(dims or {})
+    for key, edge in item.dimensions.items():
+        low_dims[key] = str(edge.low)
+        high_dims[key] = str(edge.high)
+    return _size_check_endpoints(
+        low_dims,
+        high_dims,
+        has_weight_interval="weight_kg" in item.dimensions,
+        policy=policy,
+    )
 
 
 def _scenario_quote(endpoint, inputs, estimated_ids):
@@ -834,24 +851,30 @@ def _build_tier_verdicts(scenarios: list[FreightScenario]) -> list[PackageTierVe
 
 @ai_tool(
     name="draft_package_estimates_preview", permission="pricing.read",
-    description="用于已选 SKU 包装尺寸或毛重的估算与纠正试算；纠正已有值须 allow_overwrite=true，不用于查询已有运费的渠道明细。按草稿已保存的核价设置、全部已选 SKU、当前运费规则分别试算尺寸和毛重区间的两个端点，返回渠道、仓库、费用及逐市场档位判定 tier_verdicts（locked/crosses）。需要时传 target_keys 限定市场。每端返回估算范围的报价总数、前 40 条报价及前 20 条异常；只比较已返回的明细。相同端点只算一次。结果只用于比较，不产生可应用的核价预览。缺重量或成本时仍可向用户展示尺寸建议。"
+    description=(
+        "用于已选 SKU 包装尺寸或毛重的估算、派生与纠正试算；纠正已有值须 allow_overwrite=true，不用于查询已有运费的渠道明细。"
+        "支持传 sku_ids（直接试算已由 product_dimensions 派生的包装区间）和/或 estimates（试算待提议的 AI 估算区间）；"
+        "当估算 SKU 同时缺毛重且有估算依据时，须在同一次 estimates 中一并传入 weight_kg 区间，一次性产出档位判定。"
+        "按草稿已保存的核价设置、全部已选 SKU、当前运费规则分别试算尺寸和毛重区间的两个端点，返回渠道、仓库、费用及逐市场档位判定 tier_verdicts（locked/crosses）。"
+        "需要时传 target_keys 限定市场。每端返回估算范围的报价总数、前 40 条报价及前 20 条异常；只比较已返回的明细。相同端点只算一次。"
+        "结果只用于比较，不产生可应用的核价预览。缺重量或成本时仍可向用户展示尺寸建议。"
+    ),
 )
 def draft_package_estimates_preview(
     request: PackageFreightPreviewRequest, scope: Annotated[PackageEstimateScope, Injected()],
 ) -> PackageFreightPreview:
     with scope.products.mutation_scope({"draft_id": request.draft_id}):
         draft, product, rows = _estimate_context(request, scope)
+    selected = {row["sku_id"] for row in draft["sku_items"] if row.get("selected")}
+    invalid_sku_ids = [sid for sid in request.sku_ids if sid not in selected or sid not in rows]
+    if invalid_sku_ids:
+        raise BusinessCapabilityError(
+            "PACKAGE_ESTIMATE_SCOPE",
+            "试算 sku_ids 只能包含当前草稿已选且启用的 SKU。",
+        )
+    preview_sku_ids = list(dict.fromkeys([*(item.sku_id for item in request.estimates), *request.sku_ids]))
     pricing = DraftPricingRequest(draft_id=request.draft_id, target_keys=request.target_keys)
     targets = request.target_keys or [f"{t['platform']}:{t['site']}" for t in draft["target_sites"]]
-    checks = {}
-    if any(key.lower().startswith("yandex:") for key in targets):
-        try:
-            policy = scope.load_tariff("yandex")["content"]["policies"]["extra_small"]
-        except (ValueError, FileNotFoundError):
-            policy = None
-        if policy:
-            checks = {item.sku_id: _size_check(item, rows[item.sku_id]["package_dimensions"], policy)
-                      for item in request.estimates}
     # 把本次待试算估算叠加到商品副本的 package_estimates，统一走 package_endpoint_product 端点投影。
     overlay_product = deepcopy(product)
     overlay_rows = {row["id"]: row for row in overlay_product["sku_items"] if row.get("active", True)}
@@ -863,13 +886,40 @@ def draft_package_estimates_preview(
             est_map[key] = {**edge.model_dump(), "basis": item.basis, "origin": "ai"}
         target_row["package_estimates"] = est_map
 
+    low_product = package_endpoint_product(overlay_product, "low")
+    high_product = package_endpoint_product(overlay_product, "high")
+    low_rows = {row["id"]: row for row in low_product["sku_items"] if row.get("active", True)}
+    high_rows = {row["id"]: row for row in high_product["sku_items"] if row.get("active", True)}
+
+    checks = {}
+    if any(key.lower().startswith("yandex:") for key in targets):
+        try:
+            policy = scope.load_tariff("yandex")["content"]["policies"]["extra_small"]
+        except (ValueError, FileNotFoundError):
+            policy = None
+        if policy:
+            for sid in preview_sku_ids:
+                ov_row = overlay_rows[sid]
+                lo_dims = low_rows[sid]["package_dimensions"]
+                hi_dims = high_rows[sid]["package_dimensions"]
+                has_w_interval = (
+                    sku_has_active_estimate(ov_row, "weight_kg")
+                    or positive_measurement(lo_dims.get("weight_kg")) != positive_measurement(hi_dims.get("weight_kg"))
+                )
+                checks[sid] = _size_check_endpoints(
+                    lo_dims,
+                    hi_dims,
+                    has_weight_interval=has_w_interval,
+                    policy=policy,
+                )
+
     scenarios = []
-    estimated_ids = {item.sku_id for item in request.estimates}
-    for endpoint in ("low", "high"):
-        if scenarios and all(edge.low == edge.high for item in request.estimates for edge in item.dimensions.values()):
+    estimated_ids = set(preview_sku_ids)
+    endpoints_identical = low_product["sku_items"] == high_product["sku_items"]
+    for endpoint, endpoint_product in (("low", low_product), ("high", high_product)):
+        if scenarios and endpoints_identical:
             scenarios.append(scenarios[0].model_copy(update={"endpoint": "high"}))
             break
-        endpoint_product = package_endpoint_product(overlay_product, endpoint)
         try:
             inputs, _, _ = prepare_pricing_inputs(pricing, deepcopy(draft), endpoint_product, use_high_endpoint=False)
         except BusinessCapabilityError as exc:

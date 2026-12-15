@@ -302,6 +302,9 @@ def _fake_pricing_calculator(payload: dict):
                     "height": float(inp["height_cm"]),
                     "weight": float(inp["weight_kg"]),
                 },
+                "shipping_amount": 12.0 if longest > 20 else 8.0,
+                "shipping_currency": "CNY",
+                "shipping_quote_mode": "auto",
                 "shipping_evidence": {
                     "route": route,
                     "fulfillment_plan": {"publish_warehouse_id": wh, "route_id": route, "fingerprint": f"fp-{wh}"} if wh else {},
@@ -560,3 +563,104 @@ def test_offline_migration_script_classifies_legacy_skus_and_preserves_measured(
     persisted = json.loads(conn.execute("SELECT product_json FROM products WHERE product_id='p-mig'").fetchone()[0])
     assert package_field_state(persisted["sku_items"][0], "length_cm") == "derived"
     conn.close()
+
+
+def test_sku_facts_update_returns_derived_packages_and_preview_supports_sku_ids_and_mixed(monkeypatch):
+    """写入 product_dimensions 立即返回派生包装区间，且 preview 支持 sku_ids 单试与 estimates 混传。"""
+    from erp_web.product_model.defaults import default_draft
+    from erp_web.runtime_units import package_estimate_capabilities as pkg_cap
+
+    app, ml_draft_id = seed_draft()
+    product = app.db.load_product_model(app.products.draft_record(ml_draft_id)["product_id"])
+    product["sku_items"][0]["cost_cny"] = "20"
+    product["sku_items"][0]["package_dimensions"] = {}
+    product["sku_items"][1]["cost_cny"] = "15"
+    product["sku_items"][1]["package_dimensions"] = {}
+    yd = default_draft("yandex")
+    yd["draft_id"] = "yandex-derived-preview"
+    yd["sku_items"] = [
+        {"sku_id": "sku-0", "selected": True, "stock": "9"},
+        {"sku_id": "sku-1", "selected": True, "stock": "9"},
+    ]
+    product.setdefault("drafts", {})["yandex"] = yd
+    saved = app.products.save_product(product)
+
+    # sku-0 写入明确本体尺寸 + 净重 + 彩盒形态；sku-1 仅写入本体尺寸（缺净重，待 AI 补估算毛重）。
+    update_res = app.products.update_product_sku_facts({
+        "product_id": saved["product_id"],
+        "expected_updated_at": saved["updated_at"],
+        "changes": [
+            {
+                "sku_id": "sku-0",
+                "product_dimensions": {"length_cm": 19.5, "width_cm": 12.0, "height_cm": 8.0, "weight_kg": 0.12},
+                "product_dimension_basis": "原图参数标注 195×120×80mm、净重 120g",
+                "packaging_profile": "retail_box",
+            },
+            {
+                "sku_id": "sku-1",
+                "product_dimensions": {"length_cm": 18.0, "width_cm": 12.0, "height_cm": 8.0},
+                "product_dimension_basis": "原图参数标注 180×120×80mm，无净重",
+                "packaging_profile": "carton",
+            },
+        ],
+    })
+    assert update_res["changed_count"] == 2
+    assert set(update_res["derived_packages"].keys()) == {"sku-0", "sku-1"}
+    sku0_derived = update_res["derived_packages"]["sku-0"]
+    assert sku0_derived["packaging_profile"] == "retail_box"
+    assert sku0_derived["dimensions"]["length_cm"] == {"low": 19.5, "suggested": 20.0, "high": 21.0}
+    assert sku0_derived["dimensions"]["weight_kg"] == {"low": 0.13, "suggested": 0.15, "high": 0.2}
+    # sku-1 仅派生三边，未派生 weight_kg
+    assert set(update_res["derived_packages"]["sku-1"]["dimensions"].keys()) == {"length_cm", "width_cm", "height_cm"}
+
+    monkeypatch.setattr(pkg_cap, "calculate_sku_prices", _fake_pricing_calculator)
+    monkeypatch.setattr(app.yandex_logistics, "configuration_fingerprint", lambda: "yl-fp")
+    monkeypatch.setattr(app.yandex_logistics, "plans", lambda: [
+        {"publish_warehouse_id": "wh-normal", "route_id": "普通件", "fingerprint": "fp-wh-normal"},
+        {"publish_warehouse_id": "wh-xs", "route_id": "轻小件", "fingerprint": "fp-wh-xs"},
+    ])
+    scope = PackageEstimateScope(app.products, lambda _platform: {
+        "content": {"policies": {"extra_small": {"max_edge_cm": "60", "max_sum_cm": "90", "max_g": "500"}}},
+    })
+
+    # 混传 sku_ids=[sku-0]（纯派生）+ estimates=[sku-1 固定毛重 0.3kg]：
+    # 即使 sku-1 的 weight_kg low==high，也必须对 sku-0 与 sku-1 的派生边长分别试算 low/high（不得短路跳过 high）！
+    mixed_preview = draft_package_estimates_preview(
+        PackageFreightPreviewRequest.model_validate({
+            "draft_id": "yandex-derived-preview",
+            "expected_product_updated_at": update_res["updated_at"],
+            "sku_ids": ["sku-0"],
+            "estimates": [{
+                "sku_id": "sku-1",
+                "dimensions": {"weight_kg": {"low": 0.3, "suggested": 0.3, "high": 0.3}},
+                "basis": "按同类材质估算毛重 0.3kg",
+            }],
+            "target_keys": ["yandex:global"],
+        }),
+        scope,
+    )
+    assert set(mixed_preview.yandex_extra_small_checks.keys()) == {"sku-0", "sku-1"}
+    assert "整个区间符合" in mixed_preview.yandex_extra_small_checks["sku-0"]
+    verdicts_by_sku = {v.sku_id: v for v in mixed_preview.tier_verdicts}
+    # sku-0 派生长度 19.5~21.0 跨越 _fake_pricing_calculator 的 20cm 门槛 -> crosses
+    assert verdicts_by_sku["sku-0"].verdict == "crosses"
+    # sku-1 派生长度 19.0~22.0 跨越 20cm 门槛 -> 同样必须判为 crosses（证明未因 weight_kg low==high 短路）
+    assert verdicts_by_sku["sku-1"].verdict == "crosses"
+
+    # 再为 sku-1 补齐净重 0.1kg（派生完成后），支持仅传 sku_ids 试算全量已派生 SKU
+    update_res2 = app.products.update_product_sku_facts({
+        "product_id": saved["product_id"],
+        "expected_updated_at": update_res["updated_at"],
+        "changes": [{"sku_id": "sku-1", "product_dimensions": {"weight_kg": 0.1}}],
+    })
+    sku_ids_only_preview = draft_package_estimates_preview(
+        PackageFreightPreviewRequest.model_validate({
+            "draft_id": "yandex-derived-preview",
+            "expected_product_updated_at": update_res2["updated_at"],
+            "sku_ids": ["sku-0", "sku-1"],
+            "target_keys": ["yandex:global"],
+        }),
+        scope,
+    )
+    assert len(sku_ids_only_preview.tier_verdicts) == 2
+    assert all(v.verdict == "crosses" for v in sku_ids_only_preview.tier_verdicts)

@@ -17,6 +17,7 @@ from erp_web.stores.product_store import ProductStore
 PACKAGE_TOOLS = frozenset({
     "product_read",
     "product_image_read",
+    "product_sku_facts_update",
     "draft_package_estimates_preview",
     "draft_package_estimates_propose",
     "draft_package_estimates_confirm",

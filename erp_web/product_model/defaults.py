@@ -16,6 +16,7 @@ def default_source() -> dict[str, Any]:
         "currency": "",
         "images": [],
         "image_pool": [],
+        "source_videos": [],
         "dimensions": {
             "length_cm": "",
             "width_cm": "",

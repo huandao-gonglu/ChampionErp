@@ -330,7 +330,7 @@ function onKeydown(event: KeyboardEvent) {
           </button>
         </div>
       </div>
-      <div class="ai-chat-composer-surface rounded-xl border border-slate-200 bg-slate-50/70 px-3 pb-2 pt-1.5 shadow-sm transition focus-within:border-primary-400 focus-within:bg-white focus-within:ring-2 focus-within:ring-primary-200/50 dark:border-dark-700 dark:bg-dark-800/90 dark:focus-within:border-primary-500/60 dark:focus-within:ring-primary-500/15">
+      <div class="input-shell ai-chat-composer-surface rounded-xl border border-slate-200 bg-slate-50/70 px-3 pb-2 pt-1.5 shadow-sm transition-colors focus-within:bg-white dark:border-dark-700 dark:bg-dark-800/90">
         <div v-if="chatStore.images.attachments.length" class="mb-1.5 flex flex-wrap gap-2">
           <div v-for="(item, index) in chatStore.images.attachments" :key="index" class="relative">
             <img :src="item.part.url" :alt="item.part.filename || '待发送图片'" class="h-14 w-14 rounded-md object-contain" />
@@ -346,7 +346,7 @@ function onKeydown(event: KeyboardEvent) {
           ref="inputRef"
           :value="modelValue"
           rows="2"
-          class="min-h-11 max-h-48 w-full resize-y bg-transparent px-1 py-1 text-sm leading-5 text-slate-900 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed disabled:opacity-60 dark:text-white dark:placeholder:text-accent-400"
+          class="min-h-11 max-h-48 w-full resize-y bg-transparent px-1 py-1 text-sm leading-5 text-slate-900 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:opacity-60 dark:text-white dark:placeholder:text-accent-400"
           placeholder="输入问题或描述要处理的事情"
           data-testid="ai-chat-input"
           @paste="onPaste"

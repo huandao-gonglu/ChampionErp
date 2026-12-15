@@ -1463,6 +1463,7 @@ class ProductStore:
                 ),
             },
             "sku_items": sku_items,
+            "source_videos": source.get("source_videos", []),
             "video_pool": source.get("video_pool", []),
             "image_pool": current_image_pool(normalized),
             "raw": normalized,
@@ -1916,8 +1917,37 @@ class ProductStore:
             if changed
             else product
         )
-        return {"product_id": request.product_id, "changed_count": changed,
-                "updated_at": saved["updated_at"], "sku_ids": [item.sku_id for item in request.changes]}
+        derived_packages: dict[str, dict[str, Any]] = {}
+        if len(request.changes) <= 50:
+            from erp_web.product_model.package_facts import PACKAGE_FIELDS, package_field_state
+
+            saved_rows = {row["id"]: row for row in saved.get("sku_items", []) if isinstance(row, dict)}
+            for change in request.changes:
+                srow = saved_rows.get(change.sku_id)
+                if not srow:
+                    continue
+                est_map = srow.get("package_estimates") if isinstance(srow.get("package_estimates"), dict) else {}
+                derived_dims = {
+                    field: {
+                        "low": est_map[field]["low"],
+                        "suggested": est_map[field]["suggested"],
+                        "high": est_map[field]["high"],
+                    }
+                    for field in PACKAGE_FIELDS
+                    if package_field_state(srow, field) == "derived" and isinstance(est_map.get(field), dict)
+                }
+                if derived_dims:
+                    derived_packages[change.sku_id] = {
+                        "packaging_profile": str(srow.get("packaging_profile") or "auto"),
+                        "dimensions": derived_dims,
+                    }
+        return {
+            "product_id": request.product_id,
+            "changed_count": changed,
+            "updated_at": saved["updated_at"],
+            "sku_ids": [item.sku_id for item in request.changes],
+            "derived_packages": derived_packages,
+        }
 
     @product_mutation("product")
     def confirm_sku_package_measured(self, payload: dict[str, Any]) -> dict[str, Any]:

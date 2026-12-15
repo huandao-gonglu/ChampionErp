@@ -64,6 +64,7 @@ def test_draft_page_discloses_package_tools_before_search(tmp_path, vision, comp
     names, = seen
     assert (CONFIRM in names) == (not complete)
     assert ("draft_package_estimates_preview" in names) == (not complete)
+    assert ("product_sku_facts_update" in names) == (not complete)
     assert ("product_image_read" in names) == (vision and not complete)
 
 

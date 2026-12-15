@@ -25,6 +25,7 @@ describe('禁售类目设置', () => {
     const wrapper = open(false); await flushPromises()
     expect(wrapper.find('input[type="file"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('由管理员统一维护')
+    expect(wrapper.get('.admin-settings-card').text()).toContain('当前禁售类目')
     expect(wrapper.text()).toContain('测试禁售类目')
   })
   it('展示来源和数量，可按 ID、名称搜索', async () => {

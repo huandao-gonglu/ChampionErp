@@ -28,9 +28,14 @@ config/local-backup/
 
 data/category_cache/
 data/images/
+data/videos/
+data/video_bgm/
+data/video_bgm_builtin/
+data/exports/
 data/cache/
 # 模块维护的费率版本与原始模板属于本地业务数据。
 data/tariffs/
+data/personal-tariffs/
 .playwright-mcp/
 erp.sqlite3
 *.sqlite

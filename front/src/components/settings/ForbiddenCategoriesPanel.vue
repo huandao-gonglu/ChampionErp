@@ -54,7 +54,7 @@ onBeforeUnmount(() => { disposed = true })
     <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }} <button v-if="!settings" type="button" class="ml-2 underline" :disabled="loading" @click="load">重新读取</button></p>
     <p v-if="notice" role="status" class="text-sm text-primary-700 dark:text-primary-300">{{ notice }}</p>
 
-    <section v-show="!loading" class="rounded-lg border border-accent-200 bg-accent-50/50 p-4 sm:p-5 dark:border-dark-700 dark:bg-dark-950/40">
+    <section v-show="!loading" class="admin-settings-card bg-accent-50/50 sm:p-5 dark:bg-dark-950/40">
       <div class="flex flex-wrap items-start justify-between gap-4">
         <div v-if="settings?.categories.length" class="min-w-0 space-y-2">
           <span class="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">已启用</span>

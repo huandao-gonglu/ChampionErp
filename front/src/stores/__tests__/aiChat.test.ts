@@ -858,3 +858,41 @@ describe('原生等待与批量入口', () => {
     }
   })
 })
+
+describe('包装尺寸与重量估算指令', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.stubGlobal('EventSource', FakeEventSource)
+  })
+  afterEach(() => {
+    useAiChatStore().disconnectEvents()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('优先要求补齐产品本体尺寸与净重，并按缺失范围拼装一次试算指令', async () => {
+    const sent: string[] = []
+    mocks.fetchUiMessages.mockResolvedValue({ history_version: 0, messages: [], pending_tool_calls: [], received_messages: [] })
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      const payload = JSON.parse(String(init.body))
+      sent.push(payload.messages[0].parts[0].text as string)
+      return new Response(JSON.stringify({ conversation_id: payload.id, message: 'ok' }), { status: 202 })
+    }))
+    const store = useAiChatStore()
+
+    store.estimatePackageDimensions('d-1', ['sku-a', 'sku-b'], ['yandex:global'], ['sku-a', 'sku-b'])
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(sent[0]).toContain('下列 SKU 缺失的尺寸与重量：sku-a、sku-b')
+    expect(sent[0]).toContain('优先补齐产品本体资料')
+    expect(sent[0]).toContain('一次比较yandex:global的物流档位影响')
+
+    store.estimatePackageDimensions('d-2', ['sku-a'], ['yandex:global'], ['sku-b'])
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(sent[1]).toContain('缺失尺寸的 SKU：sku-a；缺失重量的 SKU：sku-b')
+
+    store.estimatePackageDimensions('d-3', ['sku-a'], ['mercadolibre:cbt'])
+    await vi.waitFor(() => expect(sent).toHaveLength(3))
+    expect(sent[2]).toContain('缺失尺寸的 SKU：sku-a')
+    expect(sent[2]).not.toContain('缺失重量的 SKU')
+  })
+})

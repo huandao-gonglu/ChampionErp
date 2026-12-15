@@ -33,6 +33,11 @@ const groups = computed(() => {
   return [...rows.values()]
 })
 const activeEntry = computed(() => props.entries.find(entry => entry.key === detailKey.value) || null)
+function repairActiveEntry() {
+  const entry = activeEntry.value
+  detailKey.value = ''
+  if (entry) emit('repair', entry)
+}
 watch(markets, values => { if (!values.some(entry => entry.target.targetKey === market.value)) market.value = '' })
 function money(value: unknown, currency = 'CNY') {
   return value === undefined || value === null || value === '' || !Number.isFinite(Number(value)) ? '—' : formatMoney(Number(value), currency)
@@ -76,7 +81,7 @@ function formatPackageLine(pkg: Record<string, unknown>) {
           <button type="button" :class="{ active: !market }" :aria-pressed="!market" @click="market = ''">全部 {{ entries.length }}</button>
           <button v-for="entry in markets" :key="entry.target.targetKey" type="button" :class="{ active: market === entry.target.targetKey }" :aria-pressed="market === entry.target.targetKey" @click="market = entry.target.targetKey">{{ marketName(entry.target) }} {{ entries.filter(item => item.target.targetKey === entry.target.targetKey).length }}</button>
         </div>
-        <label class="pricing-results-search"><PhMagnifyingGlass :size="15" /><input v-model="search" type="search" aria-label="搜索规格或 SKU" placeholder="搜索规格或 SKU" /></label>
+        <label class="input-shell pricing-results-search"><PhMagnifyingGlass :size="15" /><input v-model="search" type="search" aria-label="搜索规格或 SKU" placeholder="搜索规格或 SKU" /></label>
         <button type="button" class="pricing-button pricing-problem-filter" :class="{ 'pricing-button-selected': problemsOnly }" :aria-pressed="problemsOnly" @click="problemsOnly = !problemsOnly"><PhSlidersHorizontal :size="15" />仅看异常<span v-if="problemCount"> {{ problemCount }}</span></button>
         <button type="button" class="pricing-button" @click="market = ''; problemsOnly = false; search = ''">重置</button>
       </div>
@@ -109,7 +114,7 @@ function formatPackageLine(pkg: Record<string, unknown>) {
     <footer class="pricing-results-footer"><span>共 {{ groups.length }} 个 SKU · {{ filtered.length }} 项报价<span v-if="filtered.length !== entries.length"> / 全部 {{ entries.length }} 项</span></span><span>连续滚动查看</span></footer>
   </section>
   <WorkspaceDialog :open="!!activeEntry" title="SKU 核价明细" variant="drawer" width="544px" :modal="false" @close="detailKey = ''">
-    <PricingSkuDetails v-if="activeEntry" :entry="activeEntry" :loading="loading" :stale="stale" :usd-cny-rate="usdCnyRate" @shipping-amount="emit('shippingAmount', activeEntry.target.targetKey, $event, activeEntry.row.sku_id)" @repair="emit('repair', activeEntry)" @retry="emit('retry')" />
+    <PricingSkuDetails v-if="activeEntry" :entry="activeEntry" :loading="loading" :stale="stale" :usd-cny-rate="usdCnyRate" @shipping-amount="emit('shippingAmount', activeEntry.target.targetKey, $event, activeEntry.row.sku_id)" @repair="repairActiveEntry" @retry="emit('retry')" />
     <template #footer><div class="pr-20"><button type="button" class="pricing-button w-full" @click="detailKey = ''">完成</button></div></template>
   </WorkspaceDialog>
 </template>

@@ -62,6 +62,8 @@ DRAFT_IMAGE_STRATEGY = FieldRule(
     "enum",
     choices=frozenset({"pool_only", "append", "replace_selected", "replace_all"}),
 )
+VIDEO_AUDIO_MODE = FieldRule("enum", choices=frozenset({"keep", "mute", "replace_bgm"}))
+VIDEO_REPROCESS_AUDIO_MODE = FieldRule("enum", choices=frozenset({"mute", "replace_bgm"}))
 
 
 # 这些字段跨多个端点共享相同 JSON 形状。只在调用方实际传入字段时校验，
@@ -421,9 +423,22 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/video-pool/upload": _contract(
         required=("product_id", "upload_id", "filename", "offset", "size_bytes"),
         fields={"upload_id": STRING, "filename": STRING, "offset": FieldRule("integer", minimum=0),
-                "size_bytes": FieldRule("integer", minimum=1, maximum=100_000_000)},
+                "size_bytes": FieldRule("integer", minimum=1, maximum=100_000_000),
+                "audio_mode": VIDEO_AUDIO_MODE, "bgm_id": STRING},
+    ),
+    "/api/video-pool/import-source": _contract(
+        required=("product_id", "source_url"),
+        fields={"source_url": STRING, "audio_mode": VIDEO_AUDIO_MODE, "bgm_id": STRING},
+    ),
+    "/api/video-pool/reprocess": _contract(
+        required=("product_id", "video_id", "audio_mode"),
+        fields={"video_id": STRING, "audio_mode": VIDEO_REPROCESS_AUDIO_MODE, "bgm_id": STRING},
     ),
     "/api/video-pool/remove": _contract(required=("product_id", "video_id"), fields={"video_id": STRING}),
+    "/api/video-bgm/upload": RequestContract(fields={"filename": STRING}, required=("filename",)),
+    "/api/video-bgm/remove": RequestContract(fields={"bgm_id": STRING}, required=("bgm_id",)),
+    "/api/video-bgm/builtin/upload": RequestContract(fields={"filename": STRING}, required=("filename",)),
+    "/api/video-bgm/builtin/remove": RequestContract(fields={"bgm_id": STRING}, required=("bgm_id",)),
     "/api/image-pool/upload": _contract(required=("product_id", "uploads")),
     "/api/image-translate": _contract(required=("product_id", "source_image_ids")),
     "/api/image-processing/continue": RequestContract(

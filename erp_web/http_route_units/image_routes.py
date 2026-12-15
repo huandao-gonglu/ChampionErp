@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from urllib.parse import unquote
 
+from erp_web.services.video_bgm_service import MAX_BGM_BYTES
 from erp_web.services.video_service import CHUNK_BYTES
 from erp_web.schemas.requests import validate_request_payload
 
@@ -21,6 +22,23 @@ _AI_ACTIONS = {
 }
 
 
+_ALLOWED_BGM_CONTENT_TYPES = frozenset({
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/m4a",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/aac",
+    "audio/ogg",
+    "audio/flac",
+    "audio/x-flac",
+    "application/octet-stream",
+})
+
+
 def handle_post(
     handler: JsonRequestHandler,
     path: str,
@@ -31,8 +49,20 @@ def handle_post(
         headers = handler.headers
         metadata = {key: unquote(headers.get("X-Video-" + key.replace("_", "-"), ""))
                     for key in ("product_id", "upload_id", "filename", "offset", "size_bytes")}
+        if audio_mode := unquote(headers.get("X-Video-Audio-Mode", "")).strip():
+            metadata["audio_mode"] = audio_mode
+        if bgm_id := unquote(headers.get("X-Video-Bgm-Id", "")).strip():
+            metadata["bgm_id"] = bgm_id
         body = validate_request_payload(metadata, endpoint=handler.path)
         body["chunk"] = handler.read_binary_body(allowed_content_types=frozenset({"video/mp4"}), max_bytes=CHUNK_BYTES)
+        payload, status = image_facade.IMAGE_PAYLOAD_HANDLERS[path](body)
+        handler.send_json(payload, status)
+        return True
+    if path in {"/api/video-bgm/upload", "/api/video-bgm/builtin/upload"}:
+        headers = handler.headers
+        metadata = {"filename": unquote(headers.get("X-Bgm-Filename", "")).strip()}
+        body = validate_request_payload(metadata, endpoint=handler.path)
+        body["raw"] = handler.read_binary_body(allowed_content_types=_ALLOWED_BGM_CONTENT_TYPES, max_bytes=MAX_BGM_BYTES)
         payload, status = image_facade.IMAGE_PAYLOAD_HANDLERS[path](body)
         handler.send_json(payload, status)
         return True

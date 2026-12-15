@@ -83,7 +83,7 @@ onMounted(() => run(async () => { config.value = await loadImageHosting() }))
 </script>
 
 <template>
-  <section class="space-y-4 rounded-lg border border-accent-200 bg-accent-50 p-4 dark:border-dark-700 dark:bg-dark-950/70">
+  <section class="admin-settings-card space-y-4 bg-accent-50 dark:bg-dark-950/70">
     <div class="flex items-start justify-between gap-4">
       <div>
         <h3 class="font-semibold">图片托管（管理员共享）</h3>

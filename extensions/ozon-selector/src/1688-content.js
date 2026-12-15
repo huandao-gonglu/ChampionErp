@@ -1138,7 +1138,6 @@
       <style>
         :host {
           --ce-primary-50: #f0fdf4;
-          --ce-primary-100: #dcfce7;
           --ce-primary-200: #bbf7d0;
           --ce-primary-500: #22c55e;
           --ce-primary-600: #11763e;
@@ -1351,11 +1350,10 @@
           border: 1px solid var(--ce-border-strong);
           border-radius: 5px;
           font-size: 11.5px;
-          outline: none;
           background: #ffffff;
           color: var(--ce-text-primary);
         }
-        .ce-input:focus { border-color: var(--ce-primary-500); box-shadow: 0 0 0 2px var(--ce-primary-100); }
+        .ce-input:focus { outline: 2px solid var(--ce-primary-600); outline-offset: -1px; }
         .ce-note { font-size: 11px; color: var(--ce-text-muted); line-height: 1.45; }
         .ce-banner {
           padding: 7px 8px;
@@ -1417,7 +1415,7 @@
         .ce-toast.success { background: var(--ce-primary-700); }
         .ce-toast.warn { background: #b45309; }
         .ce-toast.error { background: #be123c; }
-        :is(input, select, textarea, button, a):focus-visible {
+        :is(input[type="checkbox"], button, a):focus-visible {
           outline: 2px solid var(--ce-primary-600);
           outline-offset: 2px;
         }

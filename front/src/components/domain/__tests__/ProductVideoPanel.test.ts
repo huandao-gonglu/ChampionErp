@@ -105,4 +105,150 @@ describe('草稿商品视频', () => {
       expect(draft.videoAssetIds || []).toEqual([])
     } finally { post.mockRestore() }
   })
+
+  it('源视频支持先预览播放，再分别以保留原声与静音重复导入视频池', async () => {
+    const draft = reactive(createEmptyDraftDetail('yandex'))
+    draft.skuItems = [{ sku_id: 'red', sku: 'red', selected: true, stock: '1',
+      overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} }]
+    const sourceVideos = [
+      { url: 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/1001.mp4', cover_url: 'https://img.alicdn.com/c.jpg', title: '主图实拍', position: 'main' },
+    ]
+    const assetKeep = { id: 'k'.repeat(64), filename: '主图实拍.mp4', width: 1080, height: 1080, duration: 15, fps: 25, size_bytes: 500000, codec: 'h264' }
+    const assetMute = { id: 'm'.repeat(64), filename: '主图实拍（静音）.mp4', width: 1080, height: 1080, duration: 15, fps: 25, size_bytes: 480000, codec: 'h264' }
+    const post = vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ data: { video_id: assetKeep.id, video_pool: [assetKeep], updated_at: '10' } })
+      .mockResolvedValueOnce({ data: { video_id: assetMute.id, video_pool: [assetKeep, assetMute], updated_at: '11' } })
+    try {
+      const wrapper = mount(ProductVideoPanel, {
+        props: { draft, productId: 'p1', pool: [], sourceVideos, loading: false },
+      })
+      expect(wrapper.get('[data-testid="source-videos-section"]').text()).toContain('主图实拍')
+      // 点击封面切换为 video 播放器预览
+      await wrapper.get('button[aria-label^="播放预览"]').trigger('click')
+      expect(wrapper.get('[data-testid="source-video-card"] video').attributes('src')).toBe(sourceVideos[0]!.url)
+      // 默认保留原声导入
+      const importBtn = () => wrapper.findAll('button').find(btn => btn.text().includes('导入视频池'))!
+      await importBtn().trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenNthCalledWith(1, '/api/video-pool/import-source', {
+        product_id: 'p1',
+        source_url: sourceVideos[0]!.url,
+        audio_mode: 'keep',
+      })
+      expect(draft.videoAssetIds).toEqual([assetKeep.id])
+      // 不锁死按钮，切换为静音再次导入
+      const audioSelect = wrapper.get('select[aria-label="源视频音频处理 1"]')
+      await audioSelect.setValue('mute')
+      await importBtn().trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenNthCalledWith(2, '/api/video-pool/import-source', {
+        product_id: 'p1',
+        source_url: sourceVideos[0]!.url,
+        audio_mode: 'mute',
+      })
+      expect(draft.videoAssetIds).toEqual([assetKeep.id, assetMute.id])
+      expect(wrapper.emitted('poolChange')).toHaveLength(2)
+    } finally { post.mockRestore() }
+  })
+
+  it('手动上传选择静音时通过请求头传递音频处理模式', async () => {
+    const { wrapper, pool } = fixture()
+    const post = vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ data: { video_id: 'a', video_pool: pool, updated_at: '2' } })
+    try {
+      await wrapper.get('select[aria-label="上传视频音频处理"]').setValue('mute')
+      const input = wrapper.get('input[type=file]')
+      const file = new File([new Uint8Array(64)], '实拍.mp4')
+      Object.defineProperty(input.element, 'files', { value: [file] })
+      await input.trigger('change')
+      await flushPromises()
+      expect(post.mock.calls[0]![2]?.headers?.['X-Video-Audio-Mode']).toBe('mute')
+    } finally { post.mockRestore() }
+  })
+
+  it('切换配乐模式展示内置与历史两分组，支持上传自动记入历史、删除历史与二次处理视频音频', async () => {
+    const draft = reactive(createEmptyDraftDetail('yandex'))
+    draft.skuItems = [{ sku_id: 'red', sku: 'red', selected: true, stock: '1',
+      overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} }]
+    const pool = [{ id: 'a'.repeat(64), filename: '原声.mp4', width: 1080, height: 1080, duration: 10, fps: 25, size_bytes: 500000, codec: 'h264' }]
+    const sourceVideos = [
+      { url: 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/2001.mp4', title: '货源视频', position: 'main' },
+    ]
+    const builtin = [
+      { id: 'builtin:warm_epiano', name: '温暖电钢琴', source: 'builtin' as const, removable: false, duration: 24, size_bytes: 380000, created_at: '' },
+    ]
+    const uploadedBgm = { id: 'user:' + 'c'.repeat(64), name: '我的轻音乐', source: 'history' as const, removable: true, duration: 18, size_bytes: 290000, created_at: '2026-12-15T00:00:00Z' }
+    const bgmVideo = { id: 'b'.repeat(64), filename: '货源视频（配乐-我的轻音乐）.mp4', width: 1080, height: 1080, duration: 10, fps: 25, size_bytes: 490000, codec: 'h264' }
+    const reprocessed = { id: 'd'.repeat(64), filename: '原声（配乐-温暖电钢琴）.mp4', width: 1080, height: 1080, duration: 10, fps: 25, size_bytes: 495000, codec: 'h264' }
+
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin, history: [], items: builtin } })
+    const post = vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ data: { bgm_id: uploadedBgm.id, item: uploadedBgm, builtin, history: [uploadedBgm], items: [...builtin, uploadedBgm] } })
+      .mockResolvedValueOnce({ data: { video_id: bgmVideo.id, video_pool: [...pool, bgmVideo], updated_at: '20' } })
+      .mockResolvedValueOnce({ data: { builtin, history: [], items: builtin } })
+      .mockResolvedValueOnce({ data: { video_id: reprocessed.id, video_pool: [...pool, bgmVideo, reprocessed], updated_at: '21' } })
+
+    try {
+      const wrapper = mount(ProductVideoPanel, {
+        props: { draft, productId: 'p1', pool, sourceVideos, loading: false },
+        global: { stubs: { teleport: true } },
+      })
+      await wrapper.get('select[aria-label="源视频音频处理 1"]').setValue('replace_bgm')
+      await flushPromises()
+      expect(get).toHaveBeenCalledWith('/api/business-queries/video.bgm_library')
+
+      // 打开音源选择弹窗：验证内置分组无删除叉号，上传后自动进入历史分组并显示末尾叉号
+      await wrapper.get('button[aria-label="选择源视频背景音乐 1"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="bgm-group-builtin"]').text()).toContain('温暖电钢琴')
+      expect(wrapper.get('[data-testid="bgm-group-builtin"]').findAll('button[aria-label^="删除"]')).toHaveLength(0)
+
+      const bgmInput = wrapper.get('[data-testid="video-bgm-picker"] input[type=file]')
+      Object.defineProperty(bgmInput.element, 'files', { value: [new File([new Uint8Array(64)], '我的轻音乐.mp3', { type: 'audio/mpeg' })] })
+      await bgmInput.trigger('change')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="bgm-group-history"]').text()).toContain('我的轻音乐')
+      expect(wrapper.find('button[aria-label="删除历史音源 我的轻音乐"]').exists()).toBe(true)
+
+      // 测试遮罩手势：内部按下、外部松开不关闭；正常遮罩点击关闭
+      const dialog = wrapper.findAll('dialog')[0]!
+      await dialog.get('[data-testid="video-bgm-picker"]').trigger('pointerdown', { button: 0, pointerId: 1, isPrimary: true })
+      await dialog.trigger('pointerup', { button: 0, pointerId: 1, isPrimary: true })
+      expect(wrapper.find('[data-testid="video-bgm-picker"]').exists()).toBe(true)
+      await dialog.trigger('pointerdown', { button: 0, pointerId: 2, isPrimary: true })
+      await dialog.trigger('pointerup', { button: 0, pointerId: 2, isPrimary: true })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="video-bgm-picker"]').exists()).toBe(false)
+
+      // 源视频以刚上传并自动选中的历史音频导入
+      await wrapper.findAll('button').find(btn => btn.text().includes('导入视频池'))!.trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenNthCalledWith(2, '/api/video-pool/import-source', {
+        product_id: 'p1',
+        source_url: sourceVideos[0]!.url,
+        audio_mode: 'replace_bgm',
+        bgm_id: uploadedBgm.id,
+      })
+
+      // 在视频池卡片上点「处理音频」：删除历史项末尾 × 后自动回退内置曲目并生成新视频
+      await wrapper.findAll('button').find(btn => btn.text().includes('处理音频'))!.trigger('click')
+      await flushPromises()
+      await wrapper.get('button[aria-label="删除历史音源 我的轻音乐"]').trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenNthCalledWith(3, '/api/video-bgm/remove', { bgm_id: uploadedBgm.id })
+      expect(wrapper.get('[data-testid="bgm-group-history"]').text()).toContain('上传过的音频会自动记录在这里')
+
+      await wrapper.findAll('button').find(btn => btn.text() === '生成新视频')!.trigger('click')
+      await flushPromises()
+      expect(post).toHaveBeenNthCalledWith(4, '/api/video-pool/reprocess', {
+        product_id: 'p1',
+        video_id: pool[0]!.id,
+        audio_mode: 'replace_bgm',
+        bgm_id: 'builtin:warm_epiano',
+      })
+    } finally {
+      get.mockRestore()
+      post.mockRestore()
+    }
+  })
 })

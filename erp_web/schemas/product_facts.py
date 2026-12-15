@@ -58,12 +58,26 @@ class ProductSkuFactsUpdateRequest(BaseModel):
         return self
 
 
+class DerivedEdgeRange(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    low: Measurement
+    suggested: Measurement
+    high: Measurement
+
+
+class DerivedSkuPackageSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    packaging_profile: str = "auto"
+    dimensions: dict[str, DerivedEdgeRange] = Field(default_factory=dict)
+
+
 class ProductSkuFactsUpdateResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     product_id: Identity
     updated_at: Identity
     changed_count: int = Field(ge=0)
     sku_ids: list[Identity]
+    derived_packages: dict[Identity, DerivedSkuPackageSummary] = Field(default_factory=dict)
 
 
 class BundleComponentInput(BaseModel):

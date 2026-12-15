@@ -162,7 +162,7 @@ function mountPricing(rows: DraftSku[], localInput = reactive(structuredClone(in
 }
 
 describe('PricingPanel 对齐 Penpot 核价原型', () => {
-  it.each([false, true])('估算总是先准备缺少边长的 SKU，本机对话模型为 %s', async localChat => {
+  it.each([false, true])('估算同时覆盖已选缺边长和缺重量的 SKU，本机对话模型为 %s', async localChat => {
     setActivePinia(createPinia())
     setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: localChat ? ['global.chat'] : [], desktop_reason: '', blocked_use_cases: {} })
     const chat = vi.spyOn(useAiChatStore(), 'estimatePackageDimensions').mockImplementation(() => {})
@@ -173,10 +173,25 @@ describe('PricingPanel 对齐 Penpot 核价原型', () => {
     context.skuItems[2].package_dimensions.height_cm = ''
     const wrapper = mountPricing(rows)
     await wrapper.setProps({ productContext: context })
-    const button = wrapper.findAll('button').find(item => item.text().includes('AI 估算包装尺寸'))!
-    expect(button.text()).toContain('1 个 SKU')
+    const button = wrapper.findAll('button').find(item => item.text().includes('AI 估算包装尺寸与重量'))!
+    expect(button.text()).toContain('2 个 SKU')
     await button.trigger('click')
-    expect(chat).toHaveBeenCalledWith('draft', ['缺长度'], ['mercadolibre:cbt'])
+    expect(chat).toHaveBeenCalledWith('draft', ['缺长度'], ['mercadolibre:cbt'], ['缺重量'])
+
+    // 仅缺边长时按钮只提示估算包装尺寸
+    context.skuItems[1].package_dimensions.weight_kg = '0.45'
+    await wrapper.setProps({ productContext: { ...context, skuItems: [...context.skuItems] } })
+    const sizeOnlyBtn = wrapper.findAll('button').find(item => item.text().includes('AI 估算包装尺寸'))!
+    expect(sizeOnlyBtn.text()).toBe('AI 估算包装尺寸（1 个 SKU）')
+
+    // 仅缺重量时按钮仍展示并提示补齐包装重量
+    context.skuItems[0].package_dimensions.length_cm = '32'
+    context.skuItems[1].package_dimensions.weight_kg = ''
+    await wrapper.setProps({ productContext: { ...context, skuItems: [...context.skuItems] } })
+    const weightOnlyBtn = wrapper.findAll('button').find(item => item.text().includes('AI 补齐包装重量'))!
+    expect(weightOnlyBtn.text()).toBe('AI 补齐包装重量（1 个 SKU）')
+    await weightOnlyBtn.trigger('click')
+    expect(chat).toHaveBeenLastCalledWith('draft', [], ['mercadolibre:cbt'], ['缺重量'])
     setOperationAvailability(null)
   })
   it.each([

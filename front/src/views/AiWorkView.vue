@@ -610,7 +610,7 @@ onBeforeUnmount(() => {
             aria-label="搜索历史对话"
             placeholder="搜索全部对话标题或编号"
             data-testid="ai-work-search"
-            class="h-10 w-full rounded-lg border border-slate-200 bg-white py-1 pl-7 pr-7 text-xs text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-primary-400 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:placeholder:text-accent-500 dark:focus:border-primary-500/60"
+            class="h-10 w-full rounded-lg border border-slate-200 bg-white py-1 pl-7 pr-7 text-xs text-slate-800 transition-colors placeholder:text-slate-400 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100 dark:placeholder:text-accent-500"
             v-on="historySearch.events"
           />
           <button

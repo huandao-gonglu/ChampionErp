@@ -126,8 +126,30 @@ class PackageEstimatesRequest(EstimateModel):
         return self
 
 
-class PackageFreightPreviewRequest(PackageEstimatesRequest):
+class PackageFreightPreviewRequest(EstimateModel):
+    draft_id: Identity
+    expected_product_updated_at: Identity
+    estimates: list[SkuPackageEstimate] = Field(
+        default_factory=list,
+        max_length=100,
+        description="待试算的包装外尺寸或毛重估算列表；当目标 SKU 同时缺毛重且有可靠估算依据时，应在此一并传入 weight_kg 区间，一次性算出档位判定。",
+    )
+    sku_ids: list[Identity] = Field(
+        default_factory=list,
+        max_length=100,
+        description="可选：直接试算已由产品本体尺寸派生（origin=derived）或已有估算区间的草稿已选 SKU ID，可单独传入或与 estimates 混传。",
+    )
     target_keys: list[Identity] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def check_preview_scope(self):
+        if not self.estimates and not self.sku_ids:
+            raise ValueError("estimates 与 sku_ids 至少提供一项。")
+        if len({item.sku_id for item in self.estimates}) != len(self.estimates):
+            raise ValueError("同一 SKU 的边长建议必须合并。")
+        if len(set(self.sku_ids)) != len(self.sku_ids):
+            raise ValueError("sku_ids 不能包含重复项。")
+        return self
 
 
 class FreightSample(EstimateModel):

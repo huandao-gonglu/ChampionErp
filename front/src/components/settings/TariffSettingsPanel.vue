@@ -108,7 +108,11 @@ onMounted(load)
     <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
     <p v-if="notice" role="status" class="text-sm text-green-700 dark:text-green-400">{{ notice }}</p>
     <p v-if="busy && !items.length" role="status">正在读取运费表…</p>
-    <article v-for="item in items" :key="item.platform" class="space-y-4 rounded-lg border border-accent-200 p-4 dark:border-dark-700">
+    <article
+      v-for="item in items" :key="item.platform"
+      class="space-y-4"
+      :class="item.source === 'shared' ? 'admin-settings-card' : 'rounded-lg border border-accent-200 p-4 dark:border-dark-700'"
+    >
       <h4 class="font-semibold">{{ platformName(item.platform) }}</h4>
       <dl class="grid gap-2 text-sm sm:grid-cols-[7rem_1fr]">
         <dt class="muted">当前来源</dt><dd>{{ item.source === 'shared' ? '管理员默认 · 自动更新' : '个人自定义' }}</dd>

@@ -10,9 +10,9 @@
 .pricing-button-selected { @apply border-primary-300 bg-primary-50 text-primary-700 dark:border-primary-700 dark:bg-primary-950 dark:text-primary-300; }
 .pricing-apply-button { @apply min-w-48; }
 .pricing-text-button { @apply inline-flex items-center gap-2 rounded text-xs font-medium text-accent-500 hover:text-primary-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-50 dark:text-accent-400 dark:hover:text-primary-300; }
-.pricing-input { @apply h-10 min-w-0 rounded-md border border-accent-200 bg-white px-3 text-compact text-accent-900 outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 disabled:opacity-50 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100; }
+.pricing-input { @apply h-10 min-w-0 rounded-md border border-accent-200 bg-white px-3 text-compact text-accent-900 disabled:opacity-50 dark:border-dark-700 dark:bg-dark-900 dark:text-accent-100; }
 .pricing-input::placeholder { @apply text-accent-400; }
-.pricing-input-error { @apply border-rose-400 focus:border-rose-500 focus:ring-rose-500 dark:border-rose-600; }
+.pricing-input-error { @apply border-rose-400 dark:border-rose-600; }
 .pricing-field-error { @apply text-xs leading-relaxed text-rose-600 dark:text-rose-300; }
 .pricing-inline-warning { @apply rounded-lg border border-amber-200 bg-amber-50 px-3 py-3 text-xs leading-relaxed text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200; }
 .pricing-inline-note { @apply rounded-lg bg-accent-50 p-3 text-xs leading-relaxed text-accent-500 dark:bg-dark-800 dark:text-accent-400; }
@@ -40,9 +40,9 @@
 .pricing-fee-section { @apply mt-[18px] border-t border-accent-200 pt-[18px] dark:border-dark-700; }
 .pricing-field-row { @apply mt-2.5 flex items-center justify-between gap-3 text-xs text-accent-700 dark:text-accent-300; }
 .pricing-field-row:first-of-type { @apply mt-3; }
-.pricing-affix-input { @apply flex h-[34px] w-28 shrink-0 items-center gap-2 rounded-md border border-accent-200 bg-white px-2.5 focus-within:border-primary-500 focus-within:ring-1 focus-within:ring-primary-500 dark:border-dark-700 dark:bg-dark-900; }
+.pricing-affix-input { @apply flex h-[34px] w-28 shrink-0 items-center gap-2 rounded-md border border-accent-200 bg-white px-2.5 dark:border-dark-700 dark:bg-dark-900; }
 .pricing-affix-input > span { @apply text-caption text-accent-500 dark:text-accent-400; }
-.pricing-affix-input input { @apply min-w-0 flex-1 bg-transparent text-right text-compact text-accent-900 outline-none dark:text-accent-100; appearance: textfield; -moz-appearance: textfield; }
+.pricing-affix-input input { @apply min-w-0 flex-1 bg-transparent text-right text-compact text-accent-900 dark:text-accent-100; appearance: textfield; -moz-appearance: textfield; }
 .pricing-affix-input input::-webkit-inner-spin-button, .pricing-affix-input input::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; }
 .pricing-segments { @apply flex min-w-0 items-center gap-1; }
 .pricing-segments button { @apply min-h-[30px] min-w-0 flex-1 whitespace-nowrap rounded-md border border-transparent px-2 py-1 text-xs text-accent-500 hover:bg-accent-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 disabled:opacity-50 dark:text-accent-400 dark:hover:bg-dark-800; }
@@ -53,8 +53,8 @@
 .pricing-results-tabs { @apply flex min-w-0 items-center gap-1 overflow-x-auto; }
 .pricing-results-tabs button { @apply shrink-0 whitespace-nowrap rounded-md border border-transparent px-3 py-1.5 text-xs font-medium text-accent-500 hover:bg-accent-50 dark:text-accent-400 dark:hover:bg-dark-800; }
 .pricing-results-tabs button.active { @apply border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-800 dark:bg-primary-950 dark:text-primary-300; }
-.pricing-results-search { @apply flex h-8 min-w-36 flex-1 items-center gap-2 rounded-md border border-accent-200 px-2.5 text-accent-400 focus-within:border-primary-500 focus-within:ring-1 focus-within:ring-primary-500 dark:border-dark-700; }
-.pricing-results-search input { @apply min-w-0 flex-1 bg-transparent text-caption text-accent-800 outline-none placeholder:text-accent-400 dark:text-accent-200; }
+.pricing-results-search { @apply flex h-8 min-w-36 flex-1 items-center gap-2 rounded-md border border-accent-200 px-2.5 text-accent-400 dark:border-dark-700; }
+.pricing-results-search input { @apply min-w-0 flex-1 bg-transparent text-caption text-accent-800 placeholder:text-accent-400 dark:text-accent-200; }
 .pricing-problem-filter { @apply min-h-8 shrink-0 px-3 py-1.5; }
 .pricing-results-scroll { @apply min-h-64 overflow-x-auto; scrollbar-width: thin; }
 .pricing-results-table { @apply w-full text-left text-compact; min-width: 760px; border-collapse: separate; border-spacing: 0; }
