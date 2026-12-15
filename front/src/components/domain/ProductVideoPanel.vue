@@ -51,6 +51,7 @@ const playingSources = reactive<Record<string, boolean>>({})
 const bgmLoaded = ref(false)
 const bgmLoading = ref(false)
 const bgmUploading = ref(false)
+const bgmUploadLabel = ref('')
 const bgmRemovingId = ref('')
 const bgmError = ref('')
 const builtinBgms = ref<VideoBgmItem[]>([])
@@ -175,21 +176,42 @@ function selectBgmFromPicker(id: string) {
   else sourceBgmIds[target.url] = id
 }
 
-async function handleBgmUpload(file: File, applyTo: 'picker' | 'edit') {
+async function handleBgmUpload(files: File[], applyTo: 'picker' | 'edit') {
+  if (!files.length) return
   bgmUploading.value = true
+  bgmUploadLabel.value = ''
   bgmError.value = ''
+  const failed: string[] = []
+  let lastBgmId = ''
   try {
-    const result = await uploadVideoBgm(file)
-    if (disposed) return
-    syncBgmLibrary(result)
-    if (result.bgm_id) {
-      if (applyTo === 'edit') editBgmId.value = result.bgm_id
-      else selectBgmFromPicker(result.bgm_id)
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index]!
+      if (disposed) return
+      bgmUploadLabel.value = files.length > 1 ? `上传音频 ${index + 1} / ${files.length}…` : '上传音频中…'
+      try {
+        const result = await uploadVideoBgm(file)
+        if (disposed) return
+        syncBgmLibrary(result)
+        if (result.bgm_id) lastBgmId = result.bgm_id
+      } catch (e) {
+        if (disposed) return
+        failed.push(`${file.name}：${(e as Error).message || '上传失败'}`)
+      }
     }
-  } catch (e) {
-    if (!disposed) bgmError.value = (e as Error).message || '上传音频失败'
+    if (lastBgmId) {
+      if (applyTo === 'edit') editBgmId.value = lastBgmId
+      else selectBgmFromPicker(lastBgmId)
+    }
+    if (failed.length) {
+      bgmError.value = failed.length === 1 && !lastBgmId
+        ? failed[0]!.replace(/^[^：]+：/, '')
+        : `以下 ${failed.length} 首上传失败：${failed.join('；')}`
+    }
   } finally {
-    if (!disposed) bgmUploading.value = false
+    if (!disposed) {
+      bgmUploading.value = false
+      bgmUploadLabel.value = ''
+    }
   }
 }
 
@@ -554,10 +576,11 @@ async function remove(item: BackendVideoAsset) {
         :selected-id="pickerSelectedBgmId"
         :loading="bgmLoading"
         :uploading="bgmUploading"
+        :upload-label="bgmUploadLabel"
         :removing-id="bgmRemovingId"
         :error="bgmError"
         @select="selectBgmFromPicker"
-        @upload="file => handleBgmUpload(file, 'picker')"
+        @upload="files => handleBgmUpload(files, 'picker')"
         @remove="handleBgmRemove"
       />
       <template #footer>
@@ -590,11 +613,12 @@ async function remove(item: BackendVideoAsset) {
           :selected-id="editBgmId || defaultBgmId"
           :loading="bgmLoading"
           :uploading="bgmUploading"
+          :upload-label="bgmUploadLabel"
           :removing-id="bgmRemovingId"
           :error="bgmError"
           :disabled="!!reprocessingId"
           @select="id => { editBgmId = id }"
-          @upload="file => handleBgmUpload(file, 'edit')"
+          @upload="files => handleBgmUpload(files, 'edit')"
           @remove="handleBgmRemove"
         />
         <p v-else-if="bgmError" role="alert" class="text-xs text-red-600 dark:text-red-400">{{ bgmError }}</p>

@@ -10,16 +10,17 @@ const props = withDefaults(
     selectedId?: string
     loading?: boolean
     uploading?: boolean
+    uploadLabel?: string
     removingId?: string
     error?: string
     disabled?: boolean
   }>(),
-  { selectedId: '', loading: false, uploading: false, removingId: '', error: '', disabled: false }
+  { selectedId: '', loading: false, uploading: false, uploadLabel: '', removingId: '', error: '', disabled: false }
 )
 
 const emit = defineEmits<{
   select: [id: string]
-  upload: [file: File]
+  upload: [files: File[]]
   remove: [item: VideoBgmItem]
 }>()
 
@@ -62,10 +63,10 @@ function togglePreview(item: VideoBgmItem) {
 
 function handleFileChange(event: Event) {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = Array.from(input.files || [])
   input.value = ''
-  if (!file || props.disabled || props.uploading) return
-  emit('upload', file)
+  if (!files.length || props.disabled || props.uploading) return
+  emit('upload', files)
 }
 
 function handleRemove(item: VideoBgmItem) {
@@ -92,6 +93,7 @@ function formatDuration(seconds: number) {
         ref="fileInput"
         class="hidden"
         type="file"
+        multiple
         accept=".mp3,.m4a,.wav,.aac,.ogg,.flac,audio/*"
         @change="handleFileChange"
       >
@@ -101,7 +103,7 @@ function formatDuration(seconds: number) {
         :disabled="disabled || uploading"
         @click="fileInput?.click()"
       >
-        <PhUploadSimple :size="14" />{{ uploading ? '上传音频中…' : '上传音频' }}
+        <PhUploadSimple :size="14" />{{ uploading ? (uploadLabel || '上传音频中…') : '上传音频' }}
       </button>
     </div>
 

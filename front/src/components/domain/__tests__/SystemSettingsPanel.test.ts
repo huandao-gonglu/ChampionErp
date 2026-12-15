@@ -413,7 +413,7 @@ describe('系统设置入口与同步间隔', () => {
 
     const fileInput = bgmPanel.get('input[type=file]')
     const file = new File([new Uint8Array(64)], '企业配乐.mp3', { type: 'audio/mpeg' })
-    Object.defineProperty(fileInput.element, 'files', { value: [file] })
+    Object.defineProperty(fileInput.element, 'files', { value: [file], configurable: true })
     await fileInput.trigger('change')
     await flushPromises()
     expect(uploadBuiltinVideoBgm).toHaveBeenCalledWith(file)
@@ -422,5 +422,24 @@ describe('系统设置入口与同步间隔', () => {
     await bgmPanel.get('button[aria-label="删除系统音源 企业配乐"]').trigger('click')
     await flushPromises()
     expect(removeBuiltinVideoBgm).toHaveBeenCalledWith('shared:' + 'a'.repeat(64))
+
+    // 支持一次多选批量上传，且单首失败不影响后续文件入库
+    expect(fileInput.attributes('multiple')).toBeDefined()
+    const batch1 = new File([new Uint8Array(64)], '轻快1.mp3', { type: 'audio/mpeg' })
+    const batchBad = new File([new Uint8Array(16)], '坏文件.mp3', { type: 'audio/mpeg' })
+    const batch2 = new File([new Uint8Array(64)], '轻快2.mp3', { type: 'audio/mpeg' })
+    const item1 = { id: 'shared:' + '1'.repeat(64), name: '轻快1', source: 'builtin' as const, removable: true, duration: 20, size_bytes: 120, created_at: '2026-12-15T00:00:00Z' }
+    const item2 = { id: 'shared:' + '2'.repeat(64), name: '轻快2', source: 'builtin' as const, removable: true, duration: 25, size_bytes: 140, created_at: '2026-12-15T00:00:01Z' }
+    vi.mocked(uploadBuiltinVideoBgm)
+      .mockResolvedValueOnce({ bgm_id: item1.id, item: item1, builtin: [item1], history: [], items: [item1] })
+      .mockRejectedValueOnce(new Error('音频格式无效'))
+      .mockResolvedValueOnce({ bgm_id: item2.id, item: item2, builtin: [item2, item1], history: [], items: [item2, item1] })
+    Object.defineProperty(fileInput.element, 'files', { value: [batch1, batchBad, batch2], configurable: true })
+    await fileInput.trigger('change')
+    await flushPromises()
+    expect(bgmPanel.text()).toContain('已批量添加 2 首系统音源')
+    expect(bgmPanel.get('[role="alert"]').text()).toContain('坏文件.mp3：音频格式无效')
+    expect(bgmPanel.text()).toContain('轻快1')
+    expect(bgmPanel.text()).toContain('轻快2')
   })
 })

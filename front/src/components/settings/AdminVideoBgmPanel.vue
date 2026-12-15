@@ -11,12 +11,14 @@ import {
 const items = ref<VideoBgmItem[]>([])
 const loading = ref(true)
 const uploading = ref(false)
+const uploadProgress = ref('')
 const removingId = ref('')
 const error = ref('')
 const notice = ref('')
 const fileInput = ref<HTMLInputElement>()
 const playingId = ref('')
 let player: HTMLAudioElement | null = null
+let disposed = false
 
 function stopPreview() {
   if (player) {
@@ -28,6 +30,7 @@ function stopPreview() {
 }
 
 onBeforeUnmount(() => {
+  disposed = true
   stopPreview()
 })
 
@@ -70,19 +73,44 @@ function togglePreview(item: VideoBgmItem) {
 
 async function handleUpload(event: Event) {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = Array.from(input.files || [])
   input.value = ''
-  if (!file || uploading.value) return
+  if (!files.length || uploading.value) return
   uploading.value = true
+  uploadProgress.value = ''
   error.value = notice.value = ''
+  const addedNames: string[] = []
+  const failed: string[] = []
   try {
-    const result = await uploadBuiltinVideoBgm(file)
-    items.value = result.builtin || []
-    notice.value = `已添加系统音源「${result.item?.name || file.name}」，全部账号在视频编辑的「内置」分组立即可用`
-  } catch (e) {
-    error.value = (e as Error).message || '上传系统音源失败'
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index]!
+      if (disposed) return
+      uploadProgress.value = files.length > 1 ? `上传中 ${index + 1} / ${files.length}…` : '上传中…'
+      try {
+        const result = await uploadBuiltinVideoBgm(file)
+        if (disposed) return
+        items.value = result.builtin || []
+        addedNames.push(result.item?.name || file.name)
+      } catch (e) {
+        if (disposed) return
+        failed.push(`${file.name}：${(e as Error).message || '上传失败'}`)
+      }
+    }
+    if (addedNames.length === 1) {
+      notice.value = `已添加系统音源「${addedNames[0]}」，全部账号在视频编辑的「内置」分组立即可用`
+    } else if (addedNames.length > 1) {
+      notice.value = `已批量添加 ${addedNames.length} 首系统音源，全部账号在视频编辑的「内置」分组立即可用`
+    }
+    if (failed.length) {
+      error.value = failed.length === 1 && !addedNames.length
+        ? failed[0]!.replace(/^[^：]+：/, '')
+        : `以下 ${failed.length} 首上传失败：${failed.join('；')}`
+    }
   } finally {
-    uploading.value = false
+    if (!disposed) {
+      uploading.value = false
+      uploadProgress.value = ''
+    }
   }
 }
 
@@ -130,6 +158,7 @@ function formatDuration(seconds: number) {
           ref="fileInput"
           class="hidden"
           type="file"
+          multiple
           accept=".mp3,.m4a,.wav,.aac,.ogg,.flac,audio/*"
           @change="handleUpload"
         >
@@ -139,7 +168,7 @@ function formatDuration(seconds: number) {
           :disabled="uploading"
           @click="fileInput?.click()"
         >
-          <PhUploadSimple :size="15" />{{ uploading ? '上传中…' : '上传系统音源' }}
+          <PhUploadSimple :size="15" />{{ uploading ? (uploadProgress || '上传中…') : '上传系统音源' }}
         </button>
       </div>
     </div>

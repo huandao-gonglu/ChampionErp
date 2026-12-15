@@ -251,4 +251,42 @@ describe('草稿商品视频', () => {
       post.mockRestore()
     }
   })
+
+  it('视频编辑音源选择器支持一次多选批量上传音频并选中最后一首成功曲目', async () => {
+    const builtin = [
+      { id: 'builtin:warm_epiano', name: '温暖电钢琴', source: 'builtin' as const, removable: false, duration: 24, size_bytes: 1000, created_at: '' },
+    ]
+    const h1 = { id: 'user:' + '1'.repeat(64), name: '自选1', source: 'history' as const, removable: true, duration: 15, size_bytes: 500, created_at: '2026-12-15T00:00:00Z' }
+    const h2 = { id: 'user:' + '2'.repeat(64), name: '自选2', source: 'history' as const, removable: true, duration: 18, size_bytes: 600, created_at: '2026-12-15T00:00:01Z' }
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin, history: [], items: builtin } })
+    const post = vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce({ data: { bgm_id: h1.id, item: h1, builtin, history: [h1], items: [...builtin, h1] } })
+      .mockResolvedValueOnce({ data: { bgm_id: h2.id, item: h2, builtin, history: [h2, h1], items: [...builtin, h2, h1] } })
+    try {
+      const wrapper = mount(ProductVideoPanel, {
+        props: { productId: 'p1', pool: [], loading: false },
+        global: { stubs: { teleport: true } },
+      })
+      await wrapper.get('select[aria-label="上传视频音频处理"]').setValue('replace_bgm')
+      await flushPromises()
+      await wrapper.findAll('button').find(btn => btn.text().includes('温暖电钢琴'))!.trigger('click')
+      await flushPromises()
+
+      const bgmInput = wrapper.get('[data-testid="video-bgm-picker"] input[type=file]')
+      expect(bgmInput.attributes('multiple')).toBeDefined()
+      const f1 = new File([new Uint8Array(64)], '自选1.mp3', { type: 'audio/mpeg' })
+      const f2 = new File([new Uint8Array(64)], '自选2.mp3', { type: 'audio/mpeg' })
+      Object.defineProperty(bgmInput.element, 'files', { value: [f1, f2] })
+      await bgmInput.trigger('change')
+      await flushPromises()
+
+      expect(post).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('[data-testid="bgm-group-history"]').text()).toContain('自选1')
+      expect(wrapper.get('[data-testid="bgm-group-history"]').text()).toContain('自选2')
+      expect(wrapper.get('[data-testid="bgm-group-history"] button[aria-pressed="true"]').text()).toContain('自选2')
+    } finally {
+      get.mockRestore()
+      post.mockRestore()
+    }
+  })
 })
