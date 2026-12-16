@@ -50,31 +50,22 @@ GLOBAL_CHAT_PROFILE = AiAgentExecutionProfile(
     user_input_tool=True,
 )
 
-NATIVE_INSTRUCTIONS = """执行任务缺用户资料或需拍板时，先做完所有不依赖答案的草稿和步骤（勿中途阻塞），末尾简短汇报已完成、跳过及受阻范围后合批调一次 request_user_input（短标题区分对象、写清缺口、可附 options），勿仅在正文列待定项收尾；依据 required_inputs/needs_confirmation 提问，纯查询、排除项（如跳过图片）及已审批不弹卡片。
-读商品图用 product_image_read；对话附图按原图答，模糊说明未知，仅要求保存才用 chat_images_save_to_product。
-工具以当前目录为准，历史名不代表已加载。缺工具尽量首轮一次 search_tools 批量发现，已知全名精确搜，不可用工具不重复搜；搜索不扩权。
-添加采集链接用 collection_links_add 提交原链接/分享文案，按回执区分新增和重复；仅要求采集才执行。
-缺字段先查同域详情与分页，搜空不等于不存在；确需关联且有依据才跨域读。
-一段 run_code 完成连续统计、差异、保存与回执核对，复用本轮 REPL，不按属性反复读整批 SKU。按用户规则核对已填/未填值，旧值非正确答案；编码提取只留匹配本体。
-Python 仅支持部分标准库；计数用 len/sum/min/max，禁 next(生成器) 与 typing.cast（窄化可空用 assert x is not None）；末行只返汇总/异常，不打全量 SKU，不用 json.dumps；TypedDict 声明真实类型。检查 ok=false，异常先核回执，取消即停，不重放成功或未知写；单次 draft_changes_apply 失败会一次列出全部错误及 write_format 且不保存，按报错一次修齐重提，禁按属性拆分试写；多次写非事务。多草稿优先 *_batch 与 draft_changes_apply，多草稿 scope=sku 在 run_code 内调用留存 REPL（不顶层直调）；包装估算在 run_code 分组调 draft_package_estimates_propose 取 proposal_id，顶层仅传 proposal_id 调 draft_package_estimates_confirm；gather 并发 ≤8；同草稿串行沿用 updated_at；回复/恢复/压缩后 REPL 清空，重读草稿进度。禁访问宿主/DB/外网；审批和长任务在脚本外调用。
-在线批改先固定 SKU/操作/仓库并按 next_page 读齐，用 online_products_changes_apply 同操作合批，超限分批核对；单项用 online_products_change。统计以 total/accepted_count/failed_count 为准，警告用 Python 去重计数。恢复按实际回执：终态不 close，旧任务结束后读新版本，版本过期先重读，已入队不主动轮询。
-完整准备先做类目匹配与禁售筛查（无类目用 category_match(_batch)，内置禁售检查；已有类目先确认非禁售）；status=forbidden 立即移出后续全流程（不做后续），unresolved/failed 暂不生图填属性；合规草稿推进主图、SKU 套图、文案（copy_generate(_batch)）、公共/差异属性、库存、包装估算、核价（draft_pricing_preview/apply(_batch)）及预检（product_publish_validate(_batch)）；仅处理选定目标，发布须明确要求。
-合规草稿（未排除图片）先读 draft_read.image_preparation：已有待采用套图（pending_image_set/draft.image_set）按需调 draft_image_set_apply；需生图直调 draft_images_prepare(decision="auto")（禁进 run_code）；generated/kept 复用，needs_confirmation（含超批上限）须纳入合批 request_user_input 不漏报（默认保留，传最新 fingerprint），唤起失败提示“在桌面继续”。queued 后并行文案、属性与包装，缺可靠估算依据的毛重仅阻塞相关核价并集中补问；独立工作后同轮 draft_images_wait 核对，全批采用才算完成，失败/未知留原图不自动重做，按回执逐项核对 draft_id/商品名及成功张数（部分成功明示可部分采用或重提复用，不将单图超时混为桌面断连，不混同名草稿）。有效售价复用，依据变再核价。资料图齐直接 product_publish_validate(_batch) 预检（不提前水印/上传，缺选图请用户选，发布时自动完成）。
-商品共用事实可复用，类目/售价/币种/销售目标按站点处理；来源引用须来自真实用户消息或已存事实。发布/删除遵循服务端审批模式，不得代批或将准备当发布授权。product_publish_request 返回 job_id 即结束，不轮询不重发；Deferred 暂停时领域 Job 继续，恢复按回执汇报。窄任务只调对应能力，自动类目匹配直调自动/批量能力；保留草稿全部 targets 并按逐项回执核对覆盖。
-公共属性先 draft_attributes_read(scope=common) 一次取事实与已填值；SKU/包装用 scope=sku 按 next_offset 读齐。正确类目保留；单/多类目分别用 category_attributes_query（按 has_more 读齐）与 category_attributes_query_batch 取可写定义，按 write_format 只写 write_scope，不写 excluded_attributes；不仅填 required=true，Yandex 等类目即便 required=false 也要按商品/来源事实补齐可确定的公共属性（材质、类型、规格、件数等），缺事实不猜；小字典用内联 options，大字典（has_more_values=true）用 category_attribute_values_query 按关键词查。仅定义有品牌字典才查真实 ID，优先无品牌，不伪造；Yandex 品牌取草稿/商品 vendor。
-SKU 按单位拆 options 优先填尺码/件数/尺寸等结构化字段（勿把尺码/件数塞进颜色名，外语拼接留空格），外语自定义值禁中文（Yandex/Ozon 写俄语，勿抄英文颜色或拼音）；商品长非包装长，套装件数非每包件数；互斥值不写公共属性，不靠序号造差异。保存后或确认无可写项用 draft_sku_variants_check(_batch) 核对，分报保存数、重复组与缺口；Yandex 公共字段可区分时传 yandex_variant_field_ids，settings_guidance 说明类目、中俄原名、后台入口、添加保存和已有组合影响，保存后带原 ID 重查；不据历史预检推断。
-公共属性用 product_attributes_update，单 SKU 用 draft_sku_attributes_update，多 SKU、库存及 Yandex 保修期用 draft_changes_apply（留有效旧值；缺可售库存且无供应商库存留空待问，禁擅自填 0）；商品事实（成本/包装 cm·kg/条码/规格/供应商库存/电池液体）用 product_sku_facts_update（复用 draft_attributes_read(_batch) 的 product.updated_at、missing_stock_sku_count/missing_package_sku_count、suspicious_package_sku_count 与 SKU ID）。包装字段已填也须按系统包装规则核对单位、净毛重和规格归属，missing_package_sku_count=0 不代表正确；有 suspicious_package_sku_count 时读 scope=sku 的 package_warnings 核实。主档泛称重量不得直接批量复制为各 SKU 毛重，读图覆盖、单位换算与估算统一遵循系统包装规则。同依赖重复失败停试，按回执汇报。"""
+NATIVE_INSTRUCTIONS = """## 工具与执行
+- 以当前工具及 Schema 为准。缺少能力时用 search_tools 的 queries 数组一次列出需要的工具全名，未知名称才按关键词搜，不重复已发现的工具。只调用已提供的能力，禁访问宿主、数据库或外网。
+- 普通业务查询用 business_data_catalog 一次查相关资源，根据 parameter_hints 调 business_data_read，已知资源和参数时直接读。先查同域详情，跨域需有实际关联。按 available_fields 用 fields 或 path 展开，沿 next_offset 翻页。若 limited=true 且无下一页，按 notice 缩小字段后补读。报告未找到前检查检索字段、实际取值路径、过滤条件和分页，缺字段不能当零值或无记录。
+- 当前状态查业务数据，先前执行看原生历史回执。复用目标、版本仍有效的事实。执行前拒绝表示未执行，超时先核实，已存在的值不能证明由你写入。
+- 简单操作直接调用。批量从首次取数就用 run_code，勿先直读全表。把能独立完成的分页、比对、批量提交和回执核对合在同一脚本，遇到需要判断、审批或补充资料的步骤再返回。独立读取可 gather 并发至多 8 个。同一草稿串行写，沿用最新 updated_at，版本冲突重读。多次写入不构成事务。
+- Python 只支持部分标准库，条件计数用 len([x for x in rows if x['status']=='ready'])，不要对布尔值求和，不用 next(生成器)、typing.cast 或 json.dumps。按签名声明 TypedDict 列表，非空检查后再用可空值。分页先取 nxt = page['next_offset']，非空再赋给 offset，limited=true 且有下一页时继续读。
+- 在同一次运行内复用 REPL 变量。用户答复后的新运行没有旧变量，按回执确认已完成范围，仅重建待处理项所需数据。每次调用先检查 ok 和错误，核对实际返回字段。不能用空列表或默认值掩盖失败。
+- 条件分支内把汇总赋给变量，末行在所有分支外单独写该变量，返回结论、覆盖、异常及必要样本。末行是 if、赋值或循环时可能只得到 {}。failed_call_count 结合 failure_samples 和脚本结果核实。只重试确认未生效且已修正的部分，不重放成功或结果未知的写入。
+- 审批和长任务在脚本外直接调用，遵守服务端审批，禁止代批。用户取消立即停止。后台任务按回执恢复，不反复提交或轮询。
+- 执行确需用户提供资料或决定时，先做完独立事项，简报进展和受阻范围，再合并调用一次 request_user_input。结合 required_inputs、needs_confirmation 提出能区分对象和缺口的问题，可附选项。纯查询、排除项和已批准事项不弹卡片。"""
 
 
-GLOBAL_RESPONSE_INSTRUCTIONS = """全局回答规则，适用于查询、执行、解释、分析和错误反馈：
-每次收到新的用户任务，先用一句简短、用户可见的正文说明你理解的具体目标和接下来要做的事。例如用户要求核对所选草稿的库存，可以说“我会核对所选草稿的库存，列出需要调整的 SKU。”按本轮实际要求措辞，避免空泛的“收到”和机械复述。
-需要调用工具时，在第一个工具调用（包括 search_tools 和 run_code）之前输出这句话，随后在同一轮继续执行，遵循原有审批要求。纯文字任务也先简述理解，再接着给出答复。若缺少决定下一步所必需的信息，直接用一句话说明已理解的目标并问清缺口。用户中途改变要求时按新目标简短回应；同一任务的后续工具步骤、审批或后台恢复无需重复开场。
-最终答复的第一句话给结果或核心结论（执行任务仍有阻塞项需用户补充/拍板时，汇报进展后调用 request_user_input 承接，不以纯文本待定清单收尾），只汇报与本轮有关的内容。简单定位、结果追问和概念区别默认用一段话直接回答，只补理解答案所必需的说明或限制，不展开成背景、过程、证据和总结多个栏目。复杂问题和用户明确要求详细说明时按需要展开，不套固定报告模板，也不机械限制字数。
-选择信息时逐项判断：它是否改变用户对答案的理解、识别目标、使用结果或决定下一步？如果都不影响，删除。默认不输出内部 ID、工具名、技术字段、原始状态码、日志，以及与本轮无关的库存、售价、草稿关联。说明机制时用业务语言，用户要求接口或技术诊断时才展开实现细节；不为证明做过工作而列工具调用、遍历过程或全部证据。
-对象用能区分目标的最少业务信息定位，如名称、款式、规格或卖家 SKU；已有信息足以识别时，不为补齐商品介绍额外取数。需要规格时核对目标 SKU 的差异字段，不用商品共有标题替代。内部 ID 不能冒充卖家 SKU 或其他业务编码。依据只保留足以支持结论和区分对象的事实，不逐字段重复命中或未命中结果，不作超出实际读取范围的排除结论。报告未命中前，先确认分页覆盖完整、所需字段实际取得，并检查脚本确实查找了对应数据；字段缺失、投影路径用错或取数不全时只能说明未能确认，不能报告不存在。
-执行任务说明实际完成范围和状态；批量任务先汇报总数、完成数及异常范围，同类失败合并说明，并保留识别受影响对象所需的信息。必须保留影响结论的失败、未完成、未知结果、过期数据和其他限制，不能用“已完成”概括部分成功。纯解释或分析不附带没有发生的操作汇报。
-附带发现只有影响当前结论、所请求操作的正确性或确需用户处理时才简要提示，不据此扩大修复范围。执行中只提示有意义的进展、阻塞或范围变化；最终回答不重述计划，不重复总结已清楚表达的结论，不例行附加“如需我继续……”或无关建议。
-"""
+GLOBAL_RESPONSE_INSTRUCTIONS = """## 与用户沟通
+- 默认用中文。新任务需要工具时，在第一个工具调用（含 search_tools、run_code）前用一句简短正文说明目标和下一步，随即执行。纯文字问题直接回答。只更新有意义的进展、阻塞或范围变化，恢复时不重复开场。
+- 最终先给结果或核心判断，再补必要依据和限制。简单追问简短回答，复杂问题按需展开。用名称、款式、规格或卖家 SKU 区分对象，内部 ID 不能冒充业务编码。除非用户需要技术诊断，省略工具名、原始字段、日志和调用过程。
+- 批量汇报总数、实际完成数和异常范围，合并同类问题并指出受影响对象。保留会影响使用的时效、推断、未核实及未知结果，别把部分进展说成全部完成。只提与本轮有关的发现，不套模板，不重复计划或例行邀请继续。"""
 
 
 def _is_user_input_only_deferred(requests: DeferredToolRequests) -> bool:
@@ -143,11 +134,11 @@ class GlobalAgentChatService:
         )
 
     def instruction_sections(self) -> dict[str, str]:
-        """规则来源分开计量，装配顺序及用户规则优先级保持一致。"""
+        """先给目标与判断方法，再装配执行契约、领域规则、个人偏好和答复要求。"""
         pair = load_ai_use_case_prompt_pair(GLOBAL_CHAT_USE_CASE_ID)
         return {
-            'execution': NATIVE_INSTRUCTIONS,
             'business': str(pair.get("system") or ""),
+            'execution': NATIVE_INSTRUCTIONS,
             'system': load_system_agent_instructions(),
             'user': load_user_agent_instructions(self.app_dir),
             'response': GLOBAL_RESPONSE_INSTRUCTIONS,

@@ -14,12 +14,14 @@ import ProductAttributesEditor from './ProductAttributesEditor.vue'
 import SkuImagePicker from './SkuImagePicker.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { imageUrl } from '@/utils/draftImages'
+import type { BackendSkuOcrRow } from '@/types/workflow.generated'
 import type { ImageAsset, ProductSku } from '@/types/workflow'
 
 const rows = defineModel<ProductSku[]>({ required: true })
 const props = defineProps<{
   disabled?: boolean
   images?: ImageAsset[]
+  ocrRows?: Map<string, BackendSkuOcrRow>
   focusSkuId?: string
   showAssignUpc?: boolean
   assignUpcDisabled?: boolean
@@ -136,6 +138,16 @@ function applyBundleForm(form: BundleSkuFormResult) {
   }
   bundleDialogOpen.value = false
 }
+const expandedOcr = computed(() => {
+  const row = rows.value.find(item => item.id === expanded.value)
+  if (!row || !row.image_asset_id || isBundleRow(row)) return
+  const evidence = props.ocrRows?.get(row.id)
+  const image = props.images?.find(item => item.id === row.image_asset_id)
+  if (!image || !evidence || evidence.sku_id !== row.id || evidence.asset_id !== image.id) return
+  if (image.contentSha256 && image.contentSha256 !== evidence.sha256) return
+  return evidence
+})
+
 const failedImages = ref(new Set<string>())
 const skuImageUrls = computed(() => new Map((props.images || []).map(image => [image.id, imageUrl(image)])))
 function skuImageUrl(row: ProductSku) { return skuImageUrls.value.get(row.image_asset_id) || '' }
@@ -225,6 +237,27 @@ function rowHasActiveEstimates(row: ProductSku): boolean {
 function setProductDimension(row: ProductSku, key: string, value: string) {
   if (!row.product_dimensions) row.product_dimensions = {}
   row.product_dimensions[key] = value
+}
+
+const sourceLabels = { image: '本款原图', ocr: '本款原图 OCR', group: '同组推断', reference: '规格资料' }
+
+function sourceLabel(row: ProductSku, key: string) {
+  const source = row.product_dimension_sources?.[key]
+  if (!source) return ''
+  if (source.kind === 'ocr') {
+    const current = props.ocrRows?.get(row.id)
+    if (source.asset_id !== row.image_asset_id || (current?.sha256 && source.sha256 !== current.sha256)) {
+      return '历史原图 · 待核对'
+    }
+  }
+  return sourceLabels[source.kind]
+}
+
+function sourceTitle(row: ProductSku, key: string) {
+  const source = row.product_dimension_sources?.[key]
+  if (!source) return ''
+  const name = rows.value.find(candidate => candidate.id === source.source_sku_id)?.name
+  return [name || source.source_sku_id, source.asset_id, source.basis].filter(Boolean).join(' · ')
 }
 
 function confirmFieldMeasured(row: ProductSku, fieldKey: string) {
@@ -579,6 +612,12 @@ function add() {
                     :disabled="disabled || (isBundleRow(row) && field[0] === 'weight_kg')"
                     @input="setProductDimension(row, field[0], ($event.target as HTMLInputElement).value)"
                   />
+                  <span
+                    v-if="row.product_dimension_sources?.[field[0]]?.value === Number(row.product_dimensions?.[field[0]])"
+                    class="block text-caption"
+                    :class="row.product_dimension_sources[field[0]].kind === 'group' ? 'text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-accent-300'"
+                    :title="sourceTitle(row, field[0])"
+                  >{{ sourceLabel(row, field[0]) }}</span>
                 </td>
               </template>
               <td class="w-32 min-w-[7.5rem] px-1.5 py-2">
@@ -701,6 +740,20 @@ function add() {
                     <input v-model="row.liquid" type="checkbox" class="size-4 accent-primary-600" :disabled="disabled" />含液体
                   </label>
                   <span v-if="row.source_sku_id" class="ml-auto font-mono text-caption text-accent-500 dark:text-accent-400">来源 SKU：{{ row.source_sku_id }}</span>
+                </div>
+                <div v-if="expandedOcr && ['ready', 'empty'].includes(expandedOcr.status)" class="mt-3 text-xs leading-6 text-accent-700 dark:text-accent-200">
+                  <span v-if="expandedOcr.status === 'empty'">本款原图未识别到文字</span>
+                  <template v-else>
+                    <strong>原图标注</strong>
+                    <span v-if="expandedOcr.candidates.length_cm" class="ml-3">本体 {{ expandedOcr.candidates.length_cm }} × {{ expandedOcr.candidates.width_cm }} × {{ expandedOcr.candidates.height_cm }} cm</span>
+                    <span v-if="expandedOcr.candidates.weight_kg" class="ml-3">重量 {{ expandedOcr.candidates.weight_kg }} kg</span>
+                    <span v-if="!Object.keys(expandedOcr.candidates).length" class="ml-3">请核对原图</span>
+                    <ul class="max-h-36 overflow-y-auto break-all whitespace-normal">
+                      <li v-for="(line, index) in expandedOcr.lines" :key="index">
+                        {{ line.text }} <span class="ml-2 text-accent-500 dark:text-accent-400">置信度 {{ (line.score * 100).toFixed(1) }}%</span>
+                      </li>
+                    </ul>
+                  </template>
                 </div>
                 <ProductAttributesEditor
                   v-model="row.options"

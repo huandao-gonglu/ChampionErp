@@ -54,8 +54,25 @@ def test_native_run_uses_current_system_prompts_and_ignores_legacy_copies(tmp_pa
         yield "已读取"
     ui = service(tmp_path, FunctionModel(stream_function=model))
     asyncio.run(ui.prepare_run(body("准备草稿", "u1")).stream(lambda _: None))
+    sections = ui.chat_service.instruction_sections()
+    assert list(sections) == ["business", "execution", "system", "user", "response"]
+    assert ui.chat_service.instructions() in observed[0]
+    assert "判断与验收" in sections["business"]
+    assert len(ui.chat_service.instructions()) < 8000
+    for capability in ("draft_images_prepare", "product.sku_ocr", "order_buyer_chat_send"):
+        assert capability in sections["system"]
+        assert capability not in sections["business"] + sections["execution"] + sections["response"]
     assert "draft_images_prepare" in observed[0] and "systemAgents.md" in observed[0]
     assert "已退役旧" not in observed[0]
+
+
+def test_dimension_rules_distinguish_color_labels_from_measurement_conflicts():
+    """色名差异的处理仅适用于尺寸和重量，真实冲突仍需逐字段核实。"""
+    rules = load_system_agent_instructions().partition("## 商品事实与包装")[2].partition("\n## ")[0]
+    assert "“红色”和“深红”" in rules and "不因此额外精读、提示异常或询问" in rules
+    assert "图上色名与实拍明显不符" in rules and "无需用户确认色名" in rules
+    assert "不得据此修改 SKU 名称、颜色属性或图片绑定" in rules
+    assert "才暂停受影响的字段并询问用户" in rules
 
 
 def test_memory_reloads_between_runs_and_is_independent_of_page_background(tmp_path):

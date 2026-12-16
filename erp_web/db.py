@@ -399,6 +399,11 @@ def _slug(value: str) -> str:
     return slug[:80] or "product"
 
 
+def new_product_id() -> str:
+    """新建商品 ID 无语义，避免移出采集箱后重采同链接撞上已移出的旧主档。"""
+    return "p" + uuid.uuid4().hex[:15]
+
+
 def product_identity(product: dict[str, Any]) -> str:
     product = _dict(product)
     source = _source(product)
@@ -1225,18 +1230,34 @@ class ErpDatabase:
     ) -> str:
         now = utc_now()
         product_input = dict(_dict(product))
+        explicit_product_id = bool(str(product_input.get("product_id") or "").strip())
         _validate_product_write_shape(product_input)
         product = normalize_product_model(product_input)
         source = _source(product)
         stored_product = _product_storage_payload(product)
         product_id = product_identity(product)
-        previous_row = conn.execute("SELECT product_json FROM products WHERE product_id = ?", (product_id,)).fetchone()
-        previous = json_loads(previous_row[0], {}) if previous_row else None
+        previous_row = conn.execute(
+            "SELECT product_json, in_library FROM products WHERE product_id = ?",
+            (product_id,),
+        ).fetchone()
+        previous = json_loads(previous_row["product_json"], {}) if previous_row else None
+        previous_detached = previous_row is not None and (
+            int(previous_row["in_library"]) == 0
+            or (isinstance(previous, dict) and previous.get("in_library") is False)
+        )
+        if not explicit_product_id and previous_detached:
+            # 未指定 product_id 的新商品不得撞上已移出采集箱的旧主档，
+            # 否则会误覆盖原草稿主档/素材、继续隐藏在采集箱外，并在删旧草稿时连带删掉新商品。
+            product_id = new_product_id()
+            while conn.execute("SELECT 1 FROM products WHERE product_id = ?", (product_id,)).fetchone():
+                product_id = new_product_id()
+            previous = None
+            previous_detached = False
         # 视频池仅由分片入库/移除入口维护，整份保存不能伪造元数据或覆盖并发上传。
         pool = ((previous or {}).get("source") or {}).get("video_pool", [])
         source["video_pool"] = pool
         stored_product.setdefault("source", {})["video_pool"] = pool
-        if previous is not None and previous.get("in_library") is False and "in_library" not in product_input:
+        if previous_detached and "in_library" not in product_input:
             # 已移出采集箱的商品主档在草稿侧补录 SKU 资料时保持移出状态，不重新塞回采集箱。
             stored_product["in_library"] = False
             product["in_library"] = False
@@ -1836,7 +1857,7 @@ class ErpDatabase:
                         SELECT p.product_id
                         FROM products p
                         WHERE p.product_id IN (SELECT value FROM json_each(?))
-                          AND json_type(p.product_json, '$.in_library') = 'false'
+                          AND (p.in_library = 0 OR json_type(p.product_json, '$.in_library') = 'false')
                           AND NOT EXISTS (
                               SELECT 1 FROM platform_drafts d WHERE d.product_id = p.product_id
                           )
@@ -3037,21 +3058,24 @@ class ErpDatabase:
                     verify(conn)
                 product_rows = conn.execute(
                     """
-                    SELECT product_id, json_type(product_json, '$.in_library') AS in_library_type
+                    SELECT product_id, in_library, json_type(product_json, '$.in_library') AS in_library_type
                     FROM products
                     WHERE product_id IN (SELECT value FROM json_each(?))
                     """,
                     (json_dumps(ordered_ids),),
                 ).fetchall()
                 existing = {
-                    str(row["product_id"] or ""): str(row["in_library_type"] or "")
+                    str(row["product_id"] or ""): (
+                        int(row["in_library"]) if row["in_library"] is not None else 1,
+                        str(row["in_library_type"] or ""),
+                    )
                     for row in product_rows
                 }
                 active_ids: list[str] = []
                 for product_id in ordered_ids:
                     if product_id not in existing:
                         outcomes[product_id] = {"removed": False, "mode": "missing", "draft_count": 0}
-                    elif existing[product_id] == "false":
+                    elif existing[product_id][0] == 0 or existing[product_id][1] == "false":
                         outcomes[product_id] = {"removed": False, "mode": "already_removed", "draft_count": 0}
                     else:
                         active_ids.append(product_id)

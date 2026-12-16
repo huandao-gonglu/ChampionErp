@@ -706,7 +706,14 @@ def test_package_estimate_endpoints_use_ogl_volume_rates_without_applying(pricin
     preview = draft_package_estimates_preview(request, PackageEstimateScope(store, app.tariffs.load))
     low, high = preview.scenarios
     assert not low.errors and not high.errors, preview
-    assert low.quotes[0].amount < high.quotes[0].amount
-    assert low.quotes[0].currency == high.quotes[0].currency == "CNY"
+    # 未核价时不能确定货值档。低货值按实重不变，中档的体积重随包装边长增加。
+    for endpoint in (low, high):
+        assert {q.group for q in endpoint.quotes} == {"Big", "Budget", "Premium Small"}
+        assert all(q.currency == "CNY" for q in endpoint.quotes)
+    by_band = {v.price_band: v for v in preview.tier_verdicts}
+    assert by_band["0.01–135 CNY"].verdict == "locked"
+    big = by_band["135.01–635 CNY"]
+    assert big.low_amount < big.high_amount
+    assert big.verdict == "amount_changed"
     assert app.db.load_product_model("pricing-product")["sku_items"][0]["package_dimensions"]["length_cm"] == ""
     assert app.pricing_cache.previews.latest(lambda entry: True) is None

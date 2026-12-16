@@ -5,13 +5,28 @@ import {
 } from '@phosphor-icons/vue'
 import { computed, type Component } from 'vue'
 import { APP_LOGO, APP_NAME, APP_VERSION } from '@/constants/branding'
-import type { WorkflowNavItem } from '@/constants/navigation'
+import type { WorkflowNavBadge, WorkflowNavItem } from '@/constants/navigation'
 
 const props = defineProps<{
   items: WorkflowNavItem[]
   activeKey: string
   collapsed?: boolean
+  badges?: Partial<Record<string, WorkflowNavBadge>>
 }>()
+
+function badgeToneClass(tone?: WorkflowNavBadge['tone']) {
+  if (tone === 'warning') return 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+  if (tone === 'info') return 'bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+  if (tone === 'danger') return 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+  return 'bg-accent-100 text-accent-600 dark:bg-dark-800 dark:text-accent-300'
+}
+
+function badgeDotClass(tone?: WorkflowNavBadge['tone']) {
+  if (tone === 'warning') return 'bg-amber-500 animate-pulse'
+  if (tone === 'info') return 'bg-blue-500 animate-pulse'
+  if (tone === 'danger') return 'bg-rose-500'
+  return 'bg-accent-400'
+}
 
 const emit = defineEmits<{
   navigate: [key: string]
@@ -60,7 +75,7 @@ const navigationIcons: Partial<Record<string, Component>> = {
           v-for="item in group.items"
           :key="item.key"
           type="button"
-          class="sidebar-item"
+          class="sidebar-item relative"
           :aria-current="item.key === props.activeKey ? 'page' : undefined"
           :aria-label="item.title"
           :title="props.collapsed || group.settings ? item.title : undefined"
@@ -68,7 +83,21 @@ const navigationIcons: Partial<Record<string, Component>> = {
           @click="emit('navigate', item.key)"
         >
           <component :is="navigationIcons[item.key] || PhListBullets" aria-hidden="true" :size="18" class="shrink-0" />
-          <span v-if="!props.collapsed" class="truncate">{{ item.title }}</span>
+          <span v-if="!props.collapsed" class="min-w-0 flex-1 truncate">{{ item.title }}</span>
+          <span
+            v-if="!props.collapsed && props.badges?.[item.key]"
+            data-testid="sidebar-nav-badge"
+            class="shrink-0 rounded-sm px-1.5 py-0.5 text-caption font-semibold tabular-nums"
+            :class="badgeToneClass(props.badges[item.key]?.tone)"
+          >
+            {{ props.badges[item.key]?.text }}
+          </span>
+          <span
+            v-else-if="props.collapsed && props.badges?.[item.key]"
+            class="absolute right-2.5 top-2 size-1.5 rounded-full"
+            :class="badgeDotClass(props.badges[item.key]?.tone)"
+            aria-hidden="true"
+          />
         </button>
         <button
           v-if="group.settings"

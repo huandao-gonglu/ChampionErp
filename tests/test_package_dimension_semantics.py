@@ -568,7 +568,6 @@ def test_offline_migration_script_classifies_legacy_skus_and_preserves_measured(
 def test_sku_facts_update_returns_derived_packages_and_preview_supports_sku_ids_and_mixed(monkeypatch):
     """写入 product_dimensions 立即返回派生包装区间，且 preview 支持 sku_ids 单试与 estimates 混传。"""
     from erp_web.product_model.defaults import default_draft
-    from erp_web.runtime_units import package_estimate_capabilities as pkg_cap
 
     app, ml_draft_id = seed_draft()
     product = app.db.load_product_model(app.products.draft_record(ml_draft_id)["product_id"])
@@ -613,14 +612,22 @@ def test_sku_facts_update_returns_derived_packages_and_preview_supports_sku_ids_
     # sku-1 仅派生三边，未派生 weight_kg
     assert set(update_res["derived_packages"]["sku-1"]["dimensions"].keys()) == {"length_cm", "width_cm", "height_cm"}
 
-    monkeypatch.setattr(pkg_cap, "calculate_sku_prices", _fake_pricing_calculator)
-    monkeypatch.setattr(app.yandex_logistics, "configuration_fingerprint", lambda: "yl-fp")
-    monkeypatch.setattr(app.yandex_logistics, "plans", lambda: [
-        {"publish_warehouse_id": "wh-normal", "route_id": "普通件", "fingerprint": "fp-wh-normal"},
-        {"publish_warehouse_id": "wh-xs", "route_id": "轻小件", "fingerprint": "fp-wh-xs"},
-    ])
+    def forbidden(*args, **kwargs):
+        pytest.fail("包装预览不应进入核价、获取汇率或读取店铺物流方案")
+
+    monkeypatch.setattr("erp_web.runtime_units.pricing_runtime.PricingSession.__init__", forbidden)
+    monkeypatch.setattr(app.exchange_rates, "get_rates", forbidden)
+    monkeypatch.setattr(app.yandex_logistics, "pricing_plans", forbidden)
     scope = PackageEstimateScope(app.products, lambda _platform: {
-        "content": {"policies": {"extra_small": {"max_edge_cm": "60", "max_sum_cm": "90", "max_g": "500"}}},
+        "version": "local-yandex",
+        "content": {
+            "platform": "yandex",
+            "policies": {"extra_small": {"max_edge_cm": "20", "max_sum_cm": "90", "max_g": "500"}},
+            "rules": [
+                {"id": "xs", "name": "轻小件", "group": "Extra Small", "step_g": "1", "fixed": "5", "per_g": "0.1"},
+                {"id": "other", "name": "普通件", "group": "Other", "step_g": "1", "fixed": "60", "per_g": "0.1"},
+            ],
+        },
     })
 
     # 混传 sku_ids=[sku-0]（纯派生）+ estimates=[sku-1 固定毛重 0.3kg]：
@@ -640,10 +647,13 @@ def test_sku_facts_update_returns_derived_packages_and_preview_supports_sku_ids_
         scope,
     )
     assert set(mixed_preview.yandex_extra_small_checks.keys()) == {"sku-0", "sku-1"}
-    assert "整个区间符合" in mixed_preview.yandex_extra_small_checks["sku-0"]
+    assert "跨过尺寸门槛" in mixed_preview.yandex_extra_small_checks["sku-0"]
     verdicts_by_sku = {v.sku_id: v for v in mixed_preview.tier_verdicts}
-    # sku-0 派生长度 19.5~21.0 跨越 _fake_pricing_calculator 的 20cm 门槛 -> crosses
+    # sku-0 派生长度 19.5~21.0 跨越本地运费表的 20cm 门槛 -> crosses
     assert verdicts_by_sku["sku-0"].verdict == "crosses"
+    assert verdicts_by_sku["sku-0"].currency == "RUB"
+    assert (verdicts_by_sku["sku-0"].low_amount, verdicts_by_sku["sku-0"].high_amount) == (18, 80)
+    assert mixed_preview.tariff_versions == {"yandex": "local-yandex"}
     # sku-1 派生长度 19.0~22.0 跨越 20cm 门槛 -> 同样必须判为 crosses（证明未因 weight_kg low==high 短路）
     assert verdicts_by_sku["sku-1"].verdict == "crosses"
 

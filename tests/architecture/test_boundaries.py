@@ -331,3 +331,16 @@ def test_alibaba_direct_purchase_stays_isolated_from_erp_workflow() -> None:
     calls = {dotted_name(node.func) for node in ast.walk(facade_tree) if isinstance(node, ast.Call)}
     assert "alibaba_onebound_runtime_config" in calls
     assert "onebound_direct_purchase_status" in calls
+
+
+def test_ocr_uses_shared_product_read_permission_and_internal_receipts():
+    from erp_web.ai_capability_coverage import AI_CAPABILITY_COVERAGE_MANIFEST
+    from erp_web.business_query_composition import BUSINESS_QUERIES
+
+    for name in ("product.sku_ocr", "product.skus"):
+        assert BUSINESS_QUERIES.http_queries[f"/api/business-queries/{name}"] == name
+        query = next(item for item in BUSINESS_QUERIES.definitions if item.name == name)
+        assert query.permission == "product.read"
+        assert "sku_ids" in query.parameters.model_fields
+    assert [entry.disposition for entry in AI_CAPABILITY_COVERAGE_MANIFEST
+            if entry.method == "POST" and entry.path == "/api/products/sku-ocr"] == ["internal_only"]

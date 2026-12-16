@@ -1,25 +1,30 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { PhArrowRight, PhInfo } from '@phosphor-icons/vue'
+import SkuOcrStatus from './SkuOcrStatus.vue'
 import ProductSkuEditor from './ProductSkuEditor.vue'
 import ProductAttributesEditor from './ProductAttributesEditor.vue'
+import type { OcrProgress } from '@/stores/skuOcr'
 import type { Product } from '@/types/workflow'
 
 export type ProductEditorSection = 'all' | 'basic' | 'skus' | 'attributes'
 
 const props = withDefaults(defineProps<{
   product: Product
+  ocr?: OcrProgress
   loading: boolean
   focusSkuId?: string
   activeSection?: ProductEditorSection
   embedded?: boolean
 }>(), {
+  ocr: undefined,
   focusSkuId: '',
   activeSection: 'all',
   embedded: false,
 })
 
 const emit = defineEmits<{
+  retryOcr: []
   save: []
   assignUpc: []
   confirmMeasured: [payload: { skuIds: string[]; fields?: string[] }]
@@ -228,8 +233,10 @@ watch(() => props.product.productId, () => {
       <p v-if="legacyCost" class="rounded-xl border border-amber-200/80 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
         旧记录中的商品级采购成本为 <strong>{{ legacyCost }}</strong> 元，仅供核对。确认适用规格后，可用下方批量设置填写 SKU 成本。
       </p>
+      <SkuOcrStatus :state="ocr" @retry="emit('retryOcr')" />
       <ProductSkuEditor
         v-model="props.product.skuItems"
+        :ocr-rows="ocr?.rows"
         :focus-sku-id="props.focusSkuId"
         :images="props.product.source.imagePool"
         :disabled="props.loading"

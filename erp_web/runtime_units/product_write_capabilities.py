@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Protocol
 
 from erp_web.runtime_units.draft_category_resolution import (
     resolve_draft_category_pairs,
 )
+from erp_web.product_model.dimension_checks import ImageReadings
+from erp_web.runtime_units.sku_image_readings import SkuImageReadings
 from erp_web.schemas.ai_tools import ToolApprovalSnapshot
 from erp_web.schemas.product_facts import (
     DraftBundleSkuBatchItemResult,
@@ -36,6 +38,8 @@ from erp_web.schemas.product_write_capabilities import (
     DraftSaveResult,
     ProductDeleteRequest,
     ProductDeleteResult,
+    ProductDuplicateRequest,
+    ProductDuplicateResult,
     ProductProfilePatchRequest,
     ProductProfilePatchResult,
     ProductSaveRequest,
@@ -95,11 +99,15 @@ class ProductDraftWriteStore(Protocol):
         self, draft_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
+    def duplicate_product_from_index(
+        self, product_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
+
     def update_draft_sku_selection(
         self, draft_id: str, selected_sku_ids: list[str],
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
-    def update_product_sku_facts(self, payload: dict[str, Any]) -> dict[str, Any]: ...
+    def update_product_sku_facts(self, payload: dict[str, Any], *, image_readings: ImageReadings | None = None) -> dict[str, Any]: ...
 
     def draft_workflow_status(
         self,
@@ -400,6 +408,7 @@ class ProductWriteCapabilityScope:
 
     products: ProductDraftWriteStore
     image_batches: Any = None
+    sku_readings: SkuImageReadings = field(default_factory=SkuImageReadings)
 
 
 PRODUCT_SAVE_TOOL = "product_save"
@@ -728,7 +737,17 @@ def product_profile_patch(
 
 @ai_tool(
     name="product_sku_facts_update",
-    description="批量修改指定商品 SKU 的采购成本、产品本体尺寸/净重（product_dimensions 与 product_dimension_basis）、包装形态（packaging_profile）、实测发货包装 cm/kg（package_dimensions）、条码、规格、供应商库存和电池/液体属性。先用 product_read 读取商品版本和 SKU ID，传 expected_updated_at；只提供明确要修改的字段。从规格表或原图读到商品本体尺寸/净重时优先写入 product_dimensions（系统会按包装形态自动派生发货包装区间并在回执 derived_packages 中返回，不要把产品本体尺寸或净重误填进 package_dimensions）；仅当确认为该 SKU 实际发货外包装实测值时写入 package_dimensions。商品资料由所有引用草稿共享，修改后须重新核价和复核相关平台属性；不得猜测缺失事实。",
+    description=(
+        "批量修改共享商品的成本、本体、包装形态、实测发货包装、条码、规格、供应商库存和电池/液体属性。"
+        "复用 draft_attributes_read 的 product.updated_at 和 SKU ID，缺少时用 product_read，传商品版本 expected_updated_at。"
+        "在 run_code 中逐项构建参数时，先声明 changes: list[ProductSkuFactsChange] = []，再追加每款的变更。"
+        "只提交指定字段。product_dimensions 用 cm、kg，product_dimension_basis 写明原标注、单位和适用款式。"
+        "每个 SKU 本次只提交同一来源的字段。dimension_source 按实际依据填写，"
+        "kind=ocr 传 product.sku_ocr 的本款 asset_id、sha256 和已核对候选，kind=image 传本款精读原图 asset_id 并只填 SKU_BODY 明示值。"
+        "kind=group 传同规格原图精读代表款 source_sku_id，不能转引推断。kind=reference 仅用于独立规格表或用户明确提供的本款数据，"
+        "待填数值或适用规格与原图冲突时先精读，不能改用 reference。仅实测单件发货包装写 package_dimensions。"
+        "核对 derived_packages 和 package_warnings。商品事实被所有引用草稿共享，相关售价和平台属性使用前需复核。"
+    ),
     permission="product.write", side_effect="write", approval_required=False,
     idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual", version="1",
 )
@@ -737,7 +756,13 @@ def product_sku_facts_update(request: ProductSkuFactsUpdateRequest,
         execution: Annotated[AiExecutionContext, Injected()]) -> ProductSkuFactsUpdateResult:
     execution.bounded_timeout_seconds()
     try:
-        return ProductSkuFactsUpdateResult.model_validate(scope.products.update_product_sku_facts(request.model_dump(exclude_unset=True)))
+        for change in request.changes:
+            if change.product_dimensions and not change.dimension_source:
+                raise ValueError(f"{change.sku_id} 缺少 dimension_source，请区分本款原图 image、本机识别 ocr、同组推断 group 和独立资料 reference。")
+        return ProductSkuFactsUpdateResult.model_validate(scope.products.update_product_sku_facts(
+            request.model_dump(exclude_unset=True),
+            image_readings=scope.sku_readings.snapshot(execution, request.product_id),
+        ))
     except ValueError as exc:
         raise BusinessCapabilityError("PRODUCT_FACTS_UPDATE_FAILED", str(exc)) from exc
 
@@ -803,9 +828,45 @@ def draft_bundle_sku_save_batch(
     })
 
 
+@ai_tool(
+    name="product_duplicate",
+    description=(
+        "复制一份独立采集箱商品主档，保留原商品标题、来源、规格、尺寸、图片与视频素材并生成新 product_id；"
+        "不复制草稿箱记录、平台图片上传状态和已分配 UPC 条码，副本以未推草稿状态留在采集箱。"
+    ),
+    permission="product.write",
+    side_effect="write",
+    approval_required=False,
+    idempotency="required",
+    idempotency_keys=("operation_key",),
+    recovery_policy="manual",
+    version="1",
+)
+def product_duplicate(
+    request: ProductDuplicateRequest,
+    scope: Annotated[ProductWriteCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> ProductDuplicateResult:
+    execution.bounded_timeout_seconds()
+    result, error, status = scope.products.duplicate_product_from_index(request.product_id)
+    _raise_store_error(
+        error,
+        default_code="PRODUCT_NOT_FOUND" if status == 404 else "PRODUCT_DUPLICATE_FAILED",
+        default_message="复制商品失败。",
+    )
+    product = _dict_value(result.get("product"))
+    source = _dict_value(product.get("source"))
+    return ProductDuplicateResult(
+        source_product_id=request.product_id,
+        product_id=_text(product.get("product_id")),
+        title=_text(source.get("title") or product.get("name")),
+    )
+
+
 PRODUCT_WRITE_AI_CAPABILITIES = (
     product_save,
     product_delete,
+    product_duplicate,
     product_profile_patch,
     product_sku_facts_update,
     draft_bundle_sku_save,
@@ -836,6 +897,7 @@ __all__ = [
     "draft_read",
     "draft_save",
     "product_delete",
+    "product_duplicate",
     "product_profile_patch",
     "product_sku_facts_update",
     "product_save",

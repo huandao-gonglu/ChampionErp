@@ -224,6 +224,8 @@ class DraftAttributeSku(TypedDict):
     name: str
     options: Annotated[dict[str, JsonValue], Field(description="该 SKU 的商品规格原文，按规格名称映射到值；编码等提取优先使用此字段。")]
     product_dimensions: NotRequired[dict[str, JsonValue]]
+    image_asset_id: NotRequired[str]
+    product_dimension_sources: NotRequired[dict[str, JsonValue]]
     product_dimension_basis: NotRequired[str]
     packaging_profile: NotRequired[str]
     resolved_packaging_profile: NotRequired[str]

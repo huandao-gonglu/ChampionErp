@@ -17,9 +17,21 @@ export async function linkHistory(id: string) {
   return data.items
 }
 
-export async function manageLinks(body: Record<string, unknown>) {
+export interface ManageLinksResult {
+  ok?: boolean
+  added?: number
+  duplicates?: number
+  updated?: number
+  unchanged?: number
+  unsupported?: number
+  conflicts?: number
+  item?: CollectionLink
+  items?: CollectionLink[]
+}
+
+export async function manageLinks(body: Record<string, unknown>): Promise<ManageLinksResult> {
   const { data } = await apiClient.post('/api/collection-links/manage', body)
-  return data as { added?: number; duplicates?: number }
+  return data as ManageLinksResult
 }
 
 export async function runLink({ id, revision, recollect }: LinkTarget): Promise<CollectionLink> {

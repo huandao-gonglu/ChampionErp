@@ -14,8 +14,8 @@ import * as stateApi from '@/api/workflow/state'
 import * as translationApi from '@/api/workflow/translation'
 import { applyPricingTemplate, pricingTemplateParameters } from '@/types/pricing'
 import { withAiConversation } from '@/services/withAiConversation'
-import type { AuthResult, DraftDetail, DraftIndexItem, Product } from '@/types/workflow'
-import { normalizeDraftIndexItem } from '@/api/workflow/normalizers/responses'
+import type { AuthResult, DraftDetail, DraftIndexItem, Product, ProductIndexItem } from '@/types/workflow'
+import { normalizeDeleteDraftsResult, normalizeDraftIndexItem } from '@/api/workflow/normalizers/responses'
 
 vi.mock('@/api/workflow/state', () => ({
   fetchState: vi.fn(),
@@ -41,6 +41,8 @@ vi.mock('@/api/workflow/catalog', () => ({
   collectBatch: vi.fn(),
   claimProducts: vi.fn(),
   loadDraft: vi.fn(),
+  duplicateProduct: vi.fn(),
+  duplicateProducts: vi.fn(),
   duplicateDraft: vi.fn(),
   duplicateDrafts: vi.fn(),
   saveDraft: vi.fn(),
@@ -2742,6 +2744,55 @@ describe('workflow store live API flow', () => {
     expect(store.error).toContain('draft-2：草稿不存在')
   })
 
+  it('duplicates a single product and batch selected products in library', async () => {
+    const sourceA = { productId: 'prod-1', title: '商品 A', sourcePlatform: '1688', sourceUrl: '' } as unknown as ProductIndexItem
+    const sourceB = { productId: 'prod-2', title: '商品 B', sourcePlatform: '1688', sourceUrl: '' } as unknown as ProductIndexItem
+    const copyA = { ...sourceA, productId: 'prod-3' }
+    vi.mocked(workflowApi.duplicateProduct).mockResolvedValue({
+      ok: true,
+      product: { ...createEmptyProduct(), productId: 'prod-3', name: '商品 A' },
+      productsIndex: [sourceA, copyA],
+      draftsIndex: [],
+      imagePool: [],
+      message: '商品已复制。',
+    })
+
+    const store = useWorkflowStore()
+    store.productsIndex = [sourceA]
+    const singleNotice = await store.duplicateProduct(sourceA)
+    expect(workflowApi.duplicateProduct).toHaveBeenCalledWith('prod-1')
+    expect(singleNotice).toBe('商品已复制。')
+    expect(store.productsIndex).toEqual([sourceA, copyA])
+    expect(store.error).toBe('')
+
+    vi.mocked(workflowApi.duplicateProducts).mockResolvedValue({
+      duplicated: 2,
+      duplicatedProductIds: ['prod-4', 'prod-5'],
+      sourceProductIds: ['prod-1', 'prod-2'],
+      missingIds: [],
+      failures: [],
+      productsIndex: [],
+      message: '已批量复制 2 个商品。',
+    })
+    const batchNotice = await store.duplicateProducts([sourceA.productId, sourceB.productId, sourceA.productId])
+    expect(workflowApi.duplicateProducts).toHaveBeenCalledWith(['prod-1', 'prod-2'])
+    expect(batchNotice).toBe('已批量复制 2 个商品。')
+    expect(store.error).toBe('')
+
+    vi.mocked(workflowApi.duplicateProducts).mockResolvedValue({
+      duplicated: 1,
+      duplicatedProductIds: ['prod-6'],
+      sourceProductIds: ['prod-1'],
+      missingIds: ['prod-2'],
+      failures: [{ productId: 'prod-2', error: '商品不存在' }],
+      productsIndex: [],
+      message: '已复制 1 个商品；1 个失败。',
+    })
+    const partialNotice = await store.duplicateProducts([sourceA.productId, sourceB.productId])
+    expect(partialNotice).toBe('')
+    expect(store.error).toContain('prod-2：商品不存在')
+  })
+
   it('updates one draft to a selected secondary site', async () => {
     const draft = createEmptyDraftDetail('mercadolibre')
     draft.draftId = 'draft-1'
@@ -3343,10 +3394,8 @@ describe('workflow store live API flow', () => {
     expect(targetDraft.productDraftCount).toBe(1)
     expect(targetDraft.productInLibrary).toBe(true)
 
-    vi.mocked(workflowApi.deleteDraft).mockResolvedValueOnce({
+    vi.mocked(workflowApi.deleteDraft).mockResolvedValueOnce(normalizeDeleteDraftsResult({
       ok: true,
-      product: createEmptyProduct(),
-      imagePool: [],
       productsIndex: [],
       draftsIndex: [],
       deleted: 1,
@@ -3357,8 +3406,7 @@ describe('workflow store live API flow', () => {
       skippedProductIds: [],
       affectedProductIds: ['prod-last'],
       message: '草稿及关联的采集商品已删除。',
-      raw: { productsIndex: [] },
-    })
+    }))
 
     await store.deleteDraft(targetDraft, { deleteProduct: true })
 
@@ -3367,5 +3415,64 @@ describe('workflow store live API flow', () => {
     expect(selection.ids).toEqual([])
     expect(store.product.productId).toBe('')
     expect(workflowApi.loadProduct).not.toHaveBeenCalled()
+  })
+
+  it('列表删除没有返回商品或索引时只移除实际删除项并刷新保留的当前商品', async () => {
+    const store = useWorkflowStore()
+    store.product = { ...createEmptyProduct(), productId: 'keep', name: '原商品' }
+    store.productsIndex = ['keep', 'removed'].map(productId => ({ productId } as ProductIndexItem))
+    store.draftsIndex = ['d1', 'd2', 'other'].map(draft_id => normalizeDraftIndexItem({ draft_id }))
+    const sessions = useListSessionsStore()
+    const drafts = sessions.get('workflow:drafts', () => ({ ids: ['d1', 'd2', 'other'] }))
+    const products = sessions.get('workflow:products', () => ({ ids: ['keep', 'removed'] }))
+    vi.mocked(workflowApi.deleteDraft).mockResolvedValueOnce(normalizeDeleteDraftsResult({
+      ok: true, deleted: 2, deletedDraftIds: ['d1', 'd2'], deletedProductIds: ['removed'],
+      affectedProductIds: ['keep', 'removed'], skippedProductIds: ['keep'],
+    }))
+    vi.mocked(workflowApi.loadProduct).mockResolvedValueOnce({
+      product: { ...createEmptyProduct(), productId: 'keep', name: '已刷新商品' },
+    })
+    await store.deleteDrafts(['d1', 'd2'], {
+      deleteProduct: true, confirmation: { version: 'v1', query: { view: 'list' } },
+    })
+    expect(store.error).toBe('')
+    expect(store.draftsIndex.map(row => row.draftId)).toEqual(['other'])
+    expect(store.productsIndex.map(row => row.productId)).toEqual(['keep'])
+    expect(drafts.ids).toEqual(['other'])
+    expect(products.ids).toEqual(['keep'])
+    expect(workflowApi.loadProduct).toHaveBeenCalledWith('keep')
+    expect(store.product.name).toBe('已刷新商品')
+  })
+
+  it('删除最后一份草稿触发孤儿商品清理后若回拉商品返回 404 则重置当前商品状态', async () => {
+    const store = useWorkflowStore()
+    const current = createEmptyProduct()
+    current.productId = 'prod-orphan'
+    current.name = '已移出采集箱商品'
+    store.product = current
+
+    vi.mocked(workflowApi.deleteDraft).mockResolvedValueOnce(normalizeDeleteDraftsResult({
+      ok: true,
+      deleted: 1,
+      deletedDraftId: 'draft-orphan',
+      deletedDraftIds: ['draft-orphan'],
+      deletedIds: ['draft-orphan'],
+      deletedProductIds: [],
+      skippedProductIds: [],
+      affectedProductIds: ['prod-orphan'],
+      message: '草稿已删除。',
+    }))
+    vi.mocked(workflowApi.loadProduct).mockRejectedValueOnce(
+      Object.assign(new Error('商品不存在，请刷新采集箱后重试。'), { status: 404 }),
+    )
+
+    await store.deleteDrafts(['draft-orphan'], {
+      deleteProduct: false,
+      confirmation: { version: 'v1', query: { view: 'list' } },
+    })
+
+    expect(workflowApi.loadProduct).toHaveBeenCalledWith('prod-orphan')
+    expect(store.product.productId).toBe('')
+    expect(store.error).toBe('')
   })
 })

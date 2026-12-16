@@ -302,3 +302,83 @@ def test_duplicate_draft_api_creates_an_independent_draft(
         expected_status=400,
     )
     assert batch_empty["ok"] is False
+
+
+def test_duplicate_product_endpoint(
+    backend_server: str,
+    sample_product: dict,
+) -> None:
+    sample_product["source"]["source_url"] = (
+        "https://detail.1688.com/offer/duplicate-product-api.html"
+    )
+    saved = post_json(
+        backend_server,
+        "/api/save-product",
+        {"product": sample_product},
+    )
+    original_id = saved["product"]["product_id"]
+
+    duplicated = post_json(
+        backend_server,
+        "/api/duplicate-product",
+        {"product_id": original_id},
+    )
+    assert duplicated["ok"] is True
+    copy_id = duplicated["product"]["product_id"]
+    assert copy_id != original_id
+    assert duplicated["product"]["source"]["source_url"] == sample_product["source"]["source_url"]
+    assert all(
+        not draft.get("draft_id")
+        for draft in duplicated["product"]["drafts"].values()
+    )
+    copied_index = next(item for item in duplicated["productsIndex"] if item["product_id"] == copy_id)
+    assert copied_index.get("platforms", []) == []
+    list_view = get_json(backend_server, "/api/products-index?view=list")
+    copied_row = next(item for item in list_view["items"] if item["product_id"] == copy_id)
+    assert copied_row["draft_count"] == 0
+    assert copied_row["library_stage"] == "unclaimed"
+    assert any(item["product_id"] == original_id for item in duplicated["productsIndex"])
+    assert any(item["product_id"] == copy_id for item in duplicated["productsIndex"])
+
+    missing = post_json(
+        backend_server,
+        "/api/duplicate-product",
+        {},
+        expected_status=400,
+    )
+    unknown = post_json(
+        backend_server,
+        "/api/duplicate-product",
+        {"product_id": "product-does-not-exist"},
+        expected_status=404,
+    )
+    assert missing["ok"] is False
+    assert unknown["ok"] is False and unknown["error"] == "商品不存在"
+
+    batch = post_json(
+        backend_server,
+        "/api/duplicate-product",
+        {"product_ids": [original_id, copy_id, "product-does-not-exist"]},
+    )
+    assert batch["ok"] is True
+    assert batch["duplicated"] == 2
+    assert len(batch["duplicatedProductIds"]) == 2
+    assert batch["sourceProductIds"] == [original_id, copy_id]
+    assert batch["missingIds"] == ["product-does-not-exist"]
+    assert len(batch["failures"]) == 1
+
+    batch_missing = post_json(
+        backend_server,
+        "/api/duplicate-product",
+        {"product_ids": ["product-does-not-exist"]},
+        expected_status=404,
+    )
+    assert batch_missing["ok"] is False and batch_missing["error"] == "商品不存在"
+
+    batch_empty = post_json(
+        backend_server,
+        "/api/duplicate-product",
+        {"product_ids": []},
+        expected_status=400,
+    )
+    assert batch_empty["ok"] is False

@@ -20,22 +20,31 @@ def shipping(package: Package, route: dict):
     return money(Decimal(route['fixed']) + Decimal(route['per_g']) * grams), grams, volume
 
 
+def ogl_package_rates(content: dict, package: Package, result: QuoteResult):
+    """按包装筛选 OGL 分组，仅计算基础运费，货值和电子服务费由正式核价处理。"""
+    actual = package.weight_g.to_integral_value(rounding=ROUND_CEILING)
+    for route in content['rules']:
+        if not Decimal(route['min_g']) <= actual <= Decimal(route['max_g']):
+            result.reject('实际重量不在 OGL 分组范围')
+            continue
+        if max(package.edges) > Decimal(route['max_edge_cm']):
+            result.reject('超过 OGL 最长边限制')
+            continue
+        if (package.battery and not route['battery']) or (package.liquid and not route['liquid']):
+            result.reject('OGL 分组不支持当前运输属性')
+            continue
+        amount, grams, volume = shipping(package, route)
+        yield route, amount, grams, volume
+
+
 def quote_ogl(snapshot, package, price_for_shipping, *, cny_per_rub):
     rate = Decimal(1) / number(cny_per_rub, 'RUB 换算汇率', positive=True)
     result = QuoteResult()
-    actual = package.weight_g.to_integral_value(rounding=ROUND_CEILING)
     # 分别求保底、比例、封顶区间，避免以单次估计的服务费循环反推售价。
     segments = [(Decimal(0), Decimal(750) / rate, '0', Decimal(15) / rate),
                 (Decimal(750) / rate, Decimal(10000) / rate, '.02', Decimal(0)),
                 (Decimal(10000) / rate, None, '0', Decimal(200) / rate)]
-    for route in snapshot['content']['rules']:
-        if not Decimal(route['min_g']) <= actual <= Decimal(route['max_g']):
-            result.reject('实际重量不在 OGL 分组范围'); continue
-        if max(package.edges) > Decimal(route['max_edge_cm']):
-            result.reject('超过 OGL 最长边限制'); continue
-        if (package.battery and not route['battery']) or (package.liquid and not route['liquid']):
-            result.reject('OGL 分组不支持当前运输属性'); continue
-        amount, grams, volume = shipping(package, route)
+    for route, amount, grams, volume in ogl_package_rates(snapshot['content'], package, result):
         for lower, upper, percent, fixed in segments:
             route_lower = Decimal(route['price_min_cny'])
             exclusive = route_lower > Decimal('.01')

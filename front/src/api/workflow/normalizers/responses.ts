@@ -21,6 +21,7 @@ import type {
 } from '@/types/workflow'
 
 import {
+  type DeleteDraftsResult,
   type DeleteProductsResult,
   type DraftMutationResponse,
   type ProductMutationResponse,
@@ -383,14 +384,6 @@ export function normalizeProductMutation(data: unknown): ProductMutationResponse
     imagePool: product.source.imagePool,
     productsIndex: normalizeProductsIndex(record.productsIndex),
     draftsIndex: normalizeDraftsIndex(record.draftsIndex),
-    deleted: getNumber(record, ['deleted']),
-    deletedDraftId: getString(record, ['deletedDraftId']),
-    deletedDraftIds: wireStringList(record.deletedDraftIds),
-    deletedIds: wireStringList(record.deletedIds),
-    deletedProductIds: wireStringList(record.deletedProductIds),
-    skippedProductIds: wireStringList(record.skippedProductIds),
-    missingIds: wireStringList(record.missingIds),
-    affectedProductIds: wireStringList(record.affectedProductIds),
     diagnostics: asRecord(record.diagnostics),
     warning: getString(record, ['warning']) || undefined,
     message: getString(record, ['message']) || undefined,
@@ -450,6 +443,31 @@ export function normalizeProductOperation(data: unknown): ProductOperationResult
     imagePool: normalizedProduct?.source.imagePool || (Array.isArray(record.imagePool) ? record.imagePool.map(normalizeImageAsset) : []),
     productsIndex: normalizeProductsIndex(record.productsIndex),
     draftsIndex: normalizeDraftsIndex(record.draftsIndex),
+    raw: record,
+  }
+}
+
+export function normalizeDeleteDraftsResult(data: unknown): DeleteDraftsResult {
+  const record = asRecord(data)
+  ensureOk(record, '删除草稿失败')
+  const draftIds = wireStringList(record.deletedDraftIds)
+  const deletedDraftIds = draftIds.length ? draftIds : wireStringList(record.deletedIds)
+  const singleId = getString(record, ['deletedDraftId'])
+  if (!deletedDraftIds.length && singleId) deletedDraftIds.push(singleId)
+  if (!deletedDraftIds.length) throw new Error('删除回执缺少草稿编号，请刷新列表核对结果。')
+  // 列表确认删除仅返回受影响的编号。省略索引与返回空索引含义不同。
+  return {
+    ok: true,
+    deleted: getNumber(record, ['deleted'], deletedDraftIds.length),
+    deletedDraftIds,
+    deletedProductIds: wireStringList(record.deletedProductIds),
+    skippedProductIds: wireStringList(record.skippedProductIds),
+    missingIds: wireStringList(record.missingIds),
+    affectedProductIds: wireStringList(record.affectedProductIds),
+    product: record.product === undefined ? undefined : normalizeBackendProduct(record.product, record.imagePool),
+    productsIndex: Array.isArray(record.productsIndex) ? normalizeProductsIndex(record.productsIndex) : undefined,
+    draftsIndex: Array.isArray(record.draftsIndex) ? normalizeDraftsIndex(record.draftsIndex) : undefined,
+    message: getString(record, ['message']),
     raw: record,
   }
 }

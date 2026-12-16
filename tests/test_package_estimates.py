@@ -969,3 +969,87 @@ def test_product_image_read_request_parameter_validation():
         ProductImageReadRequest(product_id="p1", mode="locate", asset_id="src_1")
     with pytest.raises(ValidationError):
         ProductImageReadRequest(product_id="p1", mode="list", asset_ids=["src_1"])
+
+
+def test_local_preview_covers_all_skus_before_sampling_and_isolates_missing_facts(monkeypatch):
+    """复现大批量试算，缺采购成本、无汇率、个别缺重量都不应影响其他规格。"""
+    from erp_web.context import get_context
+    from erp_web.product_model import default_product_model
+    from erp_web.product_model.defaults import default_draft
+
+    app = get_context()
+    product = default_product_model()
+    product.update(product_id="local-preview-product", name="包装试算餐具")
+    draft = default_draft("yandex")
+    draft["draft_id"] = "local-preview-83"
+    ids = [f"local-{i}" for i in range(83)]
+    product["sku_items"] = [
+        {"id": sid, "name": f"餐具 {sid}", "active": True, "cost_cny": "",
+         "package_dimensions": {"length_cm": "20", "width_cm": "15", "height_cm": "8"}}
+        for sid in ids
+    ]
+    draft["sku_items"] = [{"sku_id": sid, "selected": True, "stock": "1"} for sid in ids]
+    product["drafts"] = {"yandex": draft}
+    saved = app.products.save_product(product)
+    loads = []
+
+    def tariff(platform):
+        loads.append(platform)
+        return {"version": "test-yandex", "content": {
+            "platform": "yandex",
+            "policies": {"extra_small": {"max_edge_cm": "60", "max_sum_cm": "90", "max_g": "500"}},
+            "rules": [
+                {"id": "xs", "name": "轻小件", "group": "Extra Small", "step_g": "2", "fixed": "1", "per_g": "0.1"},
+                {"id": "a", "name": "普通甲", "group": "Other", "step_g": "1", "fixed": "20", "per_g": "0.1"},
+                {"id": "b", "name": "普通乙", "group": "Other", "step_g": "1", "fixed": "90", "per_g": "0.01"},
+            ],
+        }}
+
+    def preview(weighed):
+        request = PackageFreightPreviewRequest(
+            draft_id=draft["draft_id"], expected_product_updated_at=saved["updated_at"],
+            sku_ids=ids,
+            estimates=[
+                {"sku_id": sid, "basis": "按包材重量估计", "dimensions": {"weight_kg": {
+                    "low": low, "suggested": low, "high": high,
+                }}}
+                for sid, (low, high) in zip(ids, weighed)
+            ],
+        )
+        return draft_package_estimates_preview(request, PackageEstimateScope(app.products, tariff))
+
+    monkeypatch.setattr(app.exchange_rates, "get_rates", lambda *_a, **_kw: pytest.fail("不应请求汇率"))
+    intervals = [(0.499, 0.5)] * 80 + [(0.6, 0.9), (0.4, 0.5), (0.5, 0.501)]
+    complete = preview(intervals)
+    assert loads == ["yandex"]
+    assert all((x.quote_count, len(x.quotes), x.error_count) == (83, 40, 0) for x in complete.scenarios)
+    assert [v.sku_id for v in complete.tier_verdicts] == ids
+    assert [v.verdict for v in complete.tier_verdicts[-4:]] == ["locked", "route_changed", "amount_changed", "crosses"]
+    assert "跨过" in complete.yandex_extra_small_checks[ids[-1]]
+    assert complete.tier_verdicts[-1].low_amount == 51
+    assert complete.tier_verdicts[-1].high_amount == 70.1
+    partial = preview(intervals[:-1])
+    assert all((x.quote_count, x.error_count) == (82, 1) for x in partial.scenarios)
+    assert partial.tier_verdicts[:-1] == complete.tier_verdicts[:-1]
+    assert partial.tier_verdicts[-1].verdict == "unavailable"
+    assert "包装重量" in partial.tier_verdicts[-1].reason
+    assert app.db.load_product_model(saved["product_id"])["updated_at"] == saved["updated_at"]
+
+
+def test_local_preview_defers_online_only_markets_and_rejects_other_targets():
+    app, draft_id = seed_draft()
+    product, args = proposal(app, draft_id)
+    args["estimates"][0]["dimensions"].update({
+        key: {"low": n, "suggested": n, "high": n}
+        for key, n in (("width_cm", 15), ("height_cm", 10), ("weight_kg", 0.5))
+    })
+    scope = PackageEstimateScope(app.products, lambda _: pytest.fail("在线报价市场不读取本地运费表"))
+    request = PackageFreightPreviewRequest.model_validate(args)
+    result = draft_package_estimates_preview(request, scope)
+    assert len(result.tier_verdicts) == 1
+    verdict = result.tier_verdicts[0]
+    assert verdict.verdict == "unavailable" and "在线报价" in verdict.reason
+    assert all(not endpoint.quotes for endpoint in result.scenarios)
+    with pytest.raises(BusinessCapabilityError, match="试算市场"):
+        draft_package_estimates_preview(request.model_copy(update={"target_keys": ["yandex:global"]}), scope)
+    assert app.db.load_product_model(product["product_id"]) == product

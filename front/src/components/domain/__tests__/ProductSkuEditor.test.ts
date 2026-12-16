@@ -76,6 +76,26 @@ describe('商品 SKU 图片展示', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   })
 
+  it('只展示本款原图的识别结果，更换关联或内容后立即隐藏，表单值不变', async () => {
+    const { rows, wrapper } = setup()
+    rows[0].image_asset_id = '图一'
+    const original = JSON.stringify(rows)
+    const ocrRows = new Map([['a', {
+      sku_id: 'a', asset_id: '图一', status: 'ready' as const, sha256: 'abc', image_url: '',
+      match_text: '重量约820克', candidates: { weight_kg: 0.82 }, lines: [{ text: '重量约820克', score: .96, poly: [] }],
+    }]])
+    await wrapper.setProps({ images, ocrRows })
+    await wrapper.get('button[aria-label="编辑 a 详情"]').trigger('click')
+    expect(wrapper.text()).toContain('重量约820克')
+    expect(wrapper.text()).toContain('0.82 kg')
+    expect(JSON.stringify(rows)).toBe(original)
+    await wrapper.setProps({ images: [{ ...images[0], contentSha256: 'def' }, images[1]] })
+    expect(wrapper.text()).not.toContain('重量约820克')
+    rows[0].image_asset_id = '图二'
+    await wrapper.setProps({ images })
+    expect(wrapper.text()).not.toContain('重量约820克')
+  })
+
   it('缺失关联和加载失败显示提示，素材更新后显示新图', async () => {
     const { rows, wrapper } = setup()
     rows[0].image_asset_id = '不存在'
@@ -124,6 +144,10 @@ describe('产品本体尺寸与发货包装语义及确认实测', () => {
         image_asset_id: '',
         barcode: '',
         product_dimensions: { length_cm: '18', width_cm: '12', height_cm: '8', weight_kg: '0.2' },
+        product_dimension_sources: {
+          length_cm: { kind: 'group', source_sku_id: 'sku-blue', asset_id: 'blue', value: 18, basis: '同规格蓝款' },
+          weight_kg: { kind: 'image', source_sku_id: 'sku-red', asset_id: 'red', value: 0.2, basis: '本款标注' },
+        },
         packaging_profile: 'carton',
         package_dimensions: { length_cm: '20', width_cm: '14', height_cm: '10', weight_kg: '0.3' },
         package_estimates: {
@@ -145,7 +169,11 @@ describe('产品本体尺寸与发货包装语义及确认实测', () => {
     expect(wrapper.find('input[aria-label="产品长 cm"]').exists()).toBe(false)
     await wrapper.get('[data-testid="toggle-product-dimensions"]').trigger('click')
     const prodLen = wrapper.get('input[aria-label="产品长 cm"]')
+    expect(wrapper.text()).toContain('同组推断')
+    expect(wrapper.text()).toContain('本款原图')
     await prodLen.setValue('21')
+    expect(wrapper.text()).not.toContain('同组推断')
+    expect(wrapper.text()).toContain('本款原图')
     expect(rows[0].product_dimensions?.length_cm).toBe('21')
 
     // 修改包装形态

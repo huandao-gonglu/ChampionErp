@@ -8,13 +8,14 @@ const props = defineProps<{
 
 type EdgeSpec = { low: number; suggested: number; high: number }
 type Estimate = { sku_id: string; sku_name?: string; basis: string; dimensions: Record<string, EdgeSpec> }
-type ReviewItem = { sku_id: string; sku_name?: string; previous_dimensions?: Record<string, string> }
+type ReviewItem = { sku_id: string; sku_name?: string; previous_dimensions?: Record<string, string>; package_warnings?: string[] }
 type ReviewGroup = {
   label: string
   sku_count: number
   sample_names?: string[]
   dimensions: Record<string, EdgeSpec>
   basis: string
+  overwrite_reasons?: Record<string, string>
   items?: ReviewItem[]
 }
 
@@ -49,6 +50,10 @@ function overwriteCount(group: ReviewGroup): number {
   return (group.items ?? []).filter(item => item.previous_dimensions && Object.keys(item.previous_dimensions).length > 0).length
 }
 
+function warningCount(group: ReviewGroup): number {
+  return (group.items ?? []).filter(item => item.package_warnings?.length).length
+}
+
 function formatPrevious(previous?: Record<string, string>): string {
   if (!previous) return ''
   return Object.entries(previous)
@@ -69,6 +74,9 @@ function formatPrevious(previous?: Record<string, string>): string {
       <div class="flex flex-wrap items-baseline justify-between gap-2 text-xs">
         <strong class="text-slate-900 dark:text-white">{{ group.label }}</strong>
         <div class="flex flex-wrap items-center gap-1.5">
+          <span v-if="warningCount(group)" class="text-caption font-medium text-amber-800 dark:text-amber-200">
+            {{ warningCount(group) }} 个规格需复核
+          </span>
           <span
             v-if="overwriteCount(group) > 0"
             class="rounded bg-amber-500/15 px-1.5 py-0.5 text-caption font-medium tabular-nums text-amber-800 dark:text-amber-200"
@@ -95,6 +103,9 @@ function formatPrevious(previous?: Record<string, string>): string {
         原值：{{ formatPrevious(group.items[0]?.previous_dimensions) }}
       </p>
       <p class="break-words text-xs leading-5 text-slate-600 dark:text-accent-200">{{ group.basis }}</p>
+      <p v-for="(reason, key) in group.overwrite_reasons" :key="key" class="break-words text-caption">
+        <strong>{{ fieldLabel(key) }}的更正依据</strong> {{ reason }}
+      </p>
       <p v-if="group.sample_names?.length" class="break-words text-caption text-slate-500 dark:text-accent-400">
         示例：{{ group.sample_names.join('、') }}<span v-if="group.sku_count > group.sample_names.length"> 等</span>
       </p>
@@ -105,6 +116,7 @@ function formatPrevious(previous?: Record<string, string>): string {
         <ul class="mt-1.5 max-h-40 space-y-0.5 overflow-auto rounded-md bg-white px-2.5 py-1.5 font-mono text-caption text-slate-600 dark:bg-dark-900 dark:text-accent-300">
           <li v-for="item in group.items" :key="item.sku_id" class="break-all">
             {{ item.sku_name ? `${item.sku_name} · ` : '' }}{{ item.sku_id }}<span v-if="formatPrevious(item.previous_dimensions)" class="ml-1.5 text-amber-700 dark:text-amber-300">（原值：{{ formatPrevious(item.previous_dimensions) }}）</span>
+            <p v-for="warning in item.package_warnings" :key="warning" class="font-sans text-amber-800 dark:text-amber-200">{{ warning }}</p>
           </li>
         </ul>
       </details>

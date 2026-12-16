@@ -106,6 +106,10 @@ def test_confirmed_delete_is_atomic(app_dir, change):
     payload['confirmation'] = dict(query=request['query'], version=preview['version'])
     result, status = action(payload)
     assert status == (200 if change == 'success' else 409), result
+    if change == 'success':
+        assert result['deletedDraftIds'] == ids[:2]
+        assert set(result['deletedProductIds']) == {'p00000', 'p00001'}
+        assert not {'product', 'imagePool', 'productsIndex', 'draftsIndex'}.intersection(result)
     with ctx.db._connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM products WHERE in_library=1").fetchone()[0] == (23 if change == 'success' else 25)
         assert conn.execute("SELECT COUNT(*) FROM platform_drafts WHERE draft_id LIKE 'dp%'").fetchone()[0] == (23 if change == 'success' else 25)

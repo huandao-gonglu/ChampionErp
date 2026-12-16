@@ -566,3 +566,77 @@ def test_saving_onebound_credentials_clears_expired_and_disabled_key_state(accou
     post_settings(admin, url, switched)
     assert runtime.root.onebound_quota.read_key_status(fp2, configured=True)['expired'] is False
     runtime.root.onebound_quota.admit_and_spend(fp2, 'buyer-1', 'collect')
+
+
+def test_admin_can_test_unsaved_exchange_rate_input_without_persisting_and_user_is_forbidden(accounts_http, monkeypatch):
+    import io
+    from erp_web.runtime_units import pricing_runtime
+
+    class _FakeResponse:
+        status = 200
+        headers = {'Content-Type': 'application/json'}
+
+        def __init__(self, payload: dict):
+            self._buf = io.BytesIO(json.dumps(payload).encode('utf-8'))
+
+        def read(self, size: int = -1) -> bytes:
+            return self._buf.read(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    url, runtime, login = accounts_http
+    admin = login()
+    register(url)
+    user = login('user@example.com')
+
+    saved_before = runtime.root.config.load_app_config()['pricing_defaults']['exchange_rate_api_url']
+    runtime.root.db.save_exchange_rates({'USD/CNY': 7.05, 'USD/MXN': 17.8}, '2026-11-01T00:00:00Z', source=saved_before)
+
+    seen_calls = []
+
+    def fake_urlopen(request, timeout=10):
+        seen_calls.append((request.full_url, timeout))
+        return _FakeResponse({'rates': {'CNY': 7.25, 'MXN': 18.6}})
+
+    monkeypatch.setattr(pricing_runtime.urllib.request, 'urlopen', fake_urlopen)
+
+    # 1) 管理员可直接测试输入框里尚未保存的新地址和超时，不落盘配置、不改写汇率表、不记配置修改日志。
+    candidate = 'https://unsaved-candidate.example/v6/latest/USD?key=hidden-key'
+    resp = admin.post(url + '/api/admin/settings/exchange-rates/test', json={
+        'exchange_rate_api_url': candidate,
+        'exchange_rate_timeout_seconds': 12,
+    })
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload['ok'] is True
+    assert payload['source'] == 'https://unsaved-candidate.example/v6/latest/USD'
+    assert payload['rates']['usd_cny_rate'] == 7.25
+    assert 'hidden-key' not in json.dumps(payload, ensure_ascii=False)
+    assert len(seen_calls) == 1 and seen_calls[0][0] == candidate
+    assert runtime.root.config.load_app_config()['pricing_defaults']['exchange_rate_api_url'] == saved_before
+    stored = runtime.root.db.load_exchange_rates()
+    assert stored['source'] == saved_before and stored['rates']['USD/CNY'] == 7.05
+    assert admin.get(url + '/api/admin/events?action=settings').json()['total'] == 0
+
+    # 2) 非法地址或越界超时被直接拒绝，不发起外部请求。
+    for bad_body in (
+        {'exchange_rate_api_url': 'ftp://invalid.example/rates', 'exchange_rate_timeout_seconds': 10},
+        {'exchange_rate_api_url': 'https://invalid.example/rates#frag', 'exchange_rate_timeout_seconds': 10},
+        {'exchange_rate_api_url': 'https://valid.example/rates', 'exchange_rate_timeout_seconds': 0},
+        {'exchange_rate_api_url': 'https://valid.example/rates', 'exchange_rate_timeout_seconds': 121},
+    ):
+        bad_resp = admin.post(url + '/api/admin/settings/exchange-rates/test', json=bad_body)
+        assert bad_resp.status_code == 400
+    assert len(seen_calls) == 1
+
+    # 3) 普通用户无权访问管理员汇率探测接口，返回 403 且不发请求。
+    forbidden = user.post(url + '/api/admin/settings/exchange-rates/test', json={
+        'exchange_rate_api_url': 'https://user-probe.example/rates',
+        'exchange_rate_timeout_seconds': 10,
+    })
+    assert forbidden.status_code == 403
+    assert len(seen_calls) == 1

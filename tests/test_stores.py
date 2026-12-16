@@ -1832,3 +1832,162 @@ def test_delete_draft_with_delete_product_only_deletes_strict_one_to_one_library
     assert detached_res["deletedProductIds"] == []
     assert detached_res["skippedProductIds"] == [detached["product_id"]]
     assert context.db.load_product_model(detached["product_id"]) == {}
+
+
+def test_save_new_product_without_id_never_collides_with_detached_host():
+    context = get_context()
+    products = context.products
+    url = "https://detail.1688.com/offer/9988776655.html"
+
+    first = products.save_product({
+        "name": "同款陶瓷杯",
+        "brand": "OLD-BRAND",
+        "source": {"source_platform": "1688", "source_url": url, "title": "同款陶瓷杯", "collect_status": "success"},
+        "drafts": {"ozon": {"enabled": True, "platform": "ozon", "site": "global", "title": "旧草稿"}},
+    })
+    first_id = first["product_id"]
+    draft_id = first["drafts"]["ozon"]["draft_id"]
+
+    # 删除商品但保留草稿 -> 旧主档移出采集箱
+    removed = products.delete_products_from_index([first_id])
+    assert removed["detachedIds"] == [first_id]
+
+    # 显式传入旧 product_id 补录资料仍保持移出采集箱状态
+    updated_old = products.save_product_profile({"product_id": first_id, "brand": "UPDATED-OLD"})
+    assert updated_old["product_id"] == first_id
+    assert updated_old.get("in_library") is False
+    assert products.load_product_list_rows() == []
+
+    # 未传入 product_id 保存同链接同标题的新商品 -> 分配新 ID、正常进入采集箱且不覆盖旧主档
+    fresh = products.save_product({
+        "name": "同款陶瓷杯",
+        "brand": "FRESH-BRAND",
+        "source": {"source_platform": "1688", "source_url": url, "title": "同款陶瓷杯", "collect_status": "success"},
+        "drafts": {},
+    })
+    assert fresh["product_id"] != first_id
+    assert fresh.get("in_library", True) is True
+    assert [row["product_id"] for row in products.load_product_list_rows()] == [fresh["product_id"]]
+    assert context.db.load_product_model(first_id)["brand"] == "UPDATED-OLD"
+
+    # 删除旧草稿只回收旧孤儿主档，不影响新商品
+    del_res = products.delete_draft_from_index(draft_id)
+    assert del_res["ok"] is True
+    assert context.db.load_product_model(first_id) == {}
+    assert [row["product_id"] for row in products.load_product_list_rows()] == [fresh["product_id"]]
+
+
+def test_duplicate_product_clones_facts_isolates_assets_and_clears_drafts_and_barcodes():
+    context = get_context()
+    products = context.products
+    app_dir = context.paths.app_dir
+
+    # 准备一张本地图片文件，确认复制后生成独立文件副本（删原图不伤副本）
+    local_img_dir = app_dir / "data" / "images" / "orig-prod"
+    local_img_dir.mkdir(parents=True, exist_ok=True)
+    local_img = local_img_dir / "main.png"
+    local_img.write_bytes(b"\x89PNG\r\n\x1a\nfake-png-bytes")
+    rel_img = "data/images/orig-prod/main.png"
+
+    source_product = products.save_product({
+        "name": "便携露营钛杯",
+        "brand": "TI-CAMP",
+        "model": "TC-350",
+        "attributes": {"材质": "纯钛"},
+        "sku_items": [
+            {
+                "id": "sku-350",
+                "name": "350ml",
+                "cost_cny": 45.0,
+                "barcode": "012345678905",
+                "active": True,
+                "image": rel_img,
+                "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "12", "weight_kg": "0.18"},
+            }
+        ],
+        "source": {
+            "source_platform": "1688",
+            "source_url": "https://detail.1688.com/offer/123456789012.html",
+            "title": "便携露营钛杯",
+            "collect_status": "success",
+            "images": [rel_img, "https://img.example.test/remote.jpg"],
+            "image_pool": [
+                {
+                    "id": "img-local",
+                    "path": rel_img,
+                    "local_path": rel_img,
+                    "preview_url": f"/file?path={rel_img}",
+                    "url": f"/file?path={rel_img}",
+                    "origin": "uploaded",
+                    "is_main": True,
+                    "selected": True,
+                    "platform_uploads": {"mercadolibre": {"picture_id": "ML-PIC-1"}},
+                },
+                {
+                    "id": "img-remote",
+                    "url": "https://img.example.test/remote.jpg",
+                    "origin": "1688",
+                    "selected": True,
+                    "platform_uploads": {"ozon": {"picture_id": "OZ-PIC-1"}},
+                },
+            ],
+        },
+        "drafts": {
+            "ozon": {"enabled": True, "platform": "ozon", "site": "global", "title": "旧草稿标题"},
+        },
+    })
+    orig_id = source_product["product_id"]
+    products.update_video_pool(orig_id, asset={
+        "id": "a" * 64,
+        "url": "/assets/videos/a.mp4",
+        "filename": "demo.mp4",
+        "size_bytes": 1024,
+        "origin": "uploaded",
+        "status": "ready",
+    })
+
+    # 1) 单条复制：新 product_id、在库未推草稿、剥离草稿/平台图 ID/UPC、本地图物理隔离、保留视频池
+    result, error, status = products.duplicate_product_from_index(orig_id)
+    assert error is None and status == 200 and result["ok"] is True
+    copied = result["product"]
+    copy_id = copied["product_id"]
+    assert copy_id != orig_id
+    assert copied.get("in_library", True) is True
+    assert context.db.load_product_model(copy_id)["drafts"] == {}
+    assert all(not d.get("draft_id") for d in copied["drafts"].values())
+    assert copied["brand"] == "TI-CAMP"
+    assert copied["source"]["title"] == "便携露营钛杯"
+    assert copied["source"]["source_url"] == "https://detail.1688.com/offer/123456789012.html"
+    assert copied["sku_items"][0]["cost_cny"] == "45.0"
+    assert copied["sku_items"][0]["barcode"] == ""
+    assert [v["id"] for v in copied["source"]["video_pool"]] == ["a" * 64]
+
+    copied_local = next(item for item in copied["source"]["image_pool"] if item["id"] == "img-local")
+    copied_remote = next(item for item in copied["source"]["image_pool"] if item["id"] == "img-remote")
+    assert "platform_uploads" not in copied_local or not copied_local["platform_uploads"]
+    assert "platform_uploads" not in copied_remote or not copied_remote["platform_uploads"]
+    assert copied_local["path"] != rel_img
+    copied_disk_path = app_dir / copied_local["path"]
+    assert copied_disk_path.is_file()
+    local_img.unlink()
+    assert copied_disk_path.is_file() and copied_disk_path.read_bytes() == b"\x89PNG\r\n\x1a\nfake-png-bytes"
+
+    # 原商品草稿保持不受影响
+    assert len(context.db.load_product_model(orig_id)["drafts"]) == 1
+
+    # 2) 批量复制含缺失项与部分成功
+    batch_res, batch_err, batch_status = products.duplicate_products_from_index(
+        [orig_id, copy_id, "missing-prod"],
+        include_indexes=False,
+    )
+    assert batch_err is None and batch_status == 200
+    assert batch_res["duplicated"] == 2
+    assert len(batch_res["duplicatedProductIds"]) == 2
+    assert batch_res["sourceProductIds"] == [orig_id, copy_id]
+    assert batch_res["missingIds"] == ["missing-prod"]
+    assert "productsIndex" not in batch_res
+
+    # 3) 已移出采集箱（detached）的商品不可复制
+    products.delete_products_from_index([orig_id])
+    _, detached_err, detached_status = products.duplicate_product_from_index(orig_id)
+    assert detached_status == 404 and detached_err is not None and detached_err["error"] == "商品不存在"

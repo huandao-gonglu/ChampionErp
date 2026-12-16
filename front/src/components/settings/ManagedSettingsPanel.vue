@@ -3,13 +3,13 @@ import { computed, onMounted, ref, useId } from 'vue'
 import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import { usePageSaveAction, type PageSaveAction } from '@/composables/usePageSaveAction'
 import { fetchOneBoundQuota, restoreOneBoundKey, type OneBoundQuotaView } from '@/api/alibabaAuthorization'
-import { fetchManagedSettings, saveManagedSettings, type ManagedSettings } from '@/api/managedSettings'
-import { testApiConfig } from '@/api/workflow/settings'
+import { fetchManagedSettings, saveManagedSettings, testManagedExchangeRates, type ManagedSettings } from '@/api/managedSettings'
 
 const formId = useId()
 const formEl = ref<HTMLFormElement | null>(null)
 const settings = ref<ManagedSettings | null>(null)
 const savedSnapshot = ref('')
+const savedExchangeRatesSnapshot = ref('')
 const oneboundQuota = ref<OneBoundQuotaView | null>(null)
 const secrets = ref({ alibaba: '', alibaba_crossborder: '', onebound: '', crossborderbus: '' })
 const applications = [
@@ -29,7 +29,30 @@ function editableSnapshot(value: ManagedSettings) {
     gemini_canvas_url: value.gemini_canvas_url,
   })
 }
+function exchangeRatesSnapshot(value: ManagedSettings) {
+  return JSON.stringify({
+    exchange_rate_api_url: String(value.exchange_rates.exchange_rate_api_url || '').trim(),
+    exchange_rate_timeout_seconds: String(value.exchange_rates.exchange_rate_timeout_seconds ?? '').trim(),
+    exchange_rate_cache_ttl_seconds: String(value.exchange_rates.exchange_rate_cache_ttl_seconds ?? '').trim(),
+  })
+}
+function validateExchangeRateTestInput(apiUrl: string, timeoutSeconds: number): string {
+  if (!apiUrl) return '请先填写汇率 API 地址。'
+  try {
+    const parsed = new URL(apiUrl)
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname || parsed.username || parsed.password || parsed.hash) {
+      return '请填写有效的汇率 API 地址。'
+    }
+  } catch {
+    return '请填写有效的汇率 API 地址。'
+  }
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 120) {
+    return '超时时间须为 1–120 之间的整数秒。'
+  }
+  return ''
+}
 const hasSecretInput = computed(() => Object.values(secrets.value).some(value => value.trim().length > 0))
+const exchangeRatesDirty = computed(() => Boolean(settings.value) && exchangeRatesSnapshot(settings.value!) !== savedExchangeRatesSnapshot.value)
 const dirty = computed(() => Boolean(settings.value) && (hasSecretInput.value || editableSnapshot(settings.value!) !== savedSnapshot.value))
 const saveAction = computed<PageSaveAction>(() => ({
   label: operation.value === 'save' ? '保存中…' : '保存共享设置',
@@ -61,6 +84,7 @@ async function load() {
   try {
     settings.value = await fetchManagedSettings()
     savedSnapshot.value = editableSnapshot(settings.value)
+    savedExchangeRatesSnapshot.value = exchangeRatesSnapshot(settings.value)
     secrets.value = { alibaba: '', alibaba_crossborder: '', onebound: '', crossborderbus: '' }
     void loadOneBoundQuota()
   }
@@ -104,6 +128,7 @@ async function save() {
       gemini_canvas_url: value.gemini_canvas_url,
     })
     savedSnapshot.value = editableSnapshot(settings.value)
+    savedExchangeRatesSnapshot.value = exchangeRatesSnapshot(settings.value)
     secrets.value = { alibaba: '', alibaba_crossborder: '', onebound: '', crossborderbus: '' }
     notice.value = '共享设置已保存'
     void loadOneBoundQuota()
@@ -111,13 +136,27 @@ async function save() {
   finally { operation.value = null }
 }
 async function testRates() {
-  if (operation.value) return
+  if (!settings.value || operation.value) return
+  const apiUrl = String(settings.value.exchange_rates.exchange_rate_api_url || '').trim()
+  const timeoutSeconds = Number(settings.value.exchange_rates.exchange_rate_timeout_seconds)
+  const validationError = validateExchangeRateTestInput(apiUrl, timeoutSeconds)
+  if (validationError) {
+    notice.value = ''
+    error.value = validationError
+    return
+  }
   operation.value = 'test'
   error.value = notice.value = ''
   try {
-    const result = await testApiConfig('exchange_rate', {})
+    const result = await testManagedExchangeRates({
+      exchange_rate_api_url: apiUrl,
+      exchange_rate_timeout_seconds: timeoutSeconds,
+    })
     if (!result.ok) throw new Error(result.error || result.message || '汇率 API 测试失败')
-    notice.value = result.message || '汇率 API 测试通过'
+    const baseMessage = result.message || '汇率 API 测试通过'
+    notice.value = exchangeRatesDirty.value
+      ? `${baseMessage} 尚未保存，请点击顶部「保存共享设置」使其生效。`
+      : baseMessage
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '汇率 API 测试失败' }
   finally { operation.value = null }
 }
@@ -147,7 +186,7 @@ onMounted(load)
     <p v-if="operation === 'load' && !settings" role="status">正在读取共享设置…</p>
     <fieldset v-if="settings" :disabled="operation !== null" class="space-y-6">
       <section class="admin-settings-card space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3"><h4 class="font-semibold">汇率 API</h4><button type="button" class="btn btn-secondary" @click="testRates">测试已保存配置</button></div>
+        <div class="flex flex-wrap items-center justify-between gap-3"><h4 class="font-semibold">汇率 API</h4><button type="button" class="btn btn-secondary" :disabled="operation !== null" @click="testRates">{{ operation === 'test' ? '测试中…' : '测试连接' }}</button></div>
         <p class="muted text-sm">所有账号使用此服务获取汇率。核价时可按实际需要调整汇率数字。</p>
         <label class="block text-sm">API 地址<input v-model="settings.exchange_rates.exchange_rate_api_url" type="url" required maxlength="2048" class="input mt-2 w-full" /></label>
         <div class="grid gap-4 sm:grid-cols-2">

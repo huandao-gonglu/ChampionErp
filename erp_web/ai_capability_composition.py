@@ -197,6 +197,7 @@ _WRITE_CAPABILITIES = frozenset(
         "draft_attributes_read_batch",
         "draft_read",
         "product_profile_patch",
+        "product_duplicate",
         "product_delete",
         "draft_duplicate",
         "draft_sku_selection_update",

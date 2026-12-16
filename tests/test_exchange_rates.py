@@ -315,3 +315,44 @@ def test_public_rates_source_omits_admin_api_query(monkeypatch):
     result = get_context().exchange_rates.get_rates(cfg)
     assert result["source"] == "https://rates.example/api"
     assert "private-key" not in json.dumps(result)
+
+
+def test_probe_rates_fetches_live_without_mutating_cache_or_table(monkeypatch):
+    calls = []
+
+    def response(request, timeout):
+        calls.append((request.full_url, timeout))
+        if "broken.example" in request.full_url:
+            raise OSError(f"{request.full_url} [Errno 61] Connection refused")
+        if "saved.example" in request.full_url:
+            return _FakeRatesResponse({"rates": {"CNY": 7.1, "MXN": 18.2}})
+        return _FakeRatesResponse({"rates": {"CNY": 7.35, "MXN": 19.4}})
+
+    monkeypatch.setattr(pricing_runtime.urllib.request, "urlopen", response)
+    db = get_context().db
+    service = pricing_runtime.ExchangeRateService(db)
+    saved_cfg = {**_service_cfg(), "api_url": "https://saved.example/rates", "cache_ttl_seconds": 3600}
+    assert service.get_rates(saved_cfg)["rates"]["usd_cny_rate"] == 7.1
+
+    probed = service.probe_rates("https://candidate.example/rates?token=secret-123", timeout_seconds=15)
+    assert probed["ok"] is True
+    assert probed["source"] == "https://candidate.example/rates"
+    assert probed["rates"]["usd_cny_rate"] == 7.35
+    assert probed["rates"]["mxn_usd_rate"] == 19.4
+    assert "secret-123" not in json.dumps(probed, ensure_ascii=False)
+    assert calls[-1][0] == "https://candidate.example/rates?token=secret-123"
+    assert 0 < calls[-1][1] <= 15
+
+    # 探测不得改写持久表或内存缓存。
+    stored = db.load_exchange_rates()
+    assert stored["source"] == "https://saved.example/rates"
+    assert stored["rates"]["USD/CNY"] == 7.1
+    assert service.get_rates(saved_cfg)["cached"] is True
+    assert len(calls) == 2
+
+    # 探测失败不得静默回落旧表，且不泄漏 URL 查询凭据。
+    failed = service.probe_rates("https://broken.example/rates?token=secret-456", timeout_seconds=8)
+    assert failed["ok"] is False
+    assert failed["source"] == "https://broken.example/rates"
+    assert "Connection refused" in failed["error"]
+    assert "secret-456" not in json.dumps(failed, ensure_ascii=False)

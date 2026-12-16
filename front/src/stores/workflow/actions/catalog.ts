@@ -7,6 +7,8 @@ import {
   deleteProducts as deleteProductsApi,
   duplicateDraft as duplicateDraftApi,
   duplicateDrafts as duplicateDraftsApi,
+  duplicateProduct as duplicateProductApi,
+  duplicateProducts as duplicateProductsApi,
   exportDrafts as exportDraftsApi,
   exportProducts as exportProductsApi,
   generateCopy as generateCopyApi,
@@ -25,6 +27,7 @@ import {
 import type { ImageEditOptions, ImageTranslateOptions } from '@/api/workflow/catalog'
 import type { DraftMutationResponse } from '@/api/workflow/normalizers'
 import { assignUpc as assignUpcApi } from '@/api/workflow/settings'
+import { createEmptyProduct } from '@/constants/initialState'
 import { listingLanguageValue } from '@/constants/locales'
 import { withAiConversation } from '@/services/withAiConversation'
 import {
@@ -191,6 +194,62 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : '加载核价草稿失败')
       return false
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function duplicateProduct(item: ProductIndexItem) {
+    const productId = String(item.productId || '').trim()
+    if (!productId) {
+      setError('商品缺少 ID，无法复制。')
+      return ''
+    }
+    loading.value = true
+    setError('')
+    try {
+      const result = await duplicateProductApi(productId)
+      applyMutationIndexes(result)
+      const sourceTitle = String(item.title || productId).trim()
+      const message = result.message || `已复制商品：${sourceTitle}`
+      addLog(message)
+      return message
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : '复制商品失败')
+      return ''
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function duplicateProducts(items: string[]) {
+    const ids = Array.from(new Set(items.map((item) => String(item || '').trim()).filter(Boolean)))
+    if (!ids.length) {
+      setError('请先勾选要复制的商品。')
+      return ''
+    }
+    loading.value = true
+    setError('')
+    try {
+      const result = await duplicateProductsApi(ids)
+      const failed = new Set(result.failures.map(item => item.productId))
+      const completed = new Set(result.sourceProductIds)
+      if (result.duplicated !== completed.size || completed.size + failed.size !== ids.length ||
+          ids.some(id => completed.has(id) === failed.has(id))) throw new Error('复制回执与提交范围不一致，请先核对采集箱。')
+      sessions.removeCompleted('products', result.sourceProductIds)
+      const message = result.message || `已批量复制 ${result.duplicated} 个商品。`
+      addLog(message)
+      if (result.failures.length) {
+        const detail = result.failures
+          .map((item) => [item.productId, item.error].filter(Boolean).join('：'))
+          .join('；')
+        setError(`${message}${detail ? `（${detail}）` : ''}`)
+        return ''
+      }
+      return message
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : '批量复制商品失败')
+      return ''
     } finally {
       loading.value = false
     }
@@ -365,33 +424,23 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
       const result = options.confirmation || options.deleteProduct
         ? await deleteDraftApi(options.confirmation ? ids : targetArg, options)
         : await deleteDraftApi(targetArg)
-      if (!options.confirmation) applyMutationIndexes(result)
-      const deletedProductIds = result.deletedProductIds || []
-      if (deletedProductIds.length) {
-        if (Array.isArray(result.raw?.productsIndex)) {
-          productsIndex.value = result.productsIndex
-        } else {
-          productsIndex.value = productsIndex.value.filter((item) => !deletedProductIds.includes(item.productId))
-        }
-        sessions.removeCompleted('products', deletedProductIds)
+      const deletedIds = new Set(result.deletedDraftIds)
+      const deletedProductIds = new Set(result.deletedProductIds)
+      draftsIndex.value = result.draftsIndex ?? draftsIndex.value.filter(item => !deletedIds.has(item.draftId))
+      if (result.productsIndex || deletedProductIds.size) {
+        productsIndex.value = result.productsIndex ?? productsIndex.value.filter(item => !deletedProductIds.has(item.productId))
       }
-      const deletedIds = result.deletedDraftIds?.length
-        ? result.deletedDraftIds
-        : result.deletedIds?.length
-          ? result.deletedIds
-          : result.deletedDraftId
-            ? [result.deletedDraftId]
-            : []
-      sessions.removeCompleted('drafts', deletedIds)
-      const affectedProductIds = result.affectedProductIds?.length
+      sessions.removeCompleted('products', result.deletedProductIds)
+      sessions.removeCompleted('drafts', result.deletedDraftIds)
+      const affectedProductIds = result.affectedProductIds.length
         ? result.affectedProductIds
-        : Array.from(new Set(items.filter((item) => deletedIds.includes(item.draftId)).map((item) => item.productId).filter(Boolean)))
+        : items.filter(item => deletedIds.has(item.draftId)).map(item => item.productId)
       const currentProductId = product.value.productId
-      if (currentProductId && deletedProductIds.includes(currentProductId)) {
-        product.value = result.product
+      if (currentProductId && deletedProductIds.has(currentProductId)) {
+        product.value = result.product ?? createEmptyProduct()
         syncCollectDiagnosticsFromProduct('当前商品已删除。')
         syncPricingInputFromProduct()
-      } else if (result.product.productId && result.product.productId === product.value.productId) {
+      } else if (currentProductId && result.product?.productId === currentProductId) {
         product.value = result.product
         restoreCategoryFromProduct()
         restorePrecheckFromProduct()
@@ -404,10 +453,16 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
           restorePrecheckFromProduct()
           syncPricingInputFromProduct()
         } catch (refreshExc) {
-          addLog(`当前商品刷新失败：${refreshExc instanceof Error ? refreshExc.message : '未知错误'}`)
+          if ((refreshExc as { status?: number } | null)?.status === 404) {
+            product.value = createEmptyProduct()
+            syncCollectDiagnosticsFromProduct('当前商品已删除。')
+            syncPricingInputFromProduct()
+          } else {
+            addLog(`当前商品刷新失败：${refreshExc instanceof Error ? refreshExc.message : '未知错误'}`)
+          }
         }
       }
-      const deletedCount = result.deleted ?? deletedIds.length
+      const deletedCount = result.deleted
       const fallbackTitle = items[0] ? draftListTitle(items[0]) : ids[0]
       addLog(result.message || (deletedCount === 1 ? `已删除草稿：${fallbackTitle}` : `已删除 ${deletedCount} 个草稿。`))
       if (result.missingIds?.length) addLog(`未找到草稿：${result.missingIds.join('、')}`)
@@ -862,7 +917,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
 
   return {
     acceptLoadedDraft,
-    loadProduct, loadDraft, loadDraftForPricing, duplicateDraft, duplicateDrafts, updateDraftTargets,
+    loadProduct, loadDraft, loadDraftForPricing, duplicateProduct, duplicateProducts, duplicateDraft, duplicateDrafts, updateDraftTargets,
     updateDraftLanguage, deleteDraft, deleteDrafts, deleteProduct, deleteSelectedProducts, exportSelectedProducts, importProductsFromZip, exportSelectedDrafts, importDraftsFromZip,
     claimProductsToDrafts,
     uploadReferenceImages, clearSourceImages, setMainImage, deleteImages, editImagesWithPrompt,

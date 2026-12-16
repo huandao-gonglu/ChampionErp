@@ -174,6 +174,7 @@ class AppContext:
         self._desktop_handoffs = None
         self._collection_links = None
         self._collection_receipts = None
+        self._sku_ocr = None
         self._wechat = None
         self._wechat_store = None
 
@@ -185,8 +186,17 @@ class AppContext:
                 self._collection_links = CollectionLinks(
                     self.paths.data_dir / 'collection-links.sqlite3',
                     collected_offers=self.products.collected_offers,
+                    library_sources=self.db.collection_sources,
                 )
             return self._collection_links
+
+    @property
+    def sku_ocr(self):
+        with self._lazy_lock:
+            if self._sku_ocr is None:
+                from erp_web.services.sku_ocr import SkuOcrCache
+                self._sku_ocr = SkuOcrCache(self.paths)
+            return self._sku_ocr
 
     @property
     def collection_receipts(self):
@@ -505,6 +515,7 @@ class AppContext:
                         forbidden_categories_loader=lambda: self.config.forbidden_categories(),
                         category_ancestors_loader=lambda platform, category_id: self.category_catalog.cached_category_ancestor_ids(platform, category_id),
                         shared_app_config_loader=lambda: self.config.shared_config.load_app_config(),
+                        ocr_rows_loader=lambda product: self.sku_ocr.rows(product),
                         account_scope=str(self.paths.app_dir),
                     )
         return self._products

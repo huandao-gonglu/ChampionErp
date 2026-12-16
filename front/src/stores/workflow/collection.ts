@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { createDefaultCollectDiagnostics, createDefaultCollectForm } from '@/constants/initialState'
+import { useSkuOcrStore } from '@/stores/skuOcr'
 import { useWorkflowCatalogStore } from '@/stores/workflow/catalog'
 import type { CollectDiagnostics, CollectForm, UnknownRecord } from '@/types/workflow'
 import { COLLECT_QUEUE_STORAGE_KEY, restoreCollectQueue } from '@/utils/collectQueue'
@@ -14,6 +15,7 @@ export interface CollectRunProgress {
 }
 
 export const useWorkflowCollectionStore = defineStore('workflow-collection', () => {
+  const skuOcr = useSkuOcrStore()
   const collectForm = ref<CollectForm>(createDefaultCollectForm())
   const collectDiagnostics = ref<CollectDiagnostics>(createDefaultCollectDiagnostics())
   const links = ref<CollectionLink[]>([])
@@ -60,6 +62,16 @@ export const useWorkflowCollectionStore = defineStore('workflow-collection', () 
     }
   }
 
+  function applyUpdatedLinks(updatedItems: CollectionLink[]) {
+    if (!updatedItems.length) return
+    ++sequence
+    const byId = new Map(updatedItems.map(item => [item.id, item]))
+    links.value = links.value.map(existing => {
+      const next = byId.get(existing.id)
+      return next && existing.revision <= next.revision ? next : existing
+    })
+  }
+
   function markLocalRunning(id: string) {
     const index = links.value.findIndex(item => item.id === id)
     if (index !== -1 && links.value[index].status !== 'running') {
@@ -102,6 +114,7 @@ export const useWorkflowCollectionStore = defineStore('workflow-collection', () 
           if (signal.aborted || stopRequested.value) return
           markLocalRunning(row.id)
           row = await runLink(target.recollect ? { ...row, recollect: true } : row)
+          if (!signal.aborted && row.status === 'success' && row.productId) skuOcr.enqueue(row.productId)
           // 同一版本只投递一次；后续验证使用后台刚刚保存的版本。
           ++sequence
           const index = links.value.findIndex(item => item.id === target.id)
@@ -139,7 +152,7 @@ export const useWorkflowCollectionStore = defineStore('workflow-collection', () 
     collectForm,
     collectDiagnostics,
     links, ready, running, runProgress, stopRequested, waitingId, runError, syncError,
-    refreshLinks, runLinks, cancelWait, stopRun,
+    refreshLinks, applyUpdatedLinks, runLinks, cancelWait, stopRun,
     fillFormFromState,
   }
 })

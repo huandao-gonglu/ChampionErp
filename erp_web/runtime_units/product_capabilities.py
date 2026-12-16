@@ -18,12 +18,12 @@ from erp_web.runtime_units.draft_publish_context import (
     draft_publish_targets,
     merge_target_listing_into_draft,
 )
+from erp_web.product_model.dimension_checks import package_warnings
 from erp_web.product_model.sku_model import (
     PACKAGE_FIELDS,
     editable_selected_skus,
     effective_sku,
     positive_measurement,
-    package_measurement_warnings,
 )
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.category import category_attribute_value_is_valid
@@ -728,7 +728,7 @@ def _read_draft_attributes(
         pkg = fact.get("package_dimensions") if isinstance(fact.get("package_dimensions"), dict) else {}
         if any(positive_measurement(pkg.get(field)) is None for field in PACKAGE_FIELDS):
             missing_package_sku_count += 1
-        warnings = package_measurement_warnings(pkg)
+        warnings = package_warnings(product, fact)
         if warnings:
             package_warnings_by_sku[row["sku_id"]] = warnings
     items = []
@@ -749,6 +749,8 @@ def _read_draft_attributes(
                 "sku_id": row["sku_id"], "sku": row.get("sku", ""), "barcode": fact.get("barcode", ""), "name": fact.get("name", ""),
                 "options": deepcopy(fact.get("options") or {}),
                 "product_dimensions": deepcopy(fact.get("product_dimensions") or {}),
+                "image_asset_id": _text(source.get("image_asset_id")),
+                "product_dimension_sources": deepcopy(fact.get("product_dimension_sources") or {}),
                 "product_dimension_basis": _text(fact.get("product_dimension_basis")),
                 "packaging_profile": normalize_packaging_profile(fact.get("packaging_profile")),
                 "resolved_packaging_profile": resolved_profile,
@@ -813,7 +815,8 @@ def draft_attributes_read(
     description=(
         "批量并发读取多份草稿的商品主档事实（含 product_id、updated_at、weight_kg、dimensions、source_attributes）、"
         "目标类目、已填公共属性及全范围 missing_stock_sku_count/missing_package_sku_count/suspicious_package_sku_count（缺失数为零不表示已核实）；scope=sku 时额外返回每份草稿全部已选启用 SKU 事实与属性。"
-        "多草稿 scope=common 可直接顶层调用；多草稿 scope=sku 请在 run_code 内调用并保留在 REPL 变量中计算（脚本仅返回缺口与必要样本），避免顶层直调把大量 SKU 原文整份灌入对话上下文。"
+        "scope=common 可直接调用。scope=sku 从首次取数就在 run_code 内调用并保留结果，仅输出汇总和疑点。"
+        "单份草稿优先 draft_attributes_read；多份用 max_skus_per_draft 限量，按各自 next_offset 用 draft_attributes_read 续读。"
     ),
     permission="product.read", side_effect="none", recovery_policy="retry_safe", version="1",
 )

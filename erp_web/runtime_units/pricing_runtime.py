@@ -154,9 +154,82 @@ class ExchangeRateService:
             result["error"] = error
         return result
 
+    @staticmethod
+    def _public_source(api_url: str) -> str:
+        return api_url.split("?", 1)[0].split("#", 1)[0]
+
+    @classmethod
+    def _sanitize_error(cls, api_url: str, exc: Exception) -> str:
+        public_source = cls._public_source(api_url)
+        text = str(exc).replace(api_url, public_source)
+        if "?" in api_url:
+            query = api_url.split("?", 1)[1].split("#", 1)[0]
+            if query:
+                text = text.replace(f"?{query}", "").replace(query, "***")
+        return f"实时汇率获取失败：{text}"
+
+    def _fetch_remote(self, api_url: str, timeout_seconds: int) -> dict[str, Any]:
+        public_source = self._public_source(api_url)
+        try:
+            request = urllib.request.Request(
+                api_url,
+                headers={"Accept": "application/json", "User-Agent": "ChampionERP/1.0"},
+            )
+            with managed_urlopen(request, timeout=timeout_seconds, source=__name__) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except Exception as exc:
+            return {"ok": False, "error": self._sanitize_error(api_url, exc), "source": public_source}
+        rates = _extract_usd_rates(payload)
+        section = _rates_section(rates)
+        if section is None:
+            return {
+                "ok": False,
+                "error": "实时汇率响应缺少 CNY 或 MXN 汇率。",
+                "source": public_source,
+                "raw": payload,
+            }
+        return {
+            "ok": True,
+            "source": public_source,
+            "rates": section,
+            "parsed_rates": rates,
+            "raw": payload,
+        }
+
+    def probe_rates(self, api_url: str, timeout_seconds: int = 10) -> dict[str, Any]:
+        """仅做实时连通性探测，不读取或改写缓存与持久化汇率表，也不回落旧表。"""
+        url = str(api_url or "").strip()
+        if not url:
+            return {
+                "ok": False,
+                "channel": "exchange_rate",
+                "error": "汇率 API URL 未配置，请在系统设置里填写。",
+                "next_action": "请填写有效的汇率 API 地址后再试一次。",
+                "source": "config",
+            }
+        timeout = max(1, min(120, int(pricing_service.number_value(timeout_seconds, 10))))
+        fetched = self._fetch_remote(url, timeout)
+        if not fetched.get("ok"):
+            return {
+                "ok": False,
+                "channel": "exchange_rate",
+                "error": str(fetched.get("error") or "汇率 API 测试失败"),
+                "next_action": "请检查汇率 API URL、超时秒数，以及接口响应是否包含 CNY 和 MXN 汇率。",
+                "source": fetched.get("source") or self._public_source(url),
+            }
+        rates = fetched["rates"]
+        return {
+            "ok": True,
+            "channel": "exchange_rate",
+            "message": f"汇率 API 测试成功：USD/CNY {rates.get('usd_cny_rate')}，MXN/USD {rates.get('mxn_usd_rate')}。",
+            "next_action": "可以保存配置并在核价时使用实时汇率。",
+            "source": fetched["source"],
+            "rates": rates,
+        }
+
     def get_rates(self, cfg: dict[str, Any], force_refresh: bool = False) -> dict[str, Any]:
         api_url = str(cfg.get("api_url") or "")
-        public_source = api_url.split("?", 1)[0].split("#", 1)[0]
+        public_source = self._public_source(api_url)
         ttl_seconds = float(cfg.get("cache_ttl_seconds") or 0)
         now = time.time()
         if not force_refresh and ttl_seconds > 0:
@@ -174,23 +247,19 @@ class ExchangeRateService:
                         self._cached_at_ts = fetched_ts
                         self._cached_url = api_url
                     return stored_result
-        try:
-            request = urllib.request.Request(api_url, headers={"Accept": "application/json", "User-Agent": "ChampionERP/1.0"})
-            with managed_urlopen(request, timeout=cfg["timeout_seconds"], source=__name__) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except Exception as exc:
-            error = f"实时汇率获取失败：{str(exc).replace(api_url, public_source)}"
+        fetched = self._fetch_remote(api_url, cfg["timeout_seconds"])
+        if not fetched.get("ok"):
+            error = str(fetched.get("error") or "实时汇率获取失败")
             fallback = self._stored_result(stale=True, api_url=api_url, error=error)
             if fallback is not None:
                 return fallback
-            return {"ok": False, "error": error, "source": public_source}
-        rates = _extract_usd_rates(payload)
-        section = _rates_section(rates)
-        if section is None:
-            fallback = self._stored_result(stale=True, api_url=api_url, error="实时汇率响应缺少 CNY 或 MXN 汇率。")
-            if fallback is not None:
-                return fallback
-            return {"ok": False, "error": "实时汇率响应缺少 CNY 或 MXN 汇率。", "source": public_source, "raw": payload}
+            failure: dict[str, Any] = {"ok": False, "error": error, "source": public_source}
+            if "raw" in fetched:
+                failure["raw"] = fetched["raw"]
+            return failure
+        rates = fetched["parsed_rates"]
+        section = fetched["rates"]
+        payload = fetched["raw"]
         fetched_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         result = {
             "ok": True,
@@ -219,6 +288,11 @@ def fetch_pricing_exchange_rates(force_refresh: bool = False, config: dict[str, 
     if not cfg["api_url"]:
         return {"ok": False, "error": "汇率 API URL 未配置，请在系统设置里填写。", "source": "config"}
     return get_context().exchange_rates.get_rates(cfg, bool(force_refresh))
+
+
+def probe_pricing_exchange_rates(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = _pricing_exchange_rate_config(config)
+    return get_context().exchange_rates.probe_rates(cfg["api_url"], cfg["timeout_seconds"])
 
 
 class PricingSession:
@@ -477,4 +551,5 @@ __all__ = [
     "PricingSession",
     "calculate_price",
     "fetch_pricing_exchange_rates",
+    "probe_pricing_exchange_rates",
 ]

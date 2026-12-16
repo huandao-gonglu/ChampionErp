@@ -84,6 +84,17 @@ def package_measurement_warnings(package: dict[str, Any]) -> list[str]:
     return warnings
 
 
+def _dimension_sources(raw: dict[str, Any], dimensions: dict[str, str]) -> dict[str, Any]:
+    return {
+        key: deepcopy(source)
+        for key, source in record(raw.get("product_dimension_sources")).items()
+        if key in PACKAGE_FIELDS and isinstance(source, dict)
+        and source.get("kind") in ("image", "ocr", "group", "reference")
+        and (value := positive_measurement(dimensions.get(key))) is not None
+        and positive_measurement(source.get("value")) == value
+    }
+
+
 def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -100,6 +111,7 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
         options = {text(k): text(v) for k, v in record(raw.get("options")).items() if text(k)}
         product_dimensions = {key: text(record(raw.get("product_dimensions")).get(key)) for key in PACKAGE_FIELDS}
         product_dimension_basis = text(raw.get("product_dimension_basis"))
+        dimension_sources = _dimension_sources(raw, product_dimensions)
         packaging_profile = normalize_packaging_profile(raw.get("packaging_profile"))
         dimensions = {key: text(record(raw.get("package_dimensions")).get(key)) for key in PACKAGE_FIELDS}
         # 人工更改尺寸或毛重后，仅移除对应字段旧的估算标记；旧数据缺省 origin 视为 ai。
@@ -129,6 +141,7 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
             "barcode": text(raw.get("barcode")),
             "product_dimensions": product_dimensions,
             "product_dimension_basis": product_dimension_basis,
+            **({"product_dimension_sources": dimension_sources} if dimension_sources else {}),
             "packaging_profile": packaging_profile,
             "package_dimensions": dimensions,
             **({"package_estimates": estimates} if estimates else {}),
@@ -270,6 +283,9 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
             **deepcopy(facts),
             **({"package_estimates": deepcopy(sku_pkg_estimates)} if sku_pkg_estimates else {}),
         }
+        # 原始申报即便未通过合理性检查，也保留供后续逐字段比对。
+        if raw_pkg_origin == "supplier":
+            snapshot_facts["supplier_package_dimensions"] = {k: text(raw_pkg.get(k)) for k in PACKAGE_FIELDS}
         # URL 的查询参数不参与身份，刷新跟踪参数不会生成第二套 SKU。
         identity = text(source.get("source_url")).split("?")[0].rstrip("/") + "#" + supplier_id
         result.append({
@@ -341,6 +357,8 @@ def merge_collected_skus(existing: Any, source: dict[str, Any]) -> list[dict[str
                 row[field] = deepcopy(old[field])
         if old.get("master_sku"):
             row["master_sku"] = text(old.get("master_sku")) or row["master_sku"]
+        if sources := _dimension_sources(old, row["product_dimensions"]):
+            row["product_dimension_sources"] = sources
         row["active"] = old["active"]
     # 来源消失的 SKU 保留身份并停用，已发布关联仍可追溯；组合 SKU 随子件同步重算派生事实。
     incoming.extend({**row, "active": False if row["source_sku_id"] else row["active"]} for row in previous.values())

@@ -428,3 +428,386 @@ def test_existing_duplicates_prefer_active_success_without_rewriting_draft():
     app.products.delete_products_from_index(['existing'])
     assert links.list()['items'][0]['status'] == 'failed'
     assert app.products.collection_product(url)['product_id'] == 'failed-copy'
+
+
+def test_set_mode_http_single_and_batch(backend_server):
+    server = backend_server
+    path = f'{server}/api/collection-links/manage'
+    url_a = 'https://detail.1688.com/offer/100001.html'
+    url_b = 'https://detail.1688.com/offer/100002.html'
+    url_c = 'https://detail.1688.com/offer/100003.html'
+    url_generic = 'https://example.test/item/99'
+
+    assert server.client.post(path, json={'action': 'add', 'items': [
+        {'url': url_a, 'mode': 'browser'},
+        {'url': url_b, 'mode': 'api'},
+        {'url': url_c, 'mode': 'browser'},
+        {'url': url_generic, 'mode': 'browser'},
+    ]}).status_code == 200
+
+    def rows_by_url():
+        return {row['url']: row for row in server.client.get(f'{server}/api/business-queries/collection.links').json()['items']}
+
+    initial = rows_by_url()
+
+    # 单条非 1688 链接切为 API 返回 400。
+    resp_invalid = server.client.post(path, json={
+        'action': 'set_mode',
+        'mode': 'api',
+        'items': [{'id': initial[url_generic]['id'], 'revision': initial[url_generic]['revision']}],
+    })
+    assert resp_invalid.status_code == 400
+    assert '1688' in resp_invalid.json()['error']
+
+    # 单条 1688 链接切换方式返回最新版本号并写诊断日志。
+    resp_single = server.client.post(path, json={
+        'action': 'set_mode',
+        'mode': 'api',
+        'items': [{'id': initial[url_a]['id'], 'revision': initial[url_a]['revision']}],
+    })
+    assert resp_single.status_code == 200
+    data_single = resp_single.json()
+    assert (data_single['updated'], data_single['unchanged'], data_single['unsupported'], data_single['conflicts']) == (1, 0, 0, 0)
+    assert data_single['items'][0]['mode'] == 'api'
+    assert data_single['items'][0]['revision'] == initial[url_a]['revision'] + 1
+
+    # 单条使用过期版本返回 409。
+    resp_stale = server.client.post(path, json={
+        'action': 'set_mode',
+        'mode': 'browser',
+        'items': [{'id': initial[url_a]['id'], 'revision': initial[url_a]['revision']}],
+    })
+    assert resp_stale.status_code == 409
+
+    # 批量切为 API：1 条待切换（url_c）、1 条原本即为 API（url_b）、1 条非 1688（url_generic）、1 条过期版本（url_a 旧版本）。
+    latest = rows_by_url()
+    resp_batch = server.client.post(path, json={
+        'action': 'set_mode',
+        'mode': 'api',
+        'items': [
+            {'id': latest[url_c]['id'], 'revision': latest[url_c]['revision']},
+            {'id': latest[url_b]['id'], 'revision': latest[url_b]['revision']},
+            {'id': latest[url_generic]['id'], 'revision': latest[url_generic]['revision']},
+            {'id': initial[url_a]['id'], 'revision': initial[url_a]['revision']},
+        ],
+    })
+    assert resp_batch.status_code == 200
+    batch_data = resp_batch.json()
+    assert (batch_data['updated'], batch_data['unchanged'], batch_data['unsupported'], batch_data['conflicts']) == (1, 1, 1, 1)
+
+    after = rows_by_url()
+    assert (after[url_a]['mode'], after[url_b]['mode'], after[url_c]['mode'], after[url_generic]['mode']) == (
+        'api', 'api', 'api', 'browser',
+    )
+    events_c = server.client.get(
+        f'{server}/api/business-queries/collection.history',
+        params={'id': after[url_c]['id']},
+    ).json()['items']
+    assert events_c[0]['message'] == '已切换为 1688 API 采集'
+
+
+def test_set_mode_preserves_terminal_status_and_resets_waiting_verification():
+    links = get_context().collection_links
+    url_failed = 'https://detail.1688.com/offer/200001.html'
+    url_success = 'https://detail.1688.com/offer/200002.html'
+    url_waiting = 'https://detail.1688.com/offer/200003.html'
+    url_unconfirmed = 'https://detail.1688.com/offer/200004.html'
+    links.add([
+        {'url': url_failed, 'mode': 'api'},
+        {'url': url_success, 'mode': 'browser'},
+        {'url': url_waiting, 'mode': 'browser'},
+        {'url': url_unconfirmed, 'mode': 'api'},
+    ])
+    rows = {row['url']: row for row in links.list()['items']}
+
+    rev = links.begin(rows[url_failed]['id'], rows[url_failed]['revision'])
+    failed = links.finish(rows[url_failed]['id'], rev, 'failed', {'error': 'API 额度不足', 'errorCode': '1688_API_FAILED'})
+    rev = links.begin(rows[url_success]['id'], rows[url_success]['revision'])
+    success = links.finish(rows[url_success]['id'], rev, 'success', {'productId': 'p-200002', 'title': '已采商品'})
+    rev = links.begin(rows[url_waiting]['id'], rows[url_waiting]['revision'])
+    waiting = links.finish(
+        rows[url_waiting]['id'],
+        rev,
+        'waiting_verification',
+        {'nextAction': '请完成验证'},
+        {'source_url': url_waiting, 'browser_tab_id': 'tab-42', 'platform': '1688'},
+    )
+    rev = links.begin(rows[url_unconfirmed]['id'], rows[url_unconfirmed]['revision'])
+    unconfirmed = links.finish(
+        rows[url_unconfirmed]['id'],
+        rev,
+        'unconfirmed',
+        {'error': '后台服务已中断', 'errorCode': 'COLLECT_RESULT_UNCONFIRMED'},
+    )
+
+    # 失败 / 待核对切回浏览器：保留状态与错误上下文。
+    res_browser = collect_facade.manage_links_payload({
+        'action': 'set_mode',
+        'mode': 'browser',
+        'items': [
+            {'id': failed['id'], 'revision': failed['revision']},
+            {'id': unconfirmed['id'], 'revision': unconfirmed['revision']},
+        ],
+    })
+    assert res_browser['updated'] == 2
+    by_id = {item['id']: item for item in res_browser['items']}
+    assert (by_id[failed['id']]['mode'], by_id[failed['id']]['status'], by_id[failed['id']]['error']) == (
+        'browser', 'failed', 'API 额度不足',
+    )
+    assert (by_id[unconfirmed['id']]['mode'], by_id[unconfirmed['id']]['status']) == ('browser', 'unconfirmed')
+
+    # 已成功 / 待验证切为 API：已成功保留商品与成功态，待验证重置为 pending 并清除旧验证会话。
+    res_api = collect_facade.manage_links_payload({
+        'action': 'set_mode',
+        'mode': 'api',
+        'items': [
+            {'id': success['id'], 'revision': success['revision']},
+            {'id': waiting['id'], 'revision': waiting['revision']},
+        ],
+    })
+    assert res_api['updated'] == 2
+    by_id = {item['id']: item for item in res_api['items']}
+    assert (by_id[success['id']]['mode'], by_id[success['id']]['status'], by_id[success['id']]['productId']) == (
+        'api', 'success', 'p-200002',
+    )
+    assert (by_id[waiting['id']]['mode'], by_id[waiting['id']]['status']) == ('api', 'pending')
+    assert links.target(waiting['id'], by_id[waiting['id']]['revision'])[1] == {}
+    with pytest.raises(RequestValidationError):
+        collect_facade.verify_link_payload({'id': waiting['id'], 'revision': by_id[waiting['id']]['revision']})
+
+
+def test_edit_and_set_mode_execute_with_updated_mode_including_recollect(monkeypatch):
+    links = get_context().collection_links
+    url = 'https://detail.1688.com/offer/777888999.html'
+    links.add([{'url': url, 'mode': 'api'}])
+    initial, = links.list()['items']
+
+    running = links.begin(initial['id'], initial['revision'])
+    done = links.finish(initial['id'], running, 'success', {'productId': 'prod-777', 'title': '原商品'})
+    assert (done['mode'], done['status']) == ('api', 'success')
+
+    # 通过 edit 仅修改采集方式，保留 success 状态并返回最新 item。
+    edited = links.manage({'action': 'edit', 'id': done['id'], 'revision': done['revision'], 'url': url, 'mode': 'browser'})
+    assert edited['ok'] is True
+    assert (edited['item']['mode'], edited['item']['status'], edited['item']['productId']) == ('browser', 'success', 'prod-777')
+
+    called = []
+
+    def fake_collect(target_url, mode):
+        called.append((target_url, mode))
+        return {'ok': True, 'product': {'product_id': 'prod-777', 'source': {'title': '浏览器重采商品', 'price': '9.90', 'skus': [{}]}}}
+
+    monkeypatch.setattr(collect_facade, 'collect_platform_reason', lambda *_: '')
+    monkeypatch.setattr(collect_facade, 'collect_source_product', fake_collect)
+    receipt = str(uuid4())
+    collect_facade.run_link_payload({
+        'id': edited['item']['id'],
+        'revision': edited['item']['revision'],
+        'recollect': True,
+        'receipt_id': receipt,
+    })
+    recollected = _await_receipt(receipt)
+    assert called == [(url, 'browser')]
+    assert (recollected['mode'], recollected['status'], recollected['title']) == ('browser', 'success', '浏览器重采商品')
+
+
+def test_recollect_after_detaching_drafted_product_creates_independent_library_product():
+    from erp_web.facades.product_facade import (
+        catalog_selection_payload,
+        delete_draft_payload,
+        load_product_payload,
+    )
+    from erp_web.runtime_units.collect_helpers import save_collection_result
+
+    app = get_context()
+    url = 'https://detail.1688.com/offer/1043791954056.html'
+    diag = {
+        'source_url': url,
+        'platform_detected': '1688',
+        'collect_mode': 'browser_debugging',
+        'started_at': '2026-12-15T08:00:00Z',
+        'finished_at': '2026-12-15T08:00:05Z',
+        'success': True,
+        'partial_success': True,
+        'error_code': '',
+        'error_message': '浏览器采集成功',
+    }
+    source_updates = {
+        'source_url': url,
+        'source_platform': '1688',
+        'title': '波西米亚陶瓷餐具套装',
+        'price': '38.5',
+        'currency': 'CNY',
+        'skus': [
+            {
+                'id': 'sku-1',
+                'name': 'A款',
+                'price': '38.5',
+                'package_dimensions': {'length_cm': '28', 'width_cm': '28', 'height_cm': '4', 'weight_kg': '1.7'},
+            }
+        ],
+        'image_pool': [
+            {'id': 'src-main', 'url': 'https://example.test/src-main.jpg', 'origin': '1688', 'is_main': True, 'selected': True},
+        ],
+    }
+
+    # 1) 首次采集并认领草稿，再模拟 AI 加工（修改品牌、新增 AI 图和视频池）
+    first, existed_first = save_collection_result(source_updates, dict(diag), ['ozon'])
+    assert existed_first is False
+    first_id = first['product_id']
+    draft_id = first['drafts']['ozon']['draft_id']
+    edited_first = app.products.save_product_profile({
+        'product_id': first_id,
+        'brand': 'AI-BRAND',
+        'source': {
+            **first['source'],
+            'image_pool': [
+                *first['source']['image_pool'],
+                {'id': 'ai-img-1', 'url': 'https://example.test/ai-img-1.jpg', 'origin': 'ai_generated', 'selected': True},
+            ],
+        },
+    })
+    assert edited_first['brand'] == 'AI-BRAND'
+    app.products.update_video_pool(first_id, asset={
+        'id': 'vid-old',
+        'url': '/assets/videos/vid-old.mp4',
+        'origin': 'uploaded',
+        'status': 'ready',
+    })
+
+    # 记录一条旧采集链接（指向 first_id）
+    links = app.collection_links
+    links.add([{'url': url, 'mode': 'browser'}])
+    link_row, = links.list()['items']
+    running_rev = links.begin(link_row['id'], link_row['revision'])
+    links.finish(link_row['id'], running_rev, 'success', {'productId': first_id, 'title': '波西米亚陶瓷餐具套装'})
+
+    # 2) 删除商品但保留草稿：旧主档移出采集箱（in_library=False），采集箱列表为空
+    removed = app.products.delete_products_from_index([first_id])
+    assert removed['detachedIds'] == [first_id]
+    assert app.products.load_product_list_rows() == []
+
+    # 3) 重新采集同链接：必须生成全新在库商品，不撞旧主档、不继承旧视频/AI 资料，且保护原草稿主档与素材
+    second, existed_second = save_collection_result(source_updates, dict(diag), None)
+    second_id = second['product_id']
+    assert existed_second is False
+    assert second_id != first_id
+    assert second.get('in_library', True) is True
+    assert second.get('brand') != 'AI-BRAND'
+    assert second['source'].get('video_pool') == []
+    assert [row['product_id'] for row in app.products.load_product_list_rows()] == [second_id]
+
+    # 旧主档与草稿素材保持完整无损
+    preserved_old = app.db.load_product_model(first_id)
+    assert preserved_old['in_library'] is False
+    assert preserved_old['brand'] == 'AI-BRAND'
+    assert any(item['id'] == 'ai-img-1' for item in preserved_old['source']['image_pool'])
+    assert [v['id'] for v in preserved_old['source']['video_pool']] == ['vid-old']
+    assert app.db.load_draft_model(draft_id)['product_id'] == first_id
+
+    # 采集链接列表投影自动指向新在库商品，点击「查看商品」打开的是新商品
+    projected_row, = links.list()['items']
+    assert projected_row['status'] == 'success' and projected_row['productId'] == second_id
+
+    # 4) 删除旧草稿：仅清理已移出的孤儿旧主档 first_id，新采集商品 second_id 完好留在采集箱且可打开
+    query = {'view': 'list', 'page': 1, 'per_page': 50, 'scope': 'unpublished', 'prep': 'all', 'sort': 'created'}
+    preview, pstatus = catalog_selection_payload(
+        {'kind': 'drafts', 'ids': [draft_id], 'query': query, 'delete_product': False},
+        preview=True,
+    )
+    assert pstatus == 200 and preview['can_delete_product'] is False
+    dres, dstatus = delete_draft_payload({
+        'draft_ids': [draft_id],
+        'list_action': True,
+        'delete_product': False,
+        'confirmation': {'version': preview['version'], 'query': query},
+    })
+    assert dstatus == 200 and dres['ok'] is True
+    assert app.db.load_product_model(first_id) == {}
+    assert [row['product_id'] for row in app.products.load_product_list_rows()] == [second_id]
+    loaded_second, lstatus = load_product_payload({'product_id': second_id})
+    assert lstatus == 200 and loaded_second['product']['product_id'] == second_id
+
+    # 5) 在库状态下再次重采同链接仍复用到 second_id，不重复建商品
+    third, existed_third = save_collection_result(source_updates, dict(diag), None)
+    assert existed_third is True and third['product_id'] == second_id
+    assert [row['product_id'] for row in app.products.load_product_list_rows()] == [second_id]
+
+
+def test_readding_deleted_or_detached_link_reactivates_pending_without_touching_old_draft():
+    """删除采集箱商品（无论保留草稿移出还是彻底删除）后，重粘同链接应重新激活为 pending 并生成新商品。"""
+    from erp_web.runtime_units.collect_helpers import save_collection_result
+
+    app = get_context()
+    url = 'https://detail.1688.com/offer/1043791954099.html'
+    diag = {
+        'source_url': url,
+        'platform_detected': '1688',
+        'collect_mode': 'browser_debugging',
+        'started_at': '2026-12-15T08:00:00Z',
+        'finished_at': '2026-12-15T08:00:05Z',
+        'success': True,
+        'partial_success': True,
+        'error_code': '',
+        'error_message': '浏览器采集成功',
+    }
+    source_updates = {
+        'source_platform': '1688',
+        'source_url': url,
+        'title': '高硼硅玻璃冷水壶套装',
+        'price': '22.0',
+        'currency': 'CNY',
+        'skus': [{'id': 's1', 'name': '1.5L', 'price': '22.0'}],
+        'image_pool': [
+            {'id': 'src-main', 'url': 'https://example.test/kettle.jpg', 'origin': '1688', 'is_main': True, 'selected': True},
+        ],
+    }
+
+    # 1) 首次入列并完成采集 + 认领草稿
+    links = app.collection_links
+    added_first = links.add([{'url': url, 'mode': 'browser'}])
+    assert added_first['added'] == 1 and added_first['duplicates'] == 0
+    row_first, = links.list()['items']
+    first_product, _ = save_collection_result(source_updates, dict(diag), ['ozon'])
+    first_id = first_product['product_id']
+    draft_id = first_product['drafts']['ozon']['draft_id']
+    rev_run = links.begin(row_first['id'], row_first['revision'])
+    links.finish(row_first['id'], rev_run, 'success', {'productId': first_id, 'title': '高硼硅玻璃冷水壶套装'})
+
+    # 在库状态下再次粘贴同链接仍应去重跳过
+    dup_while_in_library = links.add([{'url': url, 'mode': 'api'}])
+    assert dup_while_in_library['added'] == 0 and dup_while_in_library['duplicates'] == 1
+    assert links.list()['items'][0]['status'] == 'success'
+
+    # 2) 从采集箱删除商品（保留草稿 -> detached in_library=False）
+    removed = app.products.delete_products_from_index([first_id])
+    assert removed['detachedIds'] == [first_id]
+    assert app.products.load_product_list_rows() == []
+
+    # 3) 再次粘贴同链接（切换为 api 模式）应重新激活为 pending，而不是跳过重复
+    reactivated = links.add([{'url': f'{url}?spm=readd', 'mode': 'api'}])
+    assert reactivated['added'] == 1 and reactivated['duplicates'] == 0
+    row_reactivated, = links.list()['items']
+    assert row_reactivated['id'] == row_first['id']
+    assert row_reactivated['status'] == 'pending'
+    assert row_reactivated['mode'] == 'api'
+    assert not row_reactivated.get('productId')
+
+    # 重新采集生成全新在库商品，旧草稿与 detached 主档完好无损
+    second_product, existed_second = save_collection_result(source_updates, dict(diag), None)
+    second_id = second_product['product_id']
+    assert existed_second is False and second_id != first_id
+    rev_run2 = links.begin(row_reactivated['id'], row_reactivated['revision'])
+    links.finish(row_reactivated['id'], rev_run2, 'success', {'productId': second_id, 'title': '高硼硅玻璃冷水壶套装'})
+    assert app.db.load_draft_model(draft_id)['product_id'] == first_id
+    assert app.db.load_product_model(first_id)['in_library'] is False
+
+    # 4) 彻底删除无草稿的新商品后，重粘链接同样重新激活，且 edit 其他链接到此 URL 不再报重复
+    hard_removed = app.products.delete_products_from_index([second_id])
+    assert hard_removed['deletedIds'] == [second_id]
+    other = links.add([{'url': 'https://detail.1688.com/offer/777777777777.html', 'mode': 'browser'}])
+    assert other['added'] == 1
+    other_row = next(item for item in links.list()['items'] if '777777777777' in item['url'])
+    edited = links.manage({'action': 'edit', 'id': other_row['id'], 'revision': other_row['revision'], 'url': url, 'mode': 'api'})
+    assert edited['item']['url'] == url and edited['item']['status'] == 'pending'
+    assert len(links.list()['items']) == 1

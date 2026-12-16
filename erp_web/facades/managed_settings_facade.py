@@ -2,6 +2,7 @@
 from pydantic import ValidationError
 
 from erp_web.context import get_context
+from erp_web.schemas.managed_settings import ExchangeRateTestRequest
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.services import onebound_quota_service
 from erp_web.services.account_request import current_session
@@ -43,6 +44,18 @@ def managed_settings_payload(body=None):
     return _result(lambda: store.managed_settings() if body is None else _save_managed_settings(context, body))
 
 
+def test_exchange_rates_payload(body):
+    try:
+        request = ExchangeRateTestRequest.model_validate(body)
+    except ValidationError:
+        return {'ok': False, 'error': '请填写有效的汇率 API 地址和 1–120 秒的超时时间。'}, 400
+    result = get_context().exchange_rates.probe_rates(
+        request.exchange_rate_api_url,
+        request.exchange_rate_timeout_seconds,
+    )
+    return result, 200 if result.get('ok') else 400
+
+
 def tariff_settings_payload(body, *, upgrade=False):
     service = get_context().tariffs
     if upgrade:
@@ -51,4 +64,4 @@ def tariff_settings_payload(body, *, upgrade=False):
     return _result(lambda: service.import_file(body, is_admin=bool(session and session.user['role'] == 'admin')))
 
 
-__all__ = ['managed_settings_payload', 'tariff_settings_payload']
+__all__ = ['managed_settings_payload', 'test_exchange_rates_payload', 'tariff_settings_payload']

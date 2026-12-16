@@ -54,14 +54,6 @@ export interface ProductMutationResponse {
   imagePool: ImageAsset[]
   productsIndex: ProductIndexItem[]
   draftsIndex?: DraftIndexItem[]
-  deleted?: number
-  deletedDraftId?: string
-  deletedDraftIds?: string[]
-  deletedIds?: string[]
-  deletedProductIds?: string[]
-  skippedProductIds?: string[]
-  missingIds?: string[]
-  affectedProductIds?: string[]
   diagnostics?: UnknownRecord
   warning?: string
   message?: string
@@ -113,6 +105,21 @@ export interface ProductOperationResult {
   imagePool: ImageAsset[]
   productsIndex: ProductIndexItem[]
   draftsIndex?: DraftIndexItem[]
+  raw: UnknownRecord
+}
+
+export interface DeleteDraftsResult {
+  ok: boolean
+  deleted: number
+  deletedDraftIds: string[]
+  deletedProductIds: string[]
+  skippedProductIds: string[]
+  missingIds: string[]
+  affectedProductIds: string[]
+  product?: Product
+  productsIndex?: ProductIndexItem[]
+  draftsIndex?: DraftIndexItem[]
+  message: string
   raw: UnknownRecord
 }
 

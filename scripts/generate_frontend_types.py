@@ -10,7 +10,7 @@ import json
 import sys
 import types
 from pathlib import Path
-from typing import Any, ForwardRef, Literal, Union, get_args, get_origin, get_type_hints, is_typeddict
+from typing import Any, ForwardRef, Literal, NotRequired, Required, Union, get_args, get_origin, get_type_hints, is_typeddict
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +38,7 @@ SCHEMA_MODULES = (
     "erp_web.schemas.image_sets",
     "erp_web.schemas.mercadolibre",
     "erp_web.schemas.product",
+    "erp_web.schemas.sku_ocr",
     "erp_web.schemas.publish",
     "erp_web.schemas.task_queue",
     "erp_web.schemas.ozon_template_export",
@@ -129,7 +130,10 @@ def _render_generated_file(schema_types: list[type], constants: dict[str, int]) 
         required = set(getattr(schema_type, "__required_keys__", ()))
         lines.append(f"export interface {_schema_name(schema_type)} {{")
         for field, annotation in hints.items():
-            optional = "" if field in required else "?"
+            # 延迟注解会让 TypedDict 在类定义时无法正确判断 NotRequired / Required。
+            marker = get_origin(annotation)
+            is_required = marker is Required or (marker is not NotRequired and field in required)
+            optional = "" if is_required else "?"
             lines.append(f"  {field}{optional}: {_typescript_type(annotation)}")
         lines.extend(("}", ""))
     return "\n".join(lines).rstrip() + "\n"

@@ -20,7 +20,7 @@ const workflowRoutes: RouteRecordRaw[] = [
 ]
 
 const legacyWorkflowEntries = [
-  { path: '/collect', tab: 'collect', title: '采集' },
+  { path: '/collect', tab: 'library', title: '采集箱', libraryTab: 'uncollected' },
   { path: '/library', tab: 'library', title: '采集箱' },
   { path: '/drafts', tab: 'drafts', title: '草稿箱' },
   { path: '/online-products', tab: 'onlineProducts', title: '在线商品' },
@@ -38,6 +38,9 @@ const legacyEntryRoutes: RouteRecordRaw[] = legacyWorkflowEntries.map((entry) =>
   path: entry.path,
   redirect: (to) => {
     const query: LocationQueryRaw = { ...to.query, tab: String(to.query.tab || entry.tab) }
+    if ('libraryTab' in entry && entry.libraryTab && !to.query.library_tab) {
+      query.library_tab = entry.libraryTab
+    }
     if (entry.path === '/settings' && to.query.auth_section) {
       query.tab = 'auth'
     }
@@ -92,6 +95,10 @@ router.beforeEach(async (to) => {
     try { await account.refresh() } catch { /* 登录页展示连接错误，业务页继续受身份保护。 */ }
   }
   if (!to.meta.public && !account.user) return { name: 'AccountLogin', query: { redirect: to.fullPath } }
+  if (to.name === 'WorkflowHome' && to.query.tab === 'collect') {
+    const query: LocationQueryRaw = { ...to.query, tab: 'library', library_tab: String(to.query.library_tab || 'uncollected') }
+    return { name: 'WorkflowHome', query, hash: to.hash, replace: true }
+  }
   if (to.name === 'WorkflowHome' && to.query.tab === 'adminUsers') {
     return { name: 'WorkflowHome', query: { ...to.query, tab: 'account', account_section: 'users' }, replace: true }
   }

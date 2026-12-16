@@ -2,6 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { createRequire } from 'node:module'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { lazyPaddleOpenCv } from './build/paddle-worker'
 import { thirdPartyNotices } from './build/third-party-notices'
 const desktopDevelopmentModule = createRequire(import.meta.url)('./desktop/development.cjs') as typeof import('./desktop/development.cjs')
 
@@ -17,12 +18,17 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: isDesktopBuild ? './' : '/',
-    plugins: [vue(), thirdPartyNotices(isDesktopBuild || desktopDevelopment),
+    plugins: [vue(), lazyPaddleOpenCv(), thirdPartyNotices(isDesktopBuild || desktopDevelopment),
       desktopDevelopmentModule.desktopDevelopment({ enabled: desktopDevelopment, backendUrl: devProxyTarget })],
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
+    },
+    // 保留 SDK 相对于自身模块解析的 Worker 地址，单独预构建 CommonJS 依赖。
+    optimizeDeps: {
+      exclude: ['@paddleocr/paddleocr-js'],
+      include: ['@paddleocr/paddleocr-js > @techstark/opencv-js', '@paddleocr/paddleocr-js > clipper-lib'],
     },
     server: {
       host: '127.0.0.1',

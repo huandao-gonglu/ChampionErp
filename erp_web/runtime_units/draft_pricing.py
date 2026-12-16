@@ -100,7 +100,7 @@ def _default_template(request: DraftPricingRequest, draft: dict[str, Any]) -> di
 
 
 def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[str, Any],
-             default_template: dict[str, Any] | None = None, *, use_high_endpoint: bool = True) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+             default_template: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
     rows = {row["sku_id"]: row for row in draft.get("sku_items", [])}
     seen: set[str] = set()
     for update in getattr(request, "sku_updates", []):
@@ -179,11 +179,7 @@ def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[
                     "message": f"组合 SKU {row['sku_id']} 包含已停用或不存在的子 SKU（{bad}），请先调整组合或启用子 SKU。",
                 })
             sku_common["bundle_basis"] = build_bundle_basis(product, fact, compact=True)
-        pkg_dims = (
-            pricing_package_dimensions(product, fact)
-            if use_high_endpoint
-            else {field: str((fact.get("package_dimensions") or {}).get(field) or "") for field in PACKAGE_FIELDS}
-        )
+        pkg_dims = pricing_package_dimensions(product, fact)
         facts = {"cost_cny": fact.get("cost_cny"), "battery": fact.get("battery", False), "liquid": fact.get("liquid", False), **pkg_dims}
         for field in ("cost_cny", "length_cm", "width_cm", "height_cm", "weight_kg"):
             value = facts.get(field)
@@ -226,17 +222,6 @@ def _prepare(request: DraftPricingRequest, draft: dict[str, Any], product: dict[
     if "template_source" in request.model_fields_set:
         source = request.template_source.model_dump() if request.template_source is not None else None
     return items, {"common": common, "targets": templates, "template_source": source}, selected_targets
-
-
-def prepare_pricing_inputs(
-    request: DraftPricingRequest,
-    draft: dict[str, Any],
-    product: dict[str, Any],
-    *,
-    use_high_endpoint: bool = True,
-):
-    """按当前草稿与默认模板构造试算输入，不创建可应用预览。"""
-    return _prepare(request, draft, product, _default_template(request, draft), use_high_endpoint=use_high_endpoint)
 
 
 _SAME_TIER_PRICE_TOLERANCE = 0.01
@@ -1025,7 +1010,6 @@ __all__ = [
     "BatchCalculator",
     "DraftPricingStore",
     "apply_draft_pricing_batch",
-    "prepare_pricing_inputs",
     "price_draft",
     "price_drafts_batch",
 ]

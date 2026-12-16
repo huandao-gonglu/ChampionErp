@@ -129,27 +129,9 @@ def test_ai_model_config(model_config: dict[str, Any]) -> dict[str, Any]:
 def test_api_config(kind: str, config: dict[str, Any], test_value: str = "") -> dict[str, Any]:
     kind = (kind or "").strip().lower()
     if kind in {"exchange_rate", "exchange", "pricing"}:
-        from .pricing_runtime import fetch_pricing_exchange_rates
+        from .pricing_runtime import probe_pricing_exchange_rates
 
-        result = fetch_pricing_exchange_rates(True, {"pricing_defaults": config if isinstance(config, dict) else {}})
-        # stale 表回落对核价是兜底，但对“测试 API 连通性”就是失败。
-        if not result.get("ok") or result.get("stale"):
-            return {
-                "ok": False,
-                "channel": "exchange_rate",
-                "error": str(result.get("error") or "汇率 API 测试失败"),
-                "next_action": "请检查汇率 API URL、超时秒数，以及接口响应是否包含 CNY 和 MXN 汇率。",
-                "raw": result,
-            }
-        rates = result.get("rates") if isinstance(result.get("rates"), dict) else {}
-        return {
-            "ok": True,
-            "channel": "exchange_rate",
-            "message": f"汇率 API 测试成功：USD/CNY {rates.get('usd_cny_rate')}，MXN/USD {rates.get('mxn_usd_rate')}。",
-            "next_action": "可以保存配置并在核价时使用实时汇率。",
-            "source": result.get("source"),
-            "rates": rates,
-        }
+        return probe_pricing_exchange_rates({"pricing_defaults": config if isinstance(config, dict) else {}})
     if kind in {"1688", "alibaba", "1688_api"}:
         from .source_collect_1688_api import (
             extract_1688_offer_id,

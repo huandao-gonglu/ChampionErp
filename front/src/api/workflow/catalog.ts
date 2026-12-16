@@ -17,6 +17,7 @@ import type {
 } from '@/types/workflow'
 import type {
 
+  DeleteDraftsResult,
   DeleteProductsResult,
   DraftMutationResponse,
   ProductMutationResponse,
@@ -28,6 +29,7 @@ import {
   getNumber,
   getString,
   normalizeBackendProduct,
+  normalizeDeleteDraftsResult,
   normalizeDeleteProductsResult,
   normalizeDraftMutation,
   normalizeDraftsIndex,
@@ -88,6 +90,56 @@ export async function loadProduct(productId: string, productFilePath = ''): Prom
 export async function loadDraft(draftId: string): Promise<DraftMutationResponse> {
   const response = await apiClient.post('/api/load-draft', { draft_id: draftId, editor_only: true })
   return normalizeDraftMutation(response.data)
+}
+
+export async function duplicateProduct(productId: string): Promise<ProductMutationResponse> {
+  const response = await apiClient.post('/api/duplicate-product', { product_id: productId })
+  return normalizeProductMutation(response.data)
+}
+
+export interface DuplicateProductsResult {
+  duplicated: number
+  duplicatedProductIds: string[]
+  sourceProductIds: string[]
+  missingIds: string[]
+  failures: { productId: string; error: string }[]
+  productsIndex: ProductIndexItem[]
+  message: string
+}
+
+export async function duplicateProducts(productIds: string[]): Promise<DuplicateProductsResult> {
+  const response = await apiClient.post('/api/duplicate-product', { product_ids: productIds, include_indexes: false })
+  const data = asRecord(response.data)
+  ensureOk(data, '批量复制商品失败')
+  const duplicatedProductIds = Array.isArray(data.duplicatedProductIds)
+    ? data.duplicatedProductIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  const sourceProductIds = Array.isArray(data.sourceProductIds)
+    ? data.sourceProductIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  const missingIds = Array.isArray(data.missingIds)
+    ? data.missingIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  const failures = Array.isArray(data.failures)
+    ? data.failures
+      .map((item) => {
+        const record = asRecord(item)
+        return {
+          productId: getString(record, ['product_id', 'productId']),
+          error: getString(record, ['error'], '复制商品失败'),
+        }
+      })
+      .filter((item) => item.productId || item.error)
+    : []
+  return {
+    duplicated: getNumber(data, ['duplicated']) || duplicatedProductIds.length,
+    duplicatedProductIds,
+    sourceProductIds,
+    missingIds,
+    failures,
+    productsIndex: normalizeProductsIndex(data.productsIndex),
+    message: getString(data, ['message']),
+  }
 }
 
 export async function duplicateDraft(draftId: string): Promise<DraftMutationResponse> {
@@ -200,11 +252,11 @@ export async function saveDraftBundleSku(payload: SaveDraftBundleSkuPayload): Pr
 export async function deleteDraft(
   draftIds: string | string[],
   options: import('@/types/workflow').DeleteDraftOptions = {},
-): Promise<ProductMutationResponse> {
+): Promise<DeleteDraftsResult> {
   const basePayload = Array.isArray(draftIds) ? { draft_ids: draftIds } : { draft_id: draftIds }
   const payload = options.deleteProduct ? { ...basePayload, delete_product: true } : basePayload
   const response = await apiClient.post('/api/delete-draft', options.confirmation ? { ...payload, list_action: true, confirmation: options.confirmation } : payload)
-  return normalizeProductMutation(response.data)
+  return normalizeDeleteDraftsResult(response.data)
 }
 
 export async function deleteProducts(productIds: string[], confirmation?: import('./catalogPage').Confirmation): Promise<DeleteProductsResult> {

@@ -29,6 +29,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
+    SystemPromptPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
@@ -38,7 +39,7 @@ from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import RunContext
 
 from .ai_context_compaction import apply_tiered_context_compaction
-from .ai_tool_result_projection import share_repeated_json_values
+from .ai_tool_result_projection import project_draft_sku_rows, script_receipt_summary, share_repeated_json_values
 
 
 __all__ = ["project_model_context_for_model", "strip_stale_thinking", "project_model_request"]
@@ -203,6 +204,64 @@ def _prior_tool_result_previews(messages: list[ModelMessage]) -> list[ModelMessa
     return projected
 
 
+def _script_result_with_failures(part: ToolReturnPart) -> Any:
+    """CodeMode 只把脚本结果发给模型。保留失败信号，脚本无输出时补充真实回执摘要。"""
+    metadata = part.metadata or {}
+    if part.tool_name != "run_code" or not metadata.get("code_mode"):
+        return part.content
+    receipts = metadata.get("tool_returns", {})
+    empty = part.content == {} or part.content is None
+    returned = []
+    failures = 0
+    samples = []
+    for receipt in receipts.values():
+        # 历史回读是字典，本次执行是 ToolReturnPart。不要把参数和业务明细搬进摘要。
+        if isinstance(receipt, dict):
+            name, result = receipt.get("tool_name"), receipt.get("content")
+        else:
+            name, result = receipt.tool_name, receipt.content
+        if not isinstance(result, dict) or result.get("ok") is not False:
+            if empty:
+                returned.append(script_receipt_summary(name, result))
+            continue
+        if len(receipts) == 1 and result == part.content:
+            return part.content
+        failures += 1
+        if len(samples) < 5:
+            sample = {"tool": name}
+            error = result.get("error")
+            if isinstance(error, dict):
+                sample["code"] = str(error.get("code") or "")[:80]
+                sample["message"] = str(error.get("message") or "")[:240]
+            if sample not in samples:
+                samples.append(sample)
+    if not failures and not returned:
+        return part.content
+    summary = {"failed_call_count": failures, "failure_samples": samples} if failures else {}
+    if returned:
+        summary.update({
+            "returned_call_count": len(receipts),
+            "receipt_samples": returned[-4:],
+            "notice": "脚本没有输出表达式。仅列最近的回执摘要，不能据此认定全部完成。复用本次运行中的变量核对，不重放写入。",
+        })
+    # 字典汇总保持原字段路径。脚本自身已使用同名字段时，保留完整原值。
+    if isinstance(part.content, dict) and not summary.keys() & part.content.keys():
+        return {**part.content, **summary}
+    return {"script_result": part.content, **summary}
+
+
+def _search_retry_hint(part: RetryPromptPart) -> RetryPromptPart:
+    """保留原生参数错误与重试次数，用完整示例纠正重复缺失闭合符号的检索调用。"""
+    if part.tool_name != "search_tools" or not isinstance(part.content, list):
+        return part
+    errors = [
+        {**error, "msg": error["msg"] + '。请一次提交完整 JSON，例如 {"queries":["工具全名"]}，检查末尾的 ] 和 }。'}
+        if error.get("type") == "json_invalid" else error
+        for error in part.content
+    ]
+    return dataclasses.replace(part, content=errors)
+
+
 async def project_model_request(
     ctx: RunContext[Any], *, request_context: ModelRequestContext,
     handler: Callable[[ModelRequestContext], Awaitable[ModelResponse]],
@@ -215,8 +274,13 @@ async def project_model_request(
     messages = _prior_tool_result_previews(project_model_context_for_model(ctx, request_context.messages))
     # 只处理普通业务结果，不改写 Tool Search / Deferred 等原生协议消息。
     shared_messages = []
+    # Harness 的 Python 环境属于单次 run。只在新运行的输入处提醒一次，
+    # 同一次运行内的追加消息仍可使用已有变量，不修改系统前缀或历史原文。
+    previous_python_run = None
     for message in messages:
         if not isinstance(message, ModelRequest):
+            if any(isinstance(p, ToolCallPart) and p.tool_name == "run_code" for p in message.parts):
+                previous_python_run = message.run_id
             shared_messages.append(message)
             continue
         parts = []
@@ -236,11 +300,25 @@ async def project_model_request(
                             continue
                     content.append(item)
                 part = dataclasses.replace(part, content=content)
+            if isinstance(part, RetryPromptPart):
+                part = _search_retry_hint(part)
             if type(part) is ToolReturnPart and part.tool_kind is None:
-                content = share_repeated_json_values(part.content)
+                content = project_draft_sku_rows(part.tool_name, _script_result_with_failures(part))
+                content = share_repeated_json_values(content)
                 if content is not part.content:
                     part = dataclasses.replace(part, content=content)
             parts.append(part)
+        # 恢复后的首个请求还未持久化，原生消息此时可能尚未分配 run_id。
+        request_run = message.run_id or getattr(ctx, "run_id", None)
+        if previous_python_run and request_run and request_run != previous_python_run and any(
+            isinstance(p, UserPromptPart) or isinstance(p, ToolReturnPart) and p.tool_name == "request_user_input"
+            for p in parts
+        ):
+            parts.append(SystemPromptPart(
+                "执行环境提示：从这里开始是新的 run_code 会话，之前的变量和导入均不可用。"
+                "从已有回执核对已完成范围和版本，只补读尚缺的目标与字段，不重放成功或结果未知的操作。"
+            ))
+            previous_python_run = None
         shared_messages.append(dataclasses.replace(message, parts=parts))
     deps = getattr(ctx, "deps", None)
     tool_runtime = getattr(deps, "tool_runtime", None)

@@ -44,6 +44,11 @@ def handle_managed_settings(handler: JsonRequestHandler) -> None:
     handler.send_json(*audit_shared_change(handler, managed_settings_facade.managed_settings_payload(body)))
 
 
+def handle_managed_exchange_rates_test(handler: JsonRequestHandler) -> None:
+    body = validate_request_payload(handler.read_body(), endpoint=handler.path)
+    handler.send_json(*managed_settings_facade.test_exchange_rates_payload(body))
+
+
 def handle_tariff_import(handler: JsonRequestHandler) -> None:
     body = validate_request_payload(handler.read_body(), endpoint=handler.path)
     handler.send_json(*managed_settings_facade.tariff_settings_payload(body))
@@ -61,6 +66,7 @@ def handle_business_data(handler: JsonRequestHandler) -> None:
 
 POST_HANDLERS = {"/api/business-data/read": handle_business_data,
                 "/api/admin/settings": handle_managed_settings,
+                "/api/admin/settings/exchange-rates/test": handle_managed_exchange_rates_test,
                  "/api/shipping/tariffs/import": handle_tariff_import,
                  "/api/shipping/tariffs/upgrade": handle_tariff_upgrade,
                  "/api/yandex/warehouses/refresh": handle_warehouse_refresh, "/api/yandex/warehouses/logistics": handle_warehouse_save, "/api/pricing/templates/save": handle_save, "/api/pricing/templates/default": handle_default,

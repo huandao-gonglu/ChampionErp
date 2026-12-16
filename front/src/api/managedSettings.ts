@@ -29,6 +29,21 @@ export async function saveManagedSettings(settings: Omit<ManagedSettings, 'ok' |
 }): Promise<ManagedSettings> {
   return (await apiClient.post('/api/admin/settings', settings)).data
 }
+export interface ExchangeRateTestPayload {
+  exchange_rate_api_url: string
+  exchange_rate_timeout_seconds: number
+}
+export interface ExchangeRateTestResult {
+  ok: boolean
+  channel?: string
+  message?: string
+  error?: string
+  next_action?: string
+  source?: string
+}
+export async function testManagedExchangeRates(payload: ExchangeRateTestPayload): Promise<ExchangeRateTestResult> {
+  return (await apiClient.post('/api/admin/settings/exchange-rates/test', payload)).data
+}
 export async function fetchTariffSettings(): Promise<TariffSettings[]> {
   return (await apiClient.get('/api/shipping/tariffs')).data.items
 }

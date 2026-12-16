@@ -107,6 +107,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         reason="管理员维护共享企业凭据、汇率 API 与默认运费，用户显式导入个人表或确认覆盖；模型只消费生效配置。")
       for method, path in (
           ("GET", "/api/admin/settings"), ("POST", "/api/admin/settings"),
+          ("POST", "/api/admin/settings/exchange-rates/test"),
           ("POST", "/api/shipping/tariffs/import"),
           ("POST", "/api/shipping/tariffs/upgrade"),
       )),
@@ -159,6 +160,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         ("GET", "/api/wechat/status"), ("POST", "/api/wechat/login"), ("POST", "/api/wechat/verify"),
         ("POST", "/api/wechat/unbind"), ("POST", "/api/wechat/settings"),
     )),
+    AiCapabilityCoverageEntry(
+        method="POST",
+        path="/api/products/sku-ocr",
+        business_domain="商品原图识别",
+        disposition="internal_only",
+        reason="仅接收本机识别器的原图回执，AI 通过 product.sku_ocr 读取，不能自造识别记录。",
+    ),
     AiCapabilityCoverageEntry(
         method="POST",
         path="/api/products/sku-package-confirm",
@@ -568,6 +576,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         business_domain="商品与草稿",
         disposition="capability",
         capability_names=("product_save",),
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST",
+        path="/api/duplicate-product",
+        business_domain="商品与草稿",
+        disposition="capability",
+        capability_names=("product_duplicate",),
     ),
     AiCapabilityCoverageEntry(
         method="POST",

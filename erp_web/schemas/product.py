@@ -21,6 +21,16 @@ class ConfirmedEdgeEstimate(TypedDict):
     origin: NotRequired[PackageEstimateOrigin]
 
 
+class ProductDimensionSource(TypedDict):
+    kind: Literal["image", "ocr", "group", "reference"]
+    sha256: NotRequired[str]
+    ocr_version: NotRequired[str]
+    source_sku_id: str
+    asset_id: str
+    value: float
+    basis: str
+
+
 class ProductSkuBundleComponent(TypedDict):
     sku_id: str
     quantity: int
@@ -42,6 +52,7 @@ class ProductSku(TypedDict, total=False):
     barcode: str
     product_dimensions: dict[str, str]
     product_dimension_basis: str
+    product_dimension_sources: dict[str, ProductDimensionSource]
     packaging_profile: PackagingProfile
     package_dimensions: dict[str, str]
     package_estimates: dict[str, ConfirmedEdgeEstimate]

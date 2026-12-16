@@ -219,8 +219,36 @@ def estimated_package_fields(product: dict[str, Any], sku_id: str) -> tuple[str,
     return tuple(field for field in PACKAGE_FIELDS if field in result)
 
 
+_COLOR_SUFFIX = re.compile(
+    r"(?:^|[\s\-_【（(]+)(?:[深浅大米粉墨天宝酒藏湖草军橘玫]?[红橙黄绿青蓝紫黑白灰粉棕金银咖橘]色?"
+    r"|red|orange|yellow|green|blue|purple|black|white|grey|gray|pink|brown)[】）)]?$", re.I,
+)
+
+
+def dimension_group_key(row: dict[str, Any]) -> tuple | None:
+    """仅忽略可明确识别的花色。供应商的“颜色”值也可能包含器型、尺寸和件数。"""
+    if is_bundle_sku(row):
+        return None
+    options = _record(row.get("options"))
+    name = _text(row.get("name")).casefold()
+    if not options and not name:
+        return None
+    parts = []
+    for key, value in options.items():
+        key = _text(key).casefold()
+        value = _text(value).casefold()
+        if any(t in key for t in _COLOR_OPTION_TOKENS) and not any(t in key for t in _NON_COLOR_SIZE_TOKENS):
+            # 花色编号只在明确的颜色选项中消去，独立的尺码、型号不参与。
+            stem = re.sub(r"(?<=\S)[\-_\s]+\d+号$", "", value)
+            if name == value:
+                name = stem
+            value = _COLOR_SUFFIX.sub("", stem)
+        parts.append((key, value))
+    return _COLOR_SUFFIX.sub("", name), tuple(sorted(parts))
+
+
 def can_allocate_product_dimensions_to_skus(raw_skus: list[dict[str, Any]]) -> bool:
-    """仅当单规格，或全部规格维度都属于颜色类时，才允许将产品级尺寸分配到每个 SKU。"""
+    """仅对单规格或确属同一规格的纯颜色变体分配产品级尺寸。"""
     if len(raw_skus) <= 1:
         return True
     option_keys: set[str] = set()
@@ -241,7 +269,8 @@ def can_allocate_product_dimensions_to_skus(raw_skus: list[dict[str, Any]]) -> b
             return False
         if not any(token in key for token in _COLOR_OPTION_TOKENS):
             return False
-    return True
+    keys = {dimension_group_key(row) for row in raw_skus}
+    return len(keys) == 1 and None not in keys
 
 
 def parse_capacity_text_ml(text_val: str) -> tuple[float, float, int] | None:
@@ -439,6 +468,10 @@ def supplier_declared_package_estimates(
                     rejected.append("申报包装尺寸小于产品本体尺寸")
 
     weight_ok = raw_weight is not None
+    net = _positive_decimal(prod.get("weight_kg"))
+    if raw_weight is not None and net is not None and raw_weight < net:
+        weight_ok = False
+        rejected.append("申报包装毛重小于产品净重")
     if edges_ok and weight_ok and len(present_edges) == 3 and raw_weight is not None:
         vol_cm3 = present_edges["length_cm"] * present_edges["width_cm"] * present_edges["height_cm"]
         if vol_cm3 > 0 and raw_weight * Decimal("1000") / vol_cm3 > Decimal("25"):

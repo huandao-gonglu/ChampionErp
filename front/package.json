@@ -1,7 +1,7 @@
 {
   "name": "champion-erp-front",
   "productName": "gongluErp",
-  "version": "1.2.370",
+  "version": "1.2.383",
   "desktopUpdateOrigin": "https://hdgl.cc.cd",
   "private": true,
   "type": "module",
@@ -27,11 +27,13 @@
   },
   "dependencies": {
     "@ai-sdk/vue": "4.0.65",
+    "@paddleocr/paddleocr-js": "0.4.2",
     "@phosphor-icons/vue": "^2.2.1",
     "@vueuse/core": "^11.3.0",
     "ai": "7.0.65",
     "axios": "^1.16.1",
     "chart.js": "^4.5.1",
+    "onnxruntime-web": "1.24.3",
     "pinia": "^2.3.1",
     "vue": "^3.5.35",
     "vue-chartjs": "^5.3.3",

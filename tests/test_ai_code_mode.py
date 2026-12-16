@@ -8,7 +8,7 @@ from copy import deepcopy
 
 import pytest
 
-from pydantic_ai.messages import ToolReturnPart, RetryPromptPart
+from pydantic_ai.messages import SystemPromptPart, ToolReturnPart, RetryPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from tests.test_native_agent_integration import (
@@ -105,6 +105,43 @@ def test_direct_read_and_single_save_use_business_tools_without_python(subject, 
     receipts = ui.call_store.current_turn_receipts(CONVERSATION)
     assert len(receipts) == 1 and receipts[0]["tool_call_id"] == "save" and receipts[0]["status"] == "completed"
     assert b'"type":"tool-output-available"' in b"".join(chunks)
+
+
+def test_empty_script_shows_write_receipt_and_new_session_only_after_user_answer(tmp_path):
+    writes, snapshots = [], []
+    result = {"ok": True, "changed_count": 80, "sku_ids": [str(n) for n in range(80)],
+              "updated_at": "version-2", "detail": "仅供审计"}
+    steps = iter([
+        code_delta("saved = await update_row(draft_id='draft')\nif saved:\n    {'saved': 80}"),
+        DeltaToolCall(name="request_user_input", tool_call_id="ask",
+                      json_args=json.dumps({"title": "剩余规格", "question": "另外三款用什么颜色？"})),
+    ])
+
+    async def model(messages, info):
+        snapshots.append([p for m in messages for p in m.parts])
+        step = next(steps, None)
+        if step:
+            yield {0: step}
+        else:
+            yield "已收到其余三款的颜色。"
+
+    ui = service(tmp_path, FunctionModel(stream_function=model), tools(
+        binding("update_row", lambda args, ctx: writes.append(args["draft_id"]) or result, write=True),
+    ))
+    asyncio.run(ui.prepare_run(body()).stream(lambda _: None))
+    asyncio.run(ui.prepare_run(body("红色", "u2", answer_to="ask")).stream(lambda _: None))
+    assert writes == ["draft"] and len(snapshots) == 3
+    history = ui.chat_service.trusted_history(CONVERSATION)
+    stored = [p for m in history for p in m.parts]
+    for parts, count in [(snapshots[1], 0), (snapshots[2], 1), (stored, 0)]:
+        assert sum(isinstance(p, SystemPromptPart) and "新的 run_code 会话" in p.content for p in parts) == count
+    for parts in snapshots[1:]:
+        projected = next(p.content for p in parts if isinstance(p, ToolReturnPart) and p.tool_name == "run_code")
+        assert projected["returned_call_count"] == 1
+        assert projected["receipt_samples"] == [{"tool": "update_row", "ok": True, "changed_count": 80,
+                                                  "sku_ids_count": 80, "updated_at": "version-2"}]
+    assert next(p.content for p in stored if isinstance(p, ToolReturnPart) and p.tool_name == "run_code") == {}
+    assert next(p.content for p in business_returns(history) if p.tool_name == "update_row") == result
 
 
 def test_direct_call_between_scripts_preserves_repl_and_write_receipts(tmp_path):
@@ -814,6 +851,39 @@ def test_long_chat_keeps_tools_available_and_each_request_gets_its_own_timeout(t
     assert all({"run_code", "lookup_row"} <= set(names) for names in seen_tools)
     assert all(settings["timeout"] == pytest.approx(0.05) and "tool_choice" not in settings for settings in seen_settings)
     assert ui.dump_ui_messages(CONVERSATION)["run_status"] == "completed"
+
+
+def test_script_summary_cannot_hide_business_failures_from_the_model(tmp_path):
+    failure = {"ok": False, "error": {
+        "code": "MISSING_FIELD", "message": "缺少试算字段", "details": {"private": "无关长明细"},
+    }}
+    observed = []
+
+    async def model(messages, info):
+        returns = [p for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+        if not returns:
+            yield {0: code_delta(
+                "a = await preview(draft_id='one')\n"
+                "b = await preview(draft_id='two')\n"
+                "a.get('tier_verdicts') or []"
+            )}
+        elif len(returns) == 1:
+            observed.append(returns[0].content)
+            yield {0: code_delta("await preview(draft_id='three')", "direct-result")}
+        else:
+            observed.append(returns[-1].content)
+            yield "试算失败，无法判断档位。"
+
+    ui = service(tmp_path, FunctionModel(stream_function=model), tools(binding("preview", lambda args, ctx: failure)))
+    asyncio.run(ui.prepare_run(body("比较运费区间")).stream(lambda _: None))
+    assert observed == [{
+        "failed_call_count": 2,
+        "failure_samples": [{"tool": "preview", "code": "MISSING_FIELD", "message": "缺少试算字段"}],
+        "script_result": [],
+    }, failure]
+    stored = ui.chat_service.trusted_history(CONVERSATION)
+    assert [p.content for m in stored for p in m.parts if isinstance(p, ToolReturnPart)] == [[], failure]
+    assert [part.content for part in business_returns(stored)] == [failure] * 3
 
 
 def test_run_code_emits_deduped_fatal_model_errors_in_code_progress(tmp_path):

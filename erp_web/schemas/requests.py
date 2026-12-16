@@ -188,6 +188,13 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         "crossborderbus_client_secret": STRING,
         "gemini_canvas_url": FieldRule("string", allow_empty=True)},
         required=("revision", "exchange_rates", "alibaba_crossborder")),
+    "/api/admin/settings/exchange-rates/test": _contract(
+        fields={
+            "exchange_rate_api_url": STRING,
+            "exchange_rate_timeout_seconds": FieldRule("integer", minimum=1, maximum=120),
+        },
+        required=("exchange_rate_api_url",),
+    ),
     "/api/shipping/tariffs/import": _contract(fields={"platform": STRING, "scope": STRING, "filename": STRING,
         "content_base64": STRING, "effective_date": STRING, "expected_version": FieldRule("string", allow_empty=True), "preview": BOOLEAN},
         required=("platform", "scope", "filename", "content_base64", "expected_version")),
@@ -352,7 +359,16 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/category-search": _contract(required_any=(("query", "keyword"),)),
     "/api/claim-products": _contract(required=("product_ids", "targets"), fields={"include_indexes": BOOLEAN}),
     "/api/collect-1688": _contract(fields={"mode": COLLECT_MODE}, required=("url",)),
-    "/api/collection-links/manage": RequestContract(fields={"action": FieldRule("enum", choices=frozenset({"add", "edit", "remove", "import"})), "items": ARRAY, "id": STRING, "revision": FieldRule("integer", minimum=1)}, required=("action",)),
+    "/api/collection-links/manage": RequestContract(
+        fields={
+            "action": FieldRule("enum", choices=frozenset({"add", "edit", "remove", "import", "set_mode"})),
+            "mode": FieldRule("enum", choices=frozenset({"browser", "api"})),
+            "items": ARRAY,
+            "id": STRING,
+            "revision": FieldRule("integer", minimum=1),
+        },
+        required=("action",),
+    ),
     "/api/collection-links/run": RequestContract(fields={"id": STRING, "recollect": BOOLEAN, "revision": FieldRule("integer", minimum=1), "receipt_id": STRING}, required=("id", "revision", "receipt_id")),
     "/api/collection-links/verify": RequestContract(fields={"id": STRING, "revision": FieldRule("integer", minimum=1)}, required=("id", "revision")),
     "/api/collect-receipt": RequestContract(fields={"receipt_id": STRING}, required=("receipt_id",)),
@@ -386,6 +402,15 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/products/import": _EMPTY,
     "/api/drafts/export": _contract(required=("draft_ids",)),
     "/api/drafts/import": _EMPTY,
+    "/api/duplicate-product": _contract(
+        fields={
+            "include_indexes": BOOLEAN,
+            "productId": STRING,
+            "productIds": STRING_OR_ARRAY,
+            "product_ids": STRING_OR_ARRAY,
+        },
+        required_any=(("product_ids", "productIds", "product_id", "productId"),),
+    ),
     "/api/duplicate-draft": _contract(
         fields={"include_indexes": BOOLEAN},
         required_any=(("draft_ids", "draftIds", "draft_id", "draftId"),),
@@ -557,6 +582,10 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
             "name",
             "bundle_components",
         ),
+    ),
+    "/api/products/sku-ocr": _contract(
+        fields={"product_id": STRING, "version": STRING, "items": ARRAY},
+        required=("product_id", "version", "items"),
     ),
     "/api/products/sku-package-confirm": _contract(
         fields={

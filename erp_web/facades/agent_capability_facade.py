@@ -12,6 +12,7 @@ from typing import Any
 from erp_web.context import AppContext, get_context
 from erp_web.business_query_composition import build_business_data_catalog
 from erp_web.runtime_units.business_data_capabilities import BusinessDataScope
+from erp_web.runtime_units.sku_image_readings import SkuImageReadings
 from erp_web.facades import alibaba_self_purchase_facade, order_procurement_facade, order_notification_facade
 from erp_web.runtime_units.order_capability_support import OrderCapabilityScope
 from erp_web.runtime_units.order_chat_capabilities import OrderChatCapabilityScope
@@ -110,6 +111,7 @@ def build_capability_binding_scope(
 ) -> AiToolBindingScope:
     """从 AppContext 装配全部领域 Capability 的可信 Scope provider。"""
 
+    sku_readings = SkuImageReadings()
     return AiToolBindingScope(
         {
             BusinessDataScope: BusinessDataScope(lambda: build_business_data_catalog(context)),
@@ -207,13 +209,14 @@ def build_capability_binding_scope(
             ProductWriteCapabilityScope: ProductWriteCapabilityScope(
                 products=context.products,
                 image_batches=context.image_batches,
+                sku_readings=sku_readings,
             ),
             ContentCapabilityScope: ContentCapabilityScope(
                 products=context.products,
                 app_config_loader=context.config.load_app_config,
             ),
             ImageCapabilityScope: ImageCapabilityScope(
-                context=context, chat_config=chat_config,
+                context=context, chat_config=chat_config, sku_readings=sku_readings,
             ),
             CollectCapabilityScope: CollectCapabilityScope(
                 link_adder=lambda entries, before_save: add_collection_links(

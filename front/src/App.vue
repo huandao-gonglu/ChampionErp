@@ -7,6 +7,8 @@ import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import Toast from '@/components/common/Toast.vue'
 import DesktopHandoffNotice from '@/components/common/DesktopHandoffNotice.vue'
 import { useAppStore } from '@/stores/app'
+import { useSkuOcrStore } from '@/stores/skuOcr'
+import { useWorkflowCatalogStore } from '@/stores/workflow/catalog'
 import { useAccountStore } from '@/stores/account'
 import { onMounted, onUnmounted, watch } from 'vue'
 import { refreshOperationAvailability, resetOperationAvailability } from '@/api/operationAvailability'
@@ -16,7 +18,19 @@ const account = useAccountStore()
 function refresh() {
   if (account.user) void refreshOperationAvailability()
 }
-watch(() => account.user?.id, () => { resetOperationAvailability(); refresh() }, { immediate: true })
+const skuOcr = useSkuOcrStore()
+const catalog = useWorkflowCatalogStore()
+watch(() => account.user?.id, () => {
+  skuOcr.reset()
+  resetOperationAvailability()
+  refresh()
+}, { immediate: true })
+watch(() => catalog.product, product => {
+  if (product.skuItems.some(row => row.image_asset_id)) skuOcr.enqueue(product.productId)
+}, { immediate: true })
+watch(() => catalog.currentDraftProductContext, context => {
+  if (context.skuItems.some(row => row.image_asset_id)) skuOcr.enqueue(context.productId)
+}, { immediate: true })
 let unsubscribe: (() => void) | undefined
 function refreshAfterChange() {
   resetOperationAvailability()

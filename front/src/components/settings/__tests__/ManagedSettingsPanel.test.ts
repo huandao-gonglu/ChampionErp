@@ -2,9 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ManagedSettingsPanel from '../ManagedSettingsPanel.vue'
 import { fetchOneBoundQuota, restoreOneBoundKey } from '@/api/alibabaAuthorization'
-import { fetchManagedSettings, saveManagedSettings, type ManagedSettings } from '@/api/managedSettings'
+import { fetchManagedSettings, saveManagedSettings, testManagedExchangeRates, type ManagedSettings } from '@/api/managedSettings'
 
-vi.mock('@/api/managedSettings', () => ({ fetchManagedSettings: vi.fn(), saveManagedSettings: vi.fn() }))
+vi.mock('@/api/managedSettings', () => ({
+  fetchManagedSettings: vi.fn(),
+  saveManagedSettings: vi.fn(),
+  testManagedExchangeRates: vi.fn(),
+}))
 vi.mock('@/api/alibabaAuthorization', () => ({ fetchOneBoundQuota: vi.fn(), restoreOneBoundKey: vi.fn() }))
 enableAutoUnmount(afterEach)
 const saved: ManagedSettings = {
@@ -21,6 +25,12 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(fetchManagedSettings).mockResolvedValue(structuredClone(saved))
   vi.mocked(saveManagedSettings).mockResolvedValue(structuredClone(saved))
+  vi.mocked(testManagedExchangeRates).mockResolvedValue({
+    ok: true,
+    channel: 'exchange_rate',
+    message: '汇率 API 测试成功：USD/CNY 7.21，MXN/USD 18.5。',
+    source: 'https://rates.example/api',
+  })
   vi.mocked(fetchOneBoundQuota).mockResolvedValue({
     ok: true, configured: false, is_admin: true, active_provider: 'alibaba', authorized: false,
     buyer: null, buyers: [], key: null, entries: [],
@@ -192,4 +202,55 @@ it('万邦企业 Key 到期时也展示到期告警与恢复按钮，点击后�
   expect(restoreOneBoundKey).toHaveBeenCalledTimes(1)
   expect(wrapper.find('[data-testid="onebound-key-alert"]').exists()).toBe(false)
   expect(wrapper.text()).toContain('已恢复万邦企业 Key 使用')
+})
+
+it('汇率 API「测试连接」直接测试当前输入框填写的地址与超时，并在未保存时提示保存', async () => {
+  const wrapper = mount(ManagedSettingsPanel)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('测试已保存配置')
+  const testButton = () => wrapper.findAll('button').find(b => b.text().includes('测试连接') || b.text().includes('测试中'))!
+  expect(testButton().text()).toBe('测试连接')
+
+  // 未修改直接测试：不带未保存提示
+  await testButton().trigger('click')
+  await flushPromises()
+  expect(testManagedExchangeRates).toHaveBeenLastCalledWith({
+    exchange_rate_api_url: 'https://rates.example/api',
+    exchange_rate_timeout_seconds: 10,
+  })
+  expect(wrapper.get('header [role="status"]').text()).toBe('汇率 API 测试成功：USD/CNY 7.21，MXN/USD 18.5。')
+
+  // 修改地址和超时后未保存即测试：发送当前输入框的值，并提示需要点击顶部保存
+  const nextUrl = 'https://open.er-api.com/v6/latest/USD'
+  await wrapper.get('input[type="url"][required]').setValue(nextUrl)
+  await wrapper.get('input[max="120"]').setValue('15')
+  await testButton().trigger('click')
+  await flushPromises()
+  expect(saveManagedSettings).not.toHaveBeenCalled()
+  expect(testManagedExchangeRates).toHaveBeenLastCalledWith({
+    exchange_rate_api_url: nextUrl,
+    exchange_rate_timeout_seconds: 15,
+  })
+  expect(wrapper.get('header [role="status"]').text()).toContain('汇率 API 测试成功')
+  expect(wrapper.get('header [role="status"]').text()).toContain('尚未保存')
+
+  // 输入非法地址或越界超时时本地拦截，不发请求
+  const callsBeforeInvalid = vi.mocked(testManagedExchangeRates).mock.calls.length
+  await wrapper.get('input[type="url"][required]').setValue('not-a-url')
+  await testButton().trigger('click')
+  expect(testManagedExchangeRates).toHaveBeenCalledTimes(callsBeforeInvalid)
+  expect(wrapper.get('header [role="alert"]').text()).toContain('请填写有效的汇率 API 地址')
+
+  await wrapper.get('input[type="url"][required]').setValue(nextUrl)
+  await wrapper.get('input[max="120"]').setValue('200')
+  await testButton().trigger('click')
+  expect(testManagedExchangeRates).toHaveBeenCalledTimes(callsBeforeInvalid)
+  expect(wrapper.get('header [role="alert"]').text()).toContain('1–120')
+
+  // 远端探测报错时原样展示错误
+  await wrapper.get('input[max="120"]').setValue('10')
+  vi.mocked(testManagedExchangeRates).mockRejectedValueOnce(new Error('实时汇率获取失败：timed out'))
+  await testButton().trigger('click')
+  await flushPromises()
+  expect(wrapper.get('header [role="alert"]').text()).toBe('实时汇率获取失败：timed out')
 })

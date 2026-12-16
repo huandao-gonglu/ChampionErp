@@ -1,7 +1,9 @@
 """页面与 Agent 共用的只读业务数据契约。"""
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+
+from .product_facts import Identity
 
 
 class DataModel(BaseModel):
@@ -33,7 +35,26 @@ class PricingDataParameters(DraftDataParameters):
 
 
 class ProductDataParameters(DataModel):
-    product_id: str = Field(min_length=1, max_length=160)
+    product_id: Identity
+    sku_ids: list[Identity] | None = Field(
+        default=None, min_length=1, max_length=1000,
+        description="只补读指定 SKU，省略时读取该商品全部适用规格。",
+    )
+
+    @field_validator("sku_ids", mode="before")
+    @classmethod
+    def single_query_value(cls, value):
+        # 页面查询中只传一次 sku_ids 时，HTTP 适配器交付单个字符串。
+        return [value] if isinstance(value, str) else value
+
+    def selected_sku_ids(self, available) -> set[str]:
+        ids = set(available)
+        if self.sku_ids is None:
+            return ids
+        selected = set(self.sku_ids)
+        if len(selected) != len(self.sku_ids) or not selected <= ids:
+            raise ValueError("指定的 SKU 重复或不在该商品可查询范围内，请核对 sku_ids。")
+        return selected
 
 
 class CatalogParameters(DataModel):

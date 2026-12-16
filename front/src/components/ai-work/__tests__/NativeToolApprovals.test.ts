@@ -361,8 +361,9 @@ describe('原生工具审批与步进问答卡', () => {
             weight_kg: { low: 0.55, suggested: 0.6, high: 0.65 },
           },
           basis: '旧值 0.5kg 为净重，含纸箱毛重约 0.6kg',
+          overwrite_reasons: { weight_kg: '补计纸箱重量' },
           items: [
-            { sku_id: 'sku-w1', sku_name: '标准款', previous_dimensions: { weight_kg: '0.5' } },
+            { sku_id: 'sku-w1', sku_name: '标准款', previous_dimensions: { weight_kg: '0.5' }, package_warnings: ['申报毛重超出区间'] },
           ],
         }],
       },
@@ -375,6 +376,9 @@ describe('原生工具审批与步进问答卡', () => {
     try {
       const text = wrapper.get('[data-testid="package-estimate-groups"]').text()
       expect(text).toContain('包装毛重 0.6 kg')
+      expect(text).toContain('1 个规格需复核')
+      expect(text).toContain('申报毛重超出区间')
+      expect(text).toContain('补计纸箱重量')
       expect(text).toContain('0.55–0.65 kg')
       expect(text).not.toContain('0.6 cm')
       expect(wrapper.get('[data-testid="package-estimate-overwrite-badge"]').text()).toContain('覆盖 1 个已有值')

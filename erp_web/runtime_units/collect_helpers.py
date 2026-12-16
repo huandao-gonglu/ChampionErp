@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from erp_web.context import AppContext, get_context
+from erp_web.db import new_product_id
 from erp_web.marketplace_registry import marketplace_site, MARKETPLACE_SPECS
 from erp_web.schemas.collection import DraftClaimTarget
 from erp_web.product_model import (
@@ -409,6 +410,7 @@ def save_collection_result(
     url = diagnostics["source_url"]
     platform = diagnostics["platform_detected"]
     with products.collection_mutation(url) as original:
+        existed = bool(original.get("product_id"))
         merged = merge_source_partial_result(original, source_updates, diagnostics)
         source = merged["source"]
         source["source_url"] = url
@@ -426,11 +428,14 @@ def save_collection_result(
         source["collect_diagnostics"] = diagnostics
         merged["collect_status"] = source["collect_status"]
         merged["collect_logs"] = source["collect_logs"]
+        merged["in_library"] = True
+        if not existed:
+            merged["product_id"] = new_product_id()
         # 合并图片时需要草稿引用，但只有本次明确认领的平台才写入草稿。
         merged["drafts"] = {}
         if claim_platforms:
             merged = apply_claimed_platform_drafts(merged, claim_platforms)
-        return products.save_product(merged), bool(original.get("product_id"))
+        return products.save_product(merged), existed
 
 
 def draft_copy_from_product(

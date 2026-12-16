@@ -13,17 +13,21 @@ constructed by ``AppContext`` and handed its database.
 import hashlib
 import json
 import re
+import shutil
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Iterator
+from urllib.parse import parse_qs, unquote, urlparse
 
 from pydantic import ValidationError
 
 from erp_shared.collection import collection_link_key, extract_1688_offer_id
-from erp_web.db import ErpDatabase, new_draft_id, product_identity
-from erp_web.schemas.product import ConfirmedEdgeEstimate
+from erp_web.db import ErpDatabase, new_draft_id, new_product_id, product_identity
+from erp_web.schemas.product import ConfirmedEdgeEstimate, ProductDimensionSource
+from erp_web.schemas.sku_ocr import SkuOcrRow
 from erp_web.schemas.product_facts import (
     BundleSkuSaveItem,
     DraftBundleSkuBatchSaveRequest,
@@ -57,8 +61,11 @@ from erp_web.product_model.bundle_model import (
     normalize_bundle_components,
 )
 from erp_web.product_model.common import normalize_list
+from erp_web.product_model.dimension_checks import (
+    ImageReadings, dimension_source_updates, gross_weight_error, package_warnings,
+)
 from erp_web.product_model.sku_image_model import replace_draft_sku_images
-from erp_web.product_model.sku_model import sku_fingerprint
+from erp_web.product_model.sku_model import positive_measurement, sku_fingerprint
 from erp_web.product_model.source_facts import validate_draft_facts
 from erp_web.runtime_units.image_pool_core import (
     _display_image_ref,
@@ -67,7 +74,7 @@ from erp_web.runtime_units.image_pool_core import (
     current_image_pool,
     enrich_product_image_dimensions,
 )
-from erp_web.services import image_media_service
+from erp_web.services import image_media_service, image_service
 from erp_web.services.image_hosting_config import target_fingerprint as s3_target_fingerprint
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
 
@@ -93,6 +100,77 @@ _IMAGE_PLATFORM_FACT_FIELDS = (
     "uploaded_at",
     "platform_uploads",
 )
+
+_DUPLICATED_PRODUCT_STRIPPED_KEYS = (
+    "drafts",
+    "publish_preview",
+    "workflow_statuses",
+    "copy_results",
+    "product_file_path",
+    "created_at",
+    "updated_at",
+    "upc",
+)
+
+
+def _is_remote_http_url(value: str) -> bool:
+    parsed = urlparse(str(value or "").strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _resolve_local_product_image(raw: str, app_dir: Path) -> Path | None:
+    text = str(raw or "").strip()
+    if not text or _is_remote_http_url(text) or text.startswith("data:"):
+        return None
+    if text.startswith("/file?"):
+        query = parse_qs(urlparse(text).query)
+        extracted = (query.get("path") or [""])[0]
+        text = unquote(extracted).strip()
+        if not text:
+            return None
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        candidate = app_dir / candidate
+    try:
+        resolved = candidate.resolve()
+        data_root = (app_dir / "data").resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(data_root) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def _clone_local_image_file(
+    src: Path,
+    *,
+    app_dir: Path,
+    product_id: str,
+    cache: dict[tuple[str, str], tuple[str, str]],
+    asset_id: str = "",
+) -> tuple[str, str] | None:
+    cache_key = (asset_id, str(src))
+    if cache_key in cache:
+        return cache[cache_key]
+    suffix = src.suffix.lower() or ".png"
+    if suffix == ".jpe":
+        suffix = ".jpg"
+    if suffix not in image_service.IMAGE_SUFFIXES:
+        suffix = ".png"
+    target_dir = image_service.images_root(app_dir) / image_service.safe_segment(product_id, "copy")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = target_dir / image_service.safe_filename(src.name, suffix)
+    while dest.exists():
+        dest = target_dir / image_service.safe_filename(src.name, suffix)
+    try:
+        shutil.copy2(src, dest)
+    except OSError:
+        return None
+    rel_path = image_service.relative_to_app(dest, app_dir)
+    preview = image_service.file_url(dest)
+    result = (rel_path, preview)
+    cache[cache_key] = result
+    return result
 
 
 def _preserve_image_platform_facts(
@@ -631,6 +709,7 @@ class ProductStore:
         forbidden_categories_loader: Callable[[], dict[str, Any]] | None = None,
         category_ancestors_loader: Callable[[str, str], tuple[str, ...]] | None = None,
         shared_app_config_loader: Callable[[], dict[str, Any]] | None = None,
+        ocr_rows_loader: Callable[[dict], list[SkuOcrRow]] | None = None,
         account_scope: str = "",
     ) -> None:
         self._db = db
@@ -638,6 +717,7 @@ class ProductStore:
         self._forbidden_categories_loader = forbidden_categories_loader
         self._category_ancestors_loader = category_ancestors_loader
         self._shared_app_config_loader = shared_app_config_loader
+        self._ocr_rows_loader = ocr_rows_loader
         self._account_scope = str(account_scope or "")
 
     def mutation_scope(self, arguments):
@@ -843,7 +923,8 @@ class ProductStore:
         product = self.sync_product_workflow_statuses(
             enrich_product_image_dimensions(normalize_product_fields(data))
         )
-        product["product_id"] = product_identity(product)
+        if incoming_id:
+            product["product_id"] = product_identity(product)
         product_id = self._db.upsert_product_model(product)
         return normalize_persisted_product_fields(
             self._db.load_product_model(product_id, include_drafts=include_drafts)
@@ -908,6 +989,7 @@ class ProductStore:
     def save_product_profile(
         self, data: dict[str, Any], *,
         estimate_updates: dict[str, dict[str, ConfirmedEdgeEstimate]] | None = None,
+        source_updates: dict[str, dict[str, ProductDimensionSource]] | None = None,
         preserve_bundle_edges: set[str] | None = None,
         include_drafts: bool = True,
     ) -> dict[str, Any]:
@@ -925,10 +1007,21 @@ class ProductStore:
             # 估算来源由服务端维护。旧客户端省略此字段时也能保留，改值后由 SKU 归一化清除。
             previous = {row["id"]: row.get("package_estimates", {}) for row in existing.get("sku_items", [])}
             origins = {**previous, **(estimate_updates or {})}
-            product_data["sku_items"] = [
-                {**row, "package_estimates": origins.get(row.get("id"), {})}
-                for row in product_data["sku_items"]
-            ]
+            old_rows = {row["id"]: row for row in existing.get("sku_items", [])}
+            incoming = []
+            for raw in product_data["sku_items"]:
+                sid = raw.get("id")
+                old = old_rows.get(sid, {})
+                sources = (source_updates or {}).get(sid, old.get("product_dimension_sources", {}))
+                row = {**raw, "package_estimates": origins.get(sid, {}), "product_dimension_sources": sources}
+                gross = (row.get("package_dimensions") or {}).get("weight_kg")
+                old_gross = (old.get("package_dimensions") or {}).get("weight_kg")
+                confirming = "weight_kg" in previous.get(sid, {}) and "weight_kg" not in row["package_estimates"]
+                if confirming or positive_measurement(gross) != positive_measurement(old_gross):
+                    if error := gross_weight_error(row, gross):
+                        raise ValueError(f"{sid} {error}")
+                incoming.append(row)
+            product_data["sku_items"] = incoming
         if str(existing.get("product_id") or "").strip() == product_id:
             if product_data.get("updated_at") and product_data["updated_at"] != existing.get("updated_at"):
                 raise ValueError("商品资料已更新，请重新加载后保存。")
@@ -1778,6 +1871,279 @@ class ProductStore:
             result["draftsIndex"] = self.load_draft_list_rows(scope="all")
         return result, None, 200
 
+    def _duplicate_single_product(
+        self,
+        product_id: str,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, int]:
+        """克隆单个在库采集箱商品并落库，返回 (normalized_product, error, status)。"""
+
+        source_id = str(product_id or "").strip()
+        if not source_id:
+            return None, {"ok": False, "error": "product_id 不能为空"}, 400
+        existing = self._db.load_product_model(source_id, include_drafts=False)
+        if not existing or existing.get("in_library") is False:
+            return (
+                None,
+                {
+                    "ok": False,
+                    "error": "商品不存在",
+                    "product_id": source_id,
+                },
+                404,
+            )
+
+        duplicated = deepcopy(existing)
+        for field in _DUPLICATED_PRODUCT_STRIPPED_KEYS:
+            duplicated.pop(field, None)
+        target_id = new_product_id()
+        while self._db.load_product_model(target_id, include_drafts=False):
+            target_id = new_product_id()
+        duplicated["product_id"] = target_id
+        duplicated["in_library"] = True
+        duplicated["drafts"] = {}
+
+        source = duplicated.get("source") if isinstance(duplicated.get("source"), dict) else {}
+        source.pop("upc", None)
+        original_videos = [
+            deepcopy(item)
+            for item in (source.get("video_pool") if isinstance(source.get("video_pool"), list) else [])
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        ]
+        source["video_pool"] = []
+
+        app_dir = self._db.db_path.parent.resolve()
+        clone_cache: dict[tuple[str, str], tuple[str, str]] = {}
+        ref_map: dict[str, tuple[str, str]] = {}
+
+        raw_pool = source.get("image_pool") if isinstance(source.get("image_pool"), list) else []
+        cloned_pool: list[dict[str, Any]] = []
+        for raw_img in raw_pool:
+            if not isinstance(raw_img, dict):
+                continue
+            img = deepcopy(raw_img)
+            for field in _IMAGE_PLATFORM_FACT_FIELDS:
+                img.pop(field, None)
+            local_file: Path | None = None
+            for ref_field in ("path", "local_path", "preview_url", "url"):
+                local_file = _resolve_local_product_image(str(img.get(ref_field) or ""), app_dir)
+                if local_file is not None:
+                    break
+            if local_file is not None:
+                asset_id = str(img.get("id") or img.get("asset_id") or "").strip()
+                cloned = _clone_local_image_file(
+                    local_file,
+                    app_dir=app_dir,
+                    product_id=target_id,
+                    cache=clone_cache,
+                    asset_id=asset_id,
+                )
+                if cloned is not None:
+                    rel_path, preview = cloned
+                    for ref_field in ("path", "local_path", "preview_url", "url"):
+                        old_ref = str(img.get(ref_field) or "").strip()
+                        if old_ref and not _is_remote_http_url(old_ref):
+                            ref_map[old_ref] = (rel_path, preview)
+                    img["path"] = rel_path
+                    img["local_path"] = rel_path
+                    img["preview_url"] = preview
+                    if not _is_remote_http_url(str(img.get("url") or "")):
+                        img["url"] = preview
+            cloned_pool.append(img)
+        source["image_pool"] = cloned_pool
+
+        raw_images = source.get("images") if isinstance(source.get("images"), list) else []
+        cloned_images: list[str] = []
+        for raw_ref in raw_images:
+            ref = str(raw_ref or "").strip()
+            if not ref:
+                continue
+            if ref in ref_map:
+                cloned_images.append(ref_map[ref][0])
+            else:
+                local_file = _resolve_local_product_image(ref, app_dir)
+                if local_file is not None:
+                    cloned = _clone_local_image_file(
+                        local_file,
+                        app_dir=app_dir,
+                        product_id=target_id,
+                        cache=clone_cache,
+                    )
+                    cloned_images.append(cloned[0] if cloned else ref)
+                else:
+                    cloned_images.append(ref)
+        source["images"] = cloned_images
+
+        if isinstance(source.get("skus"), list):
+            for raw_sku in source["skus"]:
+                if isinstance(raw_sku, dict):
+                    raw_sku["barcode"] = ""
+                    raw_sku.pop("upc", None)
+        duplicated["source"] = source
+
+        sku_items = duplicated.get("sku_items") if isinstance(duplicated.get("sku_items"), list) else []
+        for sku in sku_items:
+            if not isinstance(sku, dict):
+                continue
+            # 副本商品必须清空已分配的 UPC/条码，避免与原商品冲突。
+            sku["barcode"] = ""
+            sku.pop("upc", None)
+            for field in ("image", "image_url", "image_ref"):
+                val = str(sku.get(field) or "").strip()
+                if not val:
+                    continue
+                if val in ref_map:
+                    sku[field] = ref_map[val][1]
+                else:
+                    local_file = _resolve_local_product_image(val, app_dir)
+                    if local_file is not None:
+                        cloned = _clone_local_image_file(
+                            local_file,
+                            app_dir=app_dir,
+                            product_id=target_id,
+                            cache=clone_cache,
+                        )
+                        if cloned is not None:
+                            sku[field] = cloned[1]
+
+        normalized_input = normalize_product_fields(duplicated)
+        normalized_input["product_id"] = target_id
+        normalized_input["in_library"] = True
+        saved_id = self._db.upsert_product_model(normalized_input)
+        for video in original_videos:
+            self._db.update_video_pool(saved_id, asset=video, remove_id="")
+        saved = normalize_persisted_product_fields(
+            self._db.load_product_model(saved_id, include_drafts=False)
+        )
+        return saved, None, 200
+
+    @product_mutation("product")
+    def duplicate_product_from_index(
+        self,
+        product_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        """复制单个采集箱商品，创建独立新商品主档且不复制草稿与发布记录。"""
+
+        saved, error, status = self._duplicate_single_product(product_id)
+        if error is not None or saved is None:
+            return {}, error or {"ok": False, "error": "复制商品失败"}, status
+        return (
+            {
+                "ok": True,
+                "product": saved,
+                "imagePool": current_image_pool(saved),
+                "productsIndex": self.load_products_index(),
+                "message": "商品已复制。",
+            },
+            None,
+            200,
+        )
+
+    @product_mutation("product")
+    def duplicate_products_from_index(
+        self,
+        product_ids: Any,
+        *,
+        include_indexes: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        """批量复制多个采集箱商品，为每个源商品创建独立的新在库商品副本。"""
+
+        normalized_ids = _normalize_delete_ids(product_ids)
+        if not normalized_ids:
+            return (
+                {},
+                {
+                    "ok": False,
+                    "error": "请先选择要复制的商品。",
+                    "duplicated": 0,
+                    "duplicatedProductIds": [],
+                    "sourceProductIds": [],
+                    "missingIds": [],
+                    "failures": [],
+                    "items": [],
+                },
+                400,
+            )
+
+        duplicated_product_ids: list[str] = []
+        source_product_ids: list[str] = []
+        missing_ids: list[str] = []
+        failures: list[dict[str, str]] = []
+        items: list[dict[str, Any]] = []
+        failure_statuses: list[int] = []
+
+        for source_id in normalized_ids:
+            saved, error, status = self._duplicate_single_product(source_id)
+            if error is not None or saved is None:
+                error_msg = str((error or {}).get("error") or "复制商品失败")
+                failure_statuses.append(status)
+                if status == 404:
+                    missing_ids.append(source_id)
+                failures.append({"product_id": source_id, "error": error_msg})
+                items.append(
+                    {
+                        "source_product_id": source_id,
+                        "ok": False,
+                        "error": error_msg,
+                    }
+                )
+                continue
+            new_id = str(saved.get("product_id") or "").strip()
+            source_meta = saved.get("source") if isinstance(saved.get("source"), dict) else {}
+            duplicated_product_ids.append(new_id)
+            source_product_ids.append(source_id)
+            items.append(
+                {
+                    "source_product_id": source_id,
+                    "product_id": new_id,
+                    "title": str(source_meta.get("title") or saved.get("name") or "").strip(),
+                    "ok": True,
+                }
+            )
+
+        duplicated_count = len(duplicated_product_ids)
+        if duplicated_count == 0:
+            status_code = (
+                404
+                if failure_statuses and all(code == 404 for code in failure_statuses)
+                else 400
+            )
+            error_message = failures[0]["error"] if failures else "商品不存在"
+            return (
+                {},
+                {
+                    "ok": False,
+                    "error": error_message,
+                    "duplicated": 0,
+                    "duplicatedProductIds": [],
+                    "sourceProductIds": [],
+                    "missingIds": missing_ids,
+                    "failures": failures,
+                    "items": items,
+                },
+                status_code,
+            )
+
+        if failures:
+            message = f"已复制 {duplicated_count} 个商品；{len(failures)} 个失败。"
+        elif duplicated_count == 1:
+            message = "已复制 1 个商品。"
+        else:
+            message = f"已批量复制 {duplicated_count} 个商品。"
+
+        result: dict[str, Any] = {
+            "ok": True,
+            "duplicated": duplicated_count,
+            "duplicatedProductIds": duplicated_product_ids,
+            "sourceProductIds": source_product_ids,
+            "missingIds": missing_ids,
+            "failures": failures,
+            "items": items,
+            "message": message,
+        }
+        if include_indexes:
+            result["productsIndex"] = self.load_products_index()
+        return result, None, 200
+
     @product_mutation("product")
     def import_draft_record(
         self,
@@ -1874,6 +2240,7 @@ class ProductStore:
     def update_product_sku_facts(
         self, payload: dict[str, Any], *,
         confirmed_estimates: dict[str, dict[str, ConfirmedEdgeEstimate]] | None = None,
+        image_readings: ImageReadings | None = None,
     ) -> dict[str, Any]:
         request = ProductSkuFactsUpdateRequest.model_validate(payload)
         product = self.load_product_from_index(request.product_id, include_drafts=False)
@@ -1884,12 +2251,24 @@ class ProductStore:
         rows = {row["id"]: row for row in product.get("sku_items", [])}
         if any(change.sku_id not in rows for change in request.changes):
             raise ValueError("指定 SKU 不属于当前商品。")
+        ocr_rows = {}
+        ocr_scope = {
+            change.sku_id: change.dimension_source.kind for change in request.changes
+            if change.dimension_source and change.dimension_source.kind in ("ocr", "group", "reference")
+        }
+        if self._ocr_rows_loader and ocr_scope:
+            # 同组推断需要排查本次提交之外的冲突。其余来源只复核涉及的 SKU，仍以完整原图库核对绑定。
+            evidence_product = product
+            if "group" not in ocr_scope.values():
+                evidence_product = {**product, "sku_items": [rows[sid] for sid in ocr_scope]}
+            ocr_rows = {item["sku_id"]: item for item in self._ocr_rows_loader(evidence_product)}
+        sources = dimension_source_updates(rows, request.changes, image_readings, ocr_rows)
         changed = 0
         estimate_updates = {}
         for change in request.changes:
             row = rows[change.sku_id]
             before = deepcopy(row)
-            patch = change.model_dump(exclude_unset=True, exclude={"sku_id"})
+            patch = change.model_dump(exclude_unset=True, exclude={"sku_id", "dimension_source"})
             if is_bundle_sku(row) and "cost_cny" in patch:
                 raise ValueError("组合 SKU 的采购成本由子 SKU 自动求和派生，请修改子 SKU 成本。")
             for key, value in patch.items():
@@ -1907,21 +2286,31 @@ class ProductStore:
                         estimate_updates[change.sku_id] = origins
                 elif key == "product_dimensions":
                     row[key] = {**row.get(key, {}), **{field: str(v) for field, v in value.items()}}
+                    if sources[change.sku_id] or row.get("product_dimension_sources"):
+                        row["product_dimension_sources"] = sources[change.sku_id]
                 else:
                     row[key] = value if key in {"battery", "liquid", "options"} else str(value)
+            if change.package_dimensions and change.package_dimensions.weight_kg is not None:
+                if error := gross_weight_error(row, change.package_dimensions.weight_kg):
+                    raise ValueError(f"{change.sku_id} {error}")
             changed += row != before
         saved = (
             self.save_product_profile(
-                product, estimate_updates=estimate_updates, include_drafts=False
+                product, estimate_updates=estimate_updates, source_updates=sources, include_drafts=False
             )
             if changed
             else product
         )
         derived_packages: dict[str, dict[str, Any]] = {}
+        saved_rows = {row["id"]: row for row in saved.get("sku_items", []) if isinstance(row, dict)}
+        warnings = {
+            change.sku_id: issues for change in request.changes
+            if (change.product_dimensions or change.package_dimensions or change.packaging_profile)
+            and (issues := package_warnings(saved, saved_rows[change.sku_id]))
+        }
         if len(request.changes) <= 50:
             from erp_web.product_model.package_facts import PACKAGE_FIELDS, package_field_state
 
-            saved_rows = {row["id"]: row for row in saved.get("sku_items", []) if isinstance(row, dict)}
             for change in request.changes:
                 srow = saved_rows.get(change.sku_id)
                 if not srow:
@@ -1947,13 +2336,13 @@ class ProductStore:
             "updated_at": saved["updated_at"],
             "sku_ids": [item.sku_id for item in request.changes],
             "derived_packages": derived_packages,
+            "package_warnings": warnings,
         }
 
     @product_mutation("product")
     def confirm_sku_package_measured(self, payload: dict[str, Any]) -> dict[str, Any]:
         """在商品锁内清除指定 SKU 与字段的估算标记，将其锁定为实测包装值（不改动数值本身）。"""
         from erp_web.product_model.package_facts import PACKAGE_FIELDS
-        from erp_web.product_model.sku_model import positive_measurement
 
         product_id = str(payload.get("product_id") or "").strip()
         expected_updated_at = str(payload.get("expected_updated_at") or "").strip()

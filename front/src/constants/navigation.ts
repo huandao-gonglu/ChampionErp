@@ -1,3 +1,8 @@
+export interface WorkflowNavBadge {
+  text: string
+  tone?: 'warning' | 'info' | 'danger' | 'neutral'
+}
+
 export interface WorkflowNavItem {
   key: string
   title: string
@@ -9,8 +14,7 @@ export interface WorkflowNavItem {
 export const workflowNavItems: WorkflowNavItem[] = [
   { key: 'dashboard', title: '仪表盘', subtitle: '流程总览' },
   { key: 'orders', title: '订单中心', subtitle: '订单、采购与履约' },
-  { key: 'collect', title: '采集', subtitle: '浏览器批量采集与 1688 API 采集' },
-  { key: 'library', title: '采集箱', subtitle: '已采集的商品' },
+  { key: 'library', title: '采集箱', subtitle: '采集链接与商品管理' },
   { key: 'drafts', title: '草稿箱', subtitle: '平台草稿、继续编辑' },
   { key: 'publish', title: '任务队列', subtitle: '任务状态、日志' },
   { key: 'onlineProducts', title: '在线商品', subtitle: '店铺商品、价格与库存' },

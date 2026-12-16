@@ -21,11 +21,11 @@ export interface BackendDesktopCall {
 export interface BackendDesktopReply {
   id: string
   ok: boolean
-  result: Record<string, unknown>
-  error: string
-  error_code: string
-  outcome_unknown: boolean
-  trace: Record<string, unknown>
+  result?: Record<string, unknown>
+  error?: string
+  error_code?: string
+  outcome_unknown?: boolean
+  trace?: Record<string, unknown>
 }
 
 export interface BackendAlibabaAuthorizationStatus {
@@ -1100,7 +1100,17 @@ export interface BackendConfirmedEdgeEstimate {
   suggested: number
   high: number
   basis: string
-  origin: "ai" | "derived" | "supplier"
+  origin?: "ai" | "derived" | "supplier"
+}
+
+export interface BackendProductDimensionSource {
+  kind: "image" | "ocr" | "group" | "reference"
+  sha256?: string
+  ocr_version?: string
+  source_sku_id: string
+  asset_id: string
+  value: number
+  basis: string
 }
 
 export interface BackendProductSkuBundleComponent {
@@ -1122,6 +1132,7 @@ export interface BackendProductSku {
   barcode?: string
   product_dimensions?: Record<string, string>
   product_dimension_basis?: string
+  product_dimension_sources?: Record<string, BackendProductDimensionSource>
   packaging_profile?: "auto" | "soft_bag" | "carton" | "fragile" | "retail_box" | "manual"
   package_dimensions?: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>
@@ -1301,6 +1312,30 @@ export interface BackendProduct {
   in_library?: boolean
   created_at?: string
   updated_at?: string
+}
+
+export interface BackendOcrLine {
+  text: string
+  score: number
+  poly: Array<Array<number>>
+}
+
+export interface BackendSkuOcrRow {
+  sku_id: string
+  asset_id: string
+  sha256: string
+  status: "unavailable" | "pending" | "ready" | "empty"
+  image_url: string
+  match_text: string
+  lines: Array<BackendOcrLine>
+  candidates: Record<string, number>
+}
+
+export interface BackendSkuOcrResult {
+  product_id: string
+  updated_at: string
+  version: string
+  rows: Array<BackendSkuOcrRow>
 }
 
 export interface BackendPublishConfirmation {

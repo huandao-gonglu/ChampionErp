@@ -111,6 +111,22 @@ class ProductDeleteResult(BaseModel):
     missing_ids: tuple[str, ...] = ()
 
 
+class ProductDuplicateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    product_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
+
+
+class ProductDuplicateResult(BaseModel):
+    """独立商品副本的身份回执；完整资料通过 product_read 读取。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_product_id: str
+    product_id: str
+    title: str = ""
+
+
 class DraftReadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -287,6 +303,8 @@ __all__ = [
     "DraftSaveResult",
     "ProductDeleteRequest",
     "ProductDeleteResult",
+    "ProductDuplicateRequest",
+    "ProductDuplicateResult",
     "ProductProfilePatch",
     "ProductProfilePatchRequest",
     "ProductProfilePatchResult",

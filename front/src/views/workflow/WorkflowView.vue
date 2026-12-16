@@ -24,13 +24,13 @@ import AccountCenterView from '@/views/account/AccountCenterView.vue'
 import AuthSettingsPanel from '@/components/auth/AuthSettingsPanel.vue'
 import DraftCategoryWorkspace from '@/views/workflow/DraftCategoryWorkspace.vue'
 import DraftPublishPrecheckWorkspace from './DraftPublishPrecheckWorkspace.vue'
-import CollectView from '@/views/workflow/CollectView.vue'
 import DashboardView from '@/views/workflow/DashboardView.vue'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
 import ProductVideoPanel from '@/components/domain/ProductVideoPanel.vue'
 import type { VideoPoolResult } from '@/api/productVideos'
 import DraftImageWorkbench from '@/components/domain/DraftImageWorkbench.vue'
 import BundleSkuDialog, { type BundleSkuFormResult } from '@/components/domain/BundleSkuDialog.vue'
+import SkuOcrStatus from '@/components/domain/SkuOcrStatus.vue'
 import DraftSkuPanel from '@/components/domain/DraftSkuPanel.vue'
 import DraftSkuAttributesEditor from '@/components/domain/DraftSkuAttributesEditor.vue'
 import DraftEditorPanel from '@/components/domain/DraftEditorPanel.vue'
@@ -44,9 +44,10 @@ import PageSaveButton from '@/components/layout/PageSaveButton.vue'
 import type { PageSaveAction } from '@/composables/usePageSaveAction'
 import PricingPanel from '@/components/domain/PricingPanel.vue'
 import ProductImageEditorPanel from '@/components/domain/ProductImageEditorPanel.vue'
+import { useSkuOcrStore } from '@/stores/skuOcr'
 import ProductEditorPanel from '@/components/domain/ProductEditorPanel.vue'
 import TaskQueuePanel from '@/components/domain/TaskQueuePanel.vue'
-import { workflowNavItems } from '@/constants/navigation'
+import { workflowNavItems, type WorkflowNavBadge } from '@/constants/navigation'
 import { useDraftImageWorkbench } from '@/composables/useDraftImageWorkbench'
 import { useDraftImageSaveState } from '@/composables/useDraftImageSaveState'
 import { useAiPageContext } from '@/composables/useAiPageContext'
@@ -73,6 +74,7 @@ import { useWorkflowSettingsStore } from '@/stores/workflow/settings'
 import type {  DraftIndexItem, MarketplaceTargetSite, ProductIndexItem } from '@/types/workflow'
 
 const store = useWorkflowStore()
+const skuOcr = useSkuOcrStore()
 useOrderCenterEntrySync()
 const activityStore = useWorkflowActivityStore()
 const catalogStore = useWorkflowCatalogStore()
@@ -127,8 +129,29 @@ const route = useRoute()
 const router = useRouter()
 const { copied: productIdCopied, copy: copyToClipboard } = useClipboard()
 const navItems = workflowNavItems
-const activeNav = computed(() => navItems.find(item => item.key === route.query.tab)?.key ?? 'dashboard')
-const listWorkspace = computed(() => ['collect', 'publish', 'library', 'drafts', 'onlineProducts'].includes(activeNav.value)
+const activeNav = computed(() => {
+  const raw = String(route.query.tab || '')
+  if (raw === 'collect') return 'library'
+  return navItems.find(item => item.key === raw)?.key ?? 'dashboard'
+})
+const libraryInitialTab = computed<'uncollected' | undefined>(() => (
+  route.query.tab === 'collect' || route.query.library_tab === 'uncollected' ? 'uncollected' : undefined
+))
+const sidebarBadges = computed<Partial<Record<string, WorkflowNavBadge>>>(() => {
+  const uncollected = collectionStore.links.filter(row => row.status !== 'success')
+  if (!uncollected.length) return {}
+  if (uncollected.some(row => row.status === 'waiting_verification')) {
+    return { library: { text: '待验证', tone: 'warning' } }
+  }
+  if (uncollected.some(row => row.status === 'running') || collectionStore.running) {
+    return { library: { text: '采集中', tone: 'info' } }
+  }
+  if (uncollected.some(row => row.status === 'failed' || row.status === 'unconfirmed')) {
+    return { library: { text: String(uncollected.length), tone: 'danger' } }
+  }
+  return { library: { text: String(uncollected.length), tone: 'neutral' } }
+})
+const listWorkspace = computed(() => ['publish', 'library', 'drafts', 'onlineProducts'].includes(activeNav.value)
   || (activeNav.value === 'account' && account.isAdmin && !!route.query.account_section)
   || (activeNav.value === 'orders' && !route.query.order))
 const initialStateLoaded = ref(false)
@@ -160,14 +183,31 @@ useDesktopHandoffContext(() => {
     workflow.editorMode = editorMode.value
     workflow.productImageAction = productImageEditor.value?.pendingImageAction()
   }
-  if (activeNav.value === 'collect') {
+  if (activeNav.value === 'library') {
     workflow.collect = { mode: collectForm.value.mode, productUrl: collectForm.value.productUrl, platform: collectForm.value.platform }
   }
   return { target: route.fullPath, state: Object.keys(workflow).length ? { workflow } : {} }
 })
+function normalizeHandoffTarget(target: string): string {
+  try {
+    const parsed = new URL(target, 'http://localhost')
+    if (parsed.pathname === '/' && parsed.searchParams.get('tab') === 'collect') {
+      parsed.searchParams.set('tab', 'library')
+      if (!parsed.searchParams.get('library_tab')) parsed.searchParams.set('library_tab', 'uncollected')
+    }
+    parsed.searchParams.sort()
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return target
+  }
+}
+function handoffTargetMatches(currentFullPath: string, handoffTarget: string): boolean {
+  return currentFullPath === handoffTarget
+    || normalizeHandoffTarget(currentFullPath) === normalizeHandoffTarget(handoffTarget)
+}
 let restoringHandoff = ''
 watch([receivedDesktopHandoff, initialStateLoaded, () => route.fullPath, loading, () => collectionStore.running], async ([handoff, loaded]) => {
-  if (!handoff || !loaded || route.fullPath !== handoff.target || !handoff.state.workflow || restoringHandoff === handoff.requestId) return
+  if (!handoff || !loaded || !handoffTargetMatches(route.fullPath, handoff.target) || !handoff.state.workflow || restoringHandoff === handoff.requestId) return
   if (handoff.state.workflow.collectAction && (loading.value || collectionStore.running)) return
   if ((handoff.state.workflow.draftImageAction?.translationRequestId || handoff.state.workflow.draftImageSetAction) && loading.value) return
   restoringHandoff = handoff.requestId
@@ -714,7 +754,7 @@ function scheduleIdleDraftCategoryPrefetch(draftId: string) {
 async function refreshDomainForNav(key: string) {
   const sequence = ++navigationSequence
   if (key === 'account') return
-  if (['dashboard', 'drafts', 'library', 'collect', 'orders', 'onlineProducts', 'publish', 'directPurchase'].includes(key)) {
+  if (['dashboard', 'drafts', 'library', 'orders', 'onlineProducts', 'publish', 'directPurchase'].includes(key)) {
     const configReady = fullStateLoad ?? (settingsLoad ??= store.loadState(true))
     await Promise.all([configReady, store.hydrateTab(key)])
   } else {
@@ -731,16 +771,28 @@ async function refreshDomainForNav(key: string) {
   }
 }
 
-function navigate(key: string) {
+function navigate(key: string, extraQuery?: Record<string, string>) {
   if (editorOpen.value && !closeProductEditor()) return
   if (draftWorkspaceOpen.value && !closeDraftWorkspace()) return
   if (key === 'publish' && activeNav.value === key) return
-  const nextQuery = key === 'dashboard' ? {} : { tab: key }
-  if (route.path !== '/' || String(route.query.tab || '') !== String(nextQuery.tab || '')) {
+  const targetKey = key === 'collect' ? 'library' : key
+  const mergedExtra = key === 'collect' ? { library_tab: 'uncollected', ...extraQuery } : extraQuery
+  const nextQuery: Record<string, string> = targetKey === 'dashboard' ? {} : { tab: targetKey, ...(mergedExtra || {}) }
+  const sameQuery = route.path === '/'
+    && String(route.query.tab || '') === String(nextQuery.tab || '')
+    && String(route.query.library_tab || '') === String(nextQuery.library_tab || '')
+  if (!sameQuery) {
     void router.push({ name: 'WorkflowHome', query: nextQuery })
   } else {
-    void refreshDomainForNav(key)
+    void refreshDomainForNav(targetKey)
   }
+}
+
+function clearLibraryTabQuery() {
+  if (!route.query.library_tab) return
+  const query = { ...route.query }
+  delete query.library_tab
+  void router.replace({ query })
 }
 
 function openOnlineTask(jobId?: string) {
@@ -760,6 +812,13 @@ const draftsNotice = ref('')
 async function claimAndOpenDrafts(productIds: string[], targets: MarketplaceTargetSite[]) {
   const ok = await store.claimProductsToDrafts(productIds, targets)
   if (ok) navigate('drafts')
+}
+
+async function handleDuplicateProducts(ids: string[]) {
+  if (ids.length) {
+    const message = await store.duplicateProducts(ids)
+    if (message) libraryNotice.value = message
+  }
 }
 
 async function handleExportLibraryProducts(productIds: string[]) {
@@ -842,6 +901,7 @@ watch(activeNav, key => {
         <AppSidebar
           :items="navItems"
           :active-key="activeNav"
+          :badges="sidebarBadges"
           :collapsed="appStore.sidebarCollapsed"
           @navigate="navigate"
           @toggle-collapse="appStore.setSidebarCollapsed(!appStore.sidebarCollapsed)"
@@ -866,22 +926,14 @@ watch(activeNav, key => {
               :loading="loading"
               :error="navError"
               @navigate="navigate"
-              @collect="navigate('collect')"
-            />
-
-            <CollectView
-              v-else-if="activeNav === 'collect'"
-              :form="collectForm"
-              :loading="loading"
-              :error="navError"
-              @open-product="id => openProductEditor({ productId: id, productFilePath: '' })"
-              @open-library="navigate('library')"
-              @save-settings="store.saveCollectSettings"
+              @collect="navigate('library', { library_tab: 'uncollected' })"
             />
 
             <LibraryPanel
               v-else-if="activeNav === 'library'"
               :hidden="editorOpen"
+              :collect-form="collectForm"
+              :initial-tab="libraryInitialTab"
               :platform-options="platformOptions"
               :store-config="storeConfig"
               :loading="loading"
@@ -889,10 +941,12 @@ watch(activeNav, key => {
               :notice="libraryNotice"
               @claim="claimAndOpenDrafts"
               @edit="openProductEditor"
+              @duplicate-products="handleDuplicateProducts"
               @delete-selected="store.deleteSelectedProducts"
               @export-products="handleExportLibraryProducts"
               @import-products="handleImportLibraryProducts"
               @clear-notice="libraryNotice = ''"
+              @consume-initial-tab="clearLibraryTabQuery"
             />
 
             <div v-else-if="activeNav === 'drafts'" class="flex min-h-0 flex-1 flex-col">
@@ -1098,6 +1152,8 @@ watch(activeNav, key => {
                 :product="product"
                 :loading="loading"
                 :focus-sku-id="focusProductSku"
+                :ocr="skuOcr.progress.get(product.productId)"
+                @retry-ocr="skuOcr.enqueue(product.productId)"
                 @validity-change="productAttributesValid = $event"
                 @save="saveProductFacts"
                 @assign-upc="() => runProductMutationWithDraftSync(() => store.assignUpc())"
@@ -1173,6 +1229,10 @@ watch(activeNav, key => {
               </template>
 
               <template #skus>
+                <SkuOcrStatus
+                  :state="skuOcr.progress.get(currentDraftProductContext.productId)"
+                  @retry="skuOcr.enqueue(currentDraftProductContext.productId)"
+                />
                 <DraftSkuPanel
                   :categories="Object.fromEntries(store.targetEditors.map(editor => [editor.key, editor.state.category]))"
                   :draft="currentDraft"

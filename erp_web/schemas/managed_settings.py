@@ -130,6 +130,13 @@ class TariffDiff(TypedDict):
     status: str
 
 
+def _validate_exchange_rate_api_url(value: str) -> str:
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        raise ValueError("请填写有效的汇率 API 地址")
+    return value
+
+
 class ExchangeRateSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     exchange_rate_api_url: str = Field(min_length=1, max_length=2048)
@@ -139,10 +146,18 @@ class ExchangeRateSettings(BaseModel):
     @field_validator("exchange_rate_api_url")
     @classmethod
     def valid_url(cls, value):
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
-            raise ValueError("请填写有效的汇率 API 地址")
-        return value
+        return _validate_exchange_rate_api_url(value)
+
+
+class ExchangeRateTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    exchange_rate_api_url: str = Field(min_length=1, max_length=2048)
+    exchange_rate_timeout_seconds: int = Field(default=10, ge=1, le=120)
+
+    @field_validator("exchange_rate_api_url")
+    @classmethod
+    def valid_url(cls, value):
+        return _validate_exchange_rate_api_url(value)
 
 
 class AlibabaApplicationSettings(BaseModel):
@@ -216,5 +231,5 @@ class TariffUpgradeRequest(BaseModel):
 
 __all__ = ["ALIBABA_APPLICATION_TYPES", "EXCHANGE_RATE_FIELDS", "AlibabaApplicationType", "ManagedSettings", "PublicExchangeRateSettings", "PublicEnterpriseApplication", "PublicOneBoundApplication", "OneBoundApplicationSettings",
            "TariffRule", "TariffRulesResponse", "TariffRulesQuery",
-           "TariffVersion", "TariffSettings", "TariffSettingsResponse", "TariffDiff", "TariffFieldChange", "TariffRuleChange", "ExchangeRateSettings", "AlibabaApplicationSettings",
+           "TariffVersion", "TariffSettings", "TariffSettingsResponse", "TariffDiff", "TariffFieldChange", "TariffRuleChange", "ExchangeRateSettings", "ExchangeRateTestRequest", "AlibabaApplicationSettings",
            "ManagedSettingsRequest", "TariffImportRequest", "TariffUpgradeRequest"]

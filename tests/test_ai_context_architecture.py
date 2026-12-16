@@ -176,6 +176,22 @@ def test_purchase_payment_has_explicit_command_and_approved_agent_entry():
     assert status.fields['pay_channel'].choices == frozenset({'alipay', 'shegou'})
 
 
+def test_package_estimate_preview_stays_local():
+    """包装预览只读取本地运费规则，不启动正式核价或外部请求。"""
+    paths = [
+        ROOT / "erp_web/runtime_units/package_estimate_capabilities.py",
+        ROOT / "erp_web/product_model/dimension_checks.py",
+        ROOT / "erp_web/services/package_freight_preview.py",
+    ]
+    forbidden = (
+        "erp_web.runtime_units.draft_pricing", "erp_web.runtime_units.pricing_",
+        "erp_web.services.pricing_shipping", "erp_web.services.pricing_service",
+        "erp_web.services.external_request_manager", "erp_web.international_shipping.platform_api",
+        "urllib.request", "httpx", "requests",
+    )
+    assert not [(path, target) for path, target in imported_targets(paths) if target.startswith(forbidden)]
+
+
 def test_international_shipping_has_no_erp_or_agent_dependencies():
     """物流模块只接收参数，不读取 ERP 账号、启动 Agent 或维护第二套核价流程。"""
     folder = ROOT / "erp_web/international_shipping"

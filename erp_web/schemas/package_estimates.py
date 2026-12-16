@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from .product_facts import Identity, Measurement
 
 PackageField = Literal["length_cm", "width_cm", "height_cm", "weight_kg"]
+OverwriteReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
 class EstimateModel(BaseModel):
@@ -25,7 +26,14 @@ class EdgeEstimate(EstimateModel):
         return self
 
 
-class SkuPackageEstimate(EstimateModel):
+class PackageCorrection(EstimateModel):
+    overwrite_reasons: dict[PackageField, OverwriteReason] = Field(
+        default_factory=dict,
+        description="一次提议多个字段时，逐项说明每个已有值的疑点和替换依据。毛重依据须独立于边长。单字段可只填 basis。",
+    )
+
+
+class SkuPackageEstimate(PackageCorrection):
     sku_id: Identity
     sku_name: str = Field(
         default="",
@@ -42,7 +50,7 @@ class SkuPackageEstimate(EstimateModel):
     )
 
 
-class SkuPackageEstimateGroup(EstimateModel):
+class SkuPackageEstimateGroup(PackageCorrection):
     label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = Field(
         description="该组规格的简短中文分组名，如「100只盒装」「儿童款」。"
     )
@@ -99,6 +107,7 @@ class PackageEstimateGroupSummary(EstimateModel):
 
 
 class PackageEstimatesProposeResult(EstimateModel):
+    package_warnings: dict[Identity, list[str]] = Field(default_factory=dict)
     proposal_id: Identity
     draft_id: Identity
     product_id: Identity
@@ -157,6 +166,8 @@ class FreightSample(EstimateModel):
     market: str
     route: str
     warehouse: str
+    group: str = ""
+    price_band: str = ""
     amount: float
     currency: str
 
@@ -172,7 +183,8 @@ class FreightScenario(EstimateModel):
 class PackageTierVerdict(EstimateModel):
     sku_id: str
     market: str
-    verdict: Literal["locked", "crosses"]
+    price_band: str = ""
+    verdict: Literal["locked", "crosses", "route_changed", "amount_changed", "unavailable"]
     low_route: str = ""
     high_route: str = ""
     low_warehouse: str = ""
@@ -184,6 +196,12 @@ class PackageTierVerdict(EstimateModel):
 
 
 class PackageFreightPreview(EstimateModel):
+    package_warnings: dict[Identity, list[str]] = Field(default_factory=dict)
+    basis: str = (
+        "按包装条件比较本地基础运费。Yandex 取表内最低费，轻小件须另验货值。Ozon 分货值区间展示，不含电子服务费。"
+        "未核验货值、店铺渠道和发布仓，实际可用渠道、售价和运费以正式核价为准。"
+    )
+    tariff_versions: dict[str, str] = Field(default_factory=dict)
     yandex_extra_small_checks: dict[str, str] = Field(default_factory=dict)
     tier_verdicts: list[PackageTierVerdict] = Field(default_factory=list)
     scenarios: list[FreightScenario]

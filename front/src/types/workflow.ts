@@ -1,4 +1,4 @@
-import type { BackendConfirmedEdgeEstimate, BackendSourceVideoAsset, BackendVideoAsset } from './workflow.generated'
+import type { BackendConfirmedEdgeEstimate, BackendProductDimensionSource, BackendSourceVideoAsset, BackendVideoAsset } from './workflow.generated'
 
 // <schema-generated-types>
 export {
@@ -110,6 +110,7 @@ export {
   type BackendMercadoLibreMarketPublication,
   type BackendMercadoLibrePublication,
   type BackendConfirmedEdgeEstimate,
+  type BackendProductDimensionSource,
   type BackendProductSkuBundleComponent,
   type BackendProductSku,
   type BackendSourceVideoAsset,
@@ -120,6 +121,9 @@ export {
   type BackendDraftTargetSite,
   type BackendPlatformDraft,
   type BackendProduct,
+  type BackendOcrLine,
+  type BackendSkuOcrRow,
+  type BackendSkuOcrResult,
   type BackendPublishConfirmation,
   type BackendPublishPlatformState,
   type BackendPublishJob,
@@ -404,6 +408,7 @@ export interface ProductSku extends UnknownRecord {
   barcode: string
   product_dimensions?: Record<string, string>
   product_dimension_basis?: string
+  product_dimension_sources?: Record<string, BackendProductDimensionSource>
   packaging_profile?: 'auto' | 'soft_bag' | 'carton' | 'fragile' | 'retail_box' | 'manual'
   package_dimensions: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>

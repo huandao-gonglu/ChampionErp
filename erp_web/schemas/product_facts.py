@@ -22,11 +22,29 @@ class PackageDimensionsPatch(BaseModel):
         return self
 
 
+class DimensionSource(BaseModel):
+    """本次提交的本体字段共用的依据。未提交的字段保留原来源。"""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    kind: Literal["image", "ocr", "group", "reference"]
+    sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", description="ocr 必填本款原图内容摘要。")
+    asset_id: Identity | None = Field(default=None, description="image 或 ocr 必填本款原图 ID。")
+    source_sku_id: Identity | None = Field(default=None, description="group 必填直接识别的同规格代表 SKU ID。")
+
+    @model_validator(mode="after")
+    def check_source(self):
+        if ((self.kind in ("image", "ocr")) != bool(self.asset_id)
+                or (self.kind == "ocr") != bool(self.sha256)
+                or (self.kind == "group") != bool(self.source_sku_id)):
+            raise ValueError("image 只填 asset_id，ocr 填 asset_id 和 sha256，group 只填 source_sku_id，reference 仅用于独立的规格资料。")
+        return self
+
+
 class ProductSkuFactsChange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     sku_id: Identity
     cost_cny: Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)] | None = None
     product_dimensions: PackageDimensionsPatch | None = None
+    dimension_source: DimensionSource | None = None
     product_dimension_basis: Annotated[str, Field(max_length=500)] | None = None
     packaging_profile: PackagingProfileInput | None = None
     package_dimensions: PackageDimensionsPatch | None = None
@@ -42,6 +60,10 @@ class ProductSkuFactsChange(BaseModel):
         fields = self.model_fields_set - {"sku_id"}
         if not fields or any(getattr(self, key) is None for key in fields):
             raise ValueError("至少提供一个要修改的资料字段，不接受 null。")
+        if self.dimension_source and self.dimension_source.kind == "ocr" and self.package_dimensions:
+            raise ValueError("本款原图 OCR 仅用于本体字段，实测发货包装请另行提交。")
+        if self.dimension_source and (not self.product_dimensions or not (self.product_dimension_basis or "").strip()):
+            raise ValueError("指定本体来源时须同时提供 product_dimensions 和非空的 product_dimension_basis。")
         return self
 
 
@@ -78,6 +100,7 @@ class ProductSkuFactsUpdateResult(BaseModel):
     changed_count: int = Field(ge=0)
     sku_ids: list[Identity]
     derived_packages: dict[Identity, DerivedSkuPackageSummary] = Field(default_factory=dict)
+    package_warnings: dict[Identity, list[str]] = Field(default_factory=dict)
 
 
 class BundleComponentInput(BaseModel):

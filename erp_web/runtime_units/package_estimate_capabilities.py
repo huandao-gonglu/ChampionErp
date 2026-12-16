@@ -1,5 +1,6 @@
 """包装外尺寸估算只在副本上试算；先生成短期提议校验覆盖，再经顶层确认按商品版本写入。"""
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 from erp_web.international_shipping.tables import extra_small_size_excess
 from erp_web.product_model.bundle_model import bundle_package_bounds, is_bundle_sku, validate_and_recompute_bundle_skus
+from erp_web.product_model.dimension_checks import FIELD_NAMES, gross_weight_error, package_warnings
 from erp_web.product_model.package_facts import (
     NESTABLE_KEYWORDS as _NESTABLE_KEYWORDS,
     NON_RIGID_OR_ACCESSORY_KEYWORDS as _NON_RIGID_OR_ACCESSORY_KEYWORDS,
@@ -20,39 +22,35 @@ from erp_web.product_model.package_facts import (
     sku_rated_capacity_ml as _sku_rated_capacity_ml,
 )
 from erp_web.product_model.sku_model import PACKAGE_FIELDS, positive_measurement
-from erp_web.runtime_units.draft_pricing import DraftPricingStore, prepare_pricing_inputs
 from erp_web.runtime_units.market_capability_support import load_draft
-from erp_web.runtime_units.pricing_batch import calculate_sku_prices
 from erp_web.schemas.ai_tools import ToolApprovalSnapshot
 from erp_web.schemas.ai_trace import AiExecutionContext
-from erp_web.schemas.draft_pricing import DraftPricingRequest
 from erp_web.schemas.package_estimates import (
     EdgeEstimate,
-    FreightSample,
-    FreightScenario,
     PackageEstimateGroupSummary,
     PackageEstimatesConfirmRequest,
     PackageEstimatesProposeRequest,
     PackageEstimatesProposeResult,
     PackageFreightPreview,
     PackageFreightPreviewRequest,
-    PackageTierVerdict,
     SkuPackageEstimate,
 )
 from erp_web.schemas.product import ConfirmedEdgeEstimate
 from erp_web.schemas.product_facts import ProductSkuFactsUpdateResult
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
+from erp_web.services.package_freight_preview import local_freight_preview
 from erp_web.services.pricing_cache import ExpiringCache
 from erp_web.services.tool_approval import verify_execution_approval
 
 PROPOSE = "draft_package_estimates_propose"
 CONFIRM = "draft_package_estimates_confirm"
-PACKAGE_LABELS = {"length_cm": "长", "width_cm": "宽", "height_cm": "高", "weight_kg": "毛重"}
 _WRITE_CHUNK_SIZE = 500
 
 
-class PackageEstimateStore(DraftPricingStore, Protocol):
+class PackageEstimateStore(Protocol):
+    def mutation_scope(self, arguments: dict[str, Any]) -> AbstractContextManager: ...
+    def load_draft_content(self, draft_id: str) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
     def update_product_sku_facts(
         self, payload: dict[str, Any], *, confirmed_estimates: dict[str, dict[str, ConfirmedEdgeEstimate]],
     ) -> dict[str, Any]: ...
@@ -247,6 +245,44 @@ def _check_capacity_volume_consistency(
         )
 
 
+def _validate_overwrite_reasons(row: dict[str, Any], item: SkuPackageEstimate) -> None:
+    reasons = item.overwrite_reasons
+    if reasons.keys() - item.dimensions.keys():
+        raise BusinessCapabilityError("PACKAGE_OVERWRITE_REASON", "替换依据只能填写本次提交的字段。")
+    if len(item.dimensions) == 1:
+        return
+    missing = [
+        FIELD_NAMES[key] for key in item.dimensions
+        if positive_measurement(row["package_dimensions"].get(key)) and key not in reasons
+    ]
+    if missing:
+        raise BusinessCapabilityError(
+            "PACKAGE_OVERWRITE_REASON",
+            f"{item.sku_id} 缺少{'、'.join(missing)}的替换依据，请逐项填写 overwrite_reasons，保留无依据的原值。",
+            retryable=True,
+        )
+    if "weight_kg" in reasons and any(reasons["weight_kg"] == reasons.get(k) for k in PACKAGE_FIELDS[:3]):
+        raise BusinessCapabilityError("PACKAGE_OVERWRITE_REASON", "毛重须单独说明净重和包材依据，不能沿用边长的更正理由。", retryable=True)
+
+
+def _confirmed_edges(item: SkuPackageEstimate) -> dict[str, ConfirmedEdgeEstimate]:
+    return {
+        key: {
+            **edge.model_dump(), "origin": "ai",
+            "basis": item.basis + ("。更正依据为" + item.overwrite_reasons[key] if key in item.overwrite_reasons else ""),
+        }
+        for key, edge in item.dimensions.items()
+    }
+
+
+def _overlay_estimate(row: dict[str, Any], item: SkuPackageEstimate) -> dict[str, Any]:
+    return {
+        **row,
+        "package_dimensions": {**row["package_dimensions"], **{k: str(e.suggested) for k, e in item.dimensions.items()}},
+        "package_estimates": {**(row.get("package_estimates") or {}), **_confirmed_edges(item)},
+    }
+
+
 def _validate_estimates(
     *,
     draft_id: str,
@@ -254,6 +290,7 @@ def _validate_estimates(
     estimates: list[SkuPackageEstimate],
     scope: PackageEstimateScope,
     require_full_coverage: bool = False,
+    preview_only: bool = False,
 ):
     draft, product = load_draft(scope.products, draft_id)
     if product["updated_at"] != expected_product_updated_at:
@@ -294,8 +331,14 @@ def _validate_estimates(
             if positive_measurement(dims.get(key)) is not None and not item.allow_overwrite:
                 raise BusinessCapabilityError(
                     "PACKAGE_DIMENSION_EXISTS",
-                    f"{item.sku_id} 已有包装{PACKAGE_LABELS[key]}，如需纠正，请明确传 allow_overwrite=true 并在 basis 说明旧值疑点和新依据，经审批后保存。",
+                    f"{item.sku_id} 已有包装{FIELD_NAMES[key]}，如需比较或纠正，请传 allow_overwrite=true。"
+                    "试算不写入，正式提议再说明旧值疑点和新依据，经审批后保存。",
                 )
+        weight = item.dimensions.get("weight_kg")
+        if weight and (error := gross_weight_error(row, weight.low, estimated=True)):
+            raise BusinessCapabilityError("PACKAGE_WEIGHT_BELOW_NET", f"{item.sku_id} 区间下限不合理，{error}", retryable=True)
+        if not preview_only:
+            _validate_overwrite_reasons(row, item)
         merged_dims: dict[str, Decimal] = {}
         for field_key in PACKAGE_FIELDS:
             if field_key in item.dimensions:
@@ -303,7 +346,7 @@ def _validate_estimates(
             elif (existing_val := positive_measurement(dims.get(field_key))) is not None:
                 merged_dims[field_key] = existing_val
         tiny_edges = [
-            PACKAGE_LABELS[edge]
+            FIELD_NAMES[edge]
             for edge in PACKAGE_FIELDS[:3]
             if edge in item.dimensions and merged_dims[edge] < Decimal("0.1")
         ]
@@ -372,13 +415,13 @@ def _validate_estimates(
     return draft, product, rows
 
 
-def _estimate_context(request, scope):
+def _preview_context(request: PackageFreightPreviewRequest, scope: PackageEstimateScope):
     return _validate_estimates(
         draft_id=request.draft_id,
         expected_product_updated_at=request.expected_product_updated_at,
         estimates=list(request.estimates),
         scope=scope,
-        require_full_coverage=False,
+        preview_only=True,
     )
 
 
@@ -390,6 +433,17 @@ def _expand_proposal_request(
     expanded: list[SkuPackageEstimate] = []
     review_groups: list[dict[str, Any]] = []
     for group in request.groups:
+        for key in group.dimensions:
+            known = {
+                val for sid in group.sku_ids
+                if (val := positive_measurement(((rows.get(sid) or {}).get("product_dimensions") or {}).get(key))) is not None
+            }
+            if len(known) > 1:
+                raise BusinessCapabilityError(
+                    "PACKAGE_GROUP_CONFLICT",
+                    f"{group.label} 的本体 {key} 存在不同数值，请拆分该字段的估算或逐 SKU 提议。",
+                    retryable=True,
+                )
         items_meta = []
         for sku_id in group.sku_ids:
             expanded.append(
@@ -398,6 +452,7 @@ def _expand_proposal_request(
                     dimensions=group.dimensions,
                     basis=group.basis,
                     allow_overwrite=group.allow_overwrite,
+                    overwrite_reasons=group.overwrite_reasons,
                 )
             )
             sku_row = rows.get(sku_id) or {}
@@ -424,6 +479,7 @@ def _expand_proposal_request(
                     for key, edge in group.dimensions.items()
                 },
                 "basis": group.basis,
+                "overwrite_reasons": group.overwrite_reasons,
                 "items": items_meta,
             }
         )
@@ -432,7 +488,7 @@ def _expand_proposal_request(
         for item in request.estimates:
             expanded.append(item)
             dims_json = {key: edge.model_dump(mode="json") for key, edge in item.dimensions.items()}
-            sig = json.dumps({"d": dims_json, "b": item.basis}, ensure_ascii=False, sort_keys=True)
+            sig = json.dumps({"d": dims_json, "b": item.basis, "r": item.overwrite_reasons}, ensure_ascii=False, sort_keys=True)
             row_name = item.sku_name or str((rows.get(item.sku_id) or {}).get("name") or "")
             bucket = buckets.get(sig)
             if bucket is None:
@@ -440,6 +496,7 @@ def _expand_proposal_request(
                     "label": row_name or item.sku_id,
                     "dimensions": dims_json,
                     "basis": item.basis,
+                    "overwrite_reasons": item.overwrite_reasons,
                     "items": [],
                 }
                 buckets[sig] = bucket
@@ -470,6 +527,7 @@ def _expand_proposal_request(
                     ],
                     "dimensions": bucket["dimensions"],
                     "basis": bucket["basis"],
+                    "overwrite_reasons": bucket["overwrite_reasons"],
                     "items": items_meta,
                 }
             )
@@ -504,8 +562,10 @@ def _review_snapshot_from_proposal(stored: dict[str, Any], product: dict[str, An
         if item.get("previous_dimensions")
     )
     overwrite_note = f"，其中 {overwrite_count} 个规格将覆盖已有值" if overwrite_count else ""
+    review_count = sum(1 for group in groups for item in group["items"] if item.get("package_warnings"))
+    review_note = f" 有 {review_count} 个规格存在包装疑点，请展开复核。" if review_count else ""
     return ToolApprovalSnapshot(
-        summary=f"将建议的包装尺寸或毛重保存到 {group_names}{suffix}{overwrite_note}的商品资料，供引用该商品的草稿核价。",
+        summary=f"将建议的包装尺寸或毛重保存到 {group_names}{suffix}{overwrite_note}的商品资料，供引用该商品的草稿核价。{review_note}",
         approval_tier="local",
         canonical_payload={
             "proposal_id": stored["proposal_id"],
@@ -550,9 +610,9 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
         "若读到明确产品本体尺寸或净重，应先调用 product_sku_facts_update 写入 product_dimensions 由系统自动派生。"
         "小量可直接调用，批量优先 run_code/groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及容积物理下限。"
         "先复用可靠且适用的资料；证据不足或冲突时按需读图，数值模糊时精读，不要求读完所有关联图片。"
-        "basis 写明来源、原值单位、对应规格与包装假设；毛重须区分净重、配件及包材估算增量。"
+        "basis 写明来源、原值单位、对应规格与包装假设。毛重下限须计入包材增量并大于已知净重。"
         "不同规格仅在同一估算确实适用时分组；组合须说明数量、套叠/并排方式，组合毛重对原子子 SKU 估算由系统自动求和派生。"
-        "纠正普通或组合 SKU 的已有尺寸（或原子 SKU 已有毛重）须 allow_overwrite=true 并说明原因，审批明细保留旧值。"
+        "纠正已有值须 allow_overwrite=true，多字段时逐项填写 overwrite_reasons，毛重单独举证。核对 package_warnings 再送审。"
     ),
 )
 def draft_package_estimates_propose(
@@ -579,6 +639,14 @@ def draft_package_estimates_propose(
             product=product,
             expanded=expanded,
         )
+    warnings = {
+        item.sku_id: issues for item in expanded
+        if (issues := package_warnings(product, _overlay_estimate(rows[item.sku_id], item)))
+    }
+    for group in review_groups:
+        for meta in group["items"]:
+            if meta["sku_id"] in warnings:
+                meta["package_warnings"] = warnings[meta["sku_id"]]
     estimates_dump = [item.model_dump(mode="json") for item in expanded]
     proposal_id = f"pkg_{uuid4().hex}"
     stored = {
@@ -593,6 +661,7 @@ def draft_package_estimates_propose(
     }
     scope.proposals.put(proposal_id, stored)
     return PackageEstimatesProposeResult(
+        package_warnings=warnings,
         proposal_id=proposal_id,
         draft_id=request.draft_id,
         product_id=product["product_id"],
@@ -663,12 +732,10 @@ def draft_package_estimates_confirm(
                     key: edge.suggested for key, edge in item.dimensions.items()
                 },
             })
-            origins[item.sku_id] = {
-                key: {**edge.model_dump(), "basis": item.basis, "origin": "ai"}
-                for key, edge in item.dimensions.items()
-            }
+            origins[item.sku_id] = _confirmed_edges(item)
         expected_updated_at = stored["expected_product_updated_at"]
         total_changed = 0
+        warnings = {}
         updated_sku_ids: list[str] = []
         last_result: dict[str, Any] = {}
         for start in range(0, len(changes), _WRITE_CHUNK_SIZE):
@@ -684,6 +751,7 @@ def draft_package_estimates_confirm(
             )
             expected_updated_at = last_result["updated_at"]
             total_changed += int(last_result.get("changed_count") or 0)
+            warnings.update(last_result.get("package_warnings") or {})
             updated_sku_ids.extend(last_result.get("sku_ids") or [])
         scope.proposals.discard(request.proposal_id)
         return ProductSkuFactsUpdateResult.model_validate(
@@ -691,6 +759,7 @@ def draft_package_estimates_confirm(
                 "product_id": product["product_id"],
                 "updated_at": expected_updated_at,
                 "changed_count": total_changed,
+                "package_warnings": warnings,
                 "sku_ids": updated_sku_ids,
             }
         )
@@ -749,122 +818,24 @@ def _size_check(item, dims, policy):
     )
 
 
-def _scenario_quote(endpoint, inputs, estimated_ids):
-    quotes, errors = [], []
-    result = calculate_sku_prices({"items": inputs})
-    for item in result["items"]:
-        sku_id = item["sku_id"]
-        result_row = item["result"]
-        if result_row.get("error"):
-            errors.append(f"{sku_id}：{result_row['error']}")
-        for issue in result_row.get("errors") or []:
-            errors.append(f"{sku_id}：{issue.get('message', '')}")
-        for quote in result_row.get("results") or []:
-            market = quote.get("target_key") or f"{quote.get('platform', '')}:{quote.get('site', '')}"
-            if not quote.get("ok"):
-                errors.extend(f"{sku_id} {market}：{issue['message']}" for issue in quote.get("errors", []))
-                continue
-            if sku_id not in estimated_ids:
-                continue
-            basis = quote["calculation_basis"]
-            destinations = basis.get("destination_shipping") or [{"basis": basis}]
-            for destination in destinations:
-                part = destination["basis"]
-                evidence = part.get("shipping_evidence") or {}
-                plan = evidence.get("fulfillment_plan") or {}
-                quotes.append(FreightSample(
-                    sku_id=sku_id, market="/".join(filter(None, [market, destination.get("site_id"), destination.get("logistic_type")])),
-                    route=evidence.get("route") or ("手动运费" if part["shipping_quote_mode"] == "manual" else "自动报价"), warehouse=str(plan.get("publish_warehouse_id") or ""),
-                    amount=float(part["shipping_amount"]), currency=part["shipping_currency"],
-                ))
-    return _scenario(endpoint, quotes, errors)
-
-
-def _scenario(endpoint, quotes, errors):
-    # 整组选仓仍覆盖全部已选 SKU，模型回执保留总数并限制明细体量。
-    unique_errors = list(dict.fromkeys(errors))
-    return FreightScenario(
-        endpoint=endpoint, quote_count=len(quotes), quotes=quotes[:40],
-        error_count=len(unique_errors), errors=[message[:240] for message in unique_errors[:20]],
-    )
-
-
-def _build_tier_verdicts(scenarios: list[FreightScenario]) -> list[PackageTierVerdict]:
-    if len(scenarios) < 2:
-        return []
-    low_scen = next((s for s in scenarios if s.endpoint == "low"), None)
-    high_scen = next((s for s in scenarios if s.endpoint == "high"), None)
-    if low_scen is None or high_scen is None:
-        return []
-    low_map = {(q.sku_id, q.market): q for q in low_scen.quotes}
-    high_map = {(q.sku_id, q.market): q for q in high_scen.quotes}
-    keys = list(dict.fromkeys([*low_map.keys(), *high_map.keys()]))
-    verdicts: list[PackageTierVerdict] = []
-    for sku_id, market in keys:
-        lq = low_map.get((sku_id, market))
-        hq = high_map.get((sku_id, market))
-        if lq is None or hq is None:
-            verdicts.append(PackageTierVerdict(
-                sku_id=sku_id,
-                market=market,
-                verdict="crosses",
-                low_route=lq.route if lq else "",
-                high_route=hq.route if hq else "",
-                low_warehouse=lq.warehouse if lq else "",
-                high_warehouse=hq.warehouse if hq else "",
-                low_amount=lq.amount if lq else None,
-                high_amount=hq.amount if hq else None,
-                currency=(hq.currency if hq else (lq.currency if lq else "")),
-                reason="仅单端有可用报价，跨档待核定",
-            ))
-            continue
-        same_route = lq.route == hq.route
-        same_wh = lq.warehouse == hq.warehouse
-        same_cur = lq.currency == hq.currency
-        denom = max(abs(lq.amount), abs(hq.amount))
-        diff_ratio = (abs(hq.amount - lq.amount) / denom) if denom > 0 else 0.0
-        locked = same_route and same_wh and same_cur and diff_ratio <= 0.01
-        reasons: list[str] = []
-        if not same_route:
-            reasons.append(f"渠道变化（{lq.route} → {hq.route}）")
-        if not same_wh:
-            reasons.append(f"发布仓变化（{lq.warehouse} → {hq.warehouse}）")
-        if not same_cur:
-            reasons.append(f"币种变化（{lq.currency} → {hq.currency}）")
-        elif diff_ratio > 0.01:
-            reasons.append(f"运费差 {round(diff_ratio * 100, 1)}%（{lq.amount} → {hq.amount} {hq.currency}）")
-        verdicts.append(PackageTierVerdict(
-            sku_id=sku_id,
-            market=market,
-            verdict="locked" if locked else "crosses",
-            low_route=lq.route,
-            high_route=hq.route,
-            low_warehouse=lq.warehouse,
-            high_warehouse=hq.warehouse,
-            low_amount=lq.amount,
-            high_amount=hq.amount,
-            currency=hq.currency,
-            reason="两端渠道、仓库与运费一致（≤1%），档内锁定" if locked else "；".join(reasons),
-        ))
-    return verdicts
-
-
 @ai_tool(
     name="draft_package_estimates_preview", permission="pricing.read",
     description=(
-        "用于已选 SKU 包装尺寸或毛重的估算、派生与纠正试算；纠正已有值须 allow_overwrite=true，不用于查询已有运费的渠道明细。"
+        "试算已选 SKU 包装区间，不写入。比较已有值须 allow_overwrite=true，逐字段 overwrite_reasons 留到正式提议。"
         "支持传 sku_ids（直接试算已由 product_dimensions 派生的包装区间）和/或 estimates（试算待提议的 AI 估算区间）；"
         "当估算 SKU 同时缺毛重且有估算依据时，须在同一次 estimates 中一并传入 weight_kg 区间，一次性产出档位判定。"
-        "按草稿已保存的核价设置、全部已选 SKU、当前运费规则分别试算尺寸和毛重区间的两个端点，返回渠道、仓库、费用及逐市场档位判定 tier_verdicts（locked/crosses）。"
-        "需要时传 target_keys 限定市场。每端返回估算范围的报价总数、前 40 条报价及前 20 条异常；只比较已返回的明细。相同端点只算一次。"
-        "结果只用于比较，不产生可应用的核价预览。缺重量或成本时仍可向用户展示尺寸建议。"
+        "仅按本地费率表比较 Yandex（RUB）和 Ozon（CNY）包装区间的基础运费，不核价、不换汇、不选仓。"
+        "货值、实际可用渠道和仓库须正式核价。无本地运费表的平台不请求远端。"
+        "tier_verdicts 覆盖所有试算 SKU 和目标市场，scenarios 每端仅展示前 40 条参考费用和前 20 条异常。"
+        "crosses 表示参考分组变化，route_changed 为同组渠道变化，amount_changed 为同渠道金额变化，"
+        "locked 仅指两端费用和渠道相同，unavailable 表示资料或规则不足。结合 yandex_extra_small_checks 定位跨门槛字段。"
     ),
 )
 def draft_package_estimates_preview(
     request: PackageFreightPreviewRequest, scope: Annotated[PackageEstimateScope, Injected()],
 ) -> PackageFreightPreview:
     with scope.products.mutation_scope({"draft_id": request.draft_id}):
-        draft, product, rows = _estimate_context(request, scope)
+        draft, product, rows = _preview_context(request, scope)
     selected = {row["sku_id"] for row in draft["sku_items"] if row.get("selected")}
     invalid_sku_ids = [sid for sid in request.sku_ids if sid not in selected or sid not in rows]
     if invalid_sku_ids:
@@ -873,18 +844,26 @@ def draft_package_estimates_preview(
             "试算 sku_ids 只能包含当前草稿已选且启用的 SKU。",
         )
     preview_sku_ids = list(dict.fromkeys([*(item.sku_id for item in request.estimates), *request.sku_ids]))
-    pricing = DraftPricingRequest(draft_id=request.draft_id, target_keys=request.target_keys)
-    targets = request.target_keys or [f"{t['platform']}:{t['site']}" for t in draft["target_sites"]]
+    available = {f"{t['platform']}:{t['site']}".lower(): t["platform"].lower() for t in draft["target_sites"]}
+    targets = [key.lower() for key in request.target_keys] or list(available)
+    if not targets or len(set(targets)) != len(targets) or not set(targets) <= available.keys():
+        raise BusinessCapabilityError("PACKAGE_ESTIMATE_SCOPE", "试算市场必须属于当前草稿，且不能重复。")
+    snapshots, tariff_errors = {}, {}
+    for platform in dict.fromkeys(available[key] for key in targets):
+        if platform not in {"yandex", "ozon"}:
+            tariff_errors[platform] = "此平台需要在线报价，请在正式核价时查询运费"
+            continue
+        try:
+            snapshots[platform] = scope.load_tariff(platform)
+        except FileNotFoundError:
+            tariff_errors[platform] = "本地运费版本文件缺失，请检查已导入的运费表"
+        except ValueError as exc:
+            tariff_errors[platform] = f"本地运费表不可用，{exc}"
     # 把本次待试算估算叠加到商品副本的 package_estimates，统一走 package_endpoint_product 端点投影。
     overlay_product = deepcopy(product)
     overlay_rows = {row["id"]: row for row in overlay_product["sku_items"] if row.get("active", True)}
     for item in request.estimates:
-        target_row = overlay_rows[item.sku_id]
-        est_map = dict(target_row.get("package_estimates") or {})
-        for key, edge in item.dimensions.items():
-            target_row["package_dimensions"][key] = str(edge.suggested)
-            est_map[key] = {**edge.model_dump(), "basis": item.basis, "origin": "ai"}
-        target_row["package_estimates"] = est_map
+        overlay_rows[item.sku_id].update(_overlay_estimate(rows[item.sku_id], item))
 
     low_product = package_endpoint_product(overlay_product, "low")
     high_product = package_endpoint_product(overlay_product, "high")
@@ -892,47 +871,26 @@ def draft_package_estimates_preview(
     high_rows = {row["id"]: row for row in high_product["sku_items"] if row.get("active", True)}
 
     checks = {}
-    if any(key.lower().startswith("yandex:") for key in targets):
-        try:
-            policy = scope.load_tariff("yandex")["content"]["policies"]["extra_small"]
-        except (ValueError, FileNotFoundError):
-            policy = None
-        if policy:
-            for sid in preview_sku_ids:
-                ov_row = overlay_rows[sid]
-                lo_dims = low_rows[sid]["package_dimensions"]
-                hi_dims = high_rows[sid]["package_dimensions"]
-                has_w_interval = (
-                    sku_has_active_estimate(ov_row, "weight_kg")
+    if "yandex" in snapshots:
+        policy = snapshots["yandex"]["content"]["policies"]["extra_small"]
+        for sid in preview_sku_ids:
+            lo_dims = low_rows[sid]["package_dimensions"]
+            hi_dims = high_rows[sid]["package_dimensions"]
+            checks[sid] = _size_check_endpoints(
+                lo_dims, hi_dims, policy=policy,
+                has_weight_interval=(
+                    sku_has_active_estimate(overlay_rows[sid], "weight_kg")
                     or positive_measurement(lo_dims.get("weight_kg")) != positive_measurement(hi_dims.get("weight_kg"))
-                )
-                checks[sid] = _size_check_endpoints(
-                    lo_dims,
-                    hi_dims,
-                    has_weight_interval=has_w_interval,
-                    policy=policy,
-                )
-
-    scenarios = []
-    estimated_ids = set(preview_sku_ids)
-    endpoints_identical = low_product["sku_items"] == high_product["sku_items"]
-    for endpoint, endpoint_product in (("low", low_product), ("high", high_product)):
-        if scenarios and endpoints_identical:
-            scenarios.append(scenarios[0].model_copy(update={"endpoint": "high"}))
-            break
-        try:
-            inputs, _, _ = prepare_pricing_inputs(pricing, deepcopy(draft), endpoint_product, use_high_endpoint=False)
-        except BusinessCapabilityError as exc:
-            issues = (exc.details or {}).get("errors") or []
-            errors = [str(issue["message"]) for issue in issues] or [str(exc)]
-            scenarios.append(_scenario(endpoint, [], errors))
-            continue
-        scenarios.append(_scenario_quote(endpoint, inputs, estimated_ids))
-    return PackageFreightPreview(
-        yandex_extra_small_checks=checks,
-        tier_verdicts=_build_tier_verdicts(scenarios),
-        scenarios=scenarios,
-    )
+                ),
+            )
+    warnings = {
+        sid: issues for sid in preview_sku_ids
+        if (issues := package_warnings(product, overlay_rows[sid]))
+    }
+    return local_freight_preview(
+        markets=targets, sku_ids=preview_sku_ids, low_rows=low_rows, high_rows=high_rows,
+        snapshots=snapshots, tariff_errors=tariff_errors, checks=checks,
+    ).model_copy(update={"package_warnings": warnings})
 
 
 PACKAGE_ESTIMATE_CAPABILITIES = (

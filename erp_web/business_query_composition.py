@@ -2,6 +2,8 @@
 from erp_web.schemas.business_data import DashboardAnalyticsParameters, DraftDataParameters, DraftImageSetParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
 from erp_web.schemas.business_data import QuotaParameters
 from erp_web.schemas.collection import CollectionLinkQuery
+from erp_web.schemas.sku_ocr import SkuOcrQuery
+from erp_web.services.sku_ocr import product_ocr
 from erp_web.schemas.managed_settings import TariffRulesQuery
 from erp_web.runtime_units.draft_image_prepare import inspect_draft_image_set
 from erp_web.services.catalog_query import index_payload
@@ -29,8 +31,10 @@ def product_skus(context, request):
     if error:
         raise ValueError('商品不存在')
     rows = []
-    for row in product.get('sku_items', []):
-        if not isinstance(row, dict):
+    skus = [row for row in product.get('sku_items', []) if isinstance(row, dict)]
+    selected = request.selected_sku_ids(row['id'] for row in skus)
+    for row in skus:
+        if row['id'] not in selected:
             continue
         resolved_profile, _ = resolve_packaging_profile(product, row)
         rows.append({
@@ -38,7 +42,7 @@ def product_skus(context, request):
             'resolved_packaging_profile': resolved_profile,
             'package_field_states': sku_package_states(row),
         })
-    return {'product_id': request.product_id, 'rows': rows}
+    return {'product_id': request.product_id, 'updated_at': product['updated_at'], 'rows': rows}
 
 
 BUSINESS_QUERIES = BusinessQueries((
@@ -61,7 +65,9 @@ BUSINESS_QUERIES = BusinessQueries((
     BusinessQuery('draft.pricing', '逐 SKU 核价明细。shipping_summary 给出候选与决策的相对字段路径，用 fields 读取 sku_id 和这些路径即可核对物流，无需载入整份佣金回执或重复读取摘要。preview_id 读取未应用预览；历史未记录的筛选原因不能猜测。', PricingDataParameters,
                   lambda context, request: draft_pricing_data(context.products, context.pricing_cache, request), 'rows',
                   ('sku_id', 'target_key', 'applied_price', 'current_package', 'shipping_summary'), permission='pricing.read'),
-    BusinessQuery('product.skus', '商品全部规格事实、成本、产品本体尺寸与发货包装尺寸重量及状态；读取不修改资料。', ProductDataParameters,
+    BusinessQuery('product.sku_ocr', '本机识别的 SKU 原图标注。可用 params.sku_ids 限定非组合款。candidates 为本体候选 cm/kg，match_text 为去空白并合并全半角的款名比对文本，lines 含原文、置信度和坐标。pending 未识别，empty 无文字，unavailable 无可用原图。', SkuOcrQuery,
+                  product_ocr, 'rows', ('sku_id', 'asset_id', 'sha256', 'status', 'candidates'), permission='product.read', not_found_status=404),
+    BusinessQuery('product.skus', '商品规格事实、成本、本体和包装尺寸重量及状态。可用 params.sku_ids 定向补查，metadata.updated_at 为商品版本。', ProductDataParameters,
                   product_skus, 'rows', ('id', 'product_dimensions', 'package_dimensions', 'packaging_profile', 'package_field_states'), permission='product.read'),
     BusinessQuery('logistics.settings', '报单货代、采购收货仓及地址配置；包含启用/默认状态和已确认物流商承接规则；用于采购/报单，不参与核价选渠道。缺少本地收货点不能据此排除核价渠道，核价发布仓见 yandex.warehouses。warehouses 为合作仓目录，carriers 为可配置枚举，不代表已经配置。只读本地缓存，不刷新远端。', NoDataParameters,
                   lambda context, _: context.fulfillment.receiving.logistics.detail(), 'addresses',

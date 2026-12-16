@@ -14,6 +14,8 @@ _VERSION_FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{8,64}$")
 
 
 FRONTEND_CONTENT_TYPES = {
+    ".wasm": "application/wasm",
+    ".tar": "application/octet-stream",
     ".txt": "text/plain; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".mjs": "text/javascript; charset=utf-8",
@@ -81,7 +83,11 @@ def serve_frontend_asset(
         root = front_dist_dir.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise FileNotFoundError
-        send_raw(handler, path.read_bytes(), FRONTEND_CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+        # Vite 以内容指纹发布识别模型和运行时，跨页面复用大文件。
+        versioned = re.fullmatch(r"assets/(?:PP-OCRv6_tiny_|ort-wasm-|worker-entry-)[\w.-]+-[\w-]{8}\.(?:tar|wasm|js)", rel_path)
+        headers = {"Cache-Control": "public, max-age=31536000, immutable"} if versioned else None
+        send_raw(handler, path.read_bytes(), FRONTEND_CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+                 extra_headers=headers)
     except Exception:
         handler.send_response(404)
         handler.end_headers()

@@ -1,7 +1,58 @@
 import type { CollectBatchStatus, CollectionVerification } from '@/types/workflow'
 
 export const collectBatchStatusLabels: Record<CollectBatchStatus, string> = {
-  pending: '未开始', running: '采集中', waiting_verification: '待验证', success: '已入采集箱', failed: '失败', unconfirmed: '结果待确认',
+  pending: '待采集', running: '采集中', waiting_verification: '待验证', success: '已入采集箱', failed: '失败', unconfirmed: '结果待确认',
+}
+
+export function extract1688OfferId(urlOrId: string): string {
+  const text = String(urlOrId || '').trim()
+  if (/^[0-9]{6,}$/.test(text)) return text
+  let parsed: URL
+  try {
+    parsed = new URL(text)
+  } catch {
+    return ''
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || (host !== '1688.com' && !host.endsWith('.1688.com'))) {
+    return ''
+  }
+  const pathMatch = parsed.pathname.match(/^\/offer\/([0-9]+)(?:\.html)?\/?$/i)
+  if (pathMatch) return pathMatch[1]
+  const fields = new Set(['offerid', 'productid', 'itemid'])
+  if (host === 'ma.m.1688.com' && parsed.pathname === '/offer') fields.add('id')
+  const ids = new Set<string>()
+  for (const [key, value] of parsed.searchParams.entries()) {
+    if (fields.has(key.toLowerCase()) && /^[0-9]{6,}$/.test(value)) ids.add(value)
+  }
+  if (ids.size === 1) return [...ids][0]
+  if (ids.size > 1) return ''
+  const htmlMatch = parsed.pathname.match(/^\/([0-9]{8,})\.html$/i)
+  return htmlMatch ? htmlMatch[1] : ''
+}
+
+export function collectionLinkKey(url: string): string {
+  const text = String(url || '').trim()
+  const offerId = extract1688OfferId(text)
+  if (offerId) return `1688:${offerId}`
+  try {
+    const parsed = new URL(text)
+    parsed.hash = ''
+    return parsed.href
+  } catch {
+    return text
+  }
+}
+
+export function supportsApiCollectMode(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim())
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+    return host === '1688.com' || host.endsWith('.1688.com')
+  } catch {
+    return false
+  }
 }
 
 export function normalizeCollectUrl(value: string): string {

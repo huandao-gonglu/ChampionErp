@@ -11,6 +11,7 @@ from erp_web.runtime_units.draft_category_resolution import (
 from erp_web.runtime_units.image_pool import current_image_pool, current_source_images
 from erp_web.schemas.upc_capabilities import UpcAssignRequest
 from erp_web.schemas.api import ApiResponse
+from erp_web.schemas.sku_ocr import OcrReceipts
 from erp_web.schemas.product import Product
 from erp_web.services import (
     draft_transfer_service,
@@ -45,6 +46,22 @@ def save_product_payload(body: dict[str, Any]) -> ApiResponse:
         "draftsIndex": products.load_draft_list_rows(scope="all"),
         "imagePool": current_image_pool(product),
     }
+
+
+def save_sku_ocr_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    context = get_context()
+    try:
+        receipts = OcrReceipts.model_validate(body)
+    except ValueError:
+        return {"ok": False, "error": "原图识别版本或回执无效，请刷新后重试。"}, 400
+    product = context.products.find_indexed_product(receipts.product_id, include_drafts=False)
+    if not product:
+        return {"ok": False, "error": "商品不存在。"}, 404
+    try:
+        context.sku_ocr.save(product, receipts)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    return {"ok": True}, 200
 
 
 def confirm_sku_package_measured_payload(body: dict[str, Any]) -> ResponseWithStatus:
@@ -99,6 +116,23 @@ def load_draft_payload(body: dict[str, Any]) -> ResponseWithStatus:
 def save_draft_bundle_sku_payload(body: dict[str, Any]) -> ResponseWithStatus:
     products = get_context().products
     result, error, status = products.save_draft_bundle_sku(body)
+    return (error or result), status
+
+
+def duplicate_product_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    products = get_context().products
+    product_ids = body.get("product_ids")
+    if product_ids is None:
+        product_ids = body.get("productIds")
+    if product_ids is not None:
+        result, error, status = products.duplicate_products_from_index(
+            product_ids,
+            include_indexes=body.get("include_indexes", True),
+        )
+        return (error or result), status
+    result, error, status = products.duplicate_product_from_index(
+        body.get("product_id", "") or body.get("productId", "")
+    )
     return (error or result), status
 
 

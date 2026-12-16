@@ -135,7 +135,7 @@ _ERP_SUMMARY_PROMPT = """\
 尚未完成的阶段或仍需用户确认的缺口（如缺库存、待审批项）。
 
 ## 续跑方式
-提醒模型：压缩后 REPL 变量已清空，继续前先通过 draft_attributes_read_batch / drafts_query 按草稿 ID 核对当前进度，不要重放已完成的写操作。
+保留后续仍需核实的目标 ID、实际回执和版本。摘要不会重置同一次运行的 REPL。新运行只补查缺口，不重放已完成的写操作。
 
 <messages>
 {messages}
