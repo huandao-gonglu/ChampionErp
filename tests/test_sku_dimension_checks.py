@@ -300,3 +300,367 @@ def test_underweight_rejected_without_blocking_unrelated_repairs():
     updated = app.db.load_product_model(product["product_id"])["sku_items"][0]
     assert updated["package_dimensions"]["weight_kg"] == "0.6"
     assert updated["package_estimates"]["weight_kg"]["origin"] == "supplier"
+
+
+def test_spec_sheet_reading_is_a_checked_reference_and_keeps_the_bound_image(monkeypatch):
+    app, _, product = _setup()
+    pid = product["product_id"]
+    for row in product["sku_items"]:
+        color = row["name"].split("-")[-1]
+        row.update(_row("落地灯-" + color), product_dimensions={}, package_dimensions={}, packaging_profile="auto")
+    original = product["source"]["image_pool"][0]
+    product["source"]["image_pool"].append({
+        **original, "id": "spec", "usage": "detail", "origin": "source", "url": "https://example.com/spec.jpg",
+    })
+    saved = app.products.save_product(product)
+    generation = {"reasoning": {"mode": "enabled", "effort": "xhigh"}}
+    config = {"ai_models": [{"id": "vision", "capabilities": ["chat", "tool_calling", "image_understanding"]}],
+              "ai_use_case_bindings": {"global.chat": {"model_id": "vision", "generation": generation}}}
+    scope = ImageCapabilityScope(context=app, chat_config=config)
+    writes = ProductWriteCapabilityScope(products=app.products, sku_readings=scope.sku_readings)
+    run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60, business_scope={"conversation_id": "spec"})
+    monkeypatch.setattr("erp_web.runtime_units.image_capabilities._read_pool_image_bytes", lambda *a, **kw: (b"sku", "image/png"))
+
+    def read(**kwargs):
+        assert "SKU_BODY" in kwargs["instructions"]
+        assert kwargs["generation_settings"]["reasoning"]["effort"] == "low"
+        assert "PACKING=flat_pack" in kwargs["instructions"]
+        return '灯杆分段平放入盒\nPACKING=flat_pack\n组装尺寸 40×30×135cm\nSKU_BODY={"length_cm":40,"width_cm":30,"height_cm":135}'
+
+    monkeypatch.setattr("erp_web.runtime_units.image_capabilities._call_image_read_model", read)
+    change = {
+        **_change(0, dict(length_cm=40, width_cm=30, height_cm=135)),
+        "dimension_source": {"kind": "image", "asset_id": "spec"},
+        "product_dimension_basis": "落地灯组装外形，灯杆分段发货", "packaging_profile": "flat_pack",
+    }
+
+    def write(item):
+        return product_sku_facts_update(ProductSkuFactsUpdateRequest.model_validate(_payload(saved, item)), writes, run)
+
+    with pytest.raises(BusinessCapabilityError, match="尚未"):
+        write(change)
+    product_image_read(ProductImageReadRequest(product_id=pid, asset_id="spec"), scope, run)
+    assert generation["reasoning"]["effort"] == "xhigh"
+    with pytest.raises(BusinessCapabilityError, match="冲突"):
+        write({**change, "product_dimensions": {"height_cm": 13.5}})
+    with pytest.raises(BusinessCapabilityError, match="未返回明确"):
+        write({**change, "product_dimensions": {"weight_kg": 2}})
+    # 整装自动派生与装箱图冲突时，先保存本体并返回有原图编号的提醒，不能静默更改包装形态。
+    assembled = {k: v for k, v in change.items() if k != "packaging_profile"}
+    auto = write(assembled)
+    assert "spec" in auto.package_warnings["sku-0"][0] and "flat_pack" in auto.package_warnings["sku-0"][0]
+    assert auto.derived_packages["sku-0"].packaging_profile == "auto"
+    saved = app.db.load_product_model(pid)
+    result = write(change)
+    assert not result.derived_packages and "拆装" in result.package_warnings["sku-0"][0]
+    row = app.db.load_product_model(pid)["sku_items"][0]
+    assert row["image_asset_id"] == "img_0"
+    assert row["packaging_profile"] == "flat_pack"
+    assert float(row["product_dimensions"]["height_cm"]) == 135
+    assert not row["package_dimensions"]["height_cm"]
+    assert all(v["kind"] == "reference" and v["asset_id"] == "spec" for v in row["product_dimension_sources"].values())
+
+
+def test_shared_spec_sheet_rejects_conflicts_and_foreign_or_processed_images():
+    from erp_web.product_model.dimension_checks import dimension_source_updates, product_spec_assets
+    from erp_web.schemas.product_facts import ProductSkuFactsChange
+
+    row = {**_row("蓝色"), "id": "sku-0", "image_asset_id": "main", "product_dimensions": {}}
+    spec = dict(id="data", usage="size", origin="1688")
+    product = {"sku_items": [row], "source": {"image_pool": [
+        spec, {**spec, "id": "main"}, {**spec, "id": "processed", "derived_from_id": "main"},
+        {**spec, "id": "ai", "origin": "ai_generated"}, {**spec, "id": "missing", "status": "failed"},
+    ]}}
+    ids = product_spec_assets(product)
+    assert ids == {"data"}
+    change = ProductSkuFactsChange.model_validate({
+        **_change(0, {"length_cm": 32}), "dimension_source": {"kind": "image", "asset_id": "data"},
+    })
+    readings = {"data": {"length_cm": {Decimal(32)}}}
+    ocr = {"sku-0": {"status": "ready", "asset_id": "main", "candidates": {"length_cm": 24}}}
+    with pytest.raises(ValueError, match="OCR 候选"):
+        dimension_source_updates({"sku-0": row}, [change], readings, ocr, spec_assets=ids)
+    product["sku_items"].append({**_row("另一规格"), "active": False, "options": {"型号": "加长"}})
+    assert not product_spec_assets(product)
+    with pytest.raises(ValueError, match="关联不符"):
+        dimension_source_updates({"sku-0": row}, [change], readings, spec_assets=product_spec_assets(product))
+
+
+@pytest.mark.parametrize("weight_source", ["", "comparison", "load_capacity", "product_label", "scale_readout"])
+def test_detail_weight_requires_direct_evidence_and_cannot_replace_existing_data(weight_source):
+    from erp_web.product_model.dimension_checks import dimension_source_updates
+    from erp_web.runtime_units.sku_image_readings import SkuImageReadings
+    from erp_web.schemas.product_facts import ProductSkuFactsChange
+
+    run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60, business_scope={"conversation_id": "scale"})
+    evidence = SkuImageReadings()
+    fields = {"height_cm": 32, "weight_kg": 2}
+    if weight_source:
+        fields["weight_source"] = weight_source
+    evidence.record(run, "rack", "detail", "SKU_BODY=" + json.dumps(fields), spec_image=True)
+    readings = evidence.snapshot(run, "rack")
+    assert readings["detail"]["height_cm"] == {Decimal(32)}
+    if weight_source not in ("product_label", "scale_readout"):
+        assert "weight_kg" not in readings["detail"]
+        return
+    assert readings["detail"]["weight_kg"] == {Decimal(2)}
+    row = {"id": "sku-0", "image_asset_id": "bound", "product_dimensions": {"weight_kg": "2.5"}}
+    change = ProductSkuFactsChange.model_validate({
+        **_change(0, {"weight_kg": 2}), "dimension_source": {"kind": "image", "asset_id": "detail"},
+    })
+    with pytest.raises(ValueError, match="详情图不能直接覆盖"):
+        dimension_source_updates({"sku-0": row}, [change], readings, spec_assets={"detail"})
+    row["product_dimensions"].clear()
+    update = dimension_source_updates({"sku-0": row}, [change], readings, spec_assets={"detail"})
+    assert update["sku-0"]["weight_kg"]["value"] == 2
+
+
+def test_flat_pack_keeps_weight_and_only_clears_edges_derived_from_assembled_size():
+    from erp_web.product_model.package_facts import derive_package_estimates, sku_missing_unresolvable_package
+
+    row = {"id": "table", "name": "可拆卸餐桌", "product_dimensions": {
+        "length_cm": "85", "width_cm": "60", "height_cm": "75", "weight_kg": "8",
+    }, "package_dimensions": {"length_cm": "92"}}
+    product = {"sku_items": [row]}
+    derive_package_estimates(product)
+    assert row["package_estimates"]["height_cm"]["origin"] == "derived"
+    row["packaging_profile"] = "flat_pack"
+    derive_package_estimates(product)
+    assert row["package_dimensions"]["length_cm"] == "92"
+    assert not row["package_dimensions"]["height_cm"]
+    assert set(row["package_estimates"]) == {"weight_kg"}
+    assert sku_missing_unresolvable_package(product, row)
+    row["package_dimensions"].update(width_cm="68", height_cm="12")
+    assert not package_warnings(product, row)
+    assert not sku_missing_unresolvable_package(product, row)
+    row["package_dimensions"]["weight_kg"] = "7"
+    row.pop("package_estimates")
+    assert "小于商品净重" in package_warnings(product, row)[0]
+    row["packaging_profile"] = "carton"
+    assert any("小于本体" in msg for msg in package_warnings(product, row))
+
+
+def test_flat_pack_supplier_dimensions_require_shipping_evidence():
+    from erp_web.product_model.sku_model import collected_skus
+
+    source = {"title": "可折叠收纳架", "attributes": {"可折叠": "是"}, "skus": [{
+        "id": "s", "name": "三层", "product_dimensions": dict(length_cm=60, width_cm=40, height_cm=80),
+        "package_dimensions_origin": "supplier", "package_dimensions": dict(length_cm=85, width_cm=65, height_cm=12),
+    }]}
+    assert not collected_skus(source)[0]["package_dimensions"]["height_cm"]
+    source["attributes"]["包装方式"] = "折叠发货"
+    sku = collected_skus(source)[0]
+    assert sku["package_dimensions"]["height_cm"] == "12"
+    assert sku["package_estimates"]["height_cm"]["origin"] == "supplier"
+    assert not package_warnings({"source": source}, sku)
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "python"])
+@pytest.mark.parametrize("package_only", [False, True], ids=["body", "package"])
+def test_reply_reuses_verified_photo_after_rebuilding_toolset(monkeypatch, nested, package_only):
+    """跨请求重建工具，保留原生消息，用户答复后只写一次，不再次请求视觉模型。"""
+    from hashlib import sha256
+
+    from pydantic_ai.models.function import DeltaToolCall
+
+    app, draft_id, product = _setup()
+    raw = b"original"
+    product["source"]["image_pool"][0]["content_sha256"] = sha256(raw).hexdigest()
+    product = app.products.save_product(product)
+    pid = product["product_id"]
+    config = {"ai_models": [{"id": "vision", "capabilities": ["chat", "tool_calling", "image_understanding"]}],
+              "ai_use_case_bindings": {"global.chat": {"model_id": "vision"}}}
+    reads = []
+    monkeypatch.setattr("erp_web.runtime_units.image_capabilities._read_pool_image_bytes", lambda *a, **kw: (raw, "image/png"))
+
+    def vision(**kwargs):
+        reads.append(1)
+        assert "SKU_PACKAGE" in kwargs["instructions"]
+        return '本体高 32 厘米\nSKU_PACKAGE=410x260x9mm\nSKU_BODY={"height_cm":32}'
+
+    monkeypatch.setattr("erp_web.runtime_units.image_capabilities._call_image_read_model", vision)
+    read = python_call if nested else DeltaToolCall
+    if package_only:
+        save = read(name="product_sku_facts_update", json_args=json.dumps(_payload(
+            product, {"sku_id": "sku-0", "package_image_asset_id": "img_0"},
+        )), tool_call_id="save")
+    elif nested:
+        script = (
+            "body: PackageDimensionsPatch = {'height_cm': 32}\n"
+            "changes: list[ProductSkuFactsChange] = []\n"
+            "changes.append({'sku_id':'sku-0', 'product_dimensions':body, 'product_dimension_basis':'本款规格图', "
+            "'dimension_source':{'kind':'image','asset_id':'img_0'}})\n"
+            f"await product_sku_facts_update(product_id={pid!r}, expected_updated_at={product['updated_at']!r}, "
+            "changes=changes)"
+        )
+        save = DeltaToolCall(name="run_code", json_args=json.dumps({"code": script}), tool_call_id="save")
+    else:
+        save = DeltaToolCall(name="product_sku_facts_update",
+                             json_args=json.dumps(_payload(product, _change(0, {"height_cm": 32}))), tool_call_id="save")
+    steps = iter([
+        read(name="product_image_read", json_args=json.dumps(dict(product_id=pid, asset_id="img_0")), tool_call_id="photo"),
+        DeltaToolCall(name="request_user_input", json_args='{"title":"确认规格","question":"是否采用图示数据？"}',
+                      tool_call_id="ask"),
+        save,
+    ])
+    returns = []
+
+    @discovering_tools("product_image_read", "product_sku_facts_update")
+    async def model(messages, info):
+        returns[:] = business_returns(messages)
+        if step := next(steps, None):
+            yield {0: step}
+        else:
+            yield "已完成。"
+
+    def send(payload):
+        tools = build_global_chat_toolset(app, chat_config=config)
+        ui = service(app.paths.app_dir, FunctionModel(stream_function=model), tools)
+        asyncio.run(ui.prepare_run(payload).stream(lambda _: None))
+
+    send(body("先读图确认包装尺寸" if package_only else "先读图确认高度", target_draft_ids=[draft_id]))
+    send(body("按识别结果填入", "reply", answer_to="ask", target_draft_ids=[draft_id]))
+    assert reads == [1]
+    assert returns[-1].content.get("changed_count") == 1, returns[-1]
+    saved = app.db.load_product_model(pid)["sku_items"][0]
+    if package_only:
+        assert returns[-1].content["labeled_packages"]["sku-0"] == {
+            "length_cm": 41, "width_cm": 26, "height_cm": 0.9,
+        }
+        assert saved["product_dimensions"] == product["sku_items"][0]["product_dimensions"]
+        assert float(saved["package_dimensions"]["height_cm"]) == 0.9
+        assert saved["package_estimates"]["height_cm"]["origin"] == "supplier"
+        return
+    assert float(saved["product_dimensions"]["height_cm"]) == 32
+    assert saved["product_dimension_sources"]["height_cm"]["asset_id"] == "img_0"
+
+
+def test_previous_photo_evidence_must_match_current_product_variant_and_bytes():
+    from hashlib import sha256
+
+    from erp_web.runtime_units.sku_image_readings import SkuImageReadings, image_evidence_key
+    from erp_web.schemas.image_capabilities import ProductImageReadResult
+
+    _, _, product = _setup()
+    pid = product["product_id"]
+    item = product["source"]["image_pool"][0]
+    item["content_sha256"] = sha256(b"original").hexdigest()
+    key = image_evidence_key(product, item, data=b"original")
+    assert key and not image_evidence_key(product, item, data=b"changed")
+    receipt = ProductImageReadResult.model_validate({
+        "product_id": pid, "images": [dict(asset_id="img_0", usage=item["usage"], is_main=False, sku="sku-0")],
+        "content": 'PACKING=flat_pack\nSKU_PACKAGE=305×210×8mm\nSKU_BODY={"length_cm":40}', "scanned_asset_ids": ["img_0"], "evidence_key": key,
+    })
+    session = SkuImageReadings(history=lambda cid: [receipt] if cid == "a" else [])
+
+    def verify(current, conversation="a"):
+        run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60,
+                                        business_scope={"conversation_id": conversation})
+        request = ProductSkuFactsUpdateRequest.model_validate(_payload(current, _change(0, {"length_cm": 40})))
+        return session.for_write(run, request, lambda _: current)
+
+    assert verify(product, "b") == ({}, set(), {})
+    assert verify({**product, "product_id": "other"}) == ({}, set(), {})
+    assert verify(product) == ({"img_0": {"length_cm": {Decimal(40)}}}, {"img_0"}, {"img_0": "305×210×8mm"})
+    assert verify({**product, "updated_at": "new"}) == ({"img_0": {"length_cm": {Decimal(40)}}}, {"img_0"}, {"img_0": "305×210×8mm"})
+    for patch in ({"name": "加长款"}, {"options": {"尺码": "大"}}, {"image_asset_id": "img_1"}):
+        changed = deepcopy(product)
+        changed["sku_items"][0].update(patch)
+        assert verify(changed) == ({}, set(), {})
+    for patch in ({"content_sha256": ""}, {"content_sha256": sha256(b"new").hexdigest()},
+                  {"origin": "ai_generated"}, {"derived_from_id": "another"}, {"status": "failed"}):
+        changed = deepcopy(product)
+        changed["source"]["image_pool"][0].update(patch)
+        assert verify(changed) == ({}, set(), {})
+
+
+def test_explicit_package_correction_skips_photo_history():
+    from erp_web.runtime_units.sku_image_readings import SkuImageReadings
+
+    def unexpected_read(_):
+        pytest.fail("只更正包装边长时不应读取历史或重新加载商品取证")
+
+    run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60, business_scope={"conversation_id": "c"})
+    request = ProductSkuFactsUpdateRequest.model_validate({
+        "product_id": "p", "expected_updated_at": "v2",
+        "changes": [{"sku_id": "sku", "package_dimensions": {"height_cm": 8}}],
+    })
+    assert SkuImageReadings(history=unexpected_read).for_write(run, request, unexpected_read) == ({}, set(), {})
+
+
+@pytest.mark.parametrize(("label", "expected"), [
+    ("305×210×8mm", (30.5, 21, 0.8)),
+    ("31 x 24 x 10 cm", (31, 24, 10)),
+    ("350毫米 * 215毫米 * 10毫米", (35, 21.5, 1)),
+])
+def test_single_package_label_replaces_derived_edges_as_one_source(label, expected):
+    from erp_web.runtime_units.sku_image_readings import SkuImageReadings
+
+    app, _, product = _setup()
+    row = product["sku_items"][0]
+    row.update(packaging_profile="auto", product_dimensions={"length_cm": "22", "width_cm": "16", "height_cm": "40"},
+               package_dimensions={"weight_kg": "2"}, package_estimates={})
+    saved = app.products.save_product(product)
+    before = saved["sku_items"][0]
+    assert before["package_estimates"]["height_cm"]["origin"] == "derived"
+    evidence = SkuImageReadings()
+    run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60)
+    scope = ProductWriteCapabilityScope(products=app.products, sku_readings=evidence)
+    evidence.record(run, saved["product_id"], "img_0", f"SKU_PACKAGE={label}")
+    change = {"sku_id": row["id"], "package_image_asset_id": "img_0"}
+    result = product_sku_facts_update(ProductSkuFactsUpdateRequest.model_validate(_payload(saved, change)), scope, run)
+    actual = app.db.load_product_model(saved["product_id"])["sku_items"][0]
+    dims = dict(zip(("length_cm", "width_cm", "height_cm"), expected))
+    assert result.labeled_packages == {row["id"]: dims}
+    assert not result.derived_packages
+    assert actual["product_dimensions"] == before["product_dimensions"]
+    assert actual["package_dimensions"]["weight_kg"] == before["package_dimensions"]["weight_kg"]
+    for k, value in dims.items():
+        assert float(actual["package_dimensions"][k]) == value
+        estimate = actual["package_estimates"][k]
+        assert estimate["origin"] == "supplier"
+        assert label in estimate["basis"] and "img_0" in estimate["basis"]
+
+
+def test_package_label_requires_unambiguous_evidence_without_overwriting_measured_data():
+    from erp_web.runtime_units.sku_image_readings import SkuImageReadings
+
+    app, _, product = _setup()
+    pid = product["product_id"]
+    change = {"sku_id": "sku-0", "package_image_asset_id": "img_0"}
+    with pytest.raises(ValueError, match="不同时手填"):
+        ProductSkuFactsUpdateRequest.model_validate(_payload(product, {**change, "package_dimensions": {"height_cm": 2}}))
+    for label in ("", "1x2x3", "1x2x0mm", "1x2cm", "1cm x 2 x 3mm", "3×4×5cm 或 2×3×4cm"):
+        with pytest.raises(ValueError, match="SKU_PACKAGE"):
+            app.products.update_product_sku_facts(_payload(product, change), package_labels={"img_0": label})
+    run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60)
+    readings = SkuImageReadings()
+    for label in ("28x16x3cm", "28x16x5cm"):
+        readings.record(run, pid, "img_0", "SKU_PACKAGE=" + label)
+    assert readings.package_labels(run, pid) == {}
+    with pytest.raises(ValueError, match="关联不符"):
+        app.products.update_product_sku_facts(_payload(product, {**change, "sku_id": "sku-1"}),
+                                              package_labels={"img_0": "30×25×3cm"})
+    app.products.update_product_sku_facts(_payload(product, {"sku_id": "sku-0", "package_dimensions": {"height_cm": 7}}))
+    saved = app.db.load_product_model(pid)
+    with pytest.raises(ValueError, match="冲突"):
+        app.products.update_product_sku_facts(_payload(saved, change), package_labels={"img_0": "30×25×3cm"})
+    assert app.db.load_product_model(pid)["sku_items"] == saved["sku_items"]
+
+
+def test_repeated_package_readings_are_compared_by_whole_normalized_triplet():
+    from erp_web.product_model.common import explicit_dimension_triplet
+    from erp_web.runtime_units.sku_image_readings import SkuImageReadings
+
+    run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60)
+    readings = SkuImageReadings()
+    label = "330×260×8mm（第三边：8mm）"
+    readings.record(run, "p", "img", f"SKU_PACKAGE={label}")
+    assert readings.package_labels(run, "p") == {"img": label}
+    readings.record(run, "p", "img", "SKU_PACKAGE=33 x 26 x 0.8 cm")
+    assert readings.package_labels(run, "p") == {"img": "33 x 26 x 0.8 cm"}
+    readings.record(run, "p", "img", "SKU_PACKAGE=33 x 26 x 8 cm")
+    assert not readings.package_labels(run, "p")
+    assert not explicit_dimension_triplet("330×260×8mm（第三边：8cm）")
+    assert not explicit_dimension_triplet("330×260×8mm（整箱）")
+    assert explicit_dimension_triplet("330×260×8mm (长: 33cm)")["length_cm"] == "33"

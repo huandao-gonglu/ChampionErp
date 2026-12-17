@@ -15,6 +15,7 @@ import DraftWorkspacePanel from '@/components/domain/DraftWorkspacePanel.vue'
 import LibraryPanel from '@/components/domain/LibraryPanel.vue'
 import PricingPanel from '@/components/domain/PricingPanel.vue'
 import ProductEditorPanel from '@/components/domain/ProductEditorPanel.vue'
+import ProductVideoPanel from '@/components/domain/ProductVideoPanel.vue'
 import WorkflowView from '../WorkflowView.vue'
 
 const rows = ['first', 'second'].map(id => normalizeProductIndexItem({ product_id: id, title: id }))
@@ -40,7 +41,9 @@ async function setup(tab: 'library' | 'drafts' | 'auth' = 'library') {
     attachTo: document.body,
     global: {
       plugins: [pinia, router],
-      stubs: { WorkspacePage: false, LibraryPanel: false, DraftWorkspacePanel: false, ProductVideoPanel: false, WorkspaceTable: false, PageSaveButton: false },
+      stubs: { WorkspacePage: false, LibraryPanel: false, DraftWorkspacePanel: false, ProductVideoPanel: false,
+        ProductImageEditorPanel: false, ImagePoolPanel: false, DraftImageWorkbench: false, DraftRegionVideos: false,
+        ProductVideoCard: false, WorkspaceTable: false, PageSaveButton: false },
     },
   })
   await flushPromises()
@@ -133,7 +136,7 @@ it('草稿工作台原地替换视图，跳去补商品后可返回草稿再返�
   } finally { wrapper.unmount() }
 })
 
-it('Yandex 草稿可从商品素材池选用视频并启用保存按钮', async () => {
+it('Yandex 草稿导入视频只更新商品素材池，勾选发布后才启用保存按钮', async () => {
   const { wrapper, store } = await setup('drafts')
   try {
     const draft = { draftId: 'draft-1', productId: 'first', platform: 'yandex' as const }
@@ -141,8 +144,7 @@ it('Yandex 草稿可从商品素材池选用视频并启用保存按钮', async 
     vi.spyOn(store, 'loadDraft').mockImplementation(async () => {
       Object.assign(store.currentDraft, draft)
       store.currentDraftProductContext.productId = draft.productId
-      store.currentDraftProductContext.videoPool = [{ id: 'a', filename: '演示.mp4', width: 1920, height: 1080,
-        duration: 30, fps: 25, size_bytes: 600000, codec: 'h264' }]
+      store.currentDraftProductContext.videoPool = []
       return true
     })
     wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', draft, 'text')
@@ -150,11 +152,19 @@ it('Yandex 草稿可从商品素材池选用视频并启用保存按钮', async 
     const workspace = wrapper.getComponent(DraftWorkspacePanel)
     await workspace.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!.trigger('click')
     await flushPromises()
-    const panel = workspace.get('section[aria-label="商品视频"]')
+    const panel = workspace.get('[data-region="common"]')
+    workspace.getComponent(ProductVideoPanel).vm.$emit('poolChange', {
+      video_id: 'a', updated_at: '2026-12-17T00:00:00Z',
+      video_pool: [{ id: 'a', filename: '演示.mp4', width: 1920, height: 1080,
+        duration: 30, fps: 25, size_bytes: 600000, codec: 'h264' }],
+    })
+    await flushPromises()
+    expect(store.currentDraftProductContext.updatedAt).toBe('2026-12-17T00:00:00Z')
+    expect(store.currentDraft.videoAssetIds ?? []).toEqual([])
     expect(panel.text()).toContain('演示.mp4')
     const save = () => workspace.get('[data-testid="page-save-button"]')
     expect(save().attributes('disabled')).toBeDefined()
-    await panel.findAll('button').find(button => button.text() === '选用')!.trigger('click')
+    await panel.get('input[aria-label="随商品发布 演示.mp4"]').setValue(true)
     await flushPromises()
     expect(store.currentDraft.videoAssetIds).toEqual(['a'])
     expect(save().attributes('disabled')).toBeUndefined()
@@ -179,7 +189,7 @@ it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上�
 
     // 修改主档字段后启用保存按钮，切换至图片与视频页签仍保持启用
     await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!.trigger('click')
-    expect(wrapper.get('section[aria-label="商品视频"]').text()).toContain('上传视频')
+    expect(wrapper.get('section[aria-label="商品素材池"]').text()).toContain('上传或导入视频')
     store.product.name = '已修改标题'
     await flushPromises()
     expect(header.get('[data-testid="page-save-button"]').text()).toBe('保存商品')

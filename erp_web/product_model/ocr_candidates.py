@@ -8,13 +8,15 @@ from erp_web.schemas.sku_ocr import OcrLine
 _NUMBER = r"(\d{1,6}(?:\.\d{1,4})?)"
 _TRIPLE = re.compile(r"(?<![\d.×*x])" + r"[×*x]".join([_NUMBER] * 3) + r"(cm|厘米|mm|毫米)(?![a-z])")
 _LABELED = re.compile(r"(直径|长|宽|高)度?[:约]*" + _NUMBER + r"(cm|厘米|mm|毫米)(?![a-z])")
+_CAPACITY_SUFFIX = re.compile(r"[,、;]?容量[:约]*" + _NUMBER + r"(?:ml|毫升|l|升)$")
 _WEIGHT = re.compile(r"(?:净重|重量|单重|约重|重约)[:约]*" + _NUMBER + r"(千克|公斤|kg|克|g)(?![a-z])")
 _AMBIGUOUS = re.compile(
-    r"包装|包裝|外箱|内箱|整箱|装箱|含盒|含箱|毛重|发货|运重|套装|总重|合计|共重|包材|带盒|箱规|盒规|gross|package|carton|shipping"
+    r"包装|包裝|外箱|内箱|整箱|装箱|含盒|含箱|毛重|发货|运重|套装|整套|砝码|参照物|对照物|总重|合计|共重|包材|带盒|箱规|盒规|gross|package|carton|shipping"
 )
 _NOT_BODY_WEIGHT = re.compile(r"承重|负重|载重|配重")
 _RANGE = re.compile(r"\d(?:kg|g|千克|公斤|克|cm|厘米|mm|毫米)?(?:-|~|至|—|–|±)\d")
 _AXES = ("length_cm", "width_cm", "height_cm")
+_PARTIAL_UNCLEAR = re.compile(r"行程|调节|伸缩|伸展|升降|举升|最低|最高|配件|局部|工具箱|手提箱|收纳箱|收纳盒")
 
 
 def ocr_candidates(lines: list[OcrLine]) -> dict[str, float]:
@@ -49,6 +51,15 @@ def ocr_candidates(lines: list[OcrLine]) -> dict[str, float]:
         dimensions.add((sizes["直径"], sizes["直径"], sizes["高"]))
     if all(k in sizes for k in "长宽高"):
         dimensions.add(tuple(sizes[k] for k in "长宽高"))
+    if not dimensions and "直径" not in sizes and not _PARTIAL_UNCLEAR.search("".join(texts)):
+        # 一行可连续标注多条边，末尾容量只作分隔。剩余文字可能指向部件，整行交给精读。
+        for text in texts:
+            edges = _CAPACITY_SUFFIX.sub("", text)
+            if _LABELED.sub("", edges).strip(",、;"):
+                continue
+            for label, _, _ in _LABELED.findall(edges):
+                if sizes[label] > 0:
+                    result[_AXES["长宽高".index(label)]] = float(sizes[label])
     if len(dimensions) == 1:
         triple = next(iter(dimensions))
         if any(k in sizes and sizes[k] != v for k, v in zip("长宽高", triple)):

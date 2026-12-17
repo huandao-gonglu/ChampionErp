@@ -5,7 +5,6 @@ import unicodedata
 
 from pydantic import TypeAdapter, ValidationError
 
-from erp_web.product_model import SOURCE_IMAGE_ORIGINS
 from erp_web.product_model.ocr_candidates import ocr_candidates
 from erp_web.schemas.sku_ocr import (
     OCR_VERSION, LineInput, OcrLine, OcrReceipts, SkuOcrQuery, SkuOcrResult, SkuOcrRow,
@@ -13,14 +12,15 @@ from erp_web.schemas.sku_ocr import (
 from erp_web.services.image_media_service import file_content_sha256
 from erp_web.services.image_source import source_image_path
 from erp_web.services.local_urls import file_url
+from erp_web.services.sku_originals import SkuOriginals, is_original
 
 
 _LINES = TypeAdapter(list[LineInput])
-_ORIGINS = SOURCE_IMAGE_ORIGINS | {"local_upload"}
 
 
 class SkuOcrCache:
     def __init__(self, paths):
+        self.originals = SkuOriginals(paths)
         self._root = paths.app_dir
         self._images = paths.images_dir.resolve()
         self._cache = paths.cache_dir / "sku-ocr" / OCR_VERSION
@@ -44,15 +44,17 @@ class SkuOcrCache:
                 pool[aid] = item if aid not in pool else None
         found = {}
         for aid, item in pool.items():
-            if (not item or item.get("origin") not in _ORIGINS or item.get("derived_from_id")
-                    or item.get("status") in {"empty", "pending", "failed", "error"}):
+            if not item or not is_original(item):
                 continue
             try:
-                path = source_image_path(self._root, item)
+                local = source_image_path(self._root, item)
+                path = local or self.originals.cached(item)
                 if (path and path.is_relative_to(self._images)
                         and path.suffix.lower() in {".jpg", ".jpeg", ".webp", ".png"}
                         and 0 < path.stat().st_size <= 32 * 1024 * 1024):
-                    found[aid] = (file_content_sha256(path), path)
+                    digest = file_content_sha256(path)
+                    if local or not item.get("content_sha256") or item["content_sha256"] == digest:
+                        found[aid] = (digest, path)
             except (OSError, ValueError):
                 continue
         return found

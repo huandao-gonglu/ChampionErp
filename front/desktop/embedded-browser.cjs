@@ -302,12 +302,17 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     }
     const result = []
     for (const row of safeNormalizeRows(entry.accounts)) {
-      const store = session.fromPartition('persist:erp-browser-' + partitionKey(owner, 'gemini', row.profile))
+      const key = partitionKey(owner, 'gemini', row.profile)
+      const store = session.fromPartition('persist:erp-browser-' + key)
       const hasCookies = await hasGoogleAuthCookies(store)
       const status = hasCookies === false && (row.status === 'signed_in' || row.status === 'rate_limited')
         ? 'signed_out'
         : row.status
-      result.push({ ...row, status, busy: isProfileBusy(owner, row.profile) })
+      // 只报告当前仍可复用的预览。定时释放后自动回到待启动，不写入账号档案。
+      const cached = [...pages.values()].some(page =>
+        page.owner === owner && page.key === key && page.idleTimer && !page.retiring && !page.contents.isDestroyed()
+      )
+      result.push({ ...row, status, busy: isProfileBusy(owner, row.profile), preview_cached: cached })
     }
     return { owner_hash: hash, accounts: result }
   }
@@ -518,6 +523,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
   async function open(data, owner, call) {
     const { kind, url, initial_url: initialUrl = '', show: showImmediately = false, profile = '', proxy = '' } = data
     const targetUrl = initialUrl || url
+    const fresh = Boolean(showImmediately || initialUrl || data.fresh)
     if (!domains[kind] || !allowedNavigation(kind, url) || !allowedNavigation(kind, targetUrl)) {
       throw new Error('此网址不属于指定的内置浏览服务。')
     }
@@ -529,12 +535,12 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
       if (previous.inspecting && previous.key === key) close(previous)
     }
     if (kind === 'gemini') {
-      const allowShared = data.share !== false && !showImmediately
+      const allowShared = data.share !== false && !fresh
       const matching = [...pages.values()].filter(
         page => page.kind === 'gemini' && !page.inspecting && !page.retiring && page.key === key
       )
       const reusable = matching.find(page =>
-        !showImmediately && page.url === url && page.proxy === proxy &&
+        !fresh && page.url === url && page.proxy === proxy &&
         (Boolean(page.idleTimer) || (allowShared && page.callIds && page.callIds.size > 0))
       )
       if (reusable && pages.has(reusable.id) && call.active() && account() === owner) {
@@ -546,7 +552,7 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
         return reusable.id
       }
       for (const existing of matching) {
-        if (showImmediately || existing.url !== url || existing.proxy !== proxy) {
+        if (fresh || existing.url !== url || existing.proxy !== proxy) {
           if (existing.idleTimer) close(existing)
           else existing.retiring = true
         }
@@ -631,6 +637,8 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     protect(contents, page)
     try {
       if (development || showImmediately) show(page, showImmediately ? 'LOGIN' : 'BROWSING')
+      // 恢复时让预览在完整窗口布局下加载，窗口保持隐藏，不抢占用户焦点。
+      else if (kind === 'gemini' && fresh) attachWindow(page, 'BROWSING')
       try {
         await navigate(page, targetUrl)
       } catch (firstError) {
@@ -670,8 +678,8 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     return { data: Buffer.concat(chunks).toString('base64'), mime: response.headers.get('content-type')?.split(';')[0] || '' }
   }
 
-  function show(page, reason) {
-    const labels = { BROWSING: page.kind === 'gemini' ? 'Gemini' : '1688', CANVAS_PREVIEW: '请打开 Canvas 应用预览', CANVAS_CONNECTION: '正在等待 Canvas 翻译连接' }
+  function attachWindow(page, reason) {
+    const labels = { BROWSING: page.kind === 'gemini' ? 'Gemini' : '1688', CANVAS_PREVIEW: '请打开 Canvas 应用预览', CANVAS_CONNECTION: '正在等待 Canvas 修图通道' }
     page.windowReason = reason || 'LOGIN'
     page.windowLabel = labels[reason] || '登录与验证'
     if (!page.window) {
@@ -713,6 +721,10 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
     }
     const currentParsed = safeUrl(page.contents.getURL() || page.url)
     if (currentParsed) page.window.setTitle(page.windowLabel + ' · ' + currentParsed.origin)
+  }
+
+  function show(page, reason) {
+    attachWindow(page, reason)
     if (!page.window.isVisible()) {
       if (page.kind === 'gemini' && reason === 'BROWSING' && typeof page.window.showInactive === 'function') {
         page.window.showInactive()
@@ -968,7 +980,13 @@ function createEmbeddedBrowser({ BaseWindow, WebContentsView, session, parent, a
             return { result: { result: { value: currentUrl } }, events: [] }
           }
           if (expr.includes('SignOutOptions') && expr.includes('loginRequired')) {
-            return { result: { result: { value: { signedIn: false, loginRequired: onGoogleAuth, email: '', name: '' } } }, events: [] }
+            const restricted = isGoogleRestrictionPath(currentParsed)
+            const interstitial = currentHost === 'myaccount.google.com' && currentParsed.pathname.startsWith('/interstitials/')
+            const redirecting = !restricted && !interstitial && (isGooglePostLoginRedirectPath(currentParsed) || page.contents.isLoadingMainFrame?.())
+            const value = { signedIn: false, loginRequired: (onGoogleAuth || interstitial) && !redirecting, email: '', name: '' }
+            if (restricted) value.restricted = true
+            if (redirecting) value.redirecting = true
+            return { result: { result: { value } }, events: [] }
           }
           if (typeof page.contents.executeJavaScript === 'function') {
             const value = await page.contents.executeJavaScript(expr)

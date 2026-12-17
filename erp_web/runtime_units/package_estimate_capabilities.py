@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from erp_web.international_shipping.tables import extra_small_size_excess
 from erp_web.product_model.bundle_model import bundle_package_bounds, is_bundle_sku, validate_and_recompute_bundle_skus
+from erp_web.product_model.common import flat_pack_reason
 from erp_web.product_model.dimension_checks import FIELD_NAMES, gross_weight_error, package_warnings
 from erp_web.product_model.package_facts import (
     NESTABLE_KEYWORDS as _NESTABLE_KEYWORDS,
@@ -177,7 +178,7 @@ def _check_capacity_volume_consistency(
                 str(item.basis or ""),
             ]
         ).lower()
-        if any(keyword in context_text for keyword in _NON_RIGID_OR_ACCESSORY_KEYWORDS):
+        if flat_pack_reason(product, row) or any(keyword in context_text for keyword in _NON_RIGID_OR_ACCESSORY_KEYWORDS):
             continue
         rated = _sku_rated_capacity_ml(
             row,
@@ -606,9 +607,9 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
     version="1",
     description=(
         "生成包装尺寸（cm）或毛重（kg）估算及纠正提议，不写入商品，返回 proposal_id 供 "
-        "draft_package_estimates_confirm 审批保存。仅用于原图与资料均无产品本体尺寸标注或需纠正已有包装值时；"
-        "若读到明确产品本体尺寸或净重，应先调用 product_sku_facts_update 写入 product_dimensions 由系统自动派生。"
-        "小量可直接调用，批量优先 run_code/groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及容积物理下限。"
+        "draft_package_estimates_confirm 审批保存。用于包装缺口、拆装或折叠发货、纠正已有包装。即使已有本体尺寸也可估算。"
+        "先用 product_sku_facts_update 保存明确的本体标注，核对派生结果；flat_pack 按部件摆放及包装标注估算。"
+        "可直接提交单款或多款，同一估算适用的规格可合并到 groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及容积物理下限。"
         "先复用可靠且适用的资料；证据不足或冲突时按需读图，数值模糊时精读，不要求读完所有关联图片。"
         "basis 写明来源、原值单位、对应规格与包装假设。毛重下限须计入包材增量并大于已知净重。"
         "不同规格仅在同一估算确实适用时分组；组合须说明数量、套叠/并排方式，组合毛重对原子子 SKU 估算由系统自动求和派生。"

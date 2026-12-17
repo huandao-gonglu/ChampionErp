@@ -1,4 +1,5 @@
 import { useAiChatStore } from '@/stores/aiChat'
+import { useSkuOcrStore } from '@/stores/skuOcr'
 import { createPinia, setActivePinia } from 'pinia'
 // @vitest-environment jsdom
 
@@ -87,7 +88,30 @@ function draft(draftId: string, status: string, title: string): DraftIndexItem {
 }
 
 describe('DraftBoxPanel', () => {
-  beforeEach(() => setActivePinia(createPinia()))
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.spyOn(useSkuOcrStore(), 'enqueue').mockImplementation(() => {})
+  })
+  it('只为新勾选的商品启动识别，同商品多份草稿、刷新及取消勾选不重复排队', async () => {
+    const rows = [
+      { ...draft('a', 'claimed', '甲'), sourceProductId: 'shared' },
+      { ...draft('b', 'claimed', '乙'), sourceProductId: 'shared' },
+      { ...draft('c', 'claimed', '丙'), sourceProductId: '' },
+    ]
+    const wrapper = await mountFixture({
+      props: { drafts: rows, platformOptions: [], storeConfig: {}, loading: false },
+    })
+    const enqueue = vi.mocked(useSkuOcrStore().enqueue)
+    expect(enqueue).not.toHaveBeenCalled()
+    await wrapper.findAll('[aria-label="勾选草稿"]')[0].setValue(true)
+    expect(enqueue.mock.calls).toEqual([['shared']])
+    await wrapper.get('[aria-label="全选当前草稿"]').setValue(true)
+    await wrapper.get('[aria-label="刷新草稿箱"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[aria-label="全选当前草稿"]').setValue(false)
+    expect(enqueue.mock.calls).toEqual([['shared'], ['product-c']])
+    wrapper.unmount()
+  })
   it('跨页勾选 21 项后排除 8 项和失效 1 项，各入口只提交命中 12 项', async () => {
     const rows = Array.from({ length: 21 }, (_, i) => draft('d-' + i, 'claimed', '草稿'))
     const wrapper = await mountFixture({ props: { drafts: rows.slice(0, 3), platformOptions: [], storeConfig: {}, loading: false } })

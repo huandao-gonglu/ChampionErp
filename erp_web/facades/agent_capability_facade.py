@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import logging
 import json
+import logging
+from collections.abc import Iterator
 from dataclasses import replace
-from erp_web.services.ai_tool_registry import deadline_aware_tool_executor
 from typing import Any
 
+from pydantic import ValidationError
+from pydantic_ai.messages import ToolReturnPart
 
 from erp_web.context import AppContext, get_context
+from erp_web.schemas.image_capabilities import ProductImageReadResult
 from erp_web.business_query_composition import build_business_data_catalog
 from erp_web.runtime_units.business_data_capabilities import BusinessDataScope
 from erp_web.runtime_units.sku_image_readings import SkuImageReadings
@@ -85,8 +88,9 @@ from erp_web.ai_capability_composition import (
     bind_global_chat_toolset as bind_chat_capabilities,
 )
 from erp_web.services import ai_model_config
+from erp_web.services.ai_code_mode import iter_message_parts
 from erp_web.services.ai_tool_catalog import AiToolBindingScope
-from erp_web.services.ai_tool_registry import AiToolSet
+from erp_web.services.ai_tool_registry import AiToolSet, deadline_aware_tool_executor
 from erp_web.services.collection_link_resolution import add_collection_links
 from erp_web.services.desktop_connection_service import desktop_unavailable_reason
 from erp_web.services.gemini_canvas_runtime import is_canvas_model
@@ -111,7 +115,22 @@ def build_capability_binding_scope(
 ) -> AiToolBindingScope:
     """从 AppContext 装配全部领域 Capability 的可信 Scope provider。"""
 
-    sku_readings = SkuImageReadings()
+    def image_history(conversation_id: str) -> Iterator[ProductImageReadResult]:
+        history = context.pydantic_messages.get(conversation_id)
+        if not history:
+            return
+        for message in history.model_messages():
+            for part in iter_message_parts(message):
+                if (isinstance(part, ToolReturnPart) and part.tool_name == "product_image_read"
+                        and part.outcome == "success" and isinstance(part.content, dict)
+                        and (part.content.get("evidence_key") or part.content.get("measurements"))):
+                    try:
+                        yield ProductImageReadResult.model_validate(part.content)
+                    except ValidationError:
+                        # 旧版或不完整的回执不能用作写入凭据。
+                        continue
+
+    sku_readings = SkuImageReadings(history=image_history, digest=lambda item: context.sku_ocr.originals.digest(item))
     return AiToolBindingScope(
         {
             BusinessDataScope: BusinessDataScope(lambda: build_business_data_catalog(context)),

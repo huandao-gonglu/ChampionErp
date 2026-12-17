@@ -1,11 +1,29 @@
-"""原生 Tool Search 的目录匹配策略；不执行工具、不管理发现状态。"""
+"""原生 Tool Search 的检索参数与目录匹配策略，不执行工具、不管理发现状态。"""
 
+import json
 import re
 from collections.abc import Sequence
 from typing import Any
 
 from pydantic_ai import RunContext
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tools import ToolDefinition
+
+
+def close_search_arguments(
+    ctx: RunContext[Any], *, call: ToolCallPart, tool_def: ToolDefinition, args: str | dict[str, Any],
+) -> str | dict[str, Any]:
+    """仅补齐工具目录检索缺失的末尾右花括号。保留原生参数校验和原始调用历史。"""
+    if tool_def.name != "search_tools" or not isinstance(args, str) or not args.rstrip().endswith("]"):
+        return args
+    candidate = args + "}"
+    try:
+        payload = json.loads(candidate)
+    except (ValueError, RecursionError):
+        return args
+    if isinstance(payload, dict) and payload.keys() == {"queries"} and isinstance(payload["queries"], list):
+        return candidate
+    return args
 
 
 def _ascii_tokens(text: str) -> set[str]:

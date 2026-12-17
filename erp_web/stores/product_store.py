@@ -62,8 +62,9 @@ from erp_web.product_model.bundle_model import (
 )
 from erp_web.product_model.common import normalize_list
 from erp_web.product_model.dimension_checks import (
-    ImageReadings, dimension_source_updates, gross_weight_error, package_warnings,
+    ImageReadings, dimension_source_updates, gross_weight_error, package_warnings, product_spec_assets,
 )
+from erp_web.product_model.package_facts import EDGE_FIELDS, image_package_estimates
 from erp_web.product_model.sku_image_model import replace_draft_sku_images
 from erp_web.product_model.sku_model import positive_measurement, sku_fingerprint
 from erp_web.product_model.source_facts import validate_draft_facts
@@ -2241,6 +2242,8 @@ class ProductStore:
         self, payload: dict[str, Any], *,
         confirmed_estimates: dict[str, dict[str, ConfirmedEdgeEstimate]] | None = None,
         image_readings: ImageReadings | None = None,
+        flat_pack_assets: set[str] | None = None,
+        package_labels: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         request = ProductSkuFactsUpdateRequest.model_validate(payload)
         product = self.load_product_from_index(request.product_id, include_drafts=False)
@@ -2254,7 +2257,10 @@ class ProductStore:
         ocr_rows = {}
         ocr_scope = {
             change.sku_id: change.dimension_source.kind for change in request.changes
-            if change.dimension_source and change.dimension_source.kind in ("ocr", "group", "reference")
+            if change.dimension_source and (
+                change.dimension_source.kind in ("ocr", "group", "reference")
+                or change.dimension_source.asset_id != rows[change.sku_id].get("image_asset_id")
+            )
         }
         if self._ocr_rows_loader and ocr_scope:
             # 同组推断需要排查本次提交之外的冲突。其余来源只复核涉及的 SKU，仍以完整原图库核对绑定。
@@ -2262,13 +2268,29 @@ class ProductStore:
             if "group" not in ocr_scope.values():
                 evidence_product = {**product, "sku_items": [rows[sid] for sid in ocr_scope]}
             ocr_rows = {item["sku_id"]: item for item in self._ocr_rows_loader(evidence_product)}
-        sources = dimension_source_updates(rows, request.changes, image_readings, ocr_rows)
+        use_labels = any(change.package_image_asset_id for change in request.changes)
+        if use_labels and any(change.name is not None or change.options is not None for change in request.changes):
+            raise ValueError("变更规格后请重新核对包装图，不能同时应用旧规格图片。")
+        spec_assets = product_spec_assets(product) if use_labels or "image" in ocr_scope.values() else set()
+        sources = dimension_source_updates(
+            rows, request.changes, image_readings, ocr_rows,
+            spec_assets=spec_assets,
+        )
         changed = 0
         estimate_updates = {}
         for change in request.changes:
             row = rows[change.sku_id]
             before = deepcopy(row)
-            patch = change.model_dump(exclude_unset=True, exclude={"sku_id", "dimension_source"})
+            patch = change.model_dump(exclude_unset=True, exclude={"sku_id", "dimension_source", "package_image_asset_id"})
+            estimates = (confirmed_estimates or {}).get(change.sku_id, {})
+            if aid := change.package_image_asset_id:
+                if is_bundle_sku(row) or (aid != row.get("image_asset_id") and aid not in spec_assets):
+                    raise ValueError(f"{change.sku_id} 的包装原图与当前 SKU 关联不符。")
+                estimates = image_package_estimates(row, aid, (package_labels or {}).get(aid, ""))
+                if estimates:
+                    patch.setdefault("package_dimensions", {}).update(
+                        {edge: estimate["suggested"] for edge, estimate in estimates.items()}
+                    )
             if is_bundle_sku(row) and "cost_cny" in patch:
                 raise ValueError("组合 SKU 的采购成本由子 SKU 自动求和派生，请修改子 SKU 成本。")
             for key, value in patch.items():
@@ -2280,7 +2302,7 @@ class ProductStore:
                     origins = dict(row.get("package_estimates") or {})
                     for field in value:
                         origins.pop(field, None)
-                    origins.update((confirmed_estimates or {}).get(change.sku_id, {}))
+                    origins.update(estimates)
                     if origins or row.get("package_estimates"):
                         row["package_estimates"] = origins
                         estimate_updates[change.sku_id] = origins
@@ -2303,11 +2325,20 @@ class ProductStore:
         )
         derived_packages: dict[str, dict[str, Any]] = {}
         saved_rows = {row["id"]: row for row in saved.get("sku_items", []) if isinstance(row, dict)}
-        warnings = {
-            change.sku_id: issues for change in request.changes
-            if (change.product_dimensions or change.package_dimensions or change.packaging_profile)
-            and (issues := package_warnings(saved, saved_rows[change.sku_id]))
-        }
+        packing_images = flat_pack_assets or set()
+        shared_image = min(packing_images & product_spec_assets(saved), default="") if packing_images else ""
+        warnings = {}
+        labeled_packages = {}
+        for change in request.changes:
+            if not (change.product_dimensions or change.package_dimensions or change.packaging_profile or change.package_image_asset_id):
+                continue
+            row = saved_rows[change.sku_id]
+            if change.package_image_asset_id:
+                labeled_packages[change.sku_id] = {edge: float(row["package_dimensions"][edge]) for edge in EDGE_FIELDS}
+            own = row.get("image_asset_id")
+            evidence = own if own in packing_images else shared_image
+            if issues := package_warnings(saved, row, flat_pack_asset=evidence):
+                warnings[change.sku_id] = issues
         if len(request.changes) <= 50:
             from erp_web.product_model.package_facts import PACKAGE_FIELDS, package_field_state
 
@@ -2336,6 +2367,7 @@ class ProductStore:
             "updated_at": saved["updated_at"],
             "sku_ids": [item.sku_id for item in request.changes],
             "derived_packages": derived_packages,
+            "labeled_packages": labeled_packages,
             "package_warnings": warnings,
         }
 

@@ -892,3 +892,24 @@ def test_chat_structured_omits_unsupported_temperature_for_reasoning_models_with
     )
     assert parsed_standard.label == "flute"
     assert captured_bindings[1].model_settings["temperature"] == 0.1
+
+
+def test_image_to_text_deadline_cancels_the_whole_model_request(tmp_path, monkeypatch):
+    cancelled = []
+
+    async def waiting_for_provider(*args, **kwargs):
+        try:
+            await asyncio.sleep(5)
+        finally:
+            cancelled.append(True)
+
+    monkeypatch.setattr(ai_direct_request_service, "create_pydantic_model_binding",
+                        lambda *args, **kwargs: _binding(required=("chat", "image_understanding")))
+    monkeypatch.setattr(ai_direct_request_service.direct, "model_request", waiting_for_provider)
+    with pytest.raises(TimeoutError):
+        ai_direct_request_service.image_to_text(
+            app_dir=tmp_path, use_case_id="global.chat", model={},
+            image=BinaryContent(data=b"photo", media_type="image/jpeg"),
+            instructions="只读原图", prompt="查找包装标注", generation_settings=None, timeout_seconds=0.05,
+        )
+    assert cancelled == [True]

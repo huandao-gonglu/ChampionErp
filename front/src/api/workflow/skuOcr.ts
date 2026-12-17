@@ -13,6 +13,13 @@ export async function querySkuOcr(productId: string, signal: AbortSignal) {
   return data
 }
 
+export async function prepareOriginals(productId: string, skuIds: string[], signal: AbortSignal) {
+  const { data } = await apiClient.post<{ available: number }>('/api/products/sku-ocr/originals', {
+    product_id: productId, sku_ids: skuIds,
+  }, { signal })
+  return data.available
+}
+
 export async function fetchOriginal(row: BackendSkuOcrRow, signal: AbortSignal) {
   if (!row.image_url.startsWith('/file?')) throw new Error('原图地址无效')
   const { data } = await apiClient.get<Blob>(row.image_url, { responseType: 'blob', signal })

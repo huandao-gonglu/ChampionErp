@@ -26,7 +26,6 @@ import DraftCategoryWorkspace from '@/views/workflow/DraftCategoryWorkspace.vue'
 import DraftPublishPrecheckWorkspace from './DraftPublishPrecheckWorkspace.vue'
 import DashboardView from '@/views/workflow/DashboardView.vue'
 import DraftBoxPanel from '@/components/domain/DraftBoxPanel.vue'
-import ProductVideoPanel from '@/components/domain/ProductVideoPanel.vue'
 import type { VideoPoolResult } from '@/api/productVideos'
 import DraftImageWorkbench from '@/components/domain/DraftImageWorkbench.vue'
 import BundleSkuDialog, { type BundleSkuFormResult } from '@/components/domain/BundleSkuDialog.vue'
@@ -398,7 +397,9 @@ const draftWorkspaceTitle = computed(() => draftContextTitle(currentDraftProduct
 const draftSaveBlockedReason = computed(() => {
   if (!currentDraft.value.draftId) return '当前草稿暂无 ID。'
   if (draftContentDirty.value) return ''
-  if (draftWorkspaceTab.value === 'images') return '图片增删、排序与套图采用会自动保存；当前无待保存的草稿修改。'
+  if (draftWorkspaceTab.value === 'images') return currentDraft.value.platform === 'yandex'
+    ? '素材已保存。修改视频的发布选择或顺序后可保存草稿。'
+    : '图片增删、排序与套图采用会自动保存，当前无待保存的草稿修改。'
   if (draftWorkspaceTab.value === 'pricing') return '暂无未保存修改；修改核价参数后可保存草稿，或点击「应用售价」写入报价。'
   return '当前草稿暂无未保存修改。'
 })
@@ -644,7 +645,7 @@ const imageWorkbench = useDraftImageWorkbench({
   draft: currentDraft, productContext: currentDraftProductContext, active: draftWorkspaceOpen,
   save: () => imageSaveState.save(),
   prepareSave: copy => store.prepareDraftForSave(copy),
-  canAcceptPolledDraft: () => !draftSync.dirty.value && !imageSaveState.dirty.value,
+  hasUnsavedChanges: () => draftContentDirty.value,
   onExternalDraftUpdate: () => { void draftSync.refresh() },
   accept: result => {
     if ('product' in result) product.value = result.product
@@ -1159,17 +1160,9 @@ watch(activeNav, key => {
                 @assign-upc="() => runProductMutationWithDraftSync(() => store.assignUpc())"
                 @confirm-measured="(payload) => runProductMutationWithDraftSync(() => store.confirmSkuPackageMeasured(payload.skuIds, payload.fields))"
               />
-              <ProductVideoPanel
+              <ProductImageEditorPanel
                 v-else
                 :key="product.productId"
-                :product-id="product.productId"
-                :pool="product.source.videoPool || []"
-                :source-videos="product.source.sourceVideos || []"
-                :loading="loading"
-                @pool-change="syncVideoPool(product.productId, $event)"
-              />
-              <ProductImageEditorPanel
-                v-if="productEditorTab === 'images'"
                 ref="productImageEditor"
                 embedded
                 :title="imageEditorTitle"
@@ -1177,6 +1170,7 @@ watch(activeNav, key => {
                 :images="imagePool"
                 :loading="loading"
                 :error="productEditorError"
+                @pool-change="syncVideoPool(product.productId, $event)"
                 @translate="translateEditorImages"
                 @image-edit="editEditorImages"
                 @upload="files => runProductMutationWithDraftSync(() => store.uploadReferenceImages(files))"
@@ -1250,23 +1244,13 @@ watch(activeNav, key => {
               </template>
 
               <template #images>
-                <ProductVideoPanel
-                  v-if="currentDraft.platform === 'yandex'"
-                  :key="currentDraft.draftId"
-                  :product-id="currentDraftProductContext.productId"
-                  :draft="currentDraft"
-                  :skus="currentDraftProductContext.skuItems"
-                  :pool="currentDraftProductContext.videoPool || []"
-                  :source-videos="currentDraftProductContext.sourceVideos || []"
-                  :loading="draftWorkspaceLoading"
-                  @pool-change="syncVideoPool(currentDraftProductContext.productId, $event)"
-                />
                 <DraftImageWorkbench
                   ref="draftImageEditor"
                   :draft="currentDraft"
                   :product-context="currentDraftProductContext"
                   :loading="draftWorkspaceLoading"
                   :controller="imageWorkbench"
+                  @pool-change="syncVideoPool(currentDraftProductContext.productId, $event)"
                 />
               </template>
 

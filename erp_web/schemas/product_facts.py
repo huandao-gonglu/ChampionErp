@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 Identity = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Measurement = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
-PackagingProfileInput = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "manual"]
+PackagingProfileInput = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "flat_pack", "manual"]
 
 
 class PackageDimensionsPatch(BaseModel):
@@ -27,7 +27,7 @@ class DimensionSource(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     kind: Literal["image", "ocr", "group", "reference"]
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", description="ocr 必填本款原图内容摘要。")
-    asset_id: Identity | None = Field(default=None, description="image 或 ocr 必填本款原图 ID。")
+    asset_id: Identity | None = Field(default=None, description="image 填精读的本款原图或适用的商品规格图 ID，ocr 仅限本款绑定原图。")
     source_sku_id: Identity | None = Field(default=None, description="group 必填直接识别的同规格代表 SKU ID。")
 
     @model_validator(mode="after")
@@ -46,8 +46,13 @@ class ProductSkuFactsChange(BaseModel):
     product_dimensions: PackageDimensionsPatch | None = None
     dimension_source: DimensionSource | None = None
     product_dimension_basis: Annotated[str, Field(max_length=500)] | None = None
-    packaging_profile: PackagingProfileInput | None = None
+    packaging_profile: PackagingProfileInput | None = Field(
+        default=None, description="拆装、折叠等改变外形的发货方式用 flat_pack，保存本体但不按展开尺寸派生包装三边。"
+    )
     package_dimensions: PackageDimensionsPatch | None = None
+    package_image_asset_id: Identity | None = Field(
+        default=None, description="采用精读原图 SKU_PACKAGE 标注的整组单件包装三边，仅填图片 ID。保留申报来源，不改毛重。",
+    )
     name: str | None = None
     options: dict[str, str] | None = None
     barcode: str | None = None
@@ -62,6 +67,8 @@ class ProductSkuFactsChange(BaseModel):
             raise ValueError("至少提供一个要修改的资料字段，不接受 null。")
         if self.dimension_source and self.dimension_source.kind == "ocr" and self.package_dimensions:
             raise ValueError("本款原图 OCR 仅用于本体字段，实测发货包装请另行提交。")
+        if self.package_image_asset_id and self.package_dimensions and self.package_dimensions.model_fields_set - {"weight_kg"}:
+            raise ValueError("按原图填写包装三边时只传 package_image_asset_id，不同时手填边长。")
         if self.dimension_source and (not self.product_dimensions or not (self.product_dimension_basis or "").strip()):
             raise ValueError("指定本体来源时须同时提供 product_dimensions 和非空的 product_dimension_basis。")
         return self
@@ -100,6 +107,7 @@ class ProductSkuFactsUpdateResult(BaseModel):
     changed_count: int = Field(ge=0)
     sku_ids: list[Identity]
     derived_packages: dict[Identity, DerivedSkuPackageSummary] = Field(default_factory=dict)
+    labeled_packages: dict[Identity, dict[str, float]] = Field(default_factory=dict)
     package_warnings: dict[Identity, list[str]] = Field(default_factory=dict)
 
 

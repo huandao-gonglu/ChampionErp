@@ -1,4 +1,5 @@
 import { useListSessionsStore } from '@/stores/listSessions'
+import { useSkuOcrStore } from '@/stores/skuOcr'
 import { draftContextTitle, draftListTitle } from '@/utils/draftDisplayTitle'
 import {
   claimProducts as claimProductsApi,
@@ -107,6 +108,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
   } = runtime
 
   const sessions = useListSessionsStore()
+  const skuOcr = useSkuOcrStore()
   let productLoadSequence = 0
   async function loadProduct(item: Pick<ProductIndexItem, 'productId' | 'productFilePath'>) {
     const sequence = ++productLoadSequence
@@ -632,8 +634,13 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
       const result = await claimProductsApi(ids, targets)
       addLog(`已将 ${result.claimedCount} 个商品推到草稿箱，生成 ${result.draftCount} 份草稿。`)
       const failedIds = new Set(result.failures.map(item => item.productId))
-      if (result.claimedCount + failedIds.size !== ids.length) throw new Error('推送回执数量不一致，请先核对草稿箱。')
-      sessions.removeCompleted('products', ids.filter(id => !failedIds.has(id)))
+      const claimed = ids.filter(id => !failedIds.has(id))
+      if (result.claimedCount !== claimed.length || claimed.length + failedIds.size !== ids.length) {
+        throw new Error('推送回执数量不一致，请先核对草稿箱。')
+      }
+      sessions.removeCompleted('products', claimed)
+      // 直接从采集箱推送时可能从未打开过商品编辑器。多个站点共用同一份原图。
+      for (const id of claimed) skuOcr.enqueue(id)
       if (result.failures.length) {
         setError(`已生成 ${result.draftCount} 份草稿；${result.failures.length} 个商品失败：${result.failures.map((item) => `${item.productId}：${item.error}`).join('；')}`)
         return false

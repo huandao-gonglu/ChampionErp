@@ -811,3 +811,142 @@ test("西里尔词边界、发货地抗污染、API 路由校验与跨币种合�
   assert.equal(refreshedDom.origin, "china_global");
   assert.equal(refreshedDom.deliveryDays, 24);
 });
+
+test("Ozon 详情页 webBestSeller 跟卖数、最低跟卖价、新版 webCurrentSeller 店铺名与 SSR data-state 前缀解析", () => {
+  // 1. 模拟真实 Ozon SSR DOM：<div id="state-webBestSeller-..." data-state="..."> 与 state-webCurrentSeller-...
+  const bestSellerStateJson = JSON.stringify({
+    textRs: [
+      { type: "textGray", content: "来自其他卖家" },
+      { type: "newLine" },
+      { type: "textMediumBold", content: "从 560,73\u2009¥" },
+    ],
+    count: "6",
+    modalLink: "/modal/otherOffersFromSellers?product_id=3634042463&sort=price",
+    params: { mode: "cheaperOrFasterWithModal", popoverPlacement: "top", popoverText: "" },
+  });
+  const currentSellerStateJson = JSON.stringify({
+    header: { title: { text: "商店" } },
+    sellerCell: {
+      centerBlock: {
+        title: { text: "Электронная оптовая..." },
+        subtitle: { text: "转到" },
+      },
+      common: {
+        action: { link: "https://www.ozon.ru/seller/elektronnaya-optovaya-torgovlya-3143507/" },
+      },
+    },
+  });
+
+  const mockDoc = {
+    querySelectorAll(selector) {
+      if (selector === 'script[id^="state-"]') return [];
+      if (selector === "[data-state]") {
+        return [
+          {
+            id: "state-webBestSeller-4993840-default-1",
+            getAttribute(name) {
+              if (name === "id") return this.id;
+              if (name === "data-state") return bestSellerStateJson;
+              return null;
+            },
+          },
+          {
+            id: "state-webCurrentSeller-7772769-default-1",
+            getAttribute(name) {
+              if (name === "id") return this.id;
+              if (name === "data-state") return currentSellerStateJson;
+              return null;
+            },
+          },
+        ];
+      }
+      return [];
+    },
+  };
+
+  const ssrStates = Parser.extractSsrWidgetStates(mockDoc);
+  assert.ok("webBestSeller-4993840-default-1" in ssrStates, "data-state 应剥离 state- 前缀");
+  assert.ok("webCurrentSeller-7772769-default-1" in ssrStates);
+
+  const detail = Parser.parseDetailWidgetStates(ssrStates, {
+    sku: "3634042463",
+    url: "https://www.ozon.ru/product/3634042463/",
+  });
+  assert.ok(detail);
+  assert.equal(detail.sellerName, "Электронная оптовая...");
+  assert.equal(detail.otherSellersCount, 6);
+  assert.equal(detail.otherSellersMinPrice, 560.73);
+  assert.equal(detail.otherSellersCurrency, "CNY");
+  assert.equal(detail.otherSellersHasCheaper, false, "主坑位「来自其他卖家」不得误判为有更低价");
+
+  // 2. 非主坑位：「更便宜还是更快」
+  const cheaperDetail = Parser.parseDetailWidgetStates(
+    {
+      "webBestSeller-4993840-default-1": JSON.stringify({
+        textRs: [
+          { type: "textGray", content: "更便宜还是更快" },
+          { type: "newLine" },
+          { type: "textMediumBold", content: "从 544,63\u2009¥" },
+        ],
+        count: "5",
+        modalLink: "/modal/otherOffersFromSellers?product_id=4432073576&sort=price",
+      }),
+    },
+    { sku: "4432073576", url: "https://www.ozon.ru/product/4432073576/" }
+  );
+  assert.equal(cheaperDetail.otherSellersCount, 5);
+  assert.equal(cheaperDetail.otherSellersMinPrice, 544.63);
+  assert.equal(cheaperDetail.otherSellersCurrency, "CNY");
+  assert.equal(cheaperDetail.otherSellersHasCheaper, true);
+
+  // 3. 防误判：非跟卖含义的 webBestSeller 不得输出跟卖数
+  const unrelatedBest = Parser.extractOtherSellersFromState(
+    { title: "Бестселлер #1", count: "1" },
+    { requireMarker: true }
+  );
+  assert.equal(unrelatedBest.count, null);
+
+  // 4. DOM 文本兜底解析（多行/单行、中文/俄文、旧后缀格式）
+  assert.deepEqual(
+    Parser.extractOtherSellersFromText("来自其他卖家\n从 560,73\u2009¥\n6", { requireMarker: true }),
+    { count: 6, minPrice: 560.73, minPriceCurrency: "CNY", hasCheaperOrFaster: false }
+  );
+  assert.deepEqual(
+    Parser.extractOtherSellersFromText("更便宜还是更快\n从 544,63\u2009¥\n5", { requireMarker: true }),
+    { count: 5, minPrice: 544.63, minPriceCurrency: "CNY", hasCheaperOrFaster: true }
+  );
+  assert.deepEqual(
+    Parser.extractOtherSellersFromText("来自其他卖家 从 560,73 ¥ 6", { requireMarker: true }),
+    { count: 6, minPrice: 560.73, minPriceCurrency: "CNY", hasCheaperOrFaster: false }
+  );
+  assert.deepEqual(
+    Parser.extractOtherSellersFromText("От других продавцов\nот 5 490 ₽\n12", { requireMarker: true }),
+    { count: 12, minPrice: 5490, minPriceCurrency: "RUB", hasCheaperOrFaster: false }
+  );
+  assert.deepEqual(
+    Parser.extractOtherSellersFromText("Есть дешевле\nот 4 990 ₽\n3", { requireMarker: true }),
+    { count: 3, minPrice: 4990, minPriceCurrency: "RUB", hasCheaperOrFaster: true }
+  );
+  assert.equal(
+    Parser.extractOtherSellersFromText("Есть дешевле: 7 продавцов", { requireMarker: false }).count,
+    7
+  );
+
+  // 5. mergeProductData 与 buildFavoriteRecord 保留跟卖数与最低跟卖价
+  const merged = Parser.mergeProductData(detail, {
+    sku: "3634042463",
+    source: "dom_detail",
+    sellerName: "",
+    otherSellersCount: null,
+    otherSellersMinPrice: null,
+    otherSellersCurrency: "",
+    otherSellersHasCheaper: false,
+  });
+  assert.equal(merged.sellerName, "Электронная оптовая...");
+  assert.equal(merged.otherSellersCount, 6);
+  assert.equal(merged.otherSellersMinPrice, 560.73);
+  const fav = Parser.buildFavoriteRecord(merged);
+  assert.equal(fav.otherSellersCount, 6);
+  assert.equal(fav.otherSellersMinPrice, 560.73);
+  assert.equal(fav.otherSellersCurrency, "CNY");
+});

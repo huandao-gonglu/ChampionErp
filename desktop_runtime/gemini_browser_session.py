@@ -11,12 +11,17 @@ from . import browser_ai_runtime
 from .operation import check_cancellation
 
 LOGIN_WAIT_SECONDS = 300
+LOGIN_SETTLE_SECONDS = 3.0
 
 
 class CanvasPreparationTimeout(TimeoutError):
     """等待登录或会话空闲超时，尚未提交本次修图。"""
     code = "CANVAS_REQUEST_NOT_SENT"
     outcome_unknown = False
+
+
+class CanvasLoginTimeout(CanvasPreparationTimeout):
+    """显示验证页后仍未完成验证，与等待浏览器空闲超时区分。"""
 
 
 class CanvasLoginRequired(RuntimeError):
@@ -104,6 +109,7 @@ _AUTH_SCRIPT = r"""(() => {
     return {
         signedIn,
         restricted,
+        signInPrompt: signIn && !challenge && !onGoogleAuth,
         loginRequired: !restricted && (challenge || onGoogleAuth || signIn),
         email,
         name,
@@ -129,6 +135,10 @@ def _auth_state(cdp) -> str:
             return "signed_in"
         if value.get("restricted"):
             return "restricted"
+        if value.get("redirecting"):
+            return "redirecting"
+        if value.get("signInPrompt"):
+            return "sign_in_prompt"
         if value.get("loginRequired"):
             return "login_required"
     return "loading"
@@ -138,21 +148,71 @@ def _wait_auth_state(
     cdp, timeout: float, *, wait_for_login: bool = False,
 ) -> str:
     deadline = time.monotonic() + timeout
+    pending_state = ""
+    pending_since = 0.0
     while True:
         check_cancellation()
         state = _auth_state(cdp)
         check_cancellation()
-        if state == "signed_in" or (state in {"login_required", "restricted"} and not wait_for_login):
+        if state == "signed_in" or (state == "restricted" and not wait_for_login):
             return state
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        # 分享页刚载入时可能先显示登录链接，再恢复账号头像。只接受连续稳定的登录提示。
+        if state != pending_state:
+            pending_state, pending_since = state, now
+        if not wait_for_login and state in {"sign_in_prompt", "login_required"} and now - pending_since >= LOGIN_SETTLE_SECONDS:
+            return state
+        if now >= deadline:
             if wait_for_login:
                 if state == "restricted":
                     raise CanvasAccountRestricted("当前 Google 账号仍处于受限状态，请先在 Google 账号页面解除限制后再试。")
-                raise CanvasPreparationTimeout("等待 Google 登录超时，本次尚未发送修图请求；登录后可重新执行。")
+                raise CanvasLoginTimeout("等待 Google 登录超时，本次尚未发送修图请求。登录后可重新执行。")
             raise RuntimeError("Gemini 页面未能完成加载，请检查网络和代理；本次尚未发送修图请求。")
-        if wait_for_login and state in {"login_required", "loading"}:
+        if state == "redirecting" or (wait_for_login and state in {"login_required", "loading"}):
             request('recover_login', page=cdp.id, expression=_AUTH_SCRIPT)
         time.sleep(0.5)
+
+
+def _confirm_login(page, state: str, *, allow_interactive: bool, visible: bool, show_restriction: bool) -> bool:
+    if state == "signed_in":
+        return visible
+    if state == "restricted" and not show_restriction:
+        raise CanvasAccountRestricted("当前 Google 账号被限制访问 Gemini，请在设置中查看限制或前往 Google 账号页面处理。")
+    if not allow_interactive:
+        raise CanvasLoginRequired("当前 Google 账号需要登录或完成验证，请重新登录。")
+    if not visible:
+        page.show()
+    _wait_auth_state(page, LOGIN_WAIT_SECONDS, wait_for_login=True)
+    return True
+
+
+def _check_page_login(
+    page, url: str, login_url: str, timeout: int, *, force_login: bool, visible: bool, allow_interactive: bool,
+) -> None:
+    if visible:
+        _wait_auth_state(page, LOGIN_WAIT_SECONDS, wait_for_login=True)
+    else:
+        state = _wait_auth_state(page, timeout)
+        # 仅普通登录提示允许转到 Google 官方入口。验证码、受限页保留在原页。
+        if state == "sign_in_prompt" and not force_login:
+            request("navigate", page=page.id, url=login_url)
+            state = _wait_auth_state(page, timeout)
+        elif state == "signed_in" and not force_login:
+            return
+        visible = _confirm_login(
+            page, state, allow_interactive=allow_interactive, visible=False, show_restriction=force_login,
+        )
+
+    current = urlsplit(browser_ai_runtime._evaluate(page, "location.href"))
+    wanted = urlsplit(url)
+    if (current.netloc, current.path) != (wanted.netloc, wanted.path):
+        request("navigate", page=page.id, url=url)
+        visible = _confirm_login(
+            page, _wait_auth_state(page, timeout), allow_interactive=allow_interactive,
+            visible=visible, show_restriction=force_login,
+        )
+    if visible:
+        page.hide()
 
 
 @contextmanager
@@ -164,9 +224,9 @@ def connect_gemini_page(
     force_login: bool = False,
     allow_interactive: bool = True,
     warm_page_id: str = "",
+    fresh: bool = False,
+    new_account: bool = False,
 ):
-    if force_login and not allow_interactive:
-        raise CanvasLoginRequired("当前 Google 账号需要重新登录。")
     url = browser_ai_runtime.browser_ai_url(model)
     open_kwargs = {
         'kind': 'gemini',
@@ -175,41 +235,27 @@ def connect_gemini_page(
         'proxy': normalize_browser_proxy(model.get('browser_proxy')),
         'timeout': timeout,
     }
+    login_url = 'https://accounts.google.com/ServiceLogin?continue=' + quote(url, safe='')
     if force_login:
-        open_kwargs['initial_url'] = 'https://accounts.google.com/ServiceLogin?continue=' + quote(url, safe='')
-        open_kwargs['show'] = True
+        open_kwargs['initial_url'] = login_url
+        open_kwargs['show'] = new_account and allow_interactive
+    if fresh:
+        open_kwargs['fresh'] = True
     page_id = request('open', **open_kwargs)
     page = EmbeddedPage(page_id)
-    page.reused_warm = bool(warm_page_id and not force_login and page_id == warm_page_id)
-    # 命中热复用页面时跳过冗余登录探测，交由调用方做单次轻量 Canvas 通道探针（失败自动回退完整检测）。
-    auth_state = "signed_in"
-    if not page.reused_warm and not force_login:
-        auth_state = _wait_auth_state(page, timeout)
-    if not page.reused_warm and (force_login or auth_state != 'signed_in'):
-        if not allow_interactive:
-            try:
-                request('close', page=page_id)
-            except Exception:
-                pass
-            if auth_state == 'restricted':
-                raise CanvasAccountRestricted(
-                    "当前 Google 账号被 Google 限制访问 Gemini，请在设置中点击「重新登录」查看或前往 Google 账号页面解除限制。"
-                )
-            raise CanvasLoginRequired("当前 Google 账号未登录或登录已过期，请重新登录。")
-        if not force_login:
-            page.show()
-        _wait_auth_state(page, LOGIN_WAIT_SECONDS, wait_for_login=True)
-        current = urlsplit(browser_ai_runtime._evaluate(page, 'location.href'))
-        wanted = urlsplit(url)
-        if (current.netloc, current.path) != (wanted.netloc, wanted.path):
-            request('navigate', page=page_id, url=url)
-            _wait_auth_state(page, LOGIN_WAIT_SECONDS, wait_for_login=True)
-        page.hide()
+    page.reused_warm = bool(warm_page_id and not (force_login or fresh) and page_id == warm_page_id)
+    prepared = False
     try:
+        if not page.reused_warm:
+            _check_page_login(
+                page, url, login_url, timeout, force_login=force_login,
+                visible=bool(open_kwargs.get("show")), allow_interactive=allow_interactive,
+            )
+        prepared = True
         yield page
     finally:
         # 401 等需立即废弃的页面显式关闭，避免留在空闲池被下一次请求复用；超时/断连等失活页面交由桌面 finish 处理。
-        if getattr(page, 'close_on_exit', False):
+        if not prepared or getattr(page, 'close_on_exit', False):
             try:
                 request('close', page=page_id)
             except Exception:
@@ -221,4 +267,7 @@ def connect_gemini_page(
                 pass
 
 
-__all__ = ["CanvasAccountRestricted", "CanvasLoginRequired", "CanvasPreparationTimeout", "connect_gemini_page"]
+__all__ = [
+    "CanvasAccountRestricted", "CanvasLoginRequired", "CanvasLoginTimeout", "CanvasPreparationTimeout",
+    "connect_gemini_page",
+]

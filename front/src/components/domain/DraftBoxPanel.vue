@@ -12,6 +12,7 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import { useAiChatStore } from '@/stores/aiChat'
+import { useSkuOcrStore } from '@/stores/skuOcr'
 import { useAiPageContext } from '@/composables/useAiPageContext'
 import DraftLanguageSelect from '@/components/domain/DraftLanguageSelect.vue'
 import DraftMarketSelect from '@/components/domain/DraftMarketSelect.vue'
@@ -52,6 +53,13 @@ const { search, events, reset, refresh, pending, locked, table, session, page, p
   scope: draftScope, prep: prepFilter, counts: scopeCounts, preparation: prepCounts, rows: draftRows, ids: selectedDraftIds, selected: selectedDrafts,
 } = useCatalogPage<DraftIndexItem>('drafts', draftIdOf, () => !props.hidden && !props.loading)
 const aiIds = computed(() => locked.value || selectedDraftIds.value.length > 1000 ? [] : [...selectedDraftIds.value])
+const skuOcr = useSkuOcrStore()
+// 已有草稿可以直接勾选交给 AI。只处理新进入勾选范围的商品，翻页和刷新不重复排队。
+watch(() => new Set(selectedDrafts.value.map(row => row.sourceProductId || row.productId)), (ids, previous) => {
+  for (const id of ids) {
+    if (id && !previous.has(id)) skuOcr.enqueue(id)
+  }
+})
 const localError = ref('')
 const importFileInput = ref<HTMLInputElement | null>(null)
 const copiedDraftId = ref('')

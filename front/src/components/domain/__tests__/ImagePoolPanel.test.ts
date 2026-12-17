@@ -25,6 +25,31 @@ function image(id: string): ImageAsset {
 }
 
 describe('ImagePoolPanel', () => {
+  it('图片和视频使用同一网格，视频按名称和来源筛选，不参与图片选择或发布', async () => {
+    const wrapper = mount(ImagePoolPanel, {
+      props: {
+        productId: 'p', images: [image('a')], loading: false,
+        videos: [{ id: 'v', filename: '实拍.mp4', width: 1920, height: 1080, duration: 25, size_bytes: 600000, fps: 25, codec: 'h264' }],
+      },
+      global: { stubs: { Teleport: true } },
+    })
+    const card = wrapper.get('[data-video-id="v"]')
+    expect(card.element.parentElement).toBe(wrapper.get('[data-image-id="a"]').element.parentElement)
+    expect(card.find('input[type="checkbox"]').exists()).toBe(false)
+    expect(card.text()).toContain('00:25')
+    await wrapper.get('[aria-label="图片用途"]').setValue('unlinked')
+    expect(wrapper.find('[data-video-id]').exists()).toBe(false)
+    await wrapper.get('[aria-label="素材来源"]').setValue('video')
+    expect(wrapper.find('[data-image-id]').exists()).toBe(false)
+    expect(wrapper.get('[data-video-id]').text()).toContain('实拍.mp4')
+    await wrapper.get('[aria-label="搜索素材"]').setValue('其他')
+    expect(wrapper.find('[data-video-id]').exists()).toBe(false)
+    await wrapper.get('[aria-label="搜索素材"]').setValue('实拍.MP4')
+    expect(wrapper.find('[data-video-id]').exists()).toBe(true)
+    await wrapper.setProps({ videos: [] })
+    expect(wrapper.get<HTMLSelectElement>('[aria-label="素材来源"]').element.value).toBe('all')
+  })
+
   it('网页填写修图要求，确认生成才打开桌面并可恢复所选素材和要求', async () => {
     setOperationAvailability({ delegated_use_cases: [], desktop_use_cases: ['image.translate'], desktop_reason: '需要本机', blocked_use_cases: {} })
     const options = { attachTo: document.body, props: { images: [image('a'), image('b')], loading: false }, global: { stubs: { Teleport: true } } }

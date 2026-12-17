@@ -68,6 +68,7 @@ class CanvasAccountSummary(TypedDict, total=False):
     last_error: str
     cooldown_seconds: int
     busy: bool
+    preview_cached: bool
 
 
 class CanvasAccountStatus(TypedDict):

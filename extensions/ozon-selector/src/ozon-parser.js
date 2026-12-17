@@ -137,7 +137,10 @@
   const MM_UNIT_RE = /(?:^|[^a-zа-яё])(?:mm(?![a-z])|мм(?![а-яё]))|毫米/i;
   const M_UNIT_RE = /(?:^|[^a-zа-яё])(?:m(?![a-z])|м(?![а-яё]))/i;
   const NO_REVIEWS_RE = /(?:нет\s+отзыв(?:ов|а)?|без\s+отзыв(?:ов)?|ещ[её]\s+нет\s+отзыв(?:ов)?|没有评论|暂无评论|没有评价|暂无评价|no\s+reviews|(?:^|[^\d])0\s*(?:条)?\s*(?:отзыв(?:ов)?|оцен(?:ок|ки)|reviews?|评价|评论))/i;
-  const SELLER_LABEL_STOP_RE = /^(?:магазин|продавец|о\s+магазине|перейти|подписаться|подписчик[а-яё]*|заказ[а-яё]*|чат|написать|商店|店铺|卖家|商家|关于商店|转到|关注|订阅|订阅者|订单|聊.*|联系.*|\d+(?:[.,]\d+)?\s*[kк万]?|\d+(?:[.,]\d+)?\s*(?:订阅者|подписчик[а-яё]*|заказ[а-яё]*|订单))$/i;
+  const SELLER_LABEL_STOP_RE = /^(?:магазин|продавец|о\s+магазине|перейти(?:\s+в\s+магазин)?|подписаться|подписчик[а-яё]*|заказ[а-яё]*|чат|написать|商店|店铺|卖家|商家|关于商店|转到|去商店|进入店铺|关注|订阅|订阅者|订单|聊.*|联系.*|\d+(?:[.,]\d+)?\s*[kк万]?|\d+(?:[.,]\d+)?\s*(?:订阅者|подписчик[а-яё]*|заказ[а-яё]*|订单))$/i;
+  const OTHER_SELLERS_CONTEXT_RE = /(?:来自其他卖家|其他卖家|更便宜还是更快|更便宜|других\s+продавц|есть\s+дешевле|дешевле\s+или\s+быстрее|другие\s+продавц|предложен|other\s+sellers?|cheaper\s+or\s+faster|from\s+other\s+sellers?)/i;
+  const OTHER_SELLERS_CHEAPER_RE = /(?:更便宜|есть\s+дешевле|дешевле\s+или\s+быстрее|\bcheaper\b(?![A-Z]))/i;
+  const OTHER_SELLERS_EXPLICIT_COUNT_RE = /(\d+)\s*(?:продав(?:ц|е|о)[а-яё]*|предложен[а-яё]*|маг(?:аз[а-яё]*)?|个其他卖家|个卖家|家商店|家店铺|位卖家|家跟卖|sellers?|offers?)/i;
   const TECHNICAL_JSON_KEYS = new Set([
     "image",
     "images",
@@ -771,9 +774,132 @@
     return true;
   }
 
+  function parsePositiveIntCount(raw) {
+    if (typeof raw === "number" && Number.isInteger(raw) && raw > 0 && raw < 100000) {
+      return raw;
+    }
+    const text = cleanSpaces(String(raw ?? ""));
+    if (!/^\d{1,5}$/.test(text)) return null;
+    const num = Number(text);
+    return Number.isInteger(num) && num > 0 ? num : null;
+  }
+
+  function extractOtherSellersFromText(rawText, options = {}) {
+    const empty = { count: null, minPrice: null, minPriceCurrency: "", hasCheaperOrFaster: false };
+    const text = String(rawText || "");
+    const flat = cleanSpaces(text);
+    if (!flat) return empty;
+    const hasContext = OTHER_SELLERS_CONTEXT_RE.test(flat);
+    if (options.requireMarker && !hasContext) {
+      return empty;
+    }
+
+    let count = null;
+    const explicitMatch = flat.match(OTHER_SELLERS_EXPLICIT_COUNT_RE);
+    if (explicitMatch) {
+      count = parsePositiveIntCount(explicitMatch[1]);
+    }
+    if (count === null) {
+      const lines = text
+        .split(/\r?\n+/)
+        .map((line) => cleanSpaces(line))
+        .filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const lineNum = parsePositiveIntCount(lines[i]);
+        if (lineNum !== null) {
+          count = lineNum;
+          break;
+        }
+      }
+    }
+    if (count === null) {
+      const tailAfterCurrency = flat.match(/(?:[¥￥₽$€]|руб\.?|rub|cny)\s+(\d{1,5})\s*$/i);
+      if (tailAfterCurrency) {
+        count = parsePositiveIntCount(tailAfterCurrency[1]);
+      }
+    }
+
+    const priceParsed = parsePricesFromText(flat);
+    const firstPrice = priceParsed.matches.length ? priceParsed.matches[0] : null;
+    return {
+      count,
+      minPrice: firstPrice ? firstPrice.value : null,
+      minPriceCurrency: firstPrice ? firstPrice.currency : "",
+      hasCheaperOrFaster: OTHER_SELLERS_CHEAPER_RE.test(flat),
+    };
+  }
+
+  function extractOtherSellersFromState(state, options = {}) {
+    const empty = { count: null, minPrice: null, minPriceCurrency: "", hasCheaperOrFaster: false };
+    if (!state || typeof state !== "object") return empty;
+    const linkHint = [
+      state.modalLink,
+      state.link,
+      state.url,
+      state.action?.link,
+      state.params?.mode,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const hasOfferLinkHint = /(?:otherOffers|otherSellers|cheaperOrFaster)/i.test(linkHint);
+    const hasOfferArray = Array.isArray(state.sellers) || Array.isArray(state.offers);
+
+    const displayParts = [];
+    if (Array.isArray(state.textRs)) {
+      for (const item of state.textRs) {
+        if (!item || typeof item !== "object") continue;
+        if (item.type === "newLine") continue;
+        const part = extractRichText(item);
+        if (part) displayParts.push(part);
+      }
+    }
+    for (const field of [state.title, state.subtitle, state.text, state.label]) {
+      const part = extractRichText(field);
+      if (part) displayParts.push(part);
+    }
+    const fallbackStrings = displayParts.length ? displayParts : collectStrings(state);
+    const joinedLines = fallbackStrings.join("\n");
+    const joinedFlat = cleanSpaces(joinedLines);
+    const hasContext = hasOfferLinkHint || hasOfferArray || OTHER_SELLERS_CONTEXT_RE.test(joinedFlat);
+    if (options.requireMarker && !hasContext) {
+      return empty;
+    }
+
+    let count = null;
+    for (const raw of [state.count, state.sellersCount, state.offersCount, state.otherSellersCount, state.totalCount]) {
+      const parsed = parsePositiveIntCount(raw);
+      if (parsed !== null) {
+        count = parsed;
+        break;
+      }
+    }
+    if (count === null && Array.isArray(state.sellers) && state.sellers.length > 0) {
+      count = state.sellers.length;
+    }
+    if (count === null && Array.isArray(state.offers) && state.offers.length > 0) {
+      count = state.offers.length;
+    }
+
+    const textInfo = extractOtherSellersFromText(joinedLines, { requireMarker: false });
+    if (count === null) {
+      count = textInfo.count;
+    }
+
+    return {
+      count,
+      minPrice: textInfo.minPrice,
+      minPriceCurrency: textInfo.minPriceCurrency,
+      hasCheaperOrFaster: textInfo.hasCheaperOrFaster,
+    };
+  }
+
   function extractSellerNameFromState(state) {
     if (!state || typeof state !== "object") return "";
     const directCandidates = [
+      state.sellerCell?.centerBlock?.title,
+      state.sellerCell?.title,
+      state.sellerCell?.name,
+      state.cell?.centerBlock?.title,
       state.name,
       state.sellerName,
       state.sellerTitle,
@@ -805,9 +931,9 @@
         for (const item of cur) queue.push(item);
         continue;
       }
-      const linkStr = String(cur.link || cur.href || cur.url || cur.action?.link || "");
+      const linkStr = String(cur.link || cur.href || cur.url || cur.action?.link || cur.common?.action?.link || "");
       if (/\/seller\//i.test(linkStr)) {
-        for (const f of [cur.name, cur.title, cur.text, cur.textRs, cur.label]) {
+        for (const f of [cur.centerBlock?.title, cur.name, cur.title, cur.text, cur.textRs, cur.label]) {
           const text = extractRichText(f);
           if (isLikelySellerName(text)) return text;
         }
@@ -1169,6 +1295,9 @@
       attributes: {},
       sellerName: "",
       otherSellersCount: null,
+      otherSellersMinPrice: null,
+      otherSellersCurrency: "",
+      otherSellersHasCheaper: false,
       deliveryText: "",
       origin: "unknown",
       originLabel: "未明确",
@@ -1304,13 +1433,20 @@
         if (name && !detail.sellerName) detail.sellerName = name;
       }
 
-      if (/^web(?:otheroffers|othersellers|cheapestoffer)(?:-|$)/i.test(lowerKey)) {
-        const text = collectStrings(state).join(" ");
-        const sellerCountMatch = text.match(/(\d+)\s*(?:продав|предложен|маг|个其他卖家|个卖家|家商店)/i);
-        if (sellerCountMatch) {
-          detail.otherSellersCount = Number(sellerCountMatch[1]);
-        } else if (Array.isArray(state.sellers)) {
-          detail.otherSellersCount = state.sellers.length;
+      if (/^web(?:bestseller|otheroffers|othersellers|cheapestoffer)(?:-|$)/i.test(lowerKey)) {
+        const isBestSellerWidget = /^webbestseller(?:-|$)/i.test(lowerKey);
+        const parsedOther = extractOtherSellersFromState(state, { requireMarker: isBestSellerWidget });
+        if (parsedOther.count !== null) {
+          detail.otherSellersCount = parsedOther.count;
+        }
+        if (parsedOther.minPrice !== null) {
+          detail.otherSellersMinPrice = parsedOther.minPrice;
+          if (parsedOther.minPriceCurrency) {
+            detail.otherSellersCurrency = parsedOther.minPriceCurrency;
+          }
+        }
+        if (parsedOther.hasCheaperOrFaster) {
+          detail.otherSellersHasCheaper = true;
         }
       }
 
@@ -1543,6 +1679,9 @@
       attributes: { ...(base.attributes || {}), ...(incoming.attributes || {}) },
       sellerName: incoming.sellerName || base.sellerName || "",
       otherSellersCount: incoming.otherSellersCount ?? base.otherSellersCount ?? null,
+      otherSellersMinPrice: incoming.otherSellersMinPrice ?? base.otherSellersMinPrice ?? null,
+      otherSellersCurrency: incoming.otherSellersCurrency || base.otherSellersCurrency || "",
+      otherSellersHasCheaper: Boolean(incoming.otherSellersHasCheaper || base.otherSellersHasCheaper),
     };
   }
 
@@ -1664,7 +1803,8 @@
     }
     const dataStateEls = doc.querySelectorAll("[data-state]");
     for (const el of dataStateEls) {
-      const widgetName = el.getAttribute("data-widget") || el.id || "";
+      const rawKey = el.getAttribute("data-widget") || el.getAttribute("id") || el.id || "";
+      const widgetName = String(rawKey).replace(/^state-/, "");
       const raw = el.getAttribute("data-state") || "";
       if (widgetName && raw) {
         widgetStates[widgetName] = raw;
@@ -1761,6 +1901,9 @@
       images,
       sellerName: String(product?.sellerName || existing?.sellerName || ""),
       otherSellersCount: product?.otherSellersCount ?? existing?.otherSellersCount ?? null,
+      otherSellersMinPrice: product?.otherSellersMinPrice ?? existing?.otherSellersMinPrice ?? null,
+      otherSellersCurrency: String(product?.otherSellersCurrency || existing?.otherSellersCurrency || ""),
+      otherSellersHasCheaper: Boolean(product?.otherSellersHasCheaper ?? existing?.otherSellersHasCheaper),
       weight_kg: String(product?.weight_kg || existing?.weight_kg || ""),
       dimensions:
         product?.dimensions && Object.keys(product.dimensions).length
@@ -1848,6 +1991,9 @@
     parseRating,
     hasNoReviewsText,
     isLikelySellerName,
+    extractSellerNameFromState,
+    extractOtherSellersFromText,
+    extractOtherSellersFromState,
     parseWeightToKg,
     parseDimensionToCm,
     parseDimensionTriplet,

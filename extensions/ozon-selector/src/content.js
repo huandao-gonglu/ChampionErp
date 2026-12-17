@@ -640,22 +640,43 @@
     return out;
   }
 
+  function extractSellerNameFromAnchor(a) {
+    if (!a) return "";
+    const titleAttr = Parser.cleanSpaces(a.getAttribute("title") || "");
+    if (Parser.isLikelySellerName(titleAttr)) return titleAttr;
+    const rawLines = String(a.innerText || a.textContent || "")
+      .split(/\r?\n+/)
+      .map((s) => Parser.cleanSpaces(s).replace(/(?:去商店|转到|进入店铺|перейти\s+в\s+магазин)$/i, "").trim())
+      .filter(Boolean);
+    for (const line of rawLines) {
+      if (Parser.isLikelySellerName(line)) return line;
+    }
+    return "";
+  }
+
   function extractSellerNameFromDom() {
     const sellerEl = document.querySelector('[data-widget="webCurrentSeller"]');
-    if (!sellerEl) return "";
-    const links = sellerEl.querySelectorAll('a[href*="/seller/"]');
-    for (const a of links) {
-      const titleAttr = Parser.cleanSpaces(a.getAttribute("title") || "");
-      if (Parser.isLikelySellerName(titleAttr)) return titleAttr;
-      const text = Parser.cleanSpaces(a.textContent || "");
-      if (Parser.isLikelySellerName(text)) return text;
+    if (sellerEl) {
+      const links = sellerEl.querySelectorAll('a[href*="/seller/"]');
+      for (const a of links) {
+        const candidate = extractSellerNameFromAnchor(a);
+        if (candidate) return candidate;
+      }
+      const lines = String(sellerEl.innerText || "")
+        .split(/\r?\n+/)
+        .map((s) => Parser.cleanSpaces(s))
+        .filter(Boolean);
+      for (const line of lines) {
+        if (Parser.isLikelySellerName(line)) return line;
+      }
     }
-    const lines = String(sellerEl.innerText || "")
-      .split(/\n+/)
-      .map((s) => Parser.cleanSpaces(s))
-      .filter(Boolean);
-    for (const line of lines) {
-      if (Parser.isLikelySellerName(line)) return line;
+    const fallbackLinks = document.querySelectorAll(
+      '[data-widget="webStickyColumn"] a[href*="/seller/"], [data-widget="webPdpGrid"] a[href*="/seller/"]'
+    );
+    for (const a of fallbackLinks) {
+      if (a.closest('header, footer, nav, [data-widget="paginator"], [data-champion-ozon-host]')) continue;
+      const candidate = extractSellerNameFromAnchor(a);
+      if (candidate) return candidate;
     }
     return "";
   }
@@ -777,11 +798,19 @@
     }
 
     const sellerName = extractSellerNameFromDom();
-    const otherOffersEl = document.querySelector(
-      '[data-widget="webOtherOffers"], [data-widget="webOtherSellers"], [data-widget="webCheapestOffer"]'
+    const otherOffersEls = document.querySelectorAll(
+      '[data-widget="webBestSeller"], [data-widget="webOtherOffers"], [data-widget="webOtherSellers"], [data-widget="webCheapestOffer"]'
     );
-    const otherOffersText = otherOffersEl ? Parser.cleanSpaces(otherOffersEl.innerText || "") : "";
-    const otherSellersMatch = otherOffersText.match(/(\d+)\s*(?:продав|предложен|маг|个其他卖家|个卖家|家商店)/i);
+    let otherSellersInfo = { count: null, minPrice: null, minPriceCurrency: "", hasCheaperOrFaster: false };
+    for (const el of otherOffersEls) {
+      const parsed = Parser.extractOtherSellersFromText(el.innerText || "", {
+        requireMarker: el.getAttribute("data-widget") === "webBestSeller",
+      });
+      if (parsed.count !== null || parsed.minPrice !== null) {
+        otherSellersInfo = parsed;
+        if (parsed.count !== null) break;
+      }
+    }
 
     const detail = {
       sku,
@@ -811,7 +840,10 @@
       deliveryText: originInfo.originReason,
       images: imgs,
       mainImage: imgs[0] || "",
-      otherSellersCount: otherSellersMatch ? Number(otherSellersMatch[1]) : null,
+      otherSellersCount: otherSellersInfo.count,
+      otherSellersMinPrice: otherSellersInfo.minPrice,
+      otherSellersCurrency: otherSellersInfo.minPriceCurrency || currency,
+      otherSellersHasCheaper: Boolean(otherSellersInfo.hasCheaperOrFaster),
       source: "dom_detail",
     };
     extractCharacteristicsFromDom(detail);
@@ -2419,6 +2451,13 @@
           (p.otherSellersCount !== null && p.otherSellersCount !== undefined
             ? `${p.otherSellersCount} 个其他卖家`
             : "未识别");
+    const otherMinPriceNum = p.otherSellersMinPrice !== null && p.otherSellersMinPrice !== undefined
+      ? Number(p.otherSellersMinPrice)
+      : null;
+    const sellerSubHtml =
+      otherMinPriceNum !== null && Number.isFinite(otherMinPriceNum) && otherMinPriceNum > 0
+        ? `<div style="font-size:10px;color:var(--ce-text-muted);margin-top:1px;font-weight:500;">${p.otherSellersHasCheaper ? "有更低/更快" : "其他卖家最低"} ${escapeHtml(Parser.formatPrice(otherMinPriceNum, p.otherSellersCurrency || activeCurrency))}</div>`
+        : "";
     const offers = Array.isArray(favRecord?.matchedOffers) ? favRecord.matchedOffers : [];
     const offersHtml = offers.length
       ? `<div class="ce-group">
@@ -2437,7 +2476,7 @@
         <div class="ce-detail-kv"><span>当前售价 (${escapeHtml(activeCurrency)})${priceLabelSuffix}</span><b style="color:var(--ce-primary-700);">${escapeHtml(priceDisplay)}</b>${priceSubHtml}</div>
         <div class="ce-detail-kv" title="${escapeHtml(p.originReason || p.deliveryText || "")}"><span>发货地 / 时效</span><b>${escapeHtml(p.originLabel)}${deliveryDaysLabel ? ` · ${deliveryDaysLabel}` : ""}</b></div>
         <div class="ce-detail-kv"><span>评分 / 评论</span><b>${escapeHtml(ratingDisplay)}</b></div>
-        <div class="ce-detail-kv"><span>卖家 / 跟卖</span><b>${escapeHtml(sellerText)}</b></div>
+        <div class="ce-detail-kv"><span>卖家 / 跟卖</span><b>${escapeHtml(sellerText)}</b>${sellerSubHtml}</div>
         <div class="ce-detail-kv"><span>预估重量 / 尺寸</span><b>${escapeHtml(weightText)} · ${escapeHtml(dimText)}</b></div>
         <div class="ce-detail-kv"><span>已识别图片 / 参数</span><b>${(p.images || []).length} 张 · ${Object.keys(p.attributes || {}).length} 项</b></div>
       </div>

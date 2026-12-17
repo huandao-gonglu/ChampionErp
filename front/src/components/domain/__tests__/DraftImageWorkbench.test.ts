@@ -1,7 +1,9 @@
-import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, DOMWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computed, reactive, ref } from 'vue'
 import DraftImageWorkbench from '../DraftImageWorkbench.vue'
+import { apiClient } from '@/api/client'
+import { normalizeDraftDetail, toBackendDraftDetail } from '@/api/workflow/normalizers/product'
 import { createEmptyDraftDetail, createEmptyDraftProductContext } from '@/constants/initialState'
 import { setOperationAvailability } from '@/utils/desktop'
 import { launchDesktop } from '@/utils/desktopHandoff'
@@ -13,7 +15,7 @@ vi.mock('@/utils/desktopHandoff', () => ({ launchDesktop: vi.fn() }))
 
 enableAutoUnmount(afterEach)
 function button(wrapper: { findAll(selector: string): DOMWrapper<Element>[] }, text: string) { return wrapper.findAll('button').find(item => item.text() === text)! }
-function fixture() {
+function fixture(stubTeleport = true) {
   const images = ['common', 'red', 'pink', 'old', 'result'].map(id => ({ id, url: `/${id}.png`, path: '', previewUrl: '', origin: 'source', usage: 'detail', platforms: [], selected: true, isMain: false, status: 'ready', width: 800, height: 800 } as ImageAsset))
   const product = reactive(createEmptyDraftProductContext())
   product.skuItems = ['red', 'pink', 'red'].map((id, index) => ({ id: `sku${index}`, name: `${id}款`, image_asset_id: id, active: true } as typeof product.skuItems[number]))
@@ -27,7 +29,7 @@ function fixture() {
     start: vi.fn(), resumeTranslation: vi.fn(), resumeImageSet: vi.fn(), add: vi.fn(), upload: vi.fn(), confirmKeep: vi.fn(), resetOriginal: vi.fn(), remove: vi.fn(), reorder: vi.fn(), undo: vi.fn(), redo: vi.fn(),
     planSet: vi.fn(), generateSet: vi.fn(), applySet: vi.fn(),
   }
-  const wrapper = mount(DraftImageWorkbench, { attachTo: document.body, props: { draft, productContext: product, loading: false, controller }, global: { stubs: { Teleport: true } } })
+  const wrapper = mount(DraftImageWorkbench, { attachTo: document.body, props: { draft, productContext: product, loading: false, controller }, global: { stubs: { Teleport: stubTeleport } } })
   return { wrapper, draft, product, images, controller, busy, batch }
 }
 
@@ -403,5 +405,217 @@ describe('草稿图片 V2 工作台', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="missing-sku-banner"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="missing-sku-card-clear"]')).toHaveLength(0)
+  })
+})
+
+async function videoFixture(ids = ['a', 'b']) {
+  const env = fixture(false)
+  const { wrapper, draft, product } = env
+  draft.platform = 'yandex'
+  draft.platforms = ['yandex']
+  product.productId = 'p'
+  product.videoPool = ids.map(id => ({
+    id, filename: id + '.mp4', width: 1080, height: 1920, size_bytes: 600000, duration: 25, fps: 25, codec: 'h264',
+  }))
+  const common = (id: string) => wrapper.get<HTMLInputElement>(`input[aria-label="随商品发布 ${id}.mp4"]`)
+  const own = (id: string) => dialog().get<HTMLInputElement>(`input[aria-label="选用视频 ${id}.mp4"]`)
+  const press = async (name: string) => {
+    await button(wrapper, name).trigger('click')
+    await flushPromises()
+  }
+  const dialog = () => new DOMWrapper(document.body).get('dialog[open]')
+  const inDialog = async (name: string) => {
+    await button(dialog(), name).trigger('click')
+    await flushPromises()
+  }
+  await flushPromises()
+  return { ...env, common, own, press, dialog, inDialog }
+}
+
+describe('Yandex 图片和视频混排', () => {
+  it('视频与图片在同一网格，全选、取消和批量处理图片都不改变视频的发布选择', async () => {
+    const { wrapper, common, draft, controller, press, inDialog } = await videoFixture()
+    const area = wrapper.get('[data-region="common"]')
+    expect(area.get('[data-video-id="a"]').element.parentElement).toBe(area.get('[data-image-id="common"]').element.parentElement)
+    expect(area.text()).toContain('00:25')
+    expect(wrapper.text()).toContain('0 / 3 个 SKU 带视频')
+    await button(area, '全选图片').trigger('click')
+    expect(common('a').element.checked).toBe(false)
+    await common('a').setValue(true)
+    expect(wrapper.text()).toContain('3 / 3 个 SKU 带视频')
+    await press('处理图片（1）')
+    expect(wrapper.get('[role="dialog"][aria-label="批量处理图片"]').isVisible()).toBe(true)
+    await press('处理图片（1）')
+    await press('取消图片选择')
+    expect(common('a').element.checked).toBe(true)
+    await button(area, '全选图片').trigger('click')
+    await press('移出共用区（1）')
+    await inDialog('移出共用区')
+    expect(controller.remove).toHaveBeenCalledWith(['common'])
+    expect(draft.videoAssetIds).toEqual(['a'])
+    await common('a').setValue(false)
+    expect(draft.videoAssetIds).toEqual([])
+    draft.platform = 'ozon'
+    await flushPromises()
+    expect(wrapper.find('[data-video-id]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('设置 SKU 视频')
+  })
+
+  it('共用一张图片的 SKU 能分别设专属和停用，保存、恢复跟随以及预览顺序一致', async () => {
+    const { wrapper, common, own, draft, press, dialog, inDialog } = await videoFixture()
+    await common('a').setValue(true)
+    await wrapper.get('[data-region="sku"] [data-image-id="red"] button[aria-label^="设置"]').trigger('click')
+    await flushPromises()
+    const select = dialog().get('select')
+    expect(select.findAll('option').map(item => item.element.value)).toEqual(['sku0', 'sku2'])
+    await inDialog('单独选择')
+    expect(button(dialog(), '确定').attributes('disabled')).toBeDefined()
+    expect(own('a').element.checked).toBe(false)
+    await own('b').setValue(true)
+    await select.setValue('sku2')
+    await inDialog('不带视频')
+    expect(draft.skuItems.every(row => row.overrides.video_asset_ids === undefined)).toBe(true)
+    await inDialog('确定')
+    const sku = wrapper.get('[data-region="sku"]')
+    expect(sku.get('[data-video-id="b"]').text()).toContain('专属')
+    expect(wrapper.find('[data-region="common"] [data-video-id="b"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('2 / 3 个 SKU 带视频')
+    const saved = normalizeDraftDetail(toBackendDraftDetail(draft))
+    expect(saved.videoAssetIds).toEqual(['a'])
+    expect(saved.skuItems.map(row => row.overrides.video_asset_ids)).toEqual([['b'], undefined, []])
+    await press('发布预览')
+    expect(dialog().get('[data-preview-video-sku="sku0"]').text()).toContain('b.mp4')
+    expect(dialog().get('[data-preview-video-sku="sku1"]').text()).toContain('a.mp4')
+    expect(dialog().get('[data-preview-video-sku="sku2"]').text()).toContain('不带视频')
+    await dialog().get('button[aria-label="关闭发布预览 · Yandex"]').trigger('click')
+    await press('设置 SKU 视频')
+    await inDialog('跟随共用')
+    await inDialog('确定')
+    expect(draft.skuItems[0]!.overrides).not.toHaveProperty('video_asset_ids')
+    await common('b').setValue(true)
+    await wrapper.get('button[aria-label="后移视频 a.mp4"]').trigger('click')
+    expect(draft.videoAssetIds).toEqual(['b', 'a'])
+    await press('发布预览')
+    expect(dialog().get('[data-preview-video-sku="sku0"]').findAll('button').map(btn => btn.text())).toEqual(['1 · b.mp4', '2 · a.mp4'])
+  })
+
+  it('专属视频独立调序，移除最后一个专属视频时保持明确停用，仍可手动恢复共用', async () => {
+    const { wrapper, common, own, draft, inDialog, dialog } = await videoFixture()
+    await common('a').setValue(true)
+    const card = wrapper.get('[data-region="sku"] [data-image-id="pink"]')
+    await card.get('button[aria-label^="设置"]').trigger('click')
+    await flushPromises()
+    await inDialog('单独选择')
+    await own('a').setValue(true)
+    await own('b').setValue(true)
+    await dialog().get('button[aria-label="前移视频 b.mp4"]').trigger('click')
+    await inDialog('确定')
+    expect(draft.skuItems[1]!.overrides.video_asset_ids).toEqual(['b', 'a'])
+    expect(draft.videoAssetIds).toEqual(['a'])
+    for (const id of ['b', 'a']) {
+      await wrapper.get(`[data-region="sku"] [data-video-id="${id}"] input`).setValue(false)
+    }
+    expect(draft.skuItems[1]!.overrides.video_asset_ids).toEqual([])
+    expect(card.text()).toContain('不带视频')
+    expect(common('a').element.checked).toBe(true)
+    await card.get('button[aria-label^="设置"]').trigger('click')
+    await flushPromises()
+    await inDialog('跟随共用')
+    await inDialog('确定')
+    expect(card.text()).toContain('跟随共用 · 1')
+  })
+
+  it('多个 SKU 单独使用同一视频时，加入共用和取消共用不改动各自的选择', async () => {
+    const { wrapper, draft, common, press, dialog, inDialog } = await videoFixture()
+    draft.skuItems[0]!.overrides.video_asset_ids = ['b']
+    draft.skuItems[1]!.overrides.video_asset_ids = ['b']
+    await flushPromises()
+    expect(wrapper.text()).toContain('2 / 3 个 SKU 带视频')
+    await wrapper.get('[aria-label="将 b.mp4 也设为共用视频"]').trigger('click')
+    expect(common('b').element.checked).toBe(true)
+    expect(wrapper.text()).toContain('3 / 3 个 SKU 带视频')
+    await common('b').setValue(false)
+    expect(wrapper.text()).toContain('2 / 3 个 SKU 带视频')
+    await press('2 个 SKU 单独使用')
+    expect(dialog().get('select').findAll('option').map(item => item.element.value)).toEqual(['sku0', 'sku1'])
+    await inDialog('不带视频')
+    await inDialog('确定')
+    expect(draft.skuItems.map(row => row.overrides.video_asset_ids)).toEqual([[], ['b'], undefined])
+  })
+
+  it('从无图 SKU 入口可配置视频，未选发布的 SKU 不计入统计或发布预览', async () => {
+    const { wrapper, product, draft, press, dialog, inDialog, own } = await videoFixture()
+    product.skuItems[0]!.image_asset_id = ''
+    draft.skuItems[1]!.selected = false
+    await press('设置 SKU 视频')
+    await inDialog('单独选择')
+    await own('b').setValue(true)
+    await dialog().get('select').setValue('sku1')
+    expect(dialog().text()).toContain('未选发布')
+    await inDialog('单独选择')
+    await own('a').setValue(true)
+    await inDialog('确定')
+    expect(wrapper.text()).toContain('1 / 2 个 SKU 带视频')
+    expect(draft.skuItems[1]!.selected).toBe(false)
+    await press('发布预览')
+    expect(dialog().get('[data-preview-video-sku="sku0"]').text()).toContain('b.mp4')
+    expect(dialog().find('[data-preview-video-sku="sku1"]').exists()).toBe(false)
+  })
+
+  it('选择上限为六个，弹窗内按下后移出不会关闭，点遮罩关闭并丢弃暂选', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+    const { common, own, draft, press, dialog, inDialog } = await videoFixture(ids)
+    for (const id of ids.slice(0, 6)) await common(id).setValue(true)
+    expect(common('g').element.disabled).toBe(true)
+    await common('a').setValue(false)
+    expect(common('g').element.disabled).toBe(false)
+    await press('设置 SKU 视频')
+    const modal = dialog()
+    await inDialog('单独选择')
+    for (const id of ids.slice(0, 6)) await own(id).setValue(true)
+    expect(own('g').element.disabled).toBe(true)
+    const pointer = { isPrimary: true, button: 0, pointerId: 1 }
+    await modal.get('select').trigger('pointerdown', pointer)
+    await modal.trigger('pointerup', pointer)
+    expect(!!document.querySelector('dialog[open]')).toBe(true)
+    await modal.trigger('pointerdown', pointer)
+    await modal.trigger('pointerup', pointer)
+    expect(!!document.querySelector('dialog[open]')).toBe(false)
+    expect(draft.skuItems[0]!.overrides).not.toHaveProperty('video_asset_ids')
+  })
+
+  it('上传和处理音频只更新素材池，预览和重复入池不改变草稿引用', async () => {
+    const { wrapper, common, draft, product, press, dialog, inDialog } = await videoFixture()
+    await common('a').setValue(true)
+    draft.skuItems[0]!.overrides.video_asset_ids = []
+    await wrapper.get('[aria-label="预览视频 b.mp4"]').trigger('click')
+    await flushPromises()
+    expect(dialog().get('video').attributes('src')).toBe('/file?video=b')
+    await inDialog('关闭')
+    const result = { data: { video_id: 'b', video_pool: product.videoPool, updated_at: '2' } }
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue(result)
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin: [], history: [] } })
+    try {
+      await press('添加素材')
+      await press('上传或导入视频')
+      const input = dialog().get('input[type=file]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['内容'], 'b.mp4')] })
+      await input.trigger('change')
+      await flushPromises()
+      await inDialog('完成')
+      expect(wrapper.emitted('poolChange')).toHaveLength(1)
+      await wrapper.get('[aria-label="处理音频 a.mp4"]').trigger('click')
+      await flushPromises()
+      await dialog().get('input[value="mute"]').setValue()
+      await inDialog('生成新视频')
+      await flushPromises()
+      expect(wrapper.emitted('poolChange')).toHaveLength(2)
+      expect(common('b').element.checked).toBe(false)
+      expect(draft.videoAssetIds).toEqual(['a'])
+      expect(draft.skuItems[0]!.overrides.video_asset_ids).toEqual([])
+    } finally {
+      get.mockRestore()
+      post.mockRestore()
+    }
   })
 })

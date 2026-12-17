@@ -246,6 +246,22 @@ test('Canvas 目标或代理变化时新开页面，空闲预览到期释放', a
   assert.ok(views[2].webContents.isDestroyed())
 })
 
+test('空闲释放只改变预览可用状态，不清空 Google 登录或要求重新登录', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { call, keys, partitionCookies, clearedPartitions } = fixture()
+  const page = await call('open', canvas)
+  partitionCookies.set(keys[0], [{ name: 'SID', value: 'test' }])
+  await call('canvas_account_upsert', { profile: 'canvas', status: 'signed_in' })
+  const state = async () => (await call('canvas_accounts_list', {})).accounts[0]
+  await call('release_canvas', { page })
+  assert.equal((await state()).preview_cached, true)
+  t.mock.timers.tick(CANVAS_IDLE_MS)
+  const idle = await state()
+  assert.equal(idle.preview_cached, false)
+  assert.equal(idle.status, 'signed_in')
+  assert.equal(clearedPartitions.length, 0)
+})
+
 test('开发版显示任务原页和弹窗，登录完成和预览交接后仍然可见', async () => {
   const { browser, call, windows, views } = fixture(true)
   const page = await call('open', canvas, 'check')
@@ -362,6 +378,47 @@ test('Google 登录页保留原生 UA、不挂载 CDP 调试器，并在新认�
   assert.equal(probeCalls, 2)
   assert.equal(views[0].webContents.getURL(), canvas.url)
   assert.equal(detached, false)
+})
+
+test('已有账号的静默核验和预览重建使用同一分区的新页面，全程不显示窗口', async () => {
+  const { call, windows, views, keys, clearedPartitions } = fixture()
+  const first = await call('open', canvas)
+  await call('release_canvas', { page: first })
+  const fresh = await call('open', { ...canvas, fresh: true })
+  assert.notEqual(first, fresh)
+  assert.ok(views[0].webContents.isDestroyed())
+  assert.equal(views[1].webContents.getURL(), canvas.url)
+  assert.equal(windows[0].isVisible(), false)
+  await call('release_canvas', { page: fresh })
+  const loginUrl = 'https://accounts.google.com/ServiceLogin'
+  const login = await call('open', { ...canvas, initial_url: loginUrl, show: false })
+  assert.notEqual(fresh, login)
+  assert.equal(views[2].webContents.getURL(), loginUrl)
+  assert.ok(windows.every(win => !win.isVisible()))
+  assert.equal(new Set(keys).size, 1)
+  assert.equal(clearedPartitions.length, 0)
+  await call('show', { page: login })
+  assert.ok(windows[1].isVisible())
+  await call('hide', { page: login })
+  assert.equal(windows[1].isVisible(), false)
+})
+
+test('Google 跳转、验证和账号限制分别返回，不把过渡页当成登录失效', async () => {
+  const { call, views } = fixture()
+  const page = await call('open', canvas)
+  async function probe(url) {
+    views[0].webContents.url = url
+    const reply = await call('command', {
+      page, method: 'Runtime.evaluate', params: { expression: 'SignOutOptions loginRequired' },
+    })
+    return reply.result.result.value
+  }
+  const redirect = await probe('https://accounts.google.com/CheckCookie')
+  assert.equal(redirect.redirecting, true)
+  assert.equal(redirect.loginRequired, false)
+  assert.equal((await probe('https://myaccount.google.com/interstitials/birthday')).loginRequired, true)
+  assert.equal((await probe('https://myaccount.google.com/restrictions/280')).restricted, true)
+  assert.equal((await probe('https://accounts.google.com/v3/signin/challenge/pwd')).loginRequired, true)
 })
 
 test('交互式 Google 登录在网络等待前立即弹出窗口并直接打开 ServiceLogin', async () => {
@@ -616,7 +673,7 @@ test('Google 登录后停留在 myaccount/空白页或渲染中断时，不挂 C
     params: { expression: 'SignOutOptions loginRequired' },
   })
   assert.equal(attached, false)
-  assert.deepEqual(myAccountReply.result.result.value, { signedIn: false, loginRequired: false, email: '', name: '' })
+  assert.deepEqual(myAccountReply.result.result.value, { signedIn: false, loginRequired: false, redirecting: true, email: '', name: '' })
 
   const realNow = Date.now
   Date.now = () => realNow() + 5000

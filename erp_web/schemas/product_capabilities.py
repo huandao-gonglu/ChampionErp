@@ -230,6 +230,9 @@ class DraftAttributeSku(TypedDict):
     packaging_profile: NotRequired[str]
     resolved_packaging_profile: NotRequired[str]
     package_dimensions: dict[str, JsonValue]
+    source_package_dimensions: NotRequired[Annotated[dict[str, JsonValue], Field(
+        description="本款采集快照中的包装原值。空对象表示没有逐款包装标注，不能按主档泛称重量推定。",
+    )]]
     package_field_states: NotRequired[dict[str, str]]
     package_warnings: NotRequired[list[str]]
     package_estimates: NotRequired[dict[str, ConfirmedEdgeEstimate]]

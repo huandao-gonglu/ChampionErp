@@ -97,6 +97,54 @@ def parse_dimensions_text(value: Any, *, default_unit: str = "cm") -> dict[str, 
     return dimensions
 
 
+def explicit_dimension_triplet(text: str) -> dict[str, str]:
+    """只接受一组带明确、统一单位的原文三边，禁止截取范围或猜单位。"""
+    text = text.strip().strip("`").strip()
+    match = _DIMENSION_TRIPLET_RE.match(text)
+    if not match:
+        return {}
+    triple = match[0]
+    units = {_dimension_unit(u) for u in re.findall(_DIMENSION_UNIT, triple, re.I)}
+    if len(units) != 1:
+        return {}
+    values = parse_dimensions_text(triple)
+    if not all(values.values()):
+        return {}
+    # 精读有时在括号内重述某一边。只接受能独立按单位核对的同值复述。
+    if suffix := text[match.end():].strip():
+        repeat = re.fullmatch(
+            rf"[（(]\s*(第[一二三]边|长|宽|高|厚度)\s*[:：=]\s*({_DIMENSION_NUMBER})\s*({_DIMENSION_UNIT})\s*[）)]",
+            suffix, re.I,
+        )
+        if not repeat:
+            return {}
+        axes = {"第一边": "length_cm", "长": "length_cm", "第二边": "width_cm", "宽": "width_cm",
+                "第三边": "height_cm", "高": "height_cm", "厚度": "height_cm"}
+        repeated = Decimal(repeat[2].replace(",", ".")) * _DIMENSION_UNIT_SCALES[_dimension_unit(repeat[3])]
+        if repeated != Decimal(values[axes[repeat[1]]]):
+            return {}
+    return values
+
+
+def flat_pack_reason(product: dict[str, Any], sku: dict[str, Any]) -> str:
+    """仅采信明确的发货形态。可拆卸、可折叠等使用功能本身不能证明实际装箱方式。"""
+    profile = str(sku.get("packaging_profile") or "auto").strip().lower()
+    if profile != "auto":
+        return "指定拆装或折叠发货" if profile == "flat_pack" else ""
+    source = product.get("source")
+    attrs = source.get("attributes") if isinstance(source, dict) else None
+    for fields in (sku.get("options"), attrs):
+        if not isinstance(fields, dict):
+            continue
+        for key in ("发货方式", "包装方式", "装箱方式", "发货形态"):
+            value = text_or_empty(fields.get(key))
+            if value in {"整装", "整装发货", "整机发货", "组装发货"}:
+                return ""
+            if value in {"拆装", "拆卸发货", "拆装发货", "平板包装", "平板发货", "折叠发货", "压缩发货", "散件发货"}:
+                return f"{key}为{value}"
+    return ""
+
+
 def text_or_empty(value: Any) -> str:
     if value is None:
         return ""

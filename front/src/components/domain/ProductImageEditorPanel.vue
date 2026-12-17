@@ -5,6 +5,7 @@ import { PhWarningCircle } from '@phosphor-icons/vue'
 import { skuImageAssignments, type SkuImageBatchChange } from '@/utils/draftImages'
 import ImagePoolPanel from '@/components/domain/ImagePoolPanel.vue'
 import type { ImageAsset, Product } from '@/types/workflow'
+import type { VideoPoolResult } from '@/api/productVideos'
 
 interface ImageEditRequest {
   prompt: string
@@ -29,6 +30,7 @@ const emit = defineEmits<{
   delete: [imageIds: string[]]
   clear: []
   saveSkuImages: []
+  poolChange: [result: VideoPoolResult]
 }>()
 
 const imagePool = ref<InstanceType<typeof ImagePoolPanel>>()
@@ -72,6 +74,10 @@ function assignSkus(changes: SkuImageBatchChange[]) {
       :loading="loading"
       :show-translate-action="showTranslateAction === true"
       :sku-assignments="skuAssignments"
+      :product-id="product.productId"
+      :videos="product.source.videoPool"
+      :source-videos="product.source.sourceVideos"
+      @pool-change="emit('poolChange', $event)"
       @assign-skus="assignSkus"
       @translate="emit('translate', $event)"
       @image-edit="emit('imageEdit', $event)"

@@ -9,7 +9,7 @@ from .mercadolibre import MercadoLibrePublication
 PRODUCT_SCHEMA_VERSION = 5
 
 PackageEstimateOrigin = Literal["ai", "derived", "supplier"]
-PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "manual"]
+PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "flat_pack", "manual"]
 
 
 class ConfirmedEdgeEstimate(TypedDict):

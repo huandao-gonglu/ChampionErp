@@ -56,6 +56,13 @@ def handle_save_product(handler: JsonRequestHandler) -> None:
     )
 
 
+def handle_prepare_ocr_originals(handler: JsonRequestHandler) -> None:
+    result, status = product_facade.prepare_ocr_originals(
+        validate_request_payload(handler.read_body(), endpoint=handler.path)
+    )
+    handler.send_json(result, status)
+
+
 def handle_save_sku_ocr(handler: JsonRequestHandler) -> None:
     result, status = product_facade.save_sku_ocr_payload(
         validate_request_payload(handler.read_body(), endpoint=handler.path)
@@ -184,6 +191,7 @@ POST_HANDLERS: dict[str, PostHandler] = {
     "/api/assign-upc": handle_assign_upc,
     "/api/upc-pool/import": handle_import_upcs,
     "/api/save-product": handle_save_product,
+    "/api/products/sku-ocr/originals": handle_prepare_ocr_originals,
     "/api/products/sku-ocr": handle_save_sku_ocr,
     "/api/products/sku-package-confirm": handle_confirm_sku_package_measured,
     "/api/save-draft": handle_save_draft,

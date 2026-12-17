@@ -75,6 +75,17 @@ def test_dimension_rules_distinguish_color_labels_from_measurement_conflicts():
     assert "才暂停受影响的字段并询问用户" in rules
 
 
+def test_draft_instructions_leave_python_optional_for_native_operations(tmp_path):
+    ui = service(tmp_path, FunctionModel(lambda *_: None))
+    sections = ui.chat_service.instruction_sections()
+    execution = sections["execution"]
+    assert "优先直接调用业务工具" in execution
+    assert "可选 run_code" in execution and "批量从首次取数就用" not in execution
+    dimensions = sections["system"].partition("## 商品事实与包装")[2].partition("\n## ")[0]
+    assert "draft_attributes_read" in dimensions and "product_sku_facts_update" in dimensions
+    assert "用 run_code 先" not in dimensions and "合入短 run_code" not in dimensions
+
+
 def test_memory_reloads_between_runs_and_is_independent_of_page_background(tmp_path):
     observed = []
 

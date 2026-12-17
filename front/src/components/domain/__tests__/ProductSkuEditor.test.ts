@@ -179,6 +179,8 @@ describe('产品本体尺寸与发货包装语义及确认实测', () => {
     // 修改包装形态
     await wrapper.get('select[aria-label="包装形态"]').setValue('fragile')
     expect(rows[0].packaging_profile).toBe('fragile')
+    await wrapper.get('select[aria-label="包装形态"]').setValue('flat_pack')
+    expect(rows[0].packaging_profile).toBe('flat_pack')
 
     // 点击单字段「确认为实测」与「整行实测」
     await wrapper.get('[data-testid="confirm-measured-sku-est-length_cm"]').trigger('click')

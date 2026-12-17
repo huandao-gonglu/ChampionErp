@@ -44,7 +44,7 @@ class DraftChangesApplyRequest(BaseModel):
             raise ValueError("至少提供一项属性/库存变更或 guarantee_period 修改。")
         ids = [change.sku_id for change in self.changes]
         if len(ids) != len(set(ids)):
-            raise ValueError("同一 SKU 或公共属性不得出现多项，请先在脚本中合并。")
+            raise ValueError("同一 SKU 或公共属性不得出现多项，请合并后提交。")
         if any(change.attributes for change in self.changes) and not self.category_id.strip():
             raise ValueError("修改属性必须指定 category_id。")
         return self

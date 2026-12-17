@@ -11,22 +11,31 @@ import {
   PhStar,
   PhTrash,
   PhUploadSimple,
+  PhVideoCamera,
   PhX,
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import SkuImageAssignmentDialog from './SkuImageAssignmentDialog.vue'
 import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageSourceLabel, imageUsageLabel, type SkuImageAssignment, type SkuImageBatchChange } from '@/utils/draftImages'
-import type { ImageAsset } from '@/types/workflow'
+import type { BackendSourceVideoAsset, BackendVideoAsset, ImageAsset } from '@/types/workflow'
+import type { VideoPoolResult } from '@/api/productVideos'
+import ProductVideoCard from './ProductVideoCard.vue'
+import ProductVideoPanel from './ProductVideoPanel.vue'
 
 const props = defineProps<{
   images: ImageAsset[]; loading: boolean; showTranslateAction?: boolean
   skuAssignments?: SkuImageAssignment[]
+  productId?: string
+  videos?: BackendVideoAsset[]
+  sourceVideos?: BackendSourceVideoAsset[]
 }>()
 const emit = defineEmits<{
   translate: [imageIds: string[]]; imageEdit: [request: { prompt: string; imageIds: string[] }]
   upload: [files: File[]]; clear: []; setMain: [imageId: string]; delete: [imageIds: string[]]
   assignSkus: [changes: SkuImageBatchChange[]]
+  poolChange: [result: VideoPoolResult]
 }>()
+const videoPanel = ref<InstanceType<typeof ProductVideoPanel>>()
 const input = ref<HTMLInputElement | null>(null)
 const previewImage = ref<ImageAsset | null>(null)
 const assignmentImage = ref<ImageAsset | null>(null)
@@ -37,6 +46,22 @@ const query = ref('')
 const filter = ref('all')
 const origin = ref('all')
 const language = ref('all')
+watch(origin, value => {
+  if (value === 'video') filter.value = language.value = 'all'
+})
+watch(() => props.videos?.length, count => {
+  if (!count && origin.value === 'video') origin.value = 'all'
+})
+const videoBusy = computed(() => props.loading || !props.productId || !videoPanel.value || videoPanel.value.busy || videoPanel.value.canResume)
+const visibleVideos = computed(() => {
+  if (filter.value !== 'all' || language.value !== 'all' || !['all', 'video'].includes(origin.value)) return []
+  const search = query.value.trim().toLocaleLowerCase()
+  return (props.videos ?? []).filter(item => item.filename.toLocaleLowerCase().includes(search))
+})
+function dropVideo(event: DragEvent) {
+  const file = event.dataTransfer?.files[0]
+  if (file) videoPanel.value?.openAdd(file)
+}
 const deleteRequest = ref<{ ids: string[]; clear: boolean } | null>(null)
 const assignmentsByImage = computed(() => {
   const result = new Map<string, SkuImageAssignment[]>()
@@ -99,16 +124,16 @@ watch(() => props.images, () => {
 </script>
 
 <template>
-  <section class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70" aria-label="素材图片池">
+  <section class="rounded-2xl border border-accent-200/90 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800/70" aria-label="商品素材池" @dragover.prevent @drop.prevent="dropVideo">
     <!-- 顶部操作栏（扁平化，去除原生 details 折叠框） -->
     <div class="space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 class="text-sm font-bold text-accent-950 dark:text-white">
-            素材图片池
-            <span class="ml-1.5 rounded-full bg-accent-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-accent-600 dark:bg-dark-700 dark:text-accent-200">{{ images.length }}</span>
+            商品素材池
+            <span class="status-badge ml-1.5">{{ images.length }} 张图片 · {{ videos?.length || 0 }} 个视频</span>
           </h2>
-          <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">商品共享素材，上传与 AI 处理结果会同步保存；删除共享素材会影响引用它的草稿。</p>
+          <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">素材自动保存。请在 Yandex 草稿的「图片与视频」中勾选要发布的视频。</p>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
           <button
@@ -125,7 +150,7 @@ watch(() => props.images, () => {
             :disabled="loading || !images.length"
             @click="deleteRequest = { ids: images.map(image => image.id), clear: true }"
           >
-            清空商品素材库
+            清空商品图片
           </button>
         </div>
       </div>
@@ -138,6 +163,9 @@ watch(() => props.images, () => {
           <input ref="input" type="file" accept="image/*" multiple class="hidden" @change="selectedFiles" />
           <button type="button" class="btn btn-outline !min-h-8 !rounded-lg !px-2.5 !py-1 text-xs" :disabled="loading" @click="input?.click()">
             <PhUploadSimple :size="14" aria-hidden="true" />上传图片
+          </button>
+          <button v-if="productId" type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="videoPanel?.openAdd()">
+            <PhVideoCamera :size="14" />上传或导入视频<span v-if="sourceVideos?.length">（{{ sourceVideos.length }} 个可导入）</span>
           </button>
           <button type="button" class="btn btn-secondary !min-h-8 !rounded-lg !px-2.5 !py-1 text-xs" :disabled="!!imageReason || loading || !selectedIds.length" @click="openEdit">
             <PhMagicWand :size="14" aria-hidden="true" />AI 图生图（{{ selectedIds.length }}）
@@ -153,7 +181,7 @@ watch(() => props.images, () => {
             <PhSparkle :size="14" aria-hidden="true" />AI 翻译/重绘（{{ selectedIds.length }}）
           </button>
           <button type="button" class="btn btn-outline !min-h-8 !rounded-lg !px-2.5 !py-1 text-xs" :disabled="loading || !visibleImages.length" @click="selectVisible">
-            选择筛选结果
+            全选筛选出的图片
           </button>
           <button v-if="selectedIds.length" type="button" class="btn btn-outline !min-h-8 !rounded-lg !px-2.5 !py-1 text-xs" :disabled="loading" @click="selectedImageIdSet = new Set()">
             取消选择
@@ -163,12 +191,12 @@ watch(() => props.images, () => {
         <div class="flex flex-wrap items-center gap-1.5">
           <div class="relative w-44">
             <PhMagnifyingGlass :size="14" aria-hidden="true" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-accent-400" />
-            <input v-model="query" aria-label="搜索素材" class="input h-8 !rounded-lg !py-0 !pl-8 !pr-6 text-xs" placeholder="搜索款式、用途" />
+            <input v-model="query" aria-label="搜索素材" class="input h-8 !rounded-lg !py-0 !pl-8 !pr-6 text-xs" placeholder="搜索款式、用途、视频名" />
             <button v-if="query" type="button" aria-label="清空素材搜索" class="absolute right-1.5 top-1/2 -translate-y-1/2 text-accent-400 hover:text-accent-700" @click="query = ''">
               <PhX :size="12" aria-hidden="true" />
             </button>
           </div>
-          <select v-model="filter" aria-label="图片用途" class="input h-8 !w-auto !rounded-lg !py-0 text-xs">
+          <select v-model="filter" :disabled="origin === 'video'" aria-label="图片用途" class="input h-8 !w-auto !rounded-lg !py-0 text-xs">
             <option value="all">全部用途</option>
             <option value="linked">已关联 SKU</option>
             <option value="unlinked">未关联 SKU</option>
@@ -176,12 +204,13 @@ watch(() => props.images, () => {
           </select>
           <select v-model="origin" aria-label="素材来源" class="input h-8 !w-auto !rounded-lg !py-0 text-xs">
             <option value="all">全部来源</option>
+            <option v-if="videos?.length" value="video">视频</option>
             <option>采集图片</option>
             <option>上传图片</option>
             <option>AI 翻译</option>
             <option>AI 处理</option>
           </select>
-          <select v-model="language" aria-label="图片语言" class="input h-8 !w-auto !rounded-lg !py-0 text-xs">
+          <select v-model="language" :disabled="origin === 'video'" aria-label="图片语言" class="input h-8 !w-auto !rounded-lg !py-0 text-xs">
             <option value="all">全部语言</option>
             <option v-for="item in languages" :key="item" :value="item">{{ item === 'original' ? '原图 / 未标注' : item }}</option>
           </select>
@@ -189,13 +218,16 @@ watch(() => props.images, () => {
       </div>
 
       <p class="text-xs text-accent-500 tabular-nums dark:text-accent-400" aria-live="polite">
-        显示 {{ visibleImages.length }} / {{ images.length }} 张 · 已选择 {{ selectedIds.length }} 张
+        显示 {{ visibleImages.length }} / {{ images.length }} 张图片 · {{ visibleVideos.length }} 个视频 · 已选择 {{ selectedIds.length }} 张图片
         <span v-if="selectedIds.some(id => !visibleImages.some(image => image.id === id))">（包含筛选外的已选图片）</span>
       </p>
     </div>
 
-    <!-- 紧凑图片卡片网格 -->
-    <div v-if="visibleImages.length" class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,12.5rem),1fr))] gap-3">
+    <ProductVideoPanel
+      v-if="productId" ref="videoPanel" :product-id="productId" :source-videos="sourceVideos"
+      :loading="loading" @pool-change="emit('poolChange', $event)"
+    />
+    <div v-if="visibleImages.length || visibleVideos.length" class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,12.5rem),1fr))] gap-3">
       <article
         v-for="image in visibleImages"
         :key="image.id"
@@ -279,6 +311,15 @@ watch(() => props.images, () => {
           </div>
         </div>
       </article>
+      <ProductVideoCard
+        v-for="item in visibleVideos" :key="item.id" :asset="item" :disabled="videoBusy"
+        @preview="videoPanel?.play(item)" @edit-audio="videoPanel?.openAudioEditor(item)"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <span class="muted text-caption">{{ item.width }} × {{ item.height }} · {{ (item.size_bytes / 1e6).toFixed(1) }} MB</span>
+          <button type="button" class="btn btn-outline btn-xs" :disabled="videoBusy" @click="videoPanel?.remove(item)">移除视频</button>
+        </div>
+      </ProductVideoCard>
     </div>
 
     <div v-else class="flex flex-col items-center justify-center gap-2 py-12 text-center">
@@ -286,7 +327,7 @@ watch(() => props.images, () => {
         <PhImage :size="22" aria-hidden="true" />
       </div>
       <p class="text-sm text-accent-500 dark:text-accent-400">
-        {{ !images.length ? '暂无图片，请上传或采集商品图片。' : '没有符合条件的素材，请调整筛选条件。' }}
+        {{ !images.length && !videos?.length ? '暂无素材，请上传或采集商品素材。' : '没有符合条件的素材，请调整筛选条件。' }}
       </p>
     </div>
   </section>

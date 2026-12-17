@@ -48,6 +48,11 @@ class LineInput(OcrInput):
     poly: list[Point] = Field(min_length=4, max_length=4)
 
 
+class PrepareOcrOriginals(OcrInput):
+    product_id: Identity
+    sku_ids: list[Identity] = Field(min_length=1, max_length=24)
+
+
 class ImageReceipt(OcrInput):
     sku_id: Identity
     asset_id: Identity

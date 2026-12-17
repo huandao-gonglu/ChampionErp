@@ -771,6 +771,7 @@ export interface BackendCanvasAccountSummary {
   last_error?: string
   cooldown_seconds?: number
   busy?: boolean
+  preview_cached?: boolean
 }
 
 export interface BackendCanvasAccountStatus {
@@ -1133,7 +1134,7 @@ export interface BackendProductSku {
   product_dimensions?: Record<string, string>
   product_dimension_basis?: string
   product_dimension_sources?: Record<string, BackendProductDimensionSource>
-  packaging_profile?: "auto" | "soft_bag" | "carton" | "fragile" | "retail_box" | "manual"
+  packaging_profile?: "auto" | "soft_bag" | "carton" | "fragile" | "retail_box" | "flat_pack" | "manual"
   package_dimensions?: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>
   battery?: boolean

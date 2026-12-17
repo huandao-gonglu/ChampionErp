@@ -342,5 +342,6 @@ def test_ocr_uses_shared_product_read_permission_and_internal_receipts():
         query = next(item for item in BUSINESS_QUERIES.definitions if item.name == name)
         assert query.permission == "product.read"
         assert "sku_ids" in query.parameters.model_fields
-    assert [entry.disposition for entry in AI_CAPABILITY_COVERAGE_MANIFEST
-            if entry.method == "POST" and entry.path == "/api/products/sku-ocr"] == ["internal_only"]
+    for path in ("/api/products/sku-ocr", "/api/products/sku-ocr/originals"):
+        assert [entry.disposition for entry in AI_CAPABILITY_COVERAGE_MANIFEST
+                if entry.method == "POST" and entry.path == path] == ["internal_only"]

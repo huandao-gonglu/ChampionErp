@@ -985,11 +985,13 @@ def test_dynamic_catalog_splits_sandbox_and_direct_only_tool_announcements(tmp_p
 
     assert search_descriptions
     assert "discovered tools become callable as functions inside the run_code sandbox" not in search_descriptions[0]
+    assert "Prefer top-level tool calls for simple operations" in search_descriptions[0]
     assert "must be called directly as top-level tool calls" in search_descriptions[0]
 
     sandbox_notes = [note for note in announcements if "available inside `run_code`" in note and "NOT available" not in note]
     direct_notes = [note for note in announcements if "NOT available inside `run_code`" in note]
     assert len(sandbox_notes) == 1
+    assert "Use these as top-level tool calls" in sandbox_notes[0]
     assert "`lookup_row`" in sandbox_notes[0]
     assert "confirm_estimates" not in sandbox_notes[0]
     assert "edit_image" not in sandbox_notes[0]

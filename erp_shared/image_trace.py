@@ -134,6 +134,7 @@ def normalize_image_trace(raw: Any) -> dict[str, Any]:
         ("provider", 120),
         ("requested_model", 160),
         ("actual_model_version", 160),
+        ("prompt_block_reason", 80),
         ("finish_reason", 80),
         ("response_id", 160),
         ("response_text", MAX_TRACE_TEXT_CHARS),

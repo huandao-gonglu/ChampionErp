@@ -254,11 +254,17 @@ def _search_retry_hint(part: RetryPromptPart) -> RetryPromptPart:
     """保留原生参数错误与重试次数，用完整示例纠正重复缺失闭合符号的检索调用。"""
     if part.tool_name != "search_tools" or not isinstance(part.content, list):
         return part
-    errors = [
-        {**error, "msg": error["msg"] + '。请一次提交完整 JSON，例如 {"queries":["工具全名"]}，检查末尾的 ] 和 }。'}
-        if error.get("type") == "json_invalid" else error
-        for error in part.content
-    ]
+    errors = []
+    for error in part.content:
+        if error.get("type") == "json_invalid":
+            # 上一条调用已有原参数，避免在纠错示例后再次展示同一段截断的 JSON。
+            error = error.copy()
+            error.pop("input", None)
+            error["msg"] += (
+                '。不要重复上次的参数。先只查当前最需要的一个工具，用完整 JSON '
+                '{"queries":["工具全名"]}，以 ]} 结束。其余工具后续按需合并检索。'
+            )
+        errors.append(error)
     return dataclasses.replace(part, content=errors)
 
 
@@ -316,7 +322,8 @@ async def project_model_request(
         ):
             parts.append(SystemPromptPart(
                 "执行环境提示：从这里开始是新的 run_code 会话，之前的变量和导入均不可用。"
-                "从已有回执核对已完成范围和版本，只补读尚缺的目标与字段，不重放成功或结果未知的操作。"
+                "已有回执仍可引用，沿用目标和版本，仅补读缺失或失效项，不重放成功或结果未知的操作。"
+                "只需一步时直接调用工具。连续且确定的操作用短脚本逐步检查回执，使用 Any 须先 from typing import Any。"
             ))
             previous_python_run = None
         shared_messages.append(dataclasses.replace(message, parts=parts))

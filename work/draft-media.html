@@ -1,0 +1,584 @@
+<div id="yd-media" lang="zh-CN" aria-label="草稿编辑 · 图片与视频">
+  <style>
+    #yd-media {
+      --paper: light-dark(#fff,#19191c); --tint: light-dark(#f7f8f8,#222225);
+      --ink: light-dark(#191a1c,#f6f6f7); --low: light-dark(#62656c,#b9bac1);
+      --line: light-dark(#e2e3e6,#3c3c43); --edge: light-dark(#cfd1d5,#52525c);
+      --brand: light-dark(#11763e,#67dc98); --on: light-dark(#ffffff,#092e1a);
+      --pale: light-dark(#edf9f1,#163525); --select: light-dark(#1d9a53,#52c885);
+      --wash: light-dark(#c2eed2,#235d3d); --lift: light-dark(#13191b20,#0008);
+      container-type:inline-size; font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+      color:var(--ink);background:var(--paper);border:1px solid var(--line); border-radius:9px;overflow:hidden;
+      text-align:left; font-variant-numeric:tabular-nums; position:relative;
+    }
+    #yd-media * {box-sizing:border-box}
+    #yd-media [hidden] {display:none!important}
+    #yd-media h2,#yd-media h3,#yd-media p {margin:0;line-height:1.5}
+    #yd-media h2 {font-size:16px;font-weight:650;color:var(--ink)}
+    #yd-media h3 {font-size:14px;font-weight:650;color:var(--ink)}
+    #yd-media button,#yd-media select {font:inherit;color:inherit;margin:0}
+    #yd-media button {background:transparent;border:none;border-radius:5px;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+    #yd-media button:disabled {opacity:.44}
+    #yd-media button:enabled:hover {color:var(--brand);background:var(--pale)}
+    #yd-media .y-icon {width:15px;height:15px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+    #yd-media .y-flex {display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+    #yd-media .y-spread {justify-content:space-between}
+    #yd-media .y-action {min-height:31px;font-size:12px;padding:4px 10px;border:1px solid var(--edge);font-weight:550;background:var(--paper);white-space:nowrap}
+    #yd-media .y-green {background:var(--brand);color:var(--on);border-color:var(--brand)}
+    #yd-media .y-green:enabled:hover {background:var(--brand);color:var(--on);filter:brightness(.94)}
+    #yd-media .y-small {font-size:12px;color:var(--low);font-weight:400}
+    #yd-media .y-tag {color:var(--low);font-size:11px;font-weight:550;border-radius:3px;line-height:20px;padding:0 6px;background:var(--tint)}
+    #yd-media .y-header {padding:14px 18px 0;background:var(--paper);border-bottom:1px solid var(--line)}
+    #yd-media .y-header .y-divider {height:15px;width:1px;background:var(--line);margin:0 4px}
+    #yd-media .y-nav {display:flex;flex-wrap:wrap;gap:0 23px;margin-top:7px;color:var(--low);font-size:13px;font-weight:500}
+    #yd-media .y-nav span {padding:9px 0 10px;border-bottom:2px solid transparent}
+    #yd-media .y-nav .y-active {color:var(--brand);border-color:var(--brand);font-weight:650}
+    #yd-media .y-main {padding:14px 18px 0}
+    #yd-media .y-toolbar {padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--tint)}
+    #yd-media .y-summary {color:var(--brand);display:inline-flex;gap:5px;align-items:center;font-size:12px;font-weight:550}
+    #yd-media .y-bar {margin:16px 0 10px;gap:7px 12px}
+    #yd-media .y-bar .y-edit {margin-left:auto;color:var(--brand);font-size:12px;font-weight:550;min-height:24px}
+    #yd-media .y-region + .y-region {border-top:1px solid var(--line);margin-top:18px}
+    #yd-media .y-strip {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;align-items:stretch}
+    #yd-media .y-media {min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--paper);display:flex;flex-direction:column}
+    #yd-media .y-media.y-on {border-color:var(--select);box-shadow:0 0 0 2px var(--wash)}
+    #yd-media .y-frame {isolation:isolate;aspect-ratio:var(--photo-ratio,1);position:relative;overflow:hidden;background:var(--tint)}
+    #yd-media .y-image .y-meta {display:var(--photo-meta,flex)}
+    #yd-media .y-linked {position:absolute;left:7px;bottom:7px;pointer-events:none;background:#102117c9;color:#fff;border-radius:3px;font-size:11px;line-height:19px;padding:0 5px}
+    #yd-media .y-frame .y-open {position:absolute;inset:0;width:100%;height:100%;border-radius:0;overflow:hidden;color:#fff}
+    #yd-media .y-frame .y-open:focus-visible {outline-offset:-3px}
+    #yd-media .y-art {width:100%;height:100%;display:block}
+    #yd-media .y-frame .y-open:hover .y-art {transform:scale(1.035)}
+    #yd-media .y-frame .y-art {transition:transform .22s}
+    #yd-media .y-mark {position:absolute;top:7px;left:7px;display:flex;align-items:center;gap:5px;pointer-events:none}
+    #yd-media .y-check {display:grid;place-items:center;min-width:24px;min-height:24px;border-radius:5px;box-shadow:0 1px 4px #0001;background:var(--paper);pointer-events:auto}
+    #yd-media input[type="checkbox"] {width:15px;height:15px;accent-color:#11763e;margin:0;flex:none}
+    #yd-media .y-num,#yd-media .y-time {color:#fff;background:#171a1cba;border-radius:3px;font-size:11px;font-weight:550;padding:1px 5px;line-height:17px;display:flex;gap:4px;align-items:center}
+    #yd-media .y-first {background:#11763e}
+    #yd-media .y-time {position:absolute;right:7px;bottom:7px;pointer-events:none}
+    #yd-media .y-play {position:absolute;inset:0;margin:auto;width:36px;height:36px;display:grid;place-items:center;background:#1117199c;color:white;border:1px solid #ffffff90;border-radius:50%;box-shadow:0 1px 8px #0002}
+    #yd-media .y-play svg {width:17px;height:17px;fill:currentColor}
+    #yd-media .y-caption {padding:7px 9px 8px;display:flex;flex-direction:column;gap:4px;flex:1;justify-content:space-between}
+    #yd-media .y-title {display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:12px;font-weight:600;min-height:20px}
+    #yd-media .y-title .y-icon {color:var(--low)}
+    #yd-media .y-meta {font-size:11.5px;color:var(--low);min-height:22px;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+    #yd-media .y-meta .y-icon {width:13px;height:13px}
+    #yd-media .y-use {font-size:12px;display:flex;align-items:center;gap:6px;min-height:23px;color:var(--low)}
+    #yd-media .y-on .y-use,#yd-media .y-special {color:var(--brand);font-weight:550}
+    #yd-media .y-choose {display:flex;width:100%;justify-content:flex-start;align-items:center;text-align:left;font-size:12px;gap:4px;min-height:23px}
+    #yd-media .y-choose .y-icon:last-child {margin-left:auto;width:13px}
+    #yd-media .y-footer {margin:16px 0 0;border-top:1px solid var(--line);padding:11px 0 13px;display:flex;align-items:flex-start;gap:6px;line-height:1.55}
+    #yd-media .y-footer svg {margin-top:2px}
+    #yd-media .y-shade {position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;background:#12171f52;padding:12px}
+    #yd-media .y-modal {width:min(430px,100%);padding:18px;border-radius:10px;box-shadow:0 12px 48px var(--lift);background:var(--paper);color:var(--ink);border:1px solid var(--line)}
+    #yd-media .y-close {width:26px;height:26px}
+    #yd-media .y-options {margin:12px 0;display:flex;align-items:stretch;gap:5px;flex-wrap:wrap}
+    #yd-media .y-options button {flex:1;white-space:nowrap}
+    #yd-media .y-options button[aria-pressed="true"] {border-color:var(--brand);color:var(--brand);background:var(--pale)}
+    #yd-media .y-item {border-top:1px solid var(--line);padding:9px 0;display:flex;align-items:center;gap:10px;font-size:13px}
+    #yd-media .y-item:first-child {border-top:0}
+    #yd-media .y-item .y-art {width:44px;height:44px;flex-shrink:0;border-radius:5px}
+    #yd-media .y-item strong {font-size:13px;font-weight:600}
+    #yd-media .y-right {margin-left:auto}
+    #yd-media .y-modalend {display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;align-items:center;margin-top:12px}
+    #yd-media .y-modalend .y-small {margin-right:auto}
+    #yd-media .y-big {width:min(100%,345px);margin:12px auto 0;border-radius:7px;overflow:hidden;aspect-ratio:1;position:relative}
+    #yd-media .y-big .y-play {width:44px;height:44px}
+    #yd-media .y-lit .y-light {animation:y-lamplight 3s ease-in-out infinite alternate}
+    @keyframes y-lamplight {0%,12% {opacity:.08} 37%,54% {opacity:.48} 81%,100% {opacity:1}}
+    #yd-media .y-turn .y-art {animation:y-move 6s ease-in-out infinite alternate}
+    @keyframes y-move {from {transform:scale(1)} to {transform:scale(1.23) translateX(3%)}}
+    #yd-media .y-paused,#yd-media .y-paused * {animation-play-state:paused!important}
+    #yd-media .y-modal .y-options+div {min-width:0}
+    @container (max-width:760px) {
+      #yd-media .y-main {padding:12px 12px 0}
+      #yd-media .y-header {padding:12px 12px 0}
+      #yd-media .y-strip {gap:9px}
+      #yd-media .y-caption {padding:6px 7px}
+      #yd-media .y-nav {gap:0 16px}
+      #yd-media .y-subtle {display:none}
+    }
+    @container (max-width:640px) {
+      #yd-media .y-strip {grid-template-columns:repeat(3,minmax(0,1fr))}
+      #yd-media .y-nav {font-size:12px;gap:0 12px}
+      #yd-media .y-action {padding:4px 8px}
+      #yd-media .y-shade {align-items:flex-start;padding-top:24px}
+      #yd-media .y-tools {gap:5px}
+    }
+    @container (max-width:440px) {
+      #yd-media .y-strip {grid-template-columns:repeat(2,minmax(0,1fr))}
+      #yd-media .y-nav span:not(.y-active):not(:nth-child(1)):not(:nth-child(3)):not(:nth-child(4)) {display:none}
+      #yd-media .y-toolbar {padding:7px}
+      #yd-media .y-nav {justify-content:space-between}
+      #yd-media .y-modal {padding:12px}
+    }
+    @media(pointer:coarse) {
+      #yd-media .y-choose,#yd-media .y-use,#yd-media .y-action,#yd-media .y-close,#yd-media .y-edit {min-height:42px}
+      #yd-media .y-check {min-width:32px;min-height:32px}
+    }
+    @media(prefers-reduced-motion:reduce) {#yd-media .y-art,#yd-media .y-light {animation:none!important;transition:none!important}}
+  </style>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute;overflow:hidden" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="ym-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+      <symbol id="ym-eye" viewBox="0 0 24 24"><path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3.4"/></symbol>
+      <symbol id="ym-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+      <symbol id="ym-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="ym-tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+      <symbol id="ym-play" viewBox="0 0 24 24"><path d="M6 4Q6 2 8 3l13 8q1 1 0 2L8 21q-2 1-2-1Z"/></symbol>
+      <symbol id="ym-camera" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4Z"/></symbol>
+      <symbol id="ym-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+      <symbol id="ym-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
+      <symbol id="ym-grip" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/></symbol>
+      <symbol id="ym-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.2"/></symbol>
+      <symbol id="ym-save" viewBox="0 0 24 24"><path d="M4 3h12l5 5v12H3V3ZM7 20v-7h10v7M8 3v5h7V3"/></symbol>
+      <symbol id="ym-bulb" viewBox="0 0 24 24"><path d="M9 17h6m-5 4h4m-5-4c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9"/></symbol>
+      <linearGradient id="ym-bkg" x2=".86" y2="1"><stop stop-color="#f5f4ef"/><stop offset=".55" stop-color="#ebe9e3"/><stop offset="1" stop-color="#f4f2ec"/></linearGradient>
+      <linearGradient id="ym-wall" x2="1" y2=".4"><stop stop-color="#c3ac92"/><stop offset=".54" stop-color="#e3cdb2"/><stop offset="1" stop-color="#ac8c6b"/></linearGradient>
+      <linearGradient id="ym-wood" x2=".15" y2="1"><stop stop-color="#aa7952"/><stop offset=".56" stop-color="#ce9966"/><stop offset="1" stop-color="#956141"/></linearGradient>
+      <linearGradient id="ym-post"><stop stop-color="#24170e" stop-opacity=".45"/><stop offset=".11" stop-color="#28180f" stop-opacity=".15"/><stop offset=".3" stop-color="#fff" stop-opacity=".24"/><stop offset=".44" stop-color="#fff" stop-opacity=".04"/><stop offset=".62" stop-color="#241909" stop-opacity=".05"/><stop offset=".92" stop-color="#251205" stop-opacity=".4"/><stop offset="1" stop-color="#ffecd2" stop-opacity=".2"/></linearGradient>
+      <linearGradient id="ym-sheen" x1=".2" x2=".68" y2=".93"><stop stop-color="#fff" stop-opacity=".37"/><stop offset=".43" stop-color="#fff" stop-opacity="0"/><stop offset=".95" stop-color="#201408" stop-opacity=".23"/></linearGradient>
+      <radialGradient id="ym-dome" cx=".31" cy=".17" r=".85"><stop stop-color="#ffffea" stop-opacity=".4"/><stop offset=".44" stop-color="#fff9ed" stop-opacity=".06"/><stop offset=".78" stop-color="#211004" stop-opacity=".19"/><stop offset=".92" stop-color="#1d1008" stop-opacity=".32"/><stop offset="1" stop-color="#bda48e" stop-opacity=".04"/></radialGradient>
+      <radialGradient id="ym-shad"><stop stop-color="#2a1605" stop-opacity=".64"/><stop offset="1" stop-color="#472807" stop-opacity="0"/></radialGradient>
+      <radialGradient id="ym-glow"><stop stop-color="#fffdd6"/><stop offset=".43" stop-color="#ffe394" stop-opacity=".86"/><stop offset="1" stop-color="#ffbc50" stop-opacity="0"/></radialGradient>
+      <linearGradient id="ym-gold"><stop stop-color="#82572f"/><stop offset=".45" stop-color="#f2d6aa"/><stop offset="1" stop-color="#957042"/></linearGradient>
+      <path id="ym-crown" d="M37 99C37 64 59 36 100 36S163 64 163 99Q163 105 158 106Q100 113 42 106Q37 105 37 99Z"/>
+      <path id="ym-base" d="M86 105Q88 130 76 153C73 158 70 163 72 167Q76 175 100 175Q124 175 128 167C130 163 127 158 124 153Q112 130 114 105Z"/>
+      <g id="ym-lamp">
+        <ellipse cx="119" cy="170" rx="71" ry="11" fill="url(#ym-shad)" opacity=".6"/>
+        <ellipse cx="101" cy="170" rx="34" ry="7" fill="url(#ym-shad)"/>
+        <ellipse cx="100" cy="170" rx="25" ry="5" fill="#402b1b"/>
+        <use href="#ym-base" fill="currentColor"/><use href="#ym-base" fill="url(#ym-post)"/>
+        <path d="M73 167Q99 175 127 167" stroke="#3c1b05" stroke-opacity=".27" stroke-width="1" fill="none"/>
+        <path d="M82 147Q93 125 89 109" fill="none" stroke="#fff" stroke-opacity=".25" stroke-width="1.6"/>
+        <ellipse cx="97" cy="154" rx="4.6" ry="4" fill="#150f07" opacity=".35"/>
+        <ellipse cx="97" cy="153.5" rx="4.2" ry="3.8" fill="url(#ym-gold)"/>
+        <ellipse cx="97" cy="153.5" rx="3.25" ry="2.8" fill="none" stroke="#97683f" stroke-width=".55"/>
+        <ellipse cx="100" cy="106" rx="59" ry="5.6" fill="#dfd8c2"/>
+        <g class="y-light">
+          <ellipse cx="100" cy="119" rx="79" ry="53" fill="url(#ym-glow)" opacity=".59"/>
+          <ellipse cx="100" cy="109" rx="56" ry="3.4" fill="#fff7ce"/>
+          <ellipse cx="100" cy="108" rx="65" ry="12" fill="url(#ym-glow)"/>
+        </g>
+        <use href="#ym-crown" fill="currentColor"/><use href="#ym-crown" fill="url(#ym-dome)"/><use href="#ym-crown" fill="url(#ym-sheen)"/>
+        <path d="M43 79Q49 52 80 42Q54 54 47 80Z" fill="white" opacity=".46"/>
+        <path d="M50 74Q60 49 89 41Q63 52 55 71Z" fill="white" opacity=".24"/>
+        <path d="M153 74Q158 86 157 101" fill="none" stroke="#fff7e1" stroke-width="2.5" stroke-opacity=".25"/>
+        <path d="M39 103Q102 111 162 103" fill="none" stroke="#fff" stroke-width="1" stroke-opacity=".24"/>
+        <ellipse cx="100" cy="36.2" rx="8.4" ry="1.25" fill="url(#ym-gold)"/>
+      </g>
+      <g id="ym-room">
+        <rect width="200" height="200" fill="url(#ym-wall)"/>
+        <path d="M-5 43L115 0H166L0 79ZM0 87L193 0H200V38L0 133Z" fill="#fffada" opacity=".25"/>
+        <path d="M0 149L200 136V200H0Z" fill="url(#ym-wood)"/>
+        <path d="M0 159L200 143M0 174L200 153M0 191L200 168M0 200L200 178" stroke="#70462e" stroke-opacity=".14" stroke-width="1.3"/>
+        <path d="M-6 158L41 154L57 169L-5 175Z" fill="#b2a087"/>
+        <path d="M0 174L57 169V179L0 185Z" fill="#ffedcf"/>
+        <path d="M0 184L57 178M1 173L57 168" stroke="#513729" stroke-width="2.7"/>
+        <path d="M-6 146L33 146L47 157L-5 163Z" fill="#847159"/>
+        <path d="M0 163L47 157V167L0 172Z" fill="#fff1d9"/>
+        <path d="M0 172L48 167M0 162L48 157" stroke="#796347" stroke-width="2"/>
+        <g stroke="#575b34" stroke-width="1.4" fill="none"><path d="M185 135Q179 90 150 53M186 128Q192 67 215 46M184 115Q173 53 188 29"/></g>
+        <g fill="#616336"><path d="M167 77Q147 72 143 45Q165 57 167 77M174 96Q159 80 143 83Q151 99 174 96M183 77Q184 47 201 42Q198 65 183 77M189 105Q202 85 219 94Q201 104 189 105"/><path fill="#848349" d="M184 55Q169 39 190 18Q193 40 184 55M178 89Q166 80 173 58Q183 72 178 89"/></g>
+        <path d="M176 109H195Q191 120 204 129V152Q182 159 166 151V132Q179 120 176 109Z" fill="#e0caaf"/>
+        <path d="M176 109H195Q191 120 204 129V152Q182 159 166 151V132Q179 120 176 109Z" fill="url(#ym-post)" opacity=".8"/>
+      </g>
+    </defs>
+  </svg>
+  <header class="y-header">
+    <div class="y-flex y-spread">
+      <div class="y-flex">
+        <span class="y-flex y-small y-subtle"><svg class="y-icon"><use href="#ym-back"/></svg>草稿箱</span>
+        <span class="y-divider y-subtle"></span>
+        <h2>复古蘑菇台灯</h2><span class="y-tag">Yandex · RU</span>
+      </div>
+      <div class="y-flex">
+        <button class="y-action" id="ym-preview"><svg class="y-icon"><use href="#ym-eye"/></svg>发布预览</button>
+        <button class="y-action y-green" id="ym-submit" disabled><svg class="y-icon"><use href="#ym-save"/></svg><span>保存草稿</span></button>
+      </div>
+    </div>
+    <div class="y-nav"><span>编辑文本</span><span class="y-active">图片与视频</span><span>类目/属性</span><span>SKU</span><span>核价</span><span>发布预检</span></div>
+  </header>
+  <div class="y-main">
+    <div class="y-toolbar y-flex y-spread">
+      <div class="y-flex y-tools">
+        <button class="y-action" id="ym-add"><svg class="y-icon"><use href="#ym-plus"/></svg>添加素材</button>
+        <button class="y-action" id="ym-batch" disabled>批量处理图片</button>
+        <button class="y-small" id="ym-clear" hidden>取消选择</button>
+      </div>
+      <span class="y-summary" aria-live="polite"><svg class="y-icon"><use href="#ym-camera"/></svg><span id="ym-count"></span></span>
+    </div>
+    <section class="y-region">
+      <div class="y-flex y-bar"><h3>共用素材</h3><span class="y-small" id="ym-shared"></span><button class="y-edit" data-bulk="common">全选图片</button></div>
+      <div class="y-strip" id="ym-top"></div>
+    </section>
+    <section class="y-region">
+      <div class="y-flex y-bar"><h3>SKU 素材</h3><span class="y-small" id="ym-skus"></span><button class="y-edit" data-bulk="sku">全选图片</button></div>
+      <div class="y-strip" id="ym-bottom"></div>
+    </section>
+    <p class="y-footer y-small"><svg class="y-icon"><use href="#ym-info"/></svg>添加素材只存入素材池。保存草稿后，正式发布时才会将所选视频提交到 Yandex。</p>
+  </div>
+  <div class="y-shade" id="ym-layer" hidden>
+    <section class="y-modal" role="dialog" aria-modal="true" aria-labelledby="ym-heading">
+      <div class="y-flex y-spread"><h3 id="ym-heading"></h3><button class="y-close" aria-label="关闭" id="ym-dismiss"><svg class="y-icon"><use href="#ym-close"/></svg></button></div>
+      <div id="ym-body"></div>
+    </section>
+  </div>
+  <template id="ym-card">
+    <article class="y-media">
+      <div class="y-frame">
+        <button class="y-open"></button>
+        <div class="y-mark"></div>
+      </div>
+      <div class="y-caption"><div class="y-title"><span></span></div><div class="y-meta"></div></div>
+    </article>
+  </template>
+  <template id="ym-art">
+    <svg class="y-art" viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <rect width="200" height="200" fill="url(#ym-bkg)"/>
+      <g class="y-inner">
+        <use class="y-scene" href="#ym-room"/>
+        <ellipse class="y-light" cx="103" cy="122" rx="96" ry="89" fill="url(#ym-glow)" opacity=".9"/>
+        <use class="y-product" href="#ym-lamp"/>
+      </g>
+    </svg>
+  </template>
+</div>
+<script>
+(() => {
+  const app = document.getElementById('yd-media')
+  const find = s => app.querySelector(s)
+  const photo = (name, color, scene = false, transform = '') => ({ name, color, scene, transform })
+  const shades = ['#b74720','#f3e2bf','#6f8a75','#435869']
+  const products = ['柿子橙','奶油白','鼠尾草绿','雾霾蓝'].map((name,i) => ({...photo(name,shades[i]), sku:i}))
+  const images = [
+    photo('商品主图',shades[0]),
+    photo('床头场景',shades[1],true,'translate(16 9) scale(.88)'),
+    photo('触控细节',shades[0],false,'translate(-219 -390) scale(3.25)')
+  ]
+  const videos = [
+    {...photo('三档调光',shades[0],true), duration:'00:18', clip:0},
+    {...photo('灯罩细节',shades[2],false,'translate(-58 13) scale(1.55)'), duration:'00:12', clip:1},
+    {...photo('奶油白实拍',shades[1],true,'translate(-23 -24) scale(1.16)'), duration:'00:21', clip:2},
+    {...photo('充电演示',shades[3],false,'translate(-136 -194) scale(2.34)'), duration:'00:15', clip:3}
+  ]
+  const start = () => ({ shared:[0], own:[null,[2],null,[]], added:false, pictures:[], sound:['原声','原声','静音','原声'] })
+  let state = start()
+  const signature = () => JSON.stringify([state.shared,state.own])
+  let baseline = signature()
+  const layer = find('#ym-layer'), body = find('#ym-body'), main = find('.y-main')
+  let focused = null
+  const node = (tag, cls, content) => {
+    const n = document.createElement(tag)
+    if (cls) n.className = cls
+    if (content !== undefined) n.textContent = content
+    return n
+  }
+  function icon(key) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg')
+    svg.setAttribute('class','y-icon')
+    svg.setAttribute('aria-hidden','true')
+    const use = document.createElementNS(svg.namespaceURI,'use')
+    use.setAttribute('href','#ym-'+key)
+    svg.append(use)
+    return svg
+  }
+  function act(label, handler, cls='y-action') {
+    const button = node('button',cls,label)
+    button.onclick = handler
+    button.type = 'button'
+    return button
+  }
+  function check(label, value, handler) {
+    const input = node('input')
+    input.type = 'checkbox'
+    input.checked = value
+    input.setAttribute('aria-label',label)
+    input.onchange = () => handler(input.checked)
+    return input
+  }
+  function draw(item) {
+    const picture = find('#ym-art').content.firstElementChild.cloneNode(true)
+    picture.style.color = item.color
+    if (!item.scene) {
+      picture.querySelector('.y-scene').remove()
+      picture.querySelector('.y-light').remove()
+    }
+    if (item.transform) picture.querySelector('.y-product').setAttribute('transform',item.transform)
+    return picture
+  }
+  const options = () => state.added ? videos : videos.slice(0,3)
+  const active = sku => state.own[sku] ?? state.shared
+  const labelFor = i => state.own[i] === null ? '跟随共用' : state.own[i].length ? '专属视频' : '不带视频'
+  const toggle = (list,key,on) => on ? [...new Set([...list,key])] : list.filter(x => x!==key)
+  function remember() {
+    const modelContent = {共用视频:state.shared.map(id=>videos[id].name), 规格:products.map(p=>({名称:p.name,视频设置:labelFor(p.sku),随商品发布:active(p.sku).map(id=>videos[id].name)}))}
+    if (window.openai?.setWidgetState) window.openai.setWidgetState({modelContent, privateContent:JSON.parse(JSON.stringify({state,baseline}))}).catch(()=>{})
+  }
+  function restore(saved) {
+    const entry = saved?.privateContent
+    const source = entry?.state
+    const valid = a => Array.isArray(a) && a.every(k=>Number.isInteger(k)&&k>=0&&k<(source.added?4:3))
+    if (!source || !valid(source.shared) || !Array.isArray(source.own) || source.own.length!==4 || !source.own.every(a=>a===null||valid(a))) return
+    state = {...start(), ...JSON.parse(JSON.stringify(source))}
+    if (!Array.isArray(state.pictures)) state.pictures = []
+    if (!Array.isArray(state.sound)) state.sound = start().sound
+    baseline = typeof entry.baseline==='string' ? entry.baseline : signature()
+    render()
+  }
+  function close() {
+    layer.hidden = true
+    body.replaceChildren()
+    main.inert = false
+    find('.y-header').inert = false
+    focused?.focus({preventScroll:true})
+  }
+  function open(name) {
+    if (layer.hidden) focused = document.activeElement
+    find('#ym-heading').textContent = name
+    body.replaceChildren()
+    if (app.clientWidth < 641) {
+      const y = Math.max(12, Math.min(app.clientHeight-465, (focused?.getBoundingClientRect().top || 0) - app.getBoundingClientRect().top - 165))
+      layer.style.paddingTop = y+'px'
+    } else layer.style.paddingTop = ''
+    layer.hidden = false
+    main.inert = true
+    find('.y-header').inert = true
+    find('#ym-dismiss').focus({preventScroll:true})
+  }
+  find('#ym-dismiss').onclick = close
+  app.addEventListener('keydown', e => {if (e.key==='Escape' && !layer.hidden) close()})
+  let first = null
+  layer.onpointerdown = e => {first = (e.target===layer && e.button===0 && e.isPrimary) ? e.pointerId : null}
+  layer.onpointercancel = () => {first=null}
+  layer.onpointerup = e => {
+    if (e.pointerId===first && e.target===layer && e.isPrimary && e.button===0) close()
+    first=null
+  }
+  function finish(text,action,meta='') {
+    const end = node('div','y-modalend')
+    if (meta) end.append(node('span','y-small',meta))
+    end.append(act('取消',close),act(text,action,'y-action y-green'))
+    body.append(end)
+    return end.lastChild
+  }
+  function mediaPreview(item) {
+    open(item.name)
+    const big = node('div','y-big')
+    big.append(draw(item))
+    body.append(big)
+    if (!item.duration) return
+    big.classList.add(item.clip===0?'y-lit':'y-turn')
+    const tools = node('div','y-modalend')
+    const pause = act('暂停预览',() => {
+      pause.textContent = big.classList.toggle('y-paused') ? '继续预览' : '暂停预览'
+    })
+    tools.append(node('span','y-small','视频封面演示 · '+item.duration),pause)
+    body.append(tools)
+  }
+  function audioChoice(item) {
+    open(item.name+' · 音频处理')
+    const group = node('div','y-options')
+    let next = state.sound[item.clip]
+    const options = ['原声','静音','替换配乐']
+    const buttons = options.map(v => act(v, () => {next=v; show()}))
+    function show() {buttons.forEach((btn,i) => btn.setAttribute('aria-pressed',String(options[i]===next)))}
+    group.append(...buttons)
+    show()
+    body.append(group)
+    finish('确定',()=> {state.sound[item.clip]=next;close();render();remember()},'不改变发布选择')
+  }
+  function skuChoice(index) {
+    open(products[index].name+' · 发布视频')
+    let mode = state.own[index] === null ? 0 : state.own[index].length ? 1 : 2
+    let chosen = [...(state.own[index] ?? [])]
+    const tabs = node('div','y-options')
+    const rows = node('div')
+    const choices = ['跟随共用','单独选择','不带视频'].map((text,k)=>act(text,()=>{mode=k;show()}))
+    tabs.append(...choices)
+    body.append(tabs,rows)
+    const confirm = finish('确定',()=>{
+      state.own[index] = mode===0 ? null : mode===1 ? chosen : []
+      close()
+      render()
+      remember()
+    })
+    function show(){
+      choices.forEach((btn,k)=>btn.setAttribute('aria-pressed',String(mode===k)))
+      rows.replaceChildren()
+      confirm.disabled = mode===1 && !chosen.length
+      if (mode===2) {rows.append(node('p','y-small','本次发布不提交视频，保留平台已有视频。'));return}
+      const vids = mode===0 ? state.shared.map(n=>videos[n]) : options()
+      if (!vids.length) rows.append(node('p','y-small','尚未勾选共用视频。'))
+      for (const v of vids) {
+        const line = node(mode===0?'div':'label','y-item')
+        if (mode===1) line.append(check('选用'+v.name,chosen.includes(v.clip),on=>{
+          chosen=toggle(chosen,v.clip,on)
+          confirm.disabled=!chosen.length
+          count.textContent='已选 '+chosen.length+' / 6 · 仅使用此处勾选的视频'
+        }))
+        line.append(draw(v),node('span','',v.name),node('span','y-small y-right',v.duration))
+        rows.append(line)
+      }
+      const count = node('p','y-small','已选 '+chosen.length+' / 6 · 仅使用此处勾选的视频')
+      if (mode===1) rows.append(count)
+    }
+    show()
+  }
+  function preview() {
+    open('发布预览 · Yandex')
+    const heading = node('p','y-small','4 个 SKU · 3 张共用图片 · '+new Set(products.flatMap(p=>active(p.sku))).size+' 个视频')
+    heading.style.margin='10px 0'
+    body.append(heading)
+    products.forEach((p,i)=>{
+      const line = node('div','y-item')
+      const info = node('div')
+      const list = active(i).map(k=>videos[k].name)
+      info.append(node('strong','',p.name),node('p','y-small',list.join('、') || '本次不提交视频'))
+      line.append(draw(p),info,node('span','y-tag y-right',labelFor(i)))
+      body.append(line)
+    })
+    const end = node('div','y-modalend')
+    end.append(node('span','y-small','预览不会上传视频'),act('返回编辑',close,'y-action y-green'))
+    body.append(end)
+  }
+  function add() {
+    open('添加素材')
+    const head = node('p','y-small','采集到的素材')
+    head.style.margin='12px 0 6px'
+    body.append(head)
+    const row=node('div','y-item')
+    const v=videos[3]
+    row.append(draw(v),node('span','',v.name),node('span','y-small',v.duration))
+    const include = act(state.added?'已添加':'导入素材池',()=>{state.added=true;close();render();remember()},'y-action y-green y-right')
+    include.disabled = state.added
+    row.append(include)
+    body.append(row,node('p','y-small','导入后默认不勾选，保留当前发布设置。'))
+  }
+  function create(item, kind, i) {
+    const tile = find('#ym-card').content.firstElementChild.cloneNode(true)
+    const frame = tile.querySelector('.y-frame')
+    const openBtn = tile.querySelector('.y-open')
+    openBtn.append(draw(item))
+    openBtn.onclick=()=>mediaPreview(item)
+    openBtn.setAttribute('aria-label','预览'+item.name)
+    const mark = tile.querySelector('.y-mark')
+    const caption = tile.querySelector('.y-title')
+    caption.firstChild.textContent=item.name
+    const meta = tile.querySelector('.y-meta')
+    const key = kind+i
+    tile.dataset.media = key
+    if (item.duration) {
+      const cover = node('span','y-num')
+      cover.append(icon('camera'),'视频')
+      mark.append(cover)
+      const play = node('span','y-play')
+      play.append(icon('play'))
+      openBtn.append(play)
+      frame.append(node('span','y-time',item.duration))
+      const more = act('',()=>audioChoice(item),'y-close')
+      more.append(icon('more'))
+      more.setAttribute('aria-label','处理音频 '+item.name)
+      more.setAttribute('data-tooltip','处理音频 · '+state.sound[item.clip])
+      caption.append(more)
+      const dedicated = item.clip===2
+      const on = dedicated ? !!state.own[1]?.includes(2) : state.shared.includes(item.clip)
+      const linked = products.filter(p => (!dedicated || p.sku!==1) && state.own[p.sku]?.includes(item.clip))
+      if (linked.length) frame.append(node('span','y-linked',linked.length+' SKU'))
+      const label = node('label','y-use')
+      const usage = dedicated ? '奶油白专属' : '随商品发布'
+      label.append(check(item.name+' · '+usage,on,value=>{
+        if (dedicated) state.own[1] = toggle(state.own[1] ?? [],2,value)
+        else state.shared = toggle(state.shared,item.clip,value)
+        render()
+        remember()
+      }),usage)
+      tile.classList.toggle('y-on',on)
+      meta.append(label)
+    } else {
+      const label = node('label','y-check')
+      label.setAttribute('data-tooltip','选择图片进行批量处理')
+      label.append(check('选择处理图片 '+item.name,state.pictures.includes(key),on=>{
+        state.pictures = toggle(state.pictures,key,on)
+        render()
+        remember()
+      }))
+      mark.append(label)
+      tile.classList.toggle('y-on',state.pictures.includes(key))
+      if (kind==='sku') {
+        const own = state.own[i]
+        const btn = act('',()=>skuChoice(i),'y-choose'+(own?.length?' y-special':''))
+        const num = active(i).length
+        btn.append(icon('camera'),node('span','',labelFor(i)+(own!==null&&!num?'':' '+num)),icon('down'))
+        btn.setAttribute('aria-label',item.name+' · '+labelFor(i)+' · 设置视频')
+        meta.append(btn)
+      } else {
+        tile.classList.add('y-image')
+        mark.append(node('span','y-num'+(i===0?' y-first':''),i===0?'主图':String(i+1)))
+        caption.append(icon('grip'))
+        meta.append('1600 × 1600')
+      }
+    }
+    return tile
+  }
+  function render(){
+    const focusItem = document.activeElement?.closest('[data-media]')?.dataset.media
+    const focusName = document.activeElement?.getAttribute('aria-label')
+    const common = [...images,videos[0],videos[1]]
+    if (state.added) common.push(videos[3])
+    find('#ym-top').replaceChildren(...common.map((item,i)=>create(item,'common',i)))
+    find('#ym-bottom').replaceChildren(...[...products,videos[2]].map((item,i)=>create(item,'sku',i)))
+    find('#ym-count').textContent = products.filter(p=>active(p.sku).length).length+' / 4 个 SKU 带视频'
+    find('#ym-shared').textContent = '3 张图片 · 已选 '+state.shared.length+' / 6 个视频'
+    const inherited = state.own.filter(a=>a===null).length
+    const individual = state.own.filter(a=>a?.length).length
+    const off = 4-inherited-individual
+    find('#ym-skus').textContent = [inherited+' 个跟随共用',individual+' 个用专属视频',off+' 个不带视频'].filter(t=>!t.startsWith('0 ')).join(' · ')
+    find('#ym-batch').disabled=!state.pictures.length
+    find('#ym-batch').textContent=state.pictures.length?'处理图片（'+state.pictures.length+'）':'批量处理图片'
+    find('#ym-clear').hidden=!state.pictures.length
+    find('#ym-submit').disabled = signature()===baseline
+    find('#ym-submit span').textContent='保存草稿'
+    app.querySelectorAll('[data-bulk]').forEach(btn=>{
+      const keys=(btn.dataset.bulk==='common'?images:products).map((v,i)=>btn.dataset.bulk+i)
+      const all = keys.every(k=>state.pictures.includes(k))
+      btn.textContent = all?'取消全选':'全选图片'
+      btn.onclick = ()=>{
+        keys.forEach(k=>state.pictures=toggle(state.pictures,k,!all))
+        render()
+        remember()
+      }
+    })
+    if (focusItem) {
+      const article = find('[data-media="'+focusItem+'"]')
+      const same = Array.from(article?.querySelectorAll('[aria-label]')??[]).find(n=>n.getAttribute('aria-label')===focusName)
+      ;(same || article?.querySelector('.y-choose'))?.focus({preventScroll:true})
+    }
+  }
+  find('#ym-batch').onclick=()=>{
+    open('批量处理图片')
+    const group = node('div','y-options')
+    group.append(...['翻译图片','AI 修改','生成套图'].map(text=>act(text,()=>{close();find('#ym-clear').click()})))
+    body.append(group,node('p','y-small','已选 '+state.pictures.length+' 张图片。图片处理不改变视频发布设置。'))
+  }
+  find('#ym-clear').onclick=()=>{state.pictures=[];render();remember()}
+  find('#ym-add').onclick=add
+  find('#ym-preview').onclick=preview
+  find('#ym-submit').onclick=()=>{baseline=signature();render();find('#ym-submit span').textContent='已保存';remember()}
+  render()
+  restore(window.openai?.widgetState)
+  window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState))
+  if (globalThis.Tweak) {
+    const design = { gap:12, square:true, res:true }
+    const apply = () => {
+      app.querySelectorAll('.y-strip').forEach(n=>n.style.gap=design.gap+'px')
+      app.style.setProperty('--photo-ratio',design.square?'1':'5 / 4')
+      app.style.setProperty('--photo-meta',design.res?'flex':'none')
+    }
+    const tweak = new Tweak({container:app,onChange:apply})
+    tweak.addSlider(design,'gap',{label:'卡片间距',min:6,max:18,step:2,unit:'px'})
+    tweak.addToggle(design,'square',{label:'方形封面'})
+    tweak.addToggle(design,'res',{label:'显示图片分辨率'})
+  }
+})()
+</script>

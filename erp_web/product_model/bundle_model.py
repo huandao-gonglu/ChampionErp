@@ -8,6 +8,8 @@ import json
 import math
 from typing import Any
 
+from .common import flat_pack_reason
+
 MAX_BUNDLE_COMPONENTS = 20
 MAX_BUNDLE_COMPONENT_QUANTITY = 1000
 _EDGE_FIELDS = ("length_cm", "width_cm", "height_cm")
@@ -356,7 +358,7 @@ def bundle_package_bounds(
 
     prefer_source="product" 时优先使用全部子件的 product_dimensions；不完整时回退到全部子件的 package_dimensions。
     """
-    if not is_bundle_sku(sku):
+    if not is_bundle_sku(sku) or flat_pack_reason(product, sku):
         return None
     by_id = {
         _text(row.get("id")): row
@@ -377,6 +379,9 @@ def bundle_package_bounds(
                 return None
             qty = int(comp.get("quantity") or 0)
             if qty < 1:
+                return None
+            # 拆装子件仅可使用已知发货外形。组合中不能将组装外廓用作刚性下限。
+            if field_key == "product_dimensions" and flat_pack_reason(product, child):
                 return None
             dims = _record(child.get(field_key))
             vals = [_positive_decimal(dims.get(edge)) for edge in _EDGE_FIELDS]

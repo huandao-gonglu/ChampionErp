@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { shallowReactive } from 'vue'
-import { fetchOriginal, querySkuOcr, saveSkuOcr, type Receipt } from '@/api/workflow/skuOcr'
+import { fetchOriginal, prepareOriginals, querySkuOcr, saveSkuOcr, type Receipt } from '@/api/workflow/skuOcr'
 import type { BackendSkuOcrRow } from '@/types/workflow.generated'
 import type { createReader } from '@/ocr/engine'
 
@@ -33,11 +33,30 @@ export const useSkuOcrStore = defineStore('sku-ocr', () => {
   let reader: Reader | undefined
 
   async function recognize(id: string, signal: AbortSignal, state: OcrProgress) {
-    const result = await querySkuOcr(id, signal)
+    let result = await querySkuOcr(id, signal)
+    signal.throwIfAborted()
+    const missing = result.rows.filter(row => row.asset_id && row.status === 'unavailable')
+    let prepared = 0
+    let failure = ''
+    for (let i = 0; i < missing.length; i += 24) {
+      const ids = missing.slice(i, i + 24).map(row => row.sku_id)
+      try {
+        prepared += await prepareOriginals(id, ids, signal)
+      } catch (error) {
+        signal.throwIfAborted()
+        // 预取失败不影响本机已有原图和其他批次。
+        failure = error instanceof Error ? error.message : '远程原图获取失败'
+      }
+      signal.throwIfAborted()
+    }
+    if (prepared) result = await querySkuOcr(id, signal)
     signal.throwIfAborted()
     Object.assign(state, summarize(result.rows))
     const pending = new Map(result.rows.filter(row => row.status === 'pending').map(row => [row.sha256, row]))
-    if (!pending.size) return
+    if (!pending.size) {
+      state.error = failure
+      return
+    }
 
     if (!globalThis.crypto?.subtle) throw new Error('请使用 HTTPS 或本机地址校验原图')
     if (!reader) {
@@ -49,7 +68,6 @@ export const useSkuOcrStore = defineStore('sku-ocr', () => {
       }
     }
     const batch: Receipt[] = []
-    let failure = ''
     for (const [sha256, row] of pending) {
       signal.throwIfAborted()
       try {
@@ -73,6 +91,7 @@ export const useSkuOcrStore = defineStore('sku-ocr', () => {
     // 以服务端当前的关联和解析结果为准，页面不自行推导尺寸。
     Object.assign(state, summarize((await querySkuOcr(id, signal)).rows))
     if (state.completed < state.total) state.error = failure || '原图有更新，部分图片待识别'
+    else if (state.unavailable) state.error = failure
   }
 
   async function drain() {

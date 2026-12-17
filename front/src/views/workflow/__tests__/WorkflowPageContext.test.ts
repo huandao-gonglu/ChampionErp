@@ -323,7 +323,7 @@ it('网页确认翻译后桌面等待任务状态再提交，重复唤起复用�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const mountView = () => shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, ToolbarPopover: false, WorkspaceDialog: false, Teleport: true,
   } } })
   let wrapper = mountView()
   try {
@@ -332,6 +332,7 @@ it('网页确认翻译后桌面等待任务状态再提交，重复唤起复用�
     wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', saved.draftsIndex[0], 'images')
     await flushPromises()
     await wrapper.get('input[aria-label="选择处理图片 cover"]').setValue(true)
+    await wrapper.get('button[aria-label="批量处理图片"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === '翻译图片')!.trigger('click')
     expect(create).not.toHaveBeenCalled()
     await wrapper.get('dialog[open] form').trigger('submit')
@@ -412,7 +413,7 @@ it('网页规划并编辑套图后交接桌面，桌面等待状态后打开套�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const mountView = () => shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, ToolbarPopover: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
   } } })
   let wrapper = mountView()
   try {
@@ -420,6 +421,7 @@ it('网页规划并编辑套图后交接桌面，桌面等待状态后打开套�
     await flushPromises()
     wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', saved.draftsIndex[0], 'images')
     await flushPromises()
+    await wrapper.get('button[aria-label="批量处理图片"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === '生成套图')!.trigger('click')
     await flushPromises()
     await wrapper.findAll('button').find(b => b.text() === '预览/微调方案')!.trigger('click')
@@ -575,7 +577,7 @@ it('网页端套图结果页点击单页重做，桌面端等待原批次后按�
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'WorkflowHome', component: WorkflowView }] })
   await router.push('/?tab=drafts')
   const mountView = () => shallowMount(WorkflowView, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
+    WorkspacePage: false, DraftWorkspacePanel: false, DraftImageWorkbench: false, ToolbarPopover: false, DraftImageSetDialog: false, WorkspaceDialog: false, Teleport: true,
   } } })
   let wrapper = mountView()
   try {
@@ -583,6 +585,7 @@ it('网页端套图结果页点击单页重做，桌面端等待原批次后按�
     await flushPromises()
     wrapper.getComponent(DraftBoxPanel).vm.$emit('edit', saved.draftsIndex[0], 'images')
     await flushPromises()
+    await wrapper.get('button[aria-label="批量处理图片"]').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === '查看套图')!.trigger('click')
     await flushPromises()
     await wrapper.get('button[aria-label="重做 主图"]').trigger('click')

@@ -162,6 +162,13 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     )),
     AiCapabilityCoverageEntry(
         method="POST",
+        path="/api/products/sku-ocr/originals",
+        business_domain="商品原图识别",
+        disposition="internal_only",
+        reason="仅为本机 OCR 预取绑定的远程原图，AI 通过 product_image_read 读取相同来源。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST",
         path="/api/products/sku-ocr",
         business_domain="商品原图识别",
         disposition="internal_only",

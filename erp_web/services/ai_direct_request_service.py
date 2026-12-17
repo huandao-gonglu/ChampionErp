@@ -329,6 +329,7 @@ def _request(
     stream: bool,
     emit_text_delta: Callable[[str], None] | None,
     emit_reasoning_delta: Callable[[str], None] | None,
+    total_timeout_seconds: float | None = None,
 ) -> ModelResponse:
     check_cancellation()
     instrumentation = _instrumentation(app_dir)
@@ -336,13 +337,15 @@ def _request(
     async def run() -> ModelResponse:
         async with binding.model:
             if not stream:
-                return await direct.model_request(
-                    binding.model,
-                    request_messages,
-                    model_settings=binding.model_settings,
-                    model_request_parameters=parameters,
-                    instrument=instrumentation.settings,
-                )
+                # 原生 timeout 传给供应商的单次请求。识图的总时限还需覆盖 SDK 重试及退避。
+                async with asyncio.timeout(total_timeout_seconds):
+                    return await direct.model_request(
+                        binding.model,
+                        request_messages,
+                        model_settings=binding.model_settings,
+                        model_request_parameters=parameters,
+                        instrument=instrumentation.settings,
+                    )
             async with direct.model_request_stream(
                 binding.model,
                 request_messages,
@@ -424,6 +427,7 @@ def _chat_response(
     stream: bool,
     output_object: OutputObjectDefinition | None = None,
     token_callback: Callable[[str], None] | None = None,
+    total_timeout_seconds: float | None = None,
 ) -> ModelResponse:
 
     generation = _merge_generation_settings(
@@ -476,6 +480,7 @@ def _chat_response(
             stream=stream,
             emit_text_delta=emit_text_delta,
             emit_reasoning_delta=None,
+            total_timeout_seconds=total_timeout_seconds,
         )
     except Exception as exc:
         mapped = map_pydantic_model_error(
@@ -517,6 +522,7 @@ def image_to_text(
         messages=[ModelRequest(parts=[UserPromptPart(content)], instructions=instructions)],
         generation_settings=generation_settings,
         temperature=0, max_tokens=None, timeout_seconds=timeout_seconds, response_format=False, stream=False,
+        total_timeout_seconds=timeout_seconds,
     )
     return (response.text or "").strip()
 

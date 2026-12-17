@@ -2,9 +2,12 @@
 import { computed, ref, watch } from 'vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import { handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, skuPublishImages, type SkuImageAssignment } from '@/utils/draftImages'
-import type { DraftDetail, ImageAsset } from '@/types/workflow'
+import type { BackendVideoAsset, DraftDetail, ImageAsset } from '@/types/workflow'
+import type { DraftVideoState } from '@/utils/draftVideos'
 
-const props = defineProps<{ draft: DraftDetail; images: ImageAsset[]; assignments: SkuImageAssignment[] }>()
+const props = defineProps<{ draft: DraftDetail; images: ImageAsset[]; assignments: SkuImageAssignment[]; videos?: DraftVideoState }>()
+defineEmits<{ play: [item: BackendVideoAsset] }>()
+const videoMap = computed(() => new Map(props.videos?.pool.map(item => [item.id, item])))
 const selectedId = ref('')
 const preview = ref<ImageAsset | null>(null)
 const candidates = computed(() => props.assignments.filter(sku => sku.selected))
@@ -17,7 +20,26 @@ const rows = computed(() => sku.value ? skuPublishImages(props.draft, sku.value,
 
 <template>
   <section class="space-y-4" aria-label="SKU 发布图片预览">
-    <p class="muted text-xs">按当前编辑内容展示单个 SKU 实际发布时的图片顺序；平台格式、数量等校验仍以发布预检为准。</p>
+    <div v-if="videos?.selected.length" class="space-y-2">
+      <h4 class="text-sm font-semibold">发布视频 · {{ videos.withVideo }} / {{ videos.selected.length }} 个 SKU 带视频</h4>
+      <div class="max-h-56 divide-y divide-accent-200 overflow-y-auto dark:divide-dark-700">
+        <div v-for="item in videos.selected" :key="item.row.sku_id" :data-preview-video-sku="item.row.sku_id" class="flex flex-wrap items-center gap-2 py-2 text-xs">
+          <span class="w-44 truncate font-semibold" :title="item.name">{{ item.name }}</span>
+          <span class="status-badge" :data-tone="item.ids.length ? 'success' : undefined">{{ item.mode }}</span>
+          <span v-if="!item.ids.length && item.row.overrides.video_asset_ids === undefined" class="muted text-xs">不带视频</span>
+          <template v-for="(id, index) in item.ids" :key="id">
+            <button
+              v-if="videoMap.has(id)" type="button" class="max-w-full truncate text-primary-700 hover:underline dark:text-primary-300"
+              :title="videoMap.get(id)!.filename" @click="$emit('play', videoMap.get(id)!)"
+            >
+              {{ index + 1 }} · {{ videoMap.get(id)!.filename }}
+            </button>
+            <span v-else class="text-danger-600">视频缺失</span>
+          </template>
+        </div>
+      </div>
+    </div>
+    <p class="muted text-xs">按当前编辑内容展示单个 SKU 的发布图片顺序，格式和数量以发布预检为准。</p>
 
     <div v-if="candidates.length" class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-200 bg-accent-50/70 p-3 dark:border-dark-700 dark:bg-dark-800/60">
       <label class="flex min-w-0 flex-1 items-center gap-2.5 text-xs font-semibold text-accent-700 dark:text-accent-200">

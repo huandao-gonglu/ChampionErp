@@ -9,6 +9,7 @@ import {
   PhArrowCounterClockwise,
   PhArrowLeft,
   PhArrowRight,
+  PhCaretDown,
   PhCheckCircle,
   PhDotsSixVertical,
   PhEye,
@@ -20,9 +21,16 @@ import {
   PhStar,
   PhTranslate,
   PhTrash,
+  PhVideoCamera,
   PhWarningCircle,
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import ToolbarPopover from '@/components/layout/ToolbarPopover.vue'
+import ProductVideoPanel from './ProductVideoPanel.vue'
+import DraftRegionVideos from './DraftRegionVideos.vue'
+import DraftSkuVideoDialog from './DraftSkuVideoDialog.vue'
+import { draftVideoState, maxVideos } from '@/utils/draftVideos'
+import type { VideoPoolResult } from '@/api/productVideos'
 import DraftSkuImagePreview from './DraftSkuImagePreview.vue'
 import DraftImageSetDialog, { type ImageSetDialogScope } from './DraftImageSetDialog.vue'
 import { filterUnresolvedMissingSkuGroups, handleImageFallback, imageFallbackUrl, imageOriginalUrl, imagePreviewUrl, imageSourceLabel, imageThumbUrl, imageUrl, skuImageAssignments } from '@/utils/draftImages'
@@ -30,6 +38,27 @@ import type { DraftDetail, DraftProductContext, ImageAsset } from '@/types/workf
 import type { DraftImageWorkbenchController } from '@/composables/useDraftImageWorkbench'
 
 const props = defineProps<{ draft: DraftDetail; productContext: DraftProductContext; loading: boolean; controller: DraftImageWorkbenchController }>()
+const emit = defineEmits<{ poolChange: [result: VideoPoolResult] }>()
+const videoPanel = ref<InstanceType<typeof ProductVideoPanel>>()
+const videoSkuIds = ref<string[]>([])
+const videos = computed(() => props.draft.platform === 'yandex' ? draftVideoState(props.draft, props.productContext) : undefined)
+const videoSummary = computed(() => {
+  if (!videos.value) return ''
+  const { following, individual, selected } = videos.value
+  const off = selected.length - following - individual
+  return [following && `${following} 个跟随共用`, individual && `${individual} 个用专属视频`, off && `${off} 个不带视频`].filter(Boolean).join(' · ')
+})
+function editImageVideos(id: string) {
+  videoSkuIds.value = videos.value?.byImage.get(id)?.map(sku => sku.row.sku_id) ?? []
+}
+function imageVideoLabel(id: string) {
+  const skus = videos.value?.byImage.get(id) ?? []
+  return skus.length === 1 ? skus[0]!.mode : `设置 ${skus.length} 个 SKU 的视频`
+}
+function dropVideo(event: DragEvent) {
+  const file = event.dataTransfer?.files[0]
+  if (file && videos.value) videoPanel.value?.openAdd(file)
+}
 const selected = ref<string[]>([])
 const preview = ref<ImageAsset | null>(null)
 const previewOpen = ref(false)
@@ -125,11 +154,16 @@ const skuNamesByImage = computed(() => {
   return new Map([...names].map(([id, values]) => [id, values.join('、')]))
 })
 const canProcess = computed(() => selected.value.length > 0 && selected.value.every(id => byId.value.has(id)))
+const imageActions = [
+  { key: 'translate', label: '翻译图片', icon: PhTranslate },
+  { key: 'edit', label: 'AI 修改', icon: PhMagicWand },
+] as const
+const canOpenImageSet = computed(() => !!(currentIds.value.length || hasSkuTargets.value || batch.value?.image_set))
 const selectedCommon = computed(() => selected.value.filter(id => commonIds.value.includes(id)))
 const available = computed(() => props.productContext.imagePool.filter(image => !commonIds.value.includes(image.id)))
 const regions = computed(() => [
-  { id: 'common', title: '共用主图', ids: commonIds.value },
-  { id: 'sku', title: 'SKU 图片', ids: skuIds.value },
+  { id: 'common' as const, title: videos.value ? '共用素材' : '共用主图', ids: commonIds.value },
+  { id: 'sku' as const, title: videos.value ? 'SKU 素材' : 'SKU 图片', ids: skuIds.value },
 ])
 const visibleBoundSkuIds = computed(() => (skuFilter.value === 'missing' ? [] : skuIds.value))
 const showMissingCards = computed(() => hasMissingSkus.value && skuFilter.value !== 'bound')
@@ -243,18 +277,18 @@ function files(event: Event) {
   void props.controller.upload(uploads)
 }
 watch(currentIds, ids => { selected.value = selected.value.filter(id => ids.includes(id)) })
-watch(() => props.draft.draftId, () => { selected.value = []; dialog.value = null; preview.value = null; imageSetOpen.value = false; imageSetInitialScope.value = undefined; skuFilter.value = 'all' })
+watch(() => props.draft.draftId, () => { selected.value = []; dialog.value = null; preview.value = null; imageSetOpen.value = false; imageSetInitialScope.value = undefined; skuFilter.value = 'all'; videoSkuIds.value = []; previewOpen.value = false })
 watch(hasMissingSkus, has => { if (!has && skuFilter.value !== 'all') skuFilter.value = 'all' })
 watch(busy, value => { if (value) dragging.value = '' })
 </script>
 
 <template>
-  <section v-show="!imageSetOpen" class="space-y-5" aria-label="草稿图片处理">
+  <section v-show="!imageSetOpen" class="space-y-5" :aria-label="videos ? '草稿图片与视频' : '草稿图片处理'" @dragover.prevent @drop.prevent="dropVideo">
     <!-- 顶部状态与次操作行 -->
     <header class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1 space-y-1">
         <div class="flex flex-wrap items-center gap-2">
-          <h2 class="card-title">图片处理</h2>
+          <h2 class="card-title">{{ videos ? '图片与视频' : '图片处理' }}</h2>
           <span v-if="draft.platform" class="status-badge">{{ draft.platform }} · {{ draft.language }}</span>
           <span
             v-if="imagesReady"
@@ -301,40 +335,69 @@ watch(busy, value => { if (value) dragging.value = '' })
 
     <!-- 粘性双区工具栏：左侧主流程与勾选批处理，右侧撤销/重做 -->
     <div
-      class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent-200 bg-accent-50/95 px-3.5 py-2.5 shadow-sm backdrop-blur-sm dark:border-dark-700 dark:bg-dark-900/95"
-      aria-label="图片处理工具栏"
+      class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent-200 bg-accent-50 px-3.5 py-2.5 shadow-sm dark:border-dark-700 dark:bg-dark-900"
+      :aria-label="videos ? '图片与视频工具栏' : '图片处理工具栏'"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <button
-          class="btn btn-primary btn-sm"
-          type="button"
-          :disabled="(!currentIds.length && !hasSkuTargets) && !batch?.image_set"
-          @click="openImageSet()"
-        >
-          <PhSparkle :size="14" weight="fill" aria-hidden="true" />{{ batch?.image_set ? '查看套图' : '生成套图' }}
-        </button>
+        <ToolbarPopover v-if="videos" label="添加素材" :width="216" :disabled="busy">
+          <template #trigger><PhPlus :size="14" />添加素材</template>
+          <template #default="{ close }">
+            <button type="button" class="btn btn-ghost btn-sm w-full !justify-start" @click="close(); open('add')">
+              <PhImageSquare :size="16" />添加图片
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm w-full !justify-start" @click="close(); videoPanel?.openAdd()">
+              <PhVideoCamera :size="16" />上传或导入视频
+            </button>
+            <p v-if="productContext.sourceVideos?.length" class="muted px-2 pt-1 text-xs">有 {{ productContext.sourceVideos.length }} 个采集视频可导入</p>
+          </template>
+        </ToolbarPopover>
+        <ToolbarPopover v-if="videos" label="批量处理图片" :width="216">
+          <template #trigger>{{ selected.length ? `处理图片（${selected.length}）` : '批量处理图片' }}</template>
+          <template #default="{ close }">
+            <button
+              v-for="action in imageActions" :key="action.key" class="btn btn-ghost btn-sm w-full !justify-start" type="button"
+              :disabled="!!imageReason || busy || !canProcess" @click="close(); open(action.key)"
+            >
+              <component :is="action.icon" :size="15" />{{ action.label }}
+            </button>
+            <button class="btn btn-ghost btn-sm w-full !justify-start" type="button" :disabled="!canOpenImageSet" @click="close(); openImageSet()">
+              <PhSparkle :size="15" />{{ batch?.image_set ? '查看套图' : '生成套图' }}
+            </button>
+            <p v-if="!selected.length" class="muted px-2 pt-1 text-xs">勾选图片后可翻译或修改。</p>
+          </template>
+        </ToolbarPopover>
+        <template v-else>
+          <button
+            class="btn btn-primary btn-sm"
+            type="button"
+            :disabled="!canOpenImageSet"
+            @click="openImageSet()"
+          >
+            <PhSparkle :size="14" weight="fill" aria-hidden="true" />{{ batch?.image_set ? '查看套图' : '生成套图' }}
+          </button>
 
-        <span class="hidden h-4 w-px bg-accent-200 sm:inline-block dark:bg-dark-700" aria-hidden="true" />
+          <span class="hidden h-4 w-px bg-accent-200 sm:inline-block dark:bg-dark-700" aria-hidden="true" />
 
-        <div
-          class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition"
-          :class="selected.length
-            ? 'border-primary-200 bg-primary-50 font-semibold text-primary-700 dark:border-primary-500/35 dark:bg-primary-500/15 dark:text-primary-200'
-            : 'border-transparent bg-transparent px-1 font-medium text-accent-500 dark:text-accent-400'"
-        >
-          <span>{{ selected.length ? `已选 ${selected.length} 张` : '勾选图片开始处理' }}</span>
-        </div>
+          <div
+            class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition"
+            :class="selected.length
+              ? 'border-primary-200 bg-primary-50 font-semibold text-primary-700 dark:border-primary-500/35 dark:bg-primary-500/15 dark:text-primary-200'
+              : 'border-transparent bg-transparent px-1 font-medium text-accent-500 dark:text-accent-400'"
+          >
+            <span>{{ selected.length ? `已选 ${selected.length} 张` : '勾选图片开始处理' }}</span>
+          </div>
 
-        <button class="btn btn-outline btn-sm" type="button" :disabled="!!imageReason || busy || !canProcess" @click="open('translate')">
-          <PhTranslate :size="14" aria-hidden="true" />翻译图片
-        </button>
-        <button class="btn btn-outline btn-sm" type="button" :disabled="!!imageReason || busy || !canProcess" @click="open('edit')">
-          <PhMagicWand :size="14" aria-hidden="true" />AI 修改
-        </button>
-        <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="open('add')">
-          <PhPlus :size="14" aria-hidden="true" />添加图片
-        </button>
-        <button class="btn btn-outline btn-sm" type="button" :disabled="!selected.length" @click="selected = []">取消选择</button>
+          <button
+            v-for="action in imageActions" :key="action.key" class="btn btn-outline btn-sm" type="button"
+            :disabled="!!imageReason || busy || !canProcess" @click="open(action.key)"
+          >
+            <component :is="action.icon" :size="14" aria-hidden="true" />{{ action.label }}
+          </button>
+          <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="open('add')">
+            <PhPlus :size="14" aria-hidden="true" />添加图片
+          </button>
+        </template>
+        <button v-if="!videos || selected.length" class="btn btn-outline btn-sm" type="button" :disabled="!selected.length" @click="selected = []">{{ videos ? '取消图片选择' : '取消选择' }}</button>
         <button
           v-if="selectedCommon.length"
           class="btn btn-danger btn-sm"
@@ -346,24 +409,29 @@ watch(busy, value => { if (value) dragging.value = '' })
         </button>
       </div>
 
-      <div class="ml-auto flex items-center gap-1.5">
+      <div class="ml-auto flex flex-wrap items-center gap-1.5">
+        <span v-if="videos" class="status-badge mr-1" :data-tone="videos.withVideo ? 'success' : undefined" aria-live="polite">
+          <PhVideoCamera :size="14" />{{ videos.withVideo }} / {{ videos.selected.length }} 个 SKU 带视频
+        </span>
         <button
+          v-if="!videos || controller.undoLabel.value"
           class="btn btn-outline btn-sm"
           type="button"
           :disabled="busy || !controller.undoLabel.value"
           :title="controller.undoLabel.value ? `撤销：${controller.undoLabel.value}` : '本次打开尚无可撤销操作；关闭或刷新后清空历史'"
           @click="controller.undo()"
         >
-          <PhArrowCounterClockwise :size="14" aria-hidden="true" />撤销<span v-if="controller.undoLabel.value" class="sr-only">：{{ controller.undoLabel.value }}</span>
+          <PhArrowCounterClockwise :size="14" aria-hidden="true" />{{ videos ? '撤销图片操作' : '撤销' }}<span v-if="controller.undoLabel.value" class="sr-only">：{{ controller.undoLabel.value }}</span>
         </button>
         <button
+          v-if="!videos || controller.redoLabel.value"
           class="btn btn-outline btn-sm"
           type="button"
           :disabled="busy || !controller.redoLabel.value"
           :title="controller.redoLabel.value ? `重做：${controller.redoLabel.value}` : '没有可重做的操作'"
           @click="controller.redo()"
         >
-          <PhArrowClockwise :size="14" aria-hidden="true" />重做<span v-if="controller.redoLabel.value" class="sr-only">：{{ controller.redoLabel.value }}</span>
+          <PhArrowClockwise :size="14" aria-hidden="true" />{{ videos ? '重做图片操作' : '重做' }}<span v-if="controller.redoLabel.value" class="sr-only">：{{ controller.redoLabel.value }}</span>
         </button>
       </div>
     </div>
@@ -444,7 +512,16 @@ watch(busy, value => { if (value) dragging.value = '' })
       <span>{{ imageReason }}</span>
     </p>
 
-    <!-- 共用主图 / SKU 图片双区 -->
+    <ProductVideoPanel
+      v-if="videos" :key="draft.draftId" ref="videoPanel" :product-id="productContext.productId"
+      :source-videos="productContext.sourceVideos" :loading="busy" @pool-change="emit('poolChange', $event)"
+    />
+    <DraftSkuVideoDialog
+      v-if="videos && videoSkuIds.length" :videos="videos" :sku-ids="videoSkuIds" :disabled="busy"
+      @close="videoSkuIds = []" @preview="videoPanel?.play($event)"
+    />
+
+    <!-- 图片的批量勾选和视频发布选择保持独立。 -->
     <section
       v-for="region in regions"
       :key="region.id"
@@ -454,11 +531,22 @@ watch(busy, value => { if (value) dragging.value = '' })
       <header class="flex flex-wrap items-center gap-2.5">
         <h3 class="text-sm font-bold text-accent-950 dark:text-white">{{ region.title }}</h3>
         <p class="text-xs text-accent-500 dark:text-accent-400">
-          <template v-if="region.id === 'common'">{{ region.ids.length }} 张 · 每个 SKU 都携带 · 悬停可快捷调序或设为首图</template>
+          <template v-if="videos && region.id === 'common'">
+            {{ region.ids.length }} 张图片 · 已选 {{ videos.shared.length }} / {{ maxVideos }} 个视频
+            <span v-if="videos.shared.length && !videos.following" class="text-warning-700 dark:text-warning-300"> · 当前没有 SKU 跟随共用视频</span>
+          </template>
+          <template v-else-if="region.id === 'common'">{{ region.ids.length }} 张 · 每个 SKU 都携带 · 悬停可快捷调序或设为首图</template>
           <template v-else>
             {{ region.ids.length }} 张独立原图<span v-if="hasMissingSkus"> · {{ missingGroupCount }} 组缺图待补</span>
+            <span v-if="videoSummary"> · {{ videoSummary }}</span>
           </template>
         </p>
+        <button
+          v-if="videos && region.id === 'sku' && videos.skus.length" type="button" class="btn btn-outline btn-sm"
+          :disabled="busy" @click="videoSkuIds = videos.skus.map(sku => sku.row.sku_id)"
+        >
+          <PhVideoCamera :size="14" />设置 SKU 视频
+        </button>
 
         <div
           v-if="region.id === 'sku' && hasMissingSkus"
@@ -507,7 +595,7 @@ watch(busy, value => { if (value) dragging.value = '' })
           :disabled="!region.ids.length"
           @click="selectRegion(region.ids)"
         >
-          {{ region.ids.length && region.ids.every(id => selected.includes(id)) ? '取消本区选择' : '全选本区' }}
+          {{ region.ids.length && region.ids.every(id => selected.includes(id)) ? (videos ? '取消全选图片' : '取消本区选择') : (videos ? '全选图片' : '全选本区') }}
         </button>
       </header>
 
@@ -685,8 +773,24 @@ watch(busy, value => { if (value) dragging.value = '' })
             <div v-if="region.id === 'sku' && commonIds.includes(id)" class="pt-0.5">
               <span class="status-badge !text-caption" data-tone="info">同时用于共用区 · 同一张图片</span>
             </div>
+            <button
+              v-if="region.id === 'sku' && videos?.byImage.has(id)" type="button"
+              class="flex min-h-6 items-center gap-1.5 text-xs font-medium text-primary-700 hover:underline dark:text-primary-300"
+              :aria-label="`设置 ${skuNamesByImage.get(id)} 的视频`" :disabled="busy" @click="editImageVideos(id)"
+            >
+              <PhVideoCamera :size="14" />
+              {{ imageVideoLabel(id) }}
+              <PhCaretDown :size="12" class="ml-auto" />
+            </button>
           </div>
         </article>
+
+        <DraftRegionVideos
+          v-if="videos && (region.id === 'common' || skuFilter === 'all')"
+          :videos="videos" :region="region.id" :disabled="busy"
+          @preview="videoPanel?.play($event)" @edit-audio="videoPanel?.openAudioEditor($event)"
+          @change-shared="draft.videoAssetIds = $event" @edit-skus="videoSkuIds = $event"
+        />
 
         <!-- 缺图 SKU 卡片（与图片卡同构对齐） -->
         <template v-if="region.id === 'sku' && showMissingCards">
@@ -745,7 +849,7 @@ watch(busy, value => { if (value) dragging.value = '' })
       </div>
 
       <p
-        v-if="region.id === 'common' ? !region.ids.length : (!visibleBoundSkuIds.length && !showMissingCards)"
+        v-if="region.id === 'common' ? !region.ids.length && !videos?.common.length : (!visibleBoundSkuIds.length && !showMissingCards && !(skuFilter === 'all' && videos?.exclusive.length))"
         class="muted py-6 text-xs"
       >
         {{ region.id === 'common' ? '暂无共用图片，可从上方添加。' : '暂无独立的 SKU 图片。' }}
@@ -754,7 +858,8 @@ watch(busy, value => { if (value) dragging.value = '' })
 
     <footer class="flex flex-wrap items-center justify-between gap-4 border-t border-accent-200 pt-3 text-xs text-accent-500 dark:border-dark-700 dark:text-accent-400">
       <span>共 {{ currentIds.length }} 张图片（已去重）</span>
-      <span>点击图片可放大查看；悬停共用图可一键设主图或左右调序</span>
+      <span v-if="videos">上传、导入和处理音频只保存视频素材。勾选后保存草稿，正式发布时才会将所选视频提交到 Yandex。</span>
+      <span v-else>点击图片可放大查看；悬停共用图可一键设主图或左右调序</span>
     </footer>
     <input ref="input" type="file" accept="image/*" multiple class="hidden" @change="files" />
   </section>
@@ -785,8 +890,8 @@ watch(busy, value => { if (value) dragging.value = '' })
     </div>
   </WorkspaceDialog>
 
-  <WorkspaceDialog :open="previewOpen" title="发布图片预览" :modal="false" @close="previewOpen = false">
-    <DraftSkuImagePreview v-if="previewOpen" :draft="draft" :images="productContext.imagePool" :assignments="assignments" />
+  <WorkspaceDialog :open="previewOpen" :title="videos ? '发布预览 · Yandex' : '发布图片预览'" :modal="false" @close="previewOpen = false">
+    <DraftSkuImagePreview v-if="previewOpen" :draft="draft" :images="productContext.imagePool" :assignments="assignments" :videos="videos" @play="videoPanel?.play($event)" />
   </WorkspaceDialog>
 
   <DraftImageSetDialog

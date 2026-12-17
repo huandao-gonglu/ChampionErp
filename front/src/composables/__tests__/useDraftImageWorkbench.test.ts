@@ -2,7 +2,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createEmptyDraftDetail, createEmptyDraftProductContext, createEmptyProduct } from '@/constants/initialState'
-import { fetchDraftImageState, generateDraftImageSet, planDraftImageSet, processDraftImages, resetDraftImages, type DraftImageState, type ImageSetPlan } from '@/api/draftImages'
+import { confirmKeepDraftImages, fetchDraftImageState, generateDraftImageSet, planDraftImageSet, processDraftImages, resetDraftImages, type DraftImageState, type ImageSetPlan } from '@/api/draftImages'
 import { saveDraft, uploadImages } from '@/api/workflow/catalog'
 import type { DraftMutationResponse } from '@/api/workflow/normalizers'
 import type { ImageBatchSnapshot } from '@/api/imageBatches'
@@ -16,14 +16,14 @@ vi.mock('@/utils/desktopHandoff', async importOriginal => {
   return { ...actual, launchDesktop: vi.fn() }
 })
 
-vi.mock('@/api/draftImages', () => ({ fetchDraftImageState: vi.fn(), processDraftImages: vi.fn(), planDraftImageSet: vi.fn(), generateDraftImageSet: vi.fn(), resetDraftImages: vi.fn() }))
+vi.mock('@/api/draftImages', () => ({ fetchDraftImageState: vi.fn(), processDraftImages: vi.fn(), planDraftImageSet: vi.fn(), generateDraftImageSet: vi.fn(), confirmKeepDraftImages: vi.fn(), resetDraftImages: vi.fn() }))
 vi.mock('@/api/workflow/catalog', () => ({ saveDraft: vi.fn(), uploadImages: vi.fn() }))
 vi.mock('@/services/withAiConversation', () => ({
   withAiConversation: (_title: string, execute: (id: string) => Promise<unknown>) => execute('conversation-image-test'),
 }))
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 const scopes: ReturnType<typeof effectScope>[] = []
-function fixture() {
+function fixture(hasUnsavedChanges = () => false) {
   const draft = ref(createEmptyDraftDetail())
   draft.value.draftId = 'd'; draft.value.productId = 'p'; draft.value.updatedAt = 'v1'
   draft.value.images = [{ assetId: 'common', role: 'main', order: 0 }, { assetId: 'shared', role: 'detail', order: 1 }]
@@ -40,7 +40,7 @@ function fixture() {
   vi.mocked(saveDraft).mockImplementation(async next => ({ ...response(next), draft: { ...clone(next), updatedAt: 'saved' } } as DraftMutationResponse))
   const save = vi.fn(async () => true)
   const scope = effectScope(); scopes.push(scope)
-  const work = scope.run(() => useDraftImageWorkbench({ draft, productContext, active, save,
+  const work = scope.run(() => useDraftImageWorkbench({ draft, productContext, active, save, hasUnsavedChanges,
     accept: result => { if (result.draft) draft.value = result.draft; if ('product' in result) product.value = result.product },
   }))!
   return { draft, product, productContext, active, response, work, save }
@@ -537,6 +537,38 @@ describe('图片工作台操作与恢复', () => {
       }, 'conversation-image-test')
     } finally { delete window.championDesktop }
   })
+  it.each(['confirmKeep', 'resetOriginal'] as const)('%s 先保存视频选择，保存失败时不继续覆盖草稿', async action => {
+    let dirty = false
+    const { work, draft, response, save } = fixture(() => dirty)
+    await flushPromises()
+    draft.value.videoAssetIds = ['common-video']
+    draft.value.skuItems[0]!.overrides.video_asset_ids = []
+    dirty = true
+    save.mockResolvedValueOnce(false)
+    await work[action]()
+    expect(confirmKeepDraftImages).not.toHaveBeenCalled()
+    expect(resetDraftImages).not.toHaveBeenCalled()
+    expect(work.notice.value).toContain('保存草稿失败')
+
+    save.mockImplementationOnce(async () => {
+      draft.value.updatedAt = 'saved'
+      dirty = false
+      return true
+    })
+    const apply = async () => response() as DraftMutationResponse & { batch: null }
+    vi.mocked(confirmKeepDraftImages).mockImplementationOnce(apply)
+    vi.mocked(resetDraftImages).mockImplementationOnce(apply)
+    await work[action]()
+    expect(action === 'confirmKeep' ? confirmKeepDraftImages : resetDraftImages).toHaveBeenCalledWith(expect.objectContaining({ updatedAt: 'saved' }))
+    expect(draft.value.videoAssetIds).toEqual(['common-video'])
+    expect(draft.value.skuItems[0]!.overrides.video_asset_ids).toEqual([])
+  })
+  it('同版本图片查询回执不覆盖请求期间勾选的视频', async () => {
+    const { draft } = fixture(() => true)
+    draft.value.videoAssetIds = ['local']
+    await flushPromises()
+    expect(draft.value.videoAssetIds).toEqual(['local'])
+  })
   it('恢复原图后更新草稿、清空旧批次与本地撤销栈并提示素材保留', async () => {
     const { work, draft, response } = fixture()
     await flushPromises()
@@ -657,7 +689,7 @@ describe('图片工作台操作与恢复', () => {
       active,
       save: async () => true,
       prepareSave,
-      canAcceptPolledDraft: () => false,
+      hasUnsavedChanges: () => true,
       onExternalDraftUpdate,
       accept: result => {
         if (result.draft) draft.value = result.draft

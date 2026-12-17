@@ -113,11 +113,16 @@ const skuCodeById = computed<Record<string, string>>(() => {
 const hasPayloadConfirmation = computed(() => Boolean(
   props.payloadPreview?.validationDigest && props.payloadPreview.targetKey === targetKey(props.target),
 ))
+const videoSkuCount = computed(() => props.payloadPreview?.summary?.skuItems?.filter(row =>
+  Array.isArray(row.video_names) && row.video_names.length,
+).length ?? 0)
 const publishReadiness = computed(() => {
   if (!props.precheck) return '执行发布预检后，这里会显示该市场的问题清单与发布摘要。'
   if (!effectivePrecheckPassed.value) return `还有 ${blockingIssueCount.value} 项未通过，请按处理建议修正后重新预检。`
   if (!hasPayloadConfirmation.value) return '已有历史预检记录，请重新执行发布预检以生成本次确认摘要。'
-  return '预检通过，请核对右侧发布摘要后确认发布；确认后系统将自动合成水印并上传图片。'
+  return videoSkuCount.value
+    ? '预检通过，请核对每个 SKU 的视频。确认发布后系统将给图片添加水印，并上传图片和所选视频。'
+    : '预检通过，请核对发布摘要。确认发布后系统将自动合成水印并上传图片。'
 })
 const precheckResultSummary = computed(() => {
   if (!props.precheck) return '尚未执行预检。'
@@ -330,9 +335,11 @@ const shownIssues = computed(() => matchingIssues(topLevelBlockingIssues.value).
             <div class="mt-0.5 truncate text-xs text-accent-500 dark:text-accent-400">{{ props.payloadPreview.summary.categoryId || '无类目' }}</div>
           </div>
           <div class="rounded-lg border border-accent-200 bg-white px-3 py-2 text-sm dark:border-dark-700 dark:bg-dark-900">
-            <div class="text-xs font-semibold text-accent-500 dark:text-accent-400">发布规格 / 图片</div>
+            <div class="text-xs font-semibold text-accent-500 dark:text-accent-400">{{ props.target.platform === 'yandex' ? '发布规格 / 素材' : '发布规格 / 图片' }}</div>
             <div class="mt-1 text-accent-700 dark:text-accent-200">{{ props.payloadPreview.summary.skuItems?.length || 0 }} 个 SKU · {{ props.payloadPreview.summary.imageCount }} 张共用图片</div>
-            <div class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">各规格售价和库存见下表</div>
+            <div class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">
+              <span v-if="props.target.platform === 'yandex'">{{ videoSkuCount }} 个 SKU 带视频 · </span>各规格售价和库存见下表
+            </div>
           </div>
           <div class="rounded-lg border border-accent-200 bg-white px-3 py-2 text-sm dark:border-dark-700 dark:bg-dark-900">
             <div class="text-xs font-semibold text-accent-500 dark:text-accent-400">草稿 / 平台</div>
@@ -351,6 +358,7 @@ const shownIssues = computed(() => matchingIssues(topLevelBlockingIssues.value).
                   <p v-if="Array.isArray(row.video_names) && row.video_names.length" class="mt-1 break-all text-xs">
                     视频 {{ row.video_names.join('、') }}
                   </p>
+                  <p v-else-if="props.target.platform === 'yandex'" class="muted mt-1 text-xs">不带视频</p>
                 </td>
                 <td>{{ row.stock }}</td>
                 <td>

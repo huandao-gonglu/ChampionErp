@@ -298,6 +298,8 @@ def test_candidates_respect_units_ambiguity_and_confidence():
     assert not ocr_candidates([_line("整箱重量 500 克")])
     assert not ocr_candidates([_line("2 件合计约重 500 克")])
     assert not ocr_candidates([_line("承重约 500 克")])
+    assert not ocr_candidates([_line("整套净重 3.7kg")])
+    assert not ocr_candidates([_line("砝码"), _line("重量 500g")])
     assert ocr_candidates([_line("直径160毫米"), _line("高7.5厘米"), _line("净重0.82kg")]) == {
         "length_cm": 16, "width_cm": 16, "height_cm": 7.5, "weight_kg": .82,
     }
@@ -306,3 +308,20 @@ def test_candidates_respect_units_ambiguity_and_confidence():
     assert ocr_candidates([_line("重量100g-200g"), _line("10-12×16×3cm")]) == {}
     assert ocr_candidates([_line("16x16x7.5"), _line("820g")]) == {}
     assert ocr_candidates([_line("16x16x7.5cm"), _line("高6cm"), _line("净重1kg"), _line("重量820克")]) == {}
+
+
+def test_partial_ocr_edges_require_a_standalone_unambiguous_label():
+    assert ocr_candidates([_line("宽：125mm"), _line("长 20厘米")]) == {"width_cm": 12.5, "length_cm": 20}
+    assert not ocr_candidates([_line("把手宽 5cm")])
+    assert not ocr_candidates([_line("升降范围"), _line("高 30cm")])
+    assert not ocr_candidates([_line("宽6cm"), _line("宽7cm")])
+    assert not ocr_candidates([_line("工具箱"), _line("长 20cm")])
+
+
+def test_consecutive_dimension_labels_ignore_volume_and_reject_part_or_unclear_text():
+    assert ocr_candidates([_line("高15cm 宽 85mm 容量：0.4L")]) == {"height_cm": 15, "width_cm": 8.5}
+    assert ocr_candidates([_line("宽：9厘米、高约12厘米，容量350毫升")]) == {"width_cm": 9, "height_cm": 12}
+    for text in ("把手宽4cm高9cm", "宽7cm 高9cm（内胆）", "宽7cm高9cm容量300ml-450ml",
+                 "高8cm 宽7cm 高9cm", "包装宽7cm高9cm", "宽7cm高9cm 350g"):
+        assert not ocr_candidates([_line(text)])
+    assert not ocr_candidates([_line("宽7cm 高9cm 容量300ml", score=0.7)])

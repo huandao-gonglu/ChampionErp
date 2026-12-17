@@ -408,6 +408,27 @@ def test_superseded_image_keeps_provider_result_without_applying_old_request():
     assert item["result_urls"] == ["/file?path=old.png"]
 
 
+def test_canvas_content_block_keeps_input_feedback_and_continues_other_images():
+    from erp_web.services.desktop_connection_service import DesktopUnavailable
+
+    def process(source):
+        if source["id"] == "1":
+            error = DesktopUnavailable("Gemini 在输入检查阶段拦截了本次修图请求（PROHIBITED_CONTENT）。")
+            error.code = "CANVAS_CONTENT_BLOCKED"
+            error.trace = {"channel": "gemini_canvas", "prompt_block_reason": "PROHIBITED_CONTENT", "attempts": 1}
+            raise error
+        return {"ok": True, "imagePoolItems": [{"id": source["id"], "preview_url": "/result.png"}]}
+
+    batch = run_image_batch(**arguments(process, lambda _: None, count=3), prepare_workers=lambda: 1)["image_batch"]
+    assert [row["status"] for row in batch["items"]] == ["success", "failed", "success"]
+    failed = batch["items"][1]
+    assert failed["error_code"] == "CANVAS_CONTENT_BLOCKED"
+    assert "输入检查阶段" in failed["error"]
+    assert failed["trace"]["prompt_block_reason"] == "PROHIBITED_CONTENT"
+    assert "finish_reason" not in failed["trace"]
+    assert not failed["outcome_unknown"]
+
+
 def test_canvas_stops_remaining_images_and_preserves_completed_receipts():
     from erp_web.services.capability_errors import BusinessCapabilityError
 

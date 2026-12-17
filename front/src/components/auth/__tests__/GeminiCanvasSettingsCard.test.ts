@@ -29,7 +29,7 @@ describe('GeminiCanvasSettingsCard', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(wrapper.emitted('accountsUpdated')?.[0]?.[0]).toEqual(status)
     await wrapper.setProps({ canvasStatus: status })
-    expect(wrapper.text()).toContain('修图中')
+    expect(wrapper.text()).toContain('使用中')
     // 桌面繁忙超时回落 desktop_online=false 且空列表时不得清空已有账号。
     fetch.mockResolvedValueOnce({ scope: 'desktop', desktop_online: false, accounts: [] })
     await vi.advanceTimersByTimeAsync(5000)
@@ -332,7 +332,7 @@ describe('GeminiCanvasSettingsCard', () => {
     })
 
     const banner = wrapper.get('[data-testid="canvas-expired-accounts-banner"]')
-    expect(banner.text()).toContain('1 个 Google 账号登录已过期')
+    expect(banner.text()).toContain('1 个 Google 账号需登录或验证')
     expect(banner.text()).toContain('huandaogonglu@gmail.com')
     expect(wrapper.text()).toContain('单账号 2 路、最高 8 路')
     expect(wrapper.text()).toContain('约可并行 2 路')
@@ -341,7 +341,7 @@ describe('GeminiCanvasSettingsCard', () => {
     await wrapper.get('[data-testid="canvas-refresh-accounts"]').trigger('click')
     await flushPromises()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('huandaogonglu@gmail.com 登录已过期')
+    expect(wrapper.text()).toContain('huandaogonglu@gmail.com 需登录或验证')
 
     await wrapper.get('[data-testid="canvas-banner-relogin-acct_exp"]').trigger('click')
     await flushPromises()
@@ -388,8 +388,57 @@ describe('GeminiCanvasSettingsCard', () => {
     const banner = wrapper.get('[data-testid="canvas-restricted-accounts-banner"]')
     expect(banner.text()).toContain('1 个 Google 账号被 Google 限制访问 Gemini')
     expect(banner.text()).toContain('restricted@gmail.com')
-    expect(wrapper.text()).toContain('受限 · 需解除限制')
+    expect(wrapper.text()).toContain('受 Google 限制')
     expect(wrapper.get('[data-testid="canvas-account-last-error"]').text()).toContain('最近检查异常：未检测到 Canvas 应用预览。')
+    expect(wrapper.text()).toContain('约可并行 0 路')
+    expect(wrapper.find('[data-testid="canvas-expired-accounts-banner"]').exists()).toBe(false)
+  })
+
+  it('空闲释放预览后仍计入可用账号，提示修图时自动启动', () => {
+    const status = pollingProps.canvasStatus
+    const wrapper = mount(GeminiCanvasSettingsCard, { props: {
+      ...pollingProps,
+      canvasStatus: { ...status, accounts: [{ ...status.accounts[0], preview_cached: false }] },
+    } })
+    expect(wrapper.get('[data-testid="canvas-account-row"]').text()).toContain('已登录')
+    expect(wrapper.get('[data-testid="canvas-channel-status"]').text()).toContain('修图时自动加载')
+    expect(wrapper.text()).toContain('约可并行 2 路')
+    expect(wrapper.find('[data-testid="canvas-expired-accounts-banner"]').exists()).toBe(false)
+  })
+
+  it('已登录时区分通道故障和登录验证，仅主动打开预览时请求交互', async () => {
+    const status = pollingProps.canvasStatus
+    const login = vi.spyOn(settingsApi, 'loginCanvasAccount').mockResolvedValue({
+      ok: true, accounts: status.accounts, canvasStatus: status,
+    })
+    const wrapper = mount(GeminiCanvasSettingsCard, { props: {
+      ...pollingProps,
+      canvasStatus: { ...status, accounts: [{ ...status.accounts[0], last_error: '未检测到 Canvas 应用预览。' }] },
+    } })
+    expect(wrapper.get('[data-testid="canvas-account-row"]').text()).toContain('已登录')
+    expect(wrapper.get('[data-testid="canvas-channel-status"]').text()).toBe('修图通道异常')
+    expect(wrapper.find('[data-testid="canvas-relogin-a"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="canvas-check-a"]').trigger('click')
+    await flushPromises()
+    expect(login).toHaveBeenCalledWith(expect.objectContaining({ profile: 'a', checkOnly: true, forceLogin: false }))
+    await wrapper.get('[data-testid="canvas-preview-a"]').trigger('click')
+    await flushPromises()
+    expect(login).toHaveBeenLastCalledWith(expect.objectContaining({ profile: 'a', checkOnly: false, forceLogin: false }))
+    await wrapper.setProps({ canvasStatus: status })
+    expect(wrapper.get('[data-testid="canvas-channel-status"]').text()).toBe('修图通道正常')
+    expect(wrapper.text()).toContain('约可并行 2 路')
+    expect(wrapper.find('[data-testid="canvas-preview-a"]').exists()).toBe(false)
+  })
+
+  it('网关超时后原有的已登录记录不能冒充通道恢复成功', async () => {
+    vi.spyOn(settingsApi, 'loginCanvasAccount').mockResolvedValue({
+      ok: false, accounts: [], gatewayError: true, error: '等待检查超时',
+    })
+    vi.spyOn(settingsApi, 'fetchCanvasAccountsStatus').mockResolvedValue(pollingProps.canvasStatus)
+    const wrapper = mount(GeminiCanvasSettingsCard, { props: pollingProps })
+    await wrapper.get('[data-testid="canvas-relogin-a"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('等待检查超时')
   })
 
   it('支持配置并发上限并联动概览中的预计并行路数', async () => {

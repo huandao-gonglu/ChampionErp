@@ -48,7 +48,7 @@ export function useDraftImageWorkbench(options: {
   draft: Ref<DraftDetail>; productContext: Ref<DraftProductContext>; active: Ref<boolean>
   save: () => Promise<boolean>
   prepareSave?: (draft: DraftDetail) => DraftDetail
-  canAcceptPolledDraft?: () => boolean
+  hasUnsavedChanges?: () => boolean
   onExternalDraftUpdate?: () => void
   accept: (result: DraftMutationResponse | ProductMutationResponse) => void
 }) {
@@ -124,6 +124,12 @@ export function useDraftImageWorkbench(options: {
     options.accept(result)
     acceptedSignature = signature(snapshotDraftImages(draft.value))
   }
+  function acceptRefresh(result: DraftMutationResponse | ProductMutationResponse) {
+    if (!result.draft || !options.hasUnsavedChanges?.()) return accept(result)
+    // 读取图片状态时保留尚未保存的视频选择等编辑，版本变化交由草稿同步处理。
+    options.accept({ ...result, draft: undefined } as DraftMutationResponse | ProductMutationResponse)
+    if (result.draft.updatedAt !== draft.value.updatedAt) options.onExternalDraftUpdate?.()
+  }
   function record(label: string, before: ImageSnapshot) {
     const after = snapshotDraftImages(draft.value)
     if (signature(before) !== signature(after)) past.value.push({ label, before, after })
@@ -154,19 +160,8 @@ export function useDraftImageWorkbench(options: {
     }
     const changed = next && (next.conversation_id !== observedBatch || !next.terminal || Boolean(pending.value))
     if (!('unchanged' in result) && (!('product' in result) || changed || checking.value)) {
-      const polledExternalUpdate = fromPoll
-        && !pending.value
-        && !processingBefore
-        && Boolean(result.draft)
-        && result.draft?.updatedAt !== draft.value.updatedAt
-        && options.canAcceptPolledDraft
-        && !options.canAcceptPolledDraft()
-      if (polledExternalUpdate) {
-        options.accept({ ...result, draft: undefined } as DraftMutationResponse | ProductMutationResponse)
-        options.onExternalDraftUpdate?.()
-      } else {
-        accept(result)
-      }
+      if (fromPoll && !pending.value && !processingBefore) acceptRefresh(result)
+      else accept(result)
     }
     if ('skuInspection' in result && result.skuInspection !== undefined) {
       setSkuInspection(result.skuInspection ?? null)
@@ -522,7 +517,7 @@ export function useDraftImageWorkbench(options: {
       try {
         const result = await fetchDraftImageState(draft.value.draftId)
         if (token === epoch) {
-          accept(result)
+          acceptRefresh(result)
           if ('skuInspection' in result && result.skuInspection !== undefined) setSkuInspection(result.skuInspection ?? null)
           past.value = []; future.value = []; notice.value += ' 已重新读取草稿，请核对图片。'
         }
@@ -561,11 +556,20 @@ export function useDraftImageWorkbench(options: {
     } catch (error) { if (token === epoch) notice.value = error instanceof Error ? error.message : '上传失败。' }
     finally { if (token === epoch) saving.value = false }
   }
+  // 确认和恢复原图只提交草稿版本，先保存本地修改，避免被返回的整份草稿覆盖。
+  async function prepareImageAction(token: number) {
+    if (options.hasUnsavedChanges?.() && !await options.save()) {
+      if (token === epoch) notice.value = '保存草稿失败，尚未更改图片。'
+      return false
+    }
+    return token === epoch
+  }
   async function confirmKeep() {
     if (busy.value || !draft.value.draftId || !draft.value.images.length) return
     const token = epoch
     saving.value = true; notice.value = ''
     try {
+      if (!await prepareImageAction(token)) return
       const result = await confirmKeepDraftImages(draft.value)
       if (token !== epoch) return
       accept(result)
@@ -582,6 +586,7 @@ export function useDraftImageWorkbench(options: {
     const token = epoch
     saving.value = true; notice.value = ''
     try {
+      if (!await prepareImageAction(token)) return
       const result = await resetDraftImages(draft.value)
       if (token !== epoch) return
       accept(result)

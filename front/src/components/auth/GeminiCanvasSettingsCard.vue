@@ -129,9 +129,9 @@ onBeforeUnmount(() => {
 
 const accounts = computed<BackendCanvasAccountSummary[]>(() => props.canvasStatus.accounts || [])
 const enabledAccounts = computed(() => accounts.value.filter(item => item.enabled !== false))
-const signedInCount = computed(() => accounts.value.filter(item => item.status === 'signed_in').length)
+const signedInCount = computed(() => accounts.value.filter(isSignedIn).length)
 const healthyEnabledCount = computed(() => (
-  accounts.value.filter(item => item.enabled !== false && item.status === 'signed_in').length
+  enabledAccounts.value.filter(channelReady).length
 ))
 const configuredMaxConcurrency = computed<number | null>(() => {
   const raw = fieldText('max_concurrency').trim()
@@ -235,28 +235,39 @@ function accountTitle(account: BackendCanvasAccountSummary): string {
   return String(account.email || account.name || '已登录 Google 账号（未识别邮箱）')
 }
 
+function isSignedIn(account: BackendCanvasAccountSummary): boolean {
+  return account.status === 'signed_in' || account.status === 'rate_limited'
+}
+
+function channelReady(account: BackendCanvasAccountSummary): boolean {
+  return account.status === 'signed_in' && !account.last_error
+}
+
+function channelLabel(account: BackendCanvasAccountSummary): string {
+  if (account.status === 'rate_limited') {
+    return account.cooldown_seconds ? `通道限流 · ${account.cooldown_seconds}s` : '通道限流'
+  }
+  if (channelReady(account)) {
+    if (account.busy) return '修图通道使用中'
+    return account.preview_cached === false ? '通道待启动 · 修图时自动加载' : '修图通道正常'
+  }
+  return account.status === 'signed_in' ? '修图通道异常' : '修图通道待检查'
+}
+
 function accountStatusLabel(account: BackendCanvasAccountSummary): string {
+  if (isSignedIn(account)) return '已登录'
   switch (account.status) {
-    case 'signed_in': return '已登录'
-    case 'login_required': return '已过期 · 需重新登录'
-    case 'restricted': return '受限 · 需解除限制'
-    case 'rate_limited': return account.cooldown_seconds ? `限流冷却中（${account.cooldown_seconds}s）` : '限流冷却中'
-    case 'signed_out': return '未登录 · 需重新登录'
+    case 'login_required': return '需登录或验证'
+    case 'restricted': return '受 Google 限制'
+    case 'signed_out': return '未登录'
     default: return '待核验'
   }
 }
 
 function accountStatusClass(account: BackendCanvasAccountSummary): string {
-  switch (account.status) {
-    case 'signed_in': return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200'
-    case 'login_required':
-    case 'signed_out':
-      return 'bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200'
-    case 'restricted':
-      return 'bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
-    case 'rate_limited': return 'bg-orange-100 text-orange-800 dark:bg-orange-500/15 dark:text-orange-200'
-    default: return 'bg-slate-200 text-slate-700 dark:bg-dark-700 dark:text-slate-300'
-  }
+  if (isSignedIn(account)) return 'badge-success'
+  if (isRestrictedAccount(account)) return 'badge-danger'
+  return isExpiredAccount(account) ? 'badge-warning' : 'badge-muted'
 }
 
 function requireDesktopOrRun(action: () => Promise<void>) {
@@ -306,10 +317,12 @@ async function handleRefreshAccounts() {
     }
     const expired = (refreshed.accounts || []).filter(isExpiredAccount)
     const restricted = (refreshed.accounts || []).filter(isRestrictedAccount)
-    if (expired.length || restricted.length) {
+    const failed = refreshed.accounts.filter(item => item.status === 'signed_in' && item.last_error)
+    if (expired.length || restricted.length || failed.length) {
       const parts: string[] = []
-      if (expired.length) parts.push(`${expired.map(accountTitle).join('、')} 登录已过期`)
+      if (expired.length) parts.push(`${expired.map(accountTitle).join('、')} 需登录或验证`)
       if (restricted.length) parts.push(`${restricted.map(accountTitle).join('、')} 受 Google 限制`)
+      if (failed.length) parts.push(`${failed.map(accountTitle).join('、')} 修图通道异常`)
       feedback.value = {
         type: 'info',
         text: `状态已刷新：${parts.join('；')}，请按提示处理。`,
@@ -366,65 +379,39 @@ function handleAddAccount() {
   })
 }
 
-function handleCheckAccount(account: BackendCanvasAccountSummary) {
+function handleAccountAction(account: BackendCanvasAccountSummary, action: 'check' | 'preview' | 'relogin') {
   const profile = String(account.profile || account.id || '')
   if (!profile) return
   requireDesktopOrRun(async () => {
-    pendingAction.value = `check:${profile}`
-    feedback.value = { type: 'info', text: `正在检查 ${accountTitle(account)} 的登录与 Canvas 通道状态…` }
-    try {
-      const result = await loginCanvasAccount({ model: props.model, profile, checkOnly: true })
-      if (result.canvasStatus) emit('accountsUpdated', result.canvasStatus)
-      if (!result.ok) {
-        if (result.gatewayError) await reconcileCanvasStatusFromServer()
-        feedback.value = { type: 'error', text: result.error || '当前账号未登录或登录已过期，请点击「重新登录」。' }
-        return
-      }
-      const label = result.account ? accountTitle(result.account) : accountTitle(account)
-      feedback.value = { type: 'success', text: `通道正常：${label}` }
-    } catch (error) {
-      feedback.value = { type: 'error', text: error instanceof Error ? error.message : '检查登录状态失败。' }
-    } finally {
-      pendingAction.value = ''
+    pendingAction.value = `${action}:${profile}`
+    const label = accountTitle(account)
+    const text = {
+      check: `正在检查 ${label} 的登录和修图通道…`,
+      preview: `正在打开 ${label} 的 Canvas 页面，请在窗口中确认预览已展开。`,
+      relogin: `正在后台核验 ${label}，需要你验证时会打开 Google 登录窗口。`,
     }
-  })
-}
-
-function handleReloginAccount(account: BackendCanvasAccountSummary) {
-  const profile = String(account.profile || account.id || '')
-  if (!profile) return
-  requireDesktopOrRun(async () => {
-    pendingAction.value = `relogin:${profile}`
-    feedback.value = { type: 'info', text: `正在打开 ${accountTitle(account)} 的 Google 登录窗口…` }
-    try {
-      const result = await loginCanvasAccount({ model: props.model, profile, forceLogin: true })
-      if (result.canvasStatus) emit('accountsUpdated', result.canvasStatus)
-      if (!result.ok) {
-        if (result.gatewayError) {
-          const refreshed = await reconcileCanvasStatusFromServer()
-          const matched = refreshed?.accounts.find(
-            item => String(item.profile || item.id || '') === profile && item.status === 'signed_in',
-          )
-          if (matched) {
-            feedback.value = { type: 'success', text: `已重新登录：${accountTitle(matched)}` }
-            return
-          }
-        }
-        feedback.value = { type: 'error', text: result.error || '重新登录失败。' }
-        return
-      }
-      const label = result.account ? accountTitle(result.account) : accountTitle(account)
-      feedback.value = { type: 'success', text: `已重新登录：${label}` }
-    } catch (error) {
+    feedback.value = { type: 'info', text: text[action] }
+    async function reconcileAfterError() {
       const refreshed = await reconcileCanvasStatusFromServer()
-      const matched = refreshed?.accounts.find(
-        item => String(item.profile || item.id || '') === profile && item.status === 'signed_in',
+      return refreshed?.accounts.some(item =>
+        String(item.profile || item.id || '') === profile && channelReady(item)
+        && item.last_checked_at && item.last_checked_at !== account.last_checked_at,
       )
-      if (matched) {
-        feedback.value = { type: 'success', text: `已重新登录：${accountTitle(matched)}` }
+    }
+    try {
+      const result = await loginCanvasAccount({
+        model: props.model, profile, forceLogin: action === 'relogin', checkOnly: action === 'check',
+      })
+      if (result.canvasStatus) emit('accountsUpdated', result.canvasStatus)
+      if (!result.ok && !(result.gatewayError && await reconcileAfterError())) {
+        feedback.value = { type: 'error', text: result.error || '暂时无法确认修图通道状态，请稍后重试。' }
         return
       }
-      feedback.value = { type: 'error', text: error instanceof Error ? error.message : '重新登录失败。' }
+      feedback.value = { type: 'success', text: `修图通道正常：${result.account ? accountTitle(result.account) : label}` }
+    } catch (error) {
+      feedback.value = await reconcileAfterError()
+        ? { type: 'success', text: `修图通道正常：${label}` }
+        : { type: 'error', text: error instanceof Error ? error.message : '检查修图通道失败。' }
     } finally {
       pendingAction.value = ''
     }
@@ -538,7 +525,7 @@ function handleMaxConcurrencyChange(event: Event) {
             <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-dark-800 dark:text-slate-300">图像编辑</span>
           </div>
           <p class="mt-1 text-sm text-accent-500 dark:text-accent-400">
-            通过本机桌面端登录的 Google 账号免费修图；启用多个 Google 账号后自动并行（单账号 2 路、最高 8 路），限流或过期时自动轮换跳过。
+            修图时会在后台检查并恢复 Canvas 通道。启用多个 Google 账号后可自动并行（单账号 2 路、最高 8 路）。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -568,7 +555,7 @@ function handleMaxConcurrencyChange(event: Event) {
         class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-100"
       >
         <p v-if="canvasStatus.desktop_online">
-          在线桌面已连接（已启用 {{ enabledAccounts.length }} 个 / 已登录 {{ signedInCount }} 个 Google 账号<template v-if="expiredAccounts.length"> / {{ expiredAccounts.length }} 个已过期需重新登录</template>），网页端修图可直接由桌面代执行。登录、取消登录或修改代理需在桌面端操作。
+          在线桌面已连接（已启用 {{ enabledAccounts.length }} 个 / 已登录 {{ signedInCount }} 个 Google 账号<template v-if="expiredAccounts.length"> / {{ expiredAccounts.length }} 个需登录或验证</template>），网页端修图可直接由桌面代执行。登录、取消登录或修改代理需在桌面端操作。
         </p>
         <p v-else>
           当前为网页端视图。Google 账号登录、取消登录与本机代理配置需在桌面端完成。
@@ -593,7 +580,7 @@ function handleMaxConcurrencyChange(event: Event) {
         <div>
           <h4 class="font-semibold text-accent-950 dark:text-white">Google 账号</h4>
           <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">
-            已启用 {{ enabledAccounts.length }} / 共 {{ accounts.length }} 个账号<template v-if="accounts.length">（正常 {{ healthyEnabledCount }} 个，约可并行 {{ estimatedMaxConcurrency }} 路）</template><template v-if="expiredAccounts.length"> · <span class="font-medium text-amber-700 dark:text-amber-300">{{ expiredAccounts.length }} 个已过期需重新登录</span></template><template v-if="restrictedAccounts.length"> · <span class="font-medium text-rose-700 dark:text-rose-300">{{ restrictedAccounts.length }} 个受 Google 限制</span></template>（每个账号独立隔离本机登录态，互不影响）。
+            已启用 {{ enabledAccounts.length }} / 共 {{ accounts.length }} 个账号<template v-if="accounts.length">（可用 {{ healthyEnabledCount }} 个，约可并行 {{ estimatedMaxConcurrency }} 路）</template><template v-if="expiredAccounts.length"> · <span class="font-medium text-amber-700 dark:text-amber-300">{{ expiredAccounts.length }} 个需登录或验证</span></template><template v-if="restrictedAccounts.length"> · <span class="font-medium text-rose-700 dark:text-rose-300">{{ restrictedAccounts.length }} 个受 Google 限制</span></template>（每个账号独立隔离本机登录态，互不影响）。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -631,11 +618,11 @@ function handleMaxConcurrencyChange(event: Event) {
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
             <p class="font-semibold">
-              {{ expiredAccounts.length }} 个 Google 账号登录已过期，请重新登录
+              {{ expiredAccounts.length }} 个 Google 账号需登录或验证
             </p>
             <p class="mt-0.5 text-xs text-amber-800 dark:text-amber-200/90">
               <template v-if="enabledExpiredCount">
-                已启用的过期账号在修图时会自动跳过，当前并行路数会相应下降。
+                修图时会优先使用可用账号，后台复核后仍需验证的账号可在这里重新登录。
               </template>
               <template v-else>
                 以下账号当前已停用，如需恢复参与轮换请先重新登录。
@@ -671,7 +658,7 @@ function handleMaxConcurrencyChange(event: Event) {
               type="button"
               :disabled="controlsBusy || desktopBlocked"
               :data-testid="`canvas-banner-relogin-${item.profile}`"
-              @click="handleReloginAccount(item)"
+              @click="handleAccountAction(item, 'relogin')"
             >
               {{ pendingAction === `relogin:${item.profile}` ? '登录中…' : '重新登录' }}
             </button>
@@ -727,7 +714,7 @@ function handleMaxConcurrencyChange(event: Event) {
               type="button"
               :disabled="controlsBusy || desktopBlocked"
               :data-testid="`canvas-banner-restricted-relogin-${item.profile}`"
-              @click="handleReloginAccount(item)"
+              @click="handleAccountAction(item, 'relogin')"
             >
               {{ pendingAction === `relogin:${item.profile}` ? '处理中…' : '查看/重新登录' }}
             </button>
@@ -763,10 +750,14 @@ function handleMaxConcurrencyChange(event: Event) {
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="truncate font-semibold text-accent-950 dark:text-white">{{ accountTitle(account) }}</span>
-              <span class="rounded-full px-2 py-0.5 text-xs font-medium" :class="accountStatusClass(account)">
+              <span :class="accountStatusClass(account)">
                 {{ accountStatusLabel(account) }}
               </span>
-              <span v-if="account.busy" class="rounded-full bg-sky-100 px-2 py-0.5 text-xs text-sky-800 dark:bg-sky-500/15 dark:text-sky-200">修图中</span>
+              <span
+                data-testid="canvas-channel-status"
+                :class="channelReady(account) ? 'badge-success' : isSignedIn(account) ? 'badge-warning' : 'badge-muted'"
+              >{{ channelLabel(account) }}</span>
+              <span v-if="account.busy && !channelReady(account)" class="badge-info">使用中</span>
             </div>
             <p class="mt-1 text-xs text-accent-500 dark:text-accent-400">
               <span v-if="account.email && account.name">{{ account.name }} · </span>
@@ -800,17 +791,28 @@ function handleMaxConcurrencyChange(event: Event) {
               type="button"
               :disabled="controlsBusy || desktopBlocked"
               :data-testid="`canvas-check-${account.profile}`"
-              @click="handleCheckAccount(account)"
+              @click="handleAccountAction(account, 'check')"
             >
               {{ pendingAction === `check:${account.profile}` ? '检查中…' : '检查状态' }}
             </button>
             <button
+              v-if="account.status === 'signed_in' && account.last_error"
+              class="btn btn-outline py-1 text-xs"
+              type="button"
+              :disabled="controlsBusy || desktopBlocked || account.busy"
+              :data-testid="`canvas-preview-${account.profile}`"
+              @click="handleAccountAction(account, 'preview')"
+            >
+              {{ pendingAction === `preview:${account.profile}` ? '打开中…' : '打开预览' }}
+            </button>
+            <button
+              v-else
               class="btn py-1 text-xs"
               :class="isExpiredAccount(account) ? 'btn-primary' : 'btn-outline'"
               type="button"
               :disabled="controlsBusy || desktopBlocked"
               :data-testid="`canvas-relogin-${account.profile}`"
-              @click="handleReloginAccount(account)"
+              @click="handleAccountAction(account, 'relogin')"
             >
               {{ pendingAction === `relogin:${account.profile}` ? '登录中…' : '重新登录' }}
             </button>

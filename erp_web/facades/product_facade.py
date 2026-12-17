@@ -11,7 +11,7 @@ from erp_web.runtime_units.draft_category_resolution import (
 from erp_web.runtime_units.image_pool import current_image_pool, current_source_images
 from erp_web.schemas.upc_capabilities import UpcAssignRequest
 from erp_web.schemas.api import ApiResponse
-from erp_web.schemas.sku_ocr import OcrReceipts
+from erp_web.schemas.sku_ocr import OcrReceipts, PrepareOcrOriginals
 from erp_web.schemas.product import Product
 from erp_web.services import (
     draft_transfer_service,
@@ -46,6 +46,22 @@ def save_product_payload(body: dict[str, Any]) -> ApiResponse:
         "draftsIndex": products.load_draft_list_rows(scope="all"),
         "imagePool": current_image_pool(product),
     }
+
+
+def prepare_ocr_originals(body: dict[str, Any]) -> ResponseWithStatus:
+    context = get_context()
+    try:
+        request = PrepareOcrOriginals.model_validate(body)
+    except ValueError:
+        return {"ok": False, "error": "请指定商品及最多 24 个规格。"}, 400
+    product = context.products.find_indexed_product(request.product_id, include_drafts=False)
+    if not product:
+        return {"ok": False, "error": "商品不存在。"}, 404
+    try:
+        count = context.sku_ocr.originals.prepare(product, request.sku_ids)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    return {"ok": True, "available": count}, 200
 
 
 def save_sku_ocr_payload(body: dict[str, Any]) -> ResponseWithStatus:

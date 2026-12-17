@@ -5,12 +5,13 @@ from dataclasses import replace
 import json
 
 import pytest
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import ToolDefinition
 
 from erp_web.context import get_context
 from erp_web.facades.agent_capability_facade import build_global_chat_toolset
-from erp_web.services.ai_tool_discovery import match_tool_queries
+from erp_web.services.ai_tool_discovery import close_search_arguments, match_tool_queries
 from tests.ai_code_mode_helpers import business_returns
 from tests.test_native_agent_integration import CONVERSATION, binding, body, service, tools
 
@@ -91,7 +92,21 @@ def test_matching_deprioritizes_already_discovered_tools_and_ranks_name_hits():
     assert ranked[-1] == "draft_attributes_read"
 
 
-def test_batch_search_discovers_more_than_three_tools_without_repeating_discovered(tmp_path):
+@pytest.mark.parametrize("name,raw", [
+    ("search_tools", '{"queries":["a"'),
+    ("search_tools", '{"queries":["a"],"extra":[]'),
+    ("search_tools", '{"queries":["a"]}'),
+    ("search_tools", {"queries": ["a"]}),
+    ("product_sku_facts_update", '{"queries":["a"]'),
+    ("run_code", '{"code":"x"'),
+])
+def test_search_argument_hook_leaves_other_inputs_untouched(name, raw):
+    call = ToolCallPart(name, raw)
+    assert close_search_arguments(None, call=call, tool_def=ToolDefinition(name=name), args=raw) is raw
+
+
+@pytest.mark.parametrize("missing_brace", [False, True])
+def test_batch_search_discovers_more_than_three_tools_without_repeating_discovered(tmp_path, missing_brace):
     queries_round_1 = [
         "draft read image preparation",
         "draft images prepare",
@@ -113,7 +128,8 @@ def test_batch_search_discovers_more_than_three_tools_without_repeating_discover
         names = {tool.name for tool in info.function_tools}
         requests.append(names)
         if len(requests) == 1:
-            yield {0: DeltaToolCall(name="search_tools", json_args=json.dumps({"queries": queries_round_1}), tool_call_id="s1")}
+            raw = json.dumps({"queries": queries_round_1})
+            yield {0: DeltaToolCall(name="search_tools", json_args=raw[:-1] + " " if missing_brace else raw, tool_call_id="s1")}
         elif len(requests) == 2:
             yield {0: DeltaToolCall(name="search_tools", json_args=json.dumps({"queries": queries_round_2}), tool_call_id="s2")}
         else:
@@ -136,8 +152,7 @@ def test_mixed_sku_and_image_query_discovers_reader_in_full_catalog(tmp_path, vi
     requests = []
 
     async def model(messages, info):
-        names = {tool.name for tool in info.function_tools}
-        requests.append(names)
+        requests.append({tool.name: tool.description or "" for tool in info.function_tools})
         if len(requests) == 1:
             yield {0: DeltaToolCall(name="search_tools", json_args=json.dumps({"queries": queries}),
                                     tool_call_id="find-sku-images")}
@@ -153,8 +168,13 @@ def test_mixed_sku_and_image_query_discovers_reader_in_full_catalog(tmp_path, vi
     ui = service(tmp_path, FunctionModel(stream_function=model, profile={"supported_native_tools": frozenset()}), toolset)
     asyncio.run(ui.prepare_run(body("把当前草稿 SKU 图片上的尺寸识别写入 SKU 包装尺寸")).stream(lambda _: None))
     assert len(requests) == 2
-    assert "product_sku_facts_update" in requests[1]
-    assert ("product_image_read" in requests[1]) == vision
+    # 真实工具目录同时保留直接入口和可选脚本，原生沙箱使用说明仍可见。
+    descriptions = requests[1]
+    assert ("product_image_read" in descriptions) == vision
+    assert "跨脚本复用" not in descriptions["draft_attributes_read"]
+    assert "均可直接提交 changes" in descriptions["product_sku_facts_update"]
+    assert "优先用同名顶层工具" in descriptions["run_code"]
+    assert "Monty" in descriptions["run_code"]
 
 
 @pytest.mark.parametrize("native_search", [False, True])
@@ -223,6 +243,7 @@ def test_discovery_does_not_execute_approval_tool_and_resume_does_not_repeat_wri
     dumped_text = json.dumps(dumped_messages, ensure_ascii=False)
     assert "New direct-only tools have been discovered" not in dumped_text
     assert "New functions are now available" not in dumped_text
+    assert "Use these as top-level tool calls" not in dumped_text
 
 
 def test_tool_discovery_filters_low_score_description_noise():

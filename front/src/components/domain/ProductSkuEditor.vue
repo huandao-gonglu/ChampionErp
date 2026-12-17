@@ -188,6 +188,7 @@ const packagingProfileOptions = [
   { value: 'carton', label: '普通纸箱' },
   { value: 'fragile', label: '易碎缓冲' },
   { value: 'retail_box', label: '自带彩盒' },
+  { value: 'flat_pack', label: '拆装或折叠发货' },
   { value: 'manual', label: '手动' },
 ] as const
 

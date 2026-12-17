@@ -3,11 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type { BackendSkuOcrRow } from '@/types/workflow.generated'
 import { useSkuOcrStore } from '../skuOcr'
-import { fetchOriginal, querySkuOcr, saveSkuOcr } from '@/api/workflow/skuOcr'
+import { fetchOriginal, prepareOriginals, querySkuOcr, saveSkuOcr } from '@/api/workflow/skuOcr'
 import { createReader } from '@/ocr/engine'
 
 vi.mock('@/api/workflow/skuOcr', () => ({
-  querySkuOcr: vi.fn(), fetchOriginal: vi.fn(), saveSkuOcr: vi.fn(),
+  querySkuOcr: vi.fn(), prepareOriginals: vi.fn(), fetchOriginal: vi.fn(), saveSkuOcr: vi.fn(),
 }))
 vi.mock('@/ocr/engine', () => ({ createReader: vi.fn() }))
 
@@ -61,6 +61,37 @@ it('未命中缓存才初始化，一个队列只建一个识别器，每种内�
   store.enqueue('丙')
   await vi.waitFor(() => expect(store.progress.get('丙')?.busy).toBe(false))
   expect(createReader).toHaveBeenCalledTimes(1)
+})
+
+it('远程原图分批预取后重查本机地址，重复内容仅识别一次', async () => {
+  rows.push(...Array.from({ length: 25 }, (_, i) => ({
+    ...pending(i), status: 'unavailable' as const, sha256: '', image_url: '',
+  })))
+  vi.mocked(prepareOriginals).mockImplementation(async (_, ids) => {
+    for (const id of ids) {
+      const index = Number(id.split('-')[1])
+      rows[index] = pending(index, index % 2)
+    }
+    return ids.length
+  })
+  const store = useSkuOcrStore()
+  store.enqueue('甲')
+  await vi.waitFor(() => expect(store.progress.get('甲')?.busy).toBe(false))
+  expect(vi.mocked(prepareOriginals).mock.calls.map(([, ids]) => ids.length)).toEqual([24, 1])
+  expect(store.progress.get('甲')).toMatchObject({ completed: 2, unavailable: 0, total: 2, error: '' })
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('远程预取失败时仍保存已有原图的识别结果', async () => {
+  rows.push(pending(1), { ...pending(2), status: 'unavailable', sha256: '', image_url: '' })
+  vi.mocked(prepareOriginals).mockRejectedValueOnce(new Error('远程原图获取超时'))
+  const store = useSkuOcrStore()
+  store.enqueue('甲')
+  await vi.waitFor(() => expect(store.progress.get('甲')?.busy).toBe(false))
+  expect(store.progress.get('甲')).toMatchObject({
+    completed: 1, total: 1, unavailable: 1, error: '远程原图获取超时',
+  })
+  expect(saveSkuOcr).toHaveBeenCalledTimes(1)
 })
 
 it('个别图失败不阻塞其余图片，重试只补缺项', async () => {

@@ -23,8 +23,8 @@ def project_draft_sku_rows(tool_name: str, content: Any) -> Any:
                 "omitted_rows": len(rows),
                 "notice": (
                     "本页 SKU 明细仅在模型输入中省略，不能据此判断具体款式。"
-                    "批量处理在 run_code 内按原范围调用读取工具并保留结果，沿 next_offset 读完。"
                     "局部用 draft_attributes_read(scope='sku', sku_ids=...)，直接分页可用 limit=10。"
+                    "需要跨页汇总时可用 run_code 按原范围读取，沿 next_offset 读完。"
                 ),
             },
         }

@@ -55,7 +55,7 @@ from .ai_agent_dependencies import AiAgentDependencies
 from .ai_code_mode import build_python_capabilities
 from .ai_context_compaction import build_context_usage_capability
 from .ai_context_diagnostics import resolve_model_context_window
-from .ai_tool_discovery import match_tool_queries
+from .ai_tool_discovery import close_search_arguments, match_tool_queries
 from .ai_agent_instrumentation import AiAgentInstrumentation, AiAgentTrace
 from .ai_model_factory import (
     AiModelFactoryError,
@@ -815,7 +815,7 @@ class AiAgentFactory:
             capabilities=[
                 ToolSearch(strategy=match_tool_queries, max_results=10),
                 Hooks(before_node_run=receive_user_updates, before_model_request=checkpoint_model_inputs,
-                      model_request=project_model_request),
+                      model_request=project_model_request, before_tool_validate=close_search_arguments),
                 HandleDeferredToolCalls(handler=handle_configured_tool_approvals),
                 PrepareTools(_prepare_tools_within_usage_limit),
                 _ImageBatchProgressCapability(),

@@ -12,13 +12,13 @@
 
 - 单项操作只处理指定范围。完整准备覆盖选定草稿的全部目标站点和已选 SKU，商品事实共享，类目、属性、币种和售价按站点核对。保留全部 targets。先核对类目与禁售，缺类目用 category_match 或 category_match_batch。禁售立即停止该目标并单列，未定或匹配失败暂不生图填属性。
 - 合规草稿默认准备主图和 SKU 套图，用户排除的跳过。先看 draft_read 的 image_preparation，待采用套图用 draft_image_set_apply，已完成或保留的复用。需要生成时直接调用 draft_images_prepare(decision="auto")，缺外观事实先查图，已有加工图或超量需确认时纳入集中提问，按最新 fingerprint 处理。
-- 套图 queued 后继续文案 copy_generate 或批量生成、属性、库存、包装和具备条件的核价。独立工作完成后同轮用 draft_images_wait 统一核对各草稿生成及采用数量。部分成功说明可用范围，失败或未知保留原图，不自动重做。区分单图超时和桌面不可用，唤起失败提示在桌面继续。
+- 图片跳过或套图 queued 后，合并独立读取。文案用 copy_generate 或批量入口，成功后已保存，核对 copy_record 即可。尽早核对 SKU 和装箱图，取得本体证据先写商品事实，再补全属性、库存和具备条件的核价。独立工作完成后同轮用 draft_images_wait 统一核对各草稿生成及采用数量。部分成功说明可用范围，失败或未知保留原图，不自动重做。区分单图超时和桌面不可用，唤起失败提示在桌面继续。
 - 仅完整准备或要求核价时使用 draft_pricing_preview、draft_pricing_apply 或对应批量工具。复用有效售价，依据变化再算。只改指定参数，国内物流用 common.domestic_freight_cny，国际运费用 shipping_amount。缺成本或可靠包装依据只阻塞相关核价。
 - 资料和选图就绪后用 product_publish_validate 或批量入口预检，缺选图请用户选择。水印和上传在发布执行期处理。发布、删除须明确授权，product_publish_request 返回 job_id 后报告已提交。
 
 ## 类目与属性
 
-- 保留已明确正确的类目。公共属性先用 draft_attributes_read(scope=common) 获取事实、目标和已填值，不预读全部 SKU 或图片。差异属性及包装用 scope=sku 分页，批量用 run_code 保留数据，局部补查用 sku_ids。
+- 保留已明确正确的类目。公共属性先用 draft_attributes_read(scope=common) 获取事实、目标和已填值，不预读全部 SKU 或图片。差异属性及包装用 scope=sku，局部补查用 sku_ids。
 - 按平台、站点和范围用 category_attributes_query 读齐定义，多类目用批量入口。按 write_scope 和 write_format 填写，排除托管、只读和 excluded_attributes。小字典用内联 options，大字典按属性 ID 用 category_attribute_values_query 查真实候选。一次关键词未命中不能排除候选。
 - 按事实处理必填和可选项，公共值须适用于所有已选 SKU。品牌字典优先真实“无品牌”，只有确认同一品牌才填具体品牌，查不到就说明缺口，不造 ID 或改源商品。Yandex 品牌看草稿和商品 vendor。
 - 按实际单位拆分颜色、尺码、件数和尺寸，区分本体与包装、套装与每包件数。组合规格核对子件。外语自定义值按站点本地化，Yandex/Ozon 用俄语，不夹中文、拼音或靠序号造差异。
@@ -27,17 +27,18 @@
 
 ## 商品事实与包装
 
-- 核对范围内每个 SKU 的本体尺寸和净重 product_dimensions、单件发货包装和毛重 package_dimensions。结合 package_field_states 和 package_warnings 判断实测、供应商申报、派生、估算和缺失。已填也查单位、适用规格和异常一致值。采集字段名不证明含义，整箱数据不能当单件包装，主档泛称重量不能批量套给各款。
-- 单份草稿也从 run_code 内用 draft_attributes_read(scope='sku', limit=30) 分页保留已选规格。按器型、规格和件数汇总数量、不同取值和疑点，逐款核对后批量写入。用回执的 sku_ids、changed_count 和最新版本检查覆盖，缺证据时只补查相关字段，不再通读全表。
-- 原图取证用 business_data_read 读 product.sku_ocr，params.sku_ids 限定本页非组合款，limit=50，fields 一次取 sku_id、asset_id、sha256、status、candidates、match_text。按 product_id、sku_id 和当前 image_asset_id 对齐，核对款式、数量、标注语义和单位。match_text 已合并跨行文字并统一全半角、去空白，仅用于比对款名，排版差异无需精读。数值用本款 candidates，疑点再取 lines。补查 product.sku_ocr 或 product.skus 用 params.sku_ids 限定范围，metadata.updated_at 为商品版本。
-- 逐字段优先本款证据，不能按行序、邻款、花色相近或多数值替代。OCR 记录数、原图数量和已核实 SKU 数分开计算。
-- 填写尺寸和重量时，若当前 SKU 绑定的原图标注明确，器型、规格、材质和件数无矛盾，“红色”和“深红”等同色系称呼、营销色名或花纹描述差异不算冲突。直接采用本款标注，不因此额外精读、提示异常或询问。
-- 图上色名与实拍明显不符时，结合原图绑定、实物外观和同规格证据核对。能确认本款尺寸或重量就填写对应字段，无需用户确认色名。不得据此修改 SKU 名称、颜色属性或图片绑定。
-- 单款商品规格标注的“重量”“约重”在没有包装、整箱、多件合计等相反线索时按本体净重理解，保留近似措辞。包装毛重不能再加一次包材。缺读、低置信、冲突、归属不清或需看结构时才用 product_image_read 精读相关原图。已明确目标就直接精读，未知目标且图片多时先定位。列图和快筛不算精读。
-- 商品事实用 product_sku_facts_update，复用已有商品版本和 SKU ID。先保存有依据的本体字段、原标注及适用范围和已知包装形态。区分 OCR、单图精读、独立资料和同组推断，禁止更换来源标签绕过冲突。仅花色不同且器型、尺寸和件数一致时可用代表款原图精读值补缺。对冲突逐字段核实，补查后仍无法确认商品归属或取值时，才暂停受影响的字段并询问用户。按实际覆盖区分直接证据、推断和未核实。
-- 仅实际发货包装实测值写入 package_dimensions。先检查 derived_packages，不重复估算。缺本体依据或确需更正包装时用 draft_package_estimates_propose，取得 proposal_id 后直接调用 draft_package_estimates_confirm 送审。逐字段说明旧值疑点与替换依据，边长有误不能推断毛重有误。
-- 包装考虑材质、凸起、装箱方式及防护余量。估算毛重含净重、配件及包材，区间下限应大于已知净重。无重量依据先完成尺寸。组合遵守 bundle_package_bounds，说明折叠或套叠，组合毛重由系统按子件派生或汇总。
-- 只估包装不启动正式核价。用 draft_package_estimates_preview 比较区间的本地基础运费，按 SKU 和市场核对 tier_verdicts 及需实测字段。试算不依赖汇率，缺费率仍可完成尺寸估算。参考费用不能证明实际渠道或售价，货值、仓库和汇率留到正式核价。
+- 逐款区分本体尺寸及净重 product_dimensions、单件发货外箱及毛重 package_dimensions。结合 package_field_states、package_warnings 核对来源、单位和异常同值。采集字段名不证明含义，不套用整箱或主档泛称重量。
+- 处理包装时，本款原图明确标注唯一一组单件“包装尺寸”（SKU_PACKAGE），没有其他发货规格冲突，就用 product_sku_facts_update 的 package_image_asset_id 引用原图，与本体一并保存。核对 labeled_packages，说明是供应商标注。已有标注优先于估算，无需另证盒深或拆装方式。内盒、部件和多件整箱不套用。
+- 用户要求按图或按识别结果填写，即确认采用当前待填项对应的唯一标注。复用同商品同款原图回执及最新版本，直接保存整组三边，不混入估算、不再追问。已保存且一致时直接答复。用户另给的明确数值优先，其他字段保留。仅目标变化、证据失效或要求复查才补读。多组候选无法对应时只问差异项。若还需核价、预检，依次改值、预览、用 preview_id 和相同参数应用、预检，逐步核验，失败、未知或待审批即停。
+- 先用 draft_attributes_read(scope='sku') 取得已选款、真实 product_id 和版本。按需用 sku_ids 或沿 next_offset 翻页。business_data_read 查 product.sku_ocr，params.sku_ids 限当页非组合款，limit=50，取 sku_id、asset_id、sha256、status、candidates、match_text。按当前绑定核对，match_text 仅比款名，疑点查 lines。补查 product.skus 限 sku_ids，metadata.updated_at 为版本。
+- 图片不处理时勿生成或改换，未禁读仍可取证。本款 candidates 用 kind=ocr 批量保存，只记明示值及单位，不猜测端点。缺证或冲突的绑定图按 asset_ids 去重，每 24 张一次 product_image_read(mode="measure")，并行用 locate 定位详情规格及装箱图。按 measurements 的 asset_id 核对 note 和 body，立即用 product_sku_facts_update 批量保存明示本体字段（kind=image），勿等包装。仅并行补读失败图、关键冲突或必要的详情命中图。无标注不算失败，不复查哈希、快照或重复快筛。
+- 单款已知图直接精读，否则先 locate。一次核对款式、尺寸线和重量，单规格或纯颜色变体无型号冲突时用详情图 SKU_BODY 和真实 asset_id 提交 image，勿再比对展示图。无单位属性、包装疑点另述。按型号、结构、规格、件数和配件分组。仅花色不同可用同规格代表款精读值。可选功能未逐字列全不算冲突，不外推重量或配件。
+- 规格表明确对应或精读返回 SKU_MATCHES 时直接用 reference 保存各款匹配边长，product_dimension_basis 写真实 asset_id 和规格，勿再确认大小号或花色。其他多型号详情图仅作候选，不交给 measure，不换来源试写。勿按行序或多数值推断。核对 sku_ids、changed_count 和版本，冲突只重读未存项。补查仍不明时才暂停受影响的字段并询问用户。列出分组、原值和依据，只确认对应关系或例外。区分直接证据、推断和未核实数量。
+- 尺寸重量有本款明确标注且规格、材质和件数无冲突时，“红色”和“深红”等近似色名或花纹差异不影响采用，不因此额外精读、提示异常或询问。图上色名与实拍明显不符时核对绑定、外观和同规格证据，能确定的照填，无需用户确认色名。不得据此修改 SKU 名称、颜色属性或图片绑定。
+- 本体按组装状态，分清部件、收起总高和伸展范围。单件“重量”“约重”无反证按净重，保留近似措辞。区分整套、主机净重和包装毛重，排除承重及参照值。不同组包装同值查本页 source_package_dimensions，空即无本款标注，勿重查快照。已有完整包装不重复估算。仅本体尺寸与包装有出入、未留缓冲或装法未知，保留原申报并提示疑点，不用假设的装箱方式覆盖。仅新发货证据或用户要求重估时纠正，毛重单独核对。
+- 区分成品、零售盒和发货外箱。单卖的包材按该款自身材质和尺寸处理，不能套主商品防护或当成其他款发货箱。不可用组装高度否定包装厚度。可拆不等于拆装发货，装箱图显示拆下平放、折叠或压缩入盒（含 PACKING=flat_pack）即可随本体提交 packaging_profile="flat_pack" 并注明依据，无需拆卸教程。先改形态再估算，保留可信各边，不擅自补零或把透视图当实测。
+- 实测或用户直接给定的发货值写 package_dimensions。仅缺少可用包装标注时核对申报和 derived_packages，按组结合最长部件、叠放厚度、原盒、材质和防护余量估缺失项。毛重含配件和包材，下限大于已知净重，不重复加包材。缺重量先做尺寸。组合遵守 bundle_package_bounds，说明套叠，毛重由系统派生或汇总。
+- 有依据即用 draft_package_estimates_propose 提交区间，凭 proposal_id 调 draft_package_estimates_confirm 送审，逐字段说明疑点和依据，勿直接要求量箱。核价前确认保存。只估包装不核价，用 draft_package_estimates_preview 比较本地基础运费，按款和市场核对 tier_verdicts 与需实测项。无需汇率，缺费率仍可估尺寸，参考费不能证明渠道或售价。
 
 ## 在线商品与订单
 

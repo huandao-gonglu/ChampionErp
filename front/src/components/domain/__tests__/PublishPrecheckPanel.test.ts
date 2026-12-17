@@ -110,6 +110,19 @@ function payloadPreview(): PayloadPreviewState {
 }
 
 describe('PublishPrecheckPanel', () => {
+  it('Yandex 按 SKU 展示实际发布的视频顺序和不带视频的规格', () => {
+    const preview = payloadPreview()
+    preview.summary!.skuItems![0]!.video_names = ['实拍.mp4', '演示.mp4']
+    const wrapper = mount(PublishPrecheckPanel, {
+      props: { ...panelProps(), target: { ...target, platform: 'yandex' }, precheck: passedPrecheck(), payloadPreview: preview },
+    })
+    const rows = wrapper.findAll('tbody tr')
+    expect(wrapper.text()).toContain('1 个 SKU 带视频')
+    expect(rows[0]!.text()).toContain('视频 实拍.mp4、演示.mp4')
+    expect(rows[1]!.text()).toContain('不带视频')
+    expect(wrapper.text()).toContain('上传图片和所选视频')
+  })
+
   it('旧预检合并为身份与数量，不再展示逐 SKU 明细', async () => {
     const affected = Array.from({ length: 29 }, (_, index) => ({ sku_id: `sku-${index}`, sku: `SELL-${index}`, name: `规格 ${index}` }))
     const result = normalizePublishPrecheck({

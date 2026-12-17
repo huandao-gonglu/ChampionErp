@@ -310,11 +310,11 @@ def test_preview_recovery_on_original_page(monkeypatch, ready_after_show):
 
     page.call.side_effect = call
     if ready_after_show:
-        assert canvas._canvas_context(page, timeout=20) == ("", 3)
+        assert canvas._canvas_context(page, timeout=20, allow_reveal=True) == ("", 3)
         page.hide.assert_called_once()
     else:
-        with pytest.raises(canvas.CanvasPreparationError, match="已检测到 Canvas 预览，但翻译连接未就绪"):
-            canvas._canvas_context(page, timeout=20)
+        with pytest.raises(canvas.CanvasPreparationError, match="已检测到 Canvas 预览，但修图通道未就绪"):
+            canvas._canvas_context(page, timeout=20, allow_reveal=True)
     page.show.assert_called_once_with("CANVAS_CONNECTION")
 
 
@@ -335,7 +335,6 @@ def test_preflight_disconnect_only_loses_the_check_receipt(monkeypatch):
 def test_opening_missing_preview_resumes_in_same_window(monkeypatch):
     from unittest.mock import Mock
     page = Mock()
-    monkeypatch.setattr(canvas, "PREVIEW_REVEAL_SECONDS", 0)
     monkeypatch.setattr(canvas.time, "sleep", lambda _: None)
 
     def call(method, params=None, *, on_event=None, **kwargs):
@@ -349,7 +348,7 @@ def test_opening_missing_preview_resumes_in_same_window(monkeypatch):
         return {}
 
     page.call.side_effect = call
-    assert canvas._canvas_context(page) == ("", 9)
+    assert canvas._canvas_context(page, allow_reveal=True) == ("", 9)
     page.hide.assert_called_once()
 
 
@@ -592,7 +591,8 @@ def test_persistent_401_after_force_login_closes_page_and_clears_warm_cache(tmp_
     assert attempts == [False, False, True]
     assert all(c.reusable is False and c.close_on_exit is True for c in cdps)
     assert canvas._warm_contexts == {}
-    assert synced[-1][1]["status"] == "login_required"
+    assert synced[-1][1]["status"] == "signed_in"
+    assert "401" in synced[-1][1]["last_error"]
 
 
 def test_multi_account_warm_401_non_interactive_refresh_fails_over_without_popup(tmp_path, monkeypatch, model, source):
@@ -955,6 +955,34 @@ def test_canvas_edit_sends_aspect_ratio_and_thinking_level_and_extracts_trace(tm
     assert [t["value"] for t in public["canvas_thinking_levels"]] == ["", "high", "minimal"]
 
 
+@pytest.mark.parametrize("trace,stage", [
+    ({"prompt_block_reason": "PROHIBITED_CONTENT"}, "输入检查阶段"),
+    ({"prompt_block_reason": "PROHIBITED_CONTENT", "finish_reason": "STOP"}, "输入检查阶段"),
+    ({"finish_reason": "PROHIBITED_CONTENT"}, "生成阶段"),
+    ({"finish_reason": "IMAGE_PROHIBITED_CONTENT"}, "生成阶段"),
+])
+def test_content_block_reports_stage_without_retry_or_account_change(tmp_path, monkeypatch, model, source, trace, stage):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(canvas, "_select_candidate_profiles", lambda *a, **kw: ["first", "second"])
+    response = {"error": "Canvas 未返回图片：PROHIBITED_CONTENT", "trace": trace}
+    run = Mock(return_value=(response, False, "page", "request", 0.0))
+    sync = Mock()
+    monkeypatch.setattr(canvas.GeminiCanvasProvider, "_run_once", run)
+    monkeypatch.setattr(canvas, "_sync_account_status", sync)
+    monkeypatch.setattr(canvas, "_sleep_cancellable", lambda _: pytest.fail("内容拦截不应重发"))
+    with pytest.raises(canvas.CanvasContentBlocked, match=stage) as blocked:
+        canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "换成白底", [source]))
+    assert blocked.value.code == "CANVAS_CONTENT_BLOCKED"
+    assert not blocked.value.outcome_unknown
+    assert "PROHIBITED_CONTENT" in str(blocked.value) and "无需重新登录" in str(blocked.value)
+    assert blocked.value.trace.get("prompt_block_reason") == trace.get("prompt_block_reason")
+    assert blocked.value.trace.get("finish_reason") == trace.get("finish_reason")
+    assert blocked.value.trace["attempts"] == 1
+    run.assert_called_once()
+    sync.assert_not_called()
+
+
 def test_canvas_retries_once_on_empty_max_tokens_and_preserves_failure_trace(tmp_path, monkeypatch, model):
     from erp_shared.desktop import LocalImageEditRequest
 
@@ -1203,6 +1231,7 @@ def test_multi_account_preflight_skips_expired_without_popup_and_falls_back_once
         for item in registry:
             if item["profile"] == profile and kw.get("status"):
                 item["status"] = kw["status"]
+                item["last_checked_at"] = canvas._utc_now()
         return {}
 
     monkeypatch.setattr(canvas, "_sync_account_status", fake_sync)
@@ -1315,13 +1344,12 @@ def test_select_candidate_skips_login_required_and_decorate_clears_expired_rate_
     assert decorated[0]["cooldown_seconds"] == 0
     assert decorated[1]["busy"] is True
 
-    # 全部已启用账号均为 login_required / signed_out 时直接拒绝调度。
+    # 全部启用账号都待登录时，允许重新核验，不再永久阻断。
     monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [
         {"id": "acct_1", "profile": "acct_1", "enabled": True, "status": "login_required"},
         {"id": "acct_2", "profile": "acct_2", "enabled": True, "status": "signed_out"},
     ])
-    with pytest.raises(canvas.CanvasPreparationError, match="未登录或登录已过期"):
-        canvas._select_candidate_profiles(model)
+    assert set(canvas._select_candidate_profiles(model)) == {"acct_1", "acct_2"}
 
     # 仅一个 login_required、另一个在冷却中时，报冷却而不把 login_required 拉去弹窗。
     canvas._cooldown_until["acct_2"] = canvas.time.monotonic() + 25
@@ -1465,7 +1493,183 @@ def test_multi_account_preflight_retries_transient_prep_error_with_shorter_timeo
     ]
     assert len([row for row in seen if row[0] == "acct_3"]) == 1
     assert any("acct_1" in rec.message and "重开重试" in rec.message for rec in caplog.records)
-    assert any("acct_3" in rec.message and "登录已过期" in rec.message for rec in caplog.records)
+    assert any("acct_3" in rec.message and "需要登录或验证" in rec.message for rec in caplog.records)
+
+
+def test_four_idle_accounts_recover_serially_on_fresh_hidden_pages(tmp_path, monkeypatch, model):
+    from threading import Barrier, get_ident
+    from unittest.mock import Mock
+
+    accounts = [{"profile": f"acct_{i}", "enabled": True, "status": "signed_in"} for i in range(4)]
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: accounts)
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "_sync_account_status", Mock())
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_warm_contexts", {})
+    monkeypatch.setattr(canvas, "_rr_cursor", 0)
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool())
+    monkeypatch.setattr(canvas.gemini_browser_session, "_auth_state", lambda page: "signed_in")
+    monkeypatch.setattr(canvas, "_verify_page", lambda *_: None)
+    actions = []
+    first_pass = Barrier(4, timeout=4)
+    caller = get_ident()
+
+    def request(action, **params):
+        actions.append((action, params))
+        if action == "open":
+            assert not params.get("show") and not params.get("initial_url")
+            return ("fresh-" if params.get("fresh") else "cold-") + params["profile"]
+        assert action in {"close", "release_canvas"}
+
+    def context(page, **kwargs):
+        assert not kwargs.get("allow_reveal")
+        if page.id.startswith("cold-"):
+            first_pass.wait()
+            raise canvas.CanvasPreviewError("未检测到 Canvas 应用预览")
+        assert get_ident() == caller
+        assert sum(action == "close" for action, _ in actions) == 4
+        return "frame", 1
+
+    monkeypatch.setattr(canvas.gemini_browser_session, "request", request)
+    monkeypatch.setattr(canvas.embedded_browser, "request", request)
+    monkeypatch.setattr(canvas, "_canvas_context", context)
+    assert canvas.check_canvas_connection(tmp_path, model) == {"ready_accounts": 4, "max_concurrency": 8}
+    assert [act for act, _ in actions[-8:]] == ["open", "release_canvas"] * 4
+    assert {kw["profile"] for act, kw in actions if act == "open" and kw.get("fresh")} == {
+        item["profile"] for item in accounts
+    }
+    assert all(kw["status"] == "signed_in" for _, kw in canvas._sync_account_status.call_args_list)
+    canvas.check_canvas_connection(tmp_path, model)
+    assert len(actions) == 16
+
+
+def test_recovery_stops_on_cancellation_and_does_not_mark_login_expired(tmp_path, monkeypatch, model):
+    from threading import Event
+    from desktop_runtime.operation import bind_operation
+    from unittest.mock import Mock
+
+    accounts = [{"profile": key, "status": "signed_in"} for key in ("healthy1", "healthy2")]
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: accounts)
+    cancel = Event()
+    sync = Mock()
+    monkeypatch.setattr(canvas, "_sync_account_status", sync)
+    retries = []
+
+    @contextmanager
+    def connect(_app_dir, effective, timeout, **kwargs):
+        if not kwargs["use_warm"]:
+            retries.append(effective["browser_profile"])
+            cancel.set()
+        raise canvas.CanvasPreviewError("预览加载失败")
+        yield
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    with bind_operation(cancel, 60), pytest.raises(RuntimeError, match="取消"):
+        canvas._warm_canvas_profiles(tmp_path, model, 45, ["healthy1", "healthy2"], accounts)
+    assert retries == ["healthy1"]
+    sync.assert_not_called()
+
+
+def test_single_image_rebuilds_only_before_submission_and_never_replays_unknown_result(tmp_path, monkeypatch, model, source):
+    from contextlib import ExitStack
+    from unittest.mock import Mock
+
+    opens = []
+    page = Mock(id="recovered", reused_warm=False, account_email="", account_name="")
+    page.call.side_effect = TimeoutError("响应超时")
+
+    def prepare(*args, **kwargs):
+        opens.append(kwargs["use_warm"])
+        if kwargs["use_warm"]:
+            raise canvas.CanvasPreviewError("预览加载失败")
+        return ExitStack(), page, "preview", 1
+
+    monkeypatch.setattr(canvas, "_open_and_prepare", prepare)
+    monkeypatch.setattr(canvas, "_warm_contexts", {})
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_rate_pool", canvas.AdaptiveAccountPool())
+    monkeypatch.setattr(canvas, "_cooldown_until", {})
+    with pytest.raises(RuntimeError, match="结果未知"):
+        canvas.GeminiCanvasProvider().edit_images(AiImageEditRequest(tmp_path, model, "改为蓝色", [source]))
+    assert opens == [True, False]
+    assert not canvas._warm_contexts
+    assert page.call.call_count == 1
+    assert "generateContent" in page.call.call_args.args[1]["expression"]
+
+
+def test_account_disabled_during_initial_preflight_is_not_reopened_or_updated(tmp_path, monkeypatch, model):
+    from unittest.mock import Mock
+    accounts = [{"profile": "a", "status": "signed_in"}, {"profile": "b", "status": "signed_in"}]
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [accounts[0], {**accounts[1], "enabled": False}])
+    sync = Mock()
+    monkeypatch.setattr(canvas, "_sync_account_status", sync)
+    attempts = []
+
+    @contextmanager
+    def connect(_app_dir, effective, timeout, **kwargs):
+        attempts.append(effective["browser_profile"])
+        if effective["browser_profile"] == "b":
+            raise canvas.CanvasPreviewError("预览加载失败")
+        yield object(), "", 1
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    ready, _ = canvas._warm_canvas_profiles(tmp_path, model, 45, ["a", "b"], accounts)
+    assert ready == ["a"] and sorted(attempts) == ["a", "b"]
+    sync.assert_not_called()
+
+
+def test_recheck_stale_login_states_and_skip_disabled_or_restricted_accounts(tmp_path, monkeypatch, model):
+    registry = [
+        {"profile": "active", "status": "signed_in"},
+        {"profile": "stale", "status": "login_required", "last_checked_at": "2021-01-01T00:00:00Z"},
+        {"profile": "recent", "status": "login_required", "last_checked_at": canvas._utc_now()},
+        {"profile": "disabled", "status": "signed_out", "enabled": False},
+        {"profile": "restricted", "status": "restricted"},
+    ]
+    monkeypatch.setattr(canvas, "is_browser_bound", lambda: True)
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: registry)
+    monkeypatch.setattr(canvas, "_check_cache", {})
+    monkeypatch.setattr(canvas, "_warm_contexts", {(str(tmp_path), "stale", model["browser_url"]): ("gone", "", 1)})
+    attempts = []
+
+    @contextmanager
+    def connect(_app_dir, effective, timeout, **kwargs):
+        attempts.append((effective["browser_profile"], kwargs["allow_interactive"]))
+        yield object(), "", 1
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    assert canvas.check_canvas_connection(tmp_path, model)["ready_accounts"] == 2
+    assert set(attempts) == {("active", False), ("stale", False)}
+    assert not canvas._warm_contexts
+    assert canvas._select_candidate_profiles(model) == ["active"]
+
+
+def test_channel_error_keeps_verified_new_account_and_manual_preview_is_explicit(tmp_path, monkeypatch, model):
+    attempts, saved = [], []
+
+    @contextmanager
+    def connect(_app_dir, effective, timeout, **kwargs):
+        attempts.append(kwargs)
+        exc = canvas.CanvasPreviewError("预览加载失败")
+        exc.email = "verified@example.com"
+        raise exc
+        yield
+
+    monkeypatch.setattr(canvas, "_connection", connect)
+    monkeypatch.setattr(canvas, "_sync_account_status", lambda profile, **kw: saved.append((profile, kw)))
+    monkeypatch.setattr(canvas, "list_canvas_accounts", lambda: [])
+    result = canvas.login_canvas_account(tmp_path, model, force_login=True)
+    assert not result["ok"] and not result.get("login_required")
+    assert attempts[0]["new_account"] and not attempts[0]["open_preview"]
+    profile, account = saved[0]
+    assert account["email"] == "verified@example.com" and account["status"] == "signed_in"
+    assert account["last_error"] == "预览加载失败" and not account["only_if_exists"]
+    canvas.login_canvas_account(tmp_path, model, profile=profile, check_only=True)
+    canvas.login_canvas_account(tmp_path, model, profile=profile, force_login=True)
+    canvas.login_canvas_account(tmp_path, model, profile=profile)
+    assert [item["open_preview"] for item in attempts] == [False, False, False, True]
+    assert not attempts[-1]["use_warm"] and not attempts[-1]["force_login"]
 
 
 def test_shared_app_confirmation_reclicks_if_dialog_persists_without_preview_context(monkeypatch):
@@ -1575,7 +1779,7 @@ def test_select_candidates_skips_restricted_and_login_check_reports_restricted_o
 
     @contextmanager
     def raise_prep(*_args, **_kwargs):
-        raise canvas.CanvasPreparationError("未检测到 Canvas 应用预览")
+        raise canvas.CanvasPreviewError("未检测到 Canvas 应用预览")
         yield
 
     monkeypatch.setattr(canvas, "_connection", raise_prep)

@@ -229,7 +229,9 @@ def test_large_draft_read_reduces_only_the_model_copy_and_preserves_partial_resu
         ToolReturnPart("draft_attributes_read_batch", batch),
         ToolReturnPart("draft_attributes_read", page),
         ToolReturnPart("run_code", {"ids": [row["sku_id"] for row in rows]}),
-        RetryPromptPart(tool_name="search_tools", content=[{"type": "json_invalid", "loc": (), "msg": "缺少右括号"}]),
+        RetryPromptPart(tool_name="search_tools", content=[{
+            "type": "json_invalid", "loc": (), "msg": "缺少右括号", "input": '{"queries":["one","two"]',
+        }]),
     ]
     context = ModelRequestContext(
         model=FunctionModel(lambda *_: ModelResponse(parts=[TextPart("完成")])),
@@ -246,11 +248,13 @@ def test_large_draft_read_reduces_only_the_model_copy_and_preserves_partial_resu
         assert many.content["items"][1:] == batch["items"][1:] and small.content == page
         assert scripted.content == parts[3].content
         assert '{"queries":["工具全名"]}' in retry.content[0]["msg"]
+        assert "先只查" in retry.model_response() and "two" not in retry.model_response()
         return ModelResponse(parts=[TextPart("完成")])
 
     asyncio.run(project_model_request(_Ctx({"run_code"}), request_context=context, handler=handler))
     assert len(parts[0].content["skus"]) == len(parts[1].content["items"][0]["result"]["skus"]) == 83
     assert parts[-1].content[0]["msg"] == "缺少右括号"
+    assert parts[-1].content[0]["input"] == '{"queries":["one","two"]'
 
 
 def test_request_user_input_answer_preserves_prior_tool_returns_for_prefix_cache():

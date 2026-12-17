@@ -583,6 +583,9 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
             "bundle_components",
         ),
     ),
+    "/api/products/sku-ocr/originals": _contract(
+        fields={"product_id": STRING, "sku_ids": ARRAY}, required=("product_id", "sku_ids"),
+    ),
     "/api/products/sku-ocr": _contract(
         fields={"product_id": STRING, "version": STRING, "items": ARRAY},
         required=("product_id", "version", "items"),

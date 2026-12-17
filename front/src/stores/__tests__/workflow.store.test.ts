@@ -1,4 +1,5 @@
 import { useListSessionsStore } from '@/stores/listSessions'
+import { useSkuOcrStore } from '@/stores/skuOcr'
 import { setActivePinia, createPinia } from 'pinia'
 import { mount, flushPromises } from '@vue/test-utils'
 import DraftCategoryWorkspace from '@/views/workflow/DraftCategoryWorkspace.vue'
@@ -166,6 +167,7 @@ function multiMarketCategoryDraft() {
 describe('workflow store live API flow', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    vi.spyOn(useSkuOcrStore(), 'enqueue').mockImplementation(() => {})
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
       value: {
@@ -2591,6 +2593,7 @@ describe('workflow store live API flow', () => {
 
     expect(await store.claimProductsToDrafts(['product-1', 'product-2'], targets)).toBe(true)
     expect(workflowApi.claimProducts).toHaveBeenCalledWith(['product-1', 'product-2'], targets)
+    expect(vi.mocked(useSkuOcrStore().enqueue).mock.calls).toEqual([['product-1'], ['product-2']])
     expect(store.loading).toBe(false)
     expect(workflowApi.fetchDraftsIndex).not.toHaveBeenCalled()
   })
@@ -2622,6 +2625,7 @@ describe('workflow store live API flow', () => {
     expect(await store.claimProductsToDrafts(['product-1'], targets)).toBe(false)
     expect(store.error).toBe('目标市场已失效')
     expect(store.loading).toBe(false)
+    expect(useSkuOcrStore().enqueue).not.toHaveBeenCalled()
   })
 
   it('部分商品失败时显示实际草稿数量，批量勾选仅保留失败商品', async () => {
@@ -2637,6 +2641,17 @@ describe('workflow store live API flow', () => {
     expect(await store.claimProductsToDrafts(['product-1', 'missing-product'], targets)).toBe(false)
     expect(store.error).toContain('已生成 2 份草稿；1 个商品失败')
     expect(selection.ids).toEqual(['missing-product'])
+    expect(vi.mocked(useSkuOcrStore().enqueue).mock.calls).toEqual([['product-1']])
+  })
+
+  it('推送失败清单含范围外商品时不推断成功项，也不启动原图识别', async () => {
+    vi.mocked(workflowApi.claimProducts).mockResolvedValue({
+      claimedCount: 1, draftCount: 1, failures: [{ productId: 'other', error: '不存在' }],
+    })
+    const store = useWorkflowStore()
+    const targets = [{ platform: 'ozon', site: 'global', language: 'ru-RU', listingCurrency: '' }]
+    expect(await store.claimProductsToDrafts(['p1', 'p2'], targets)).toBe(false)
+    expect(useSkuOcrStore().enqueue).not.toHaveBeenCalled()
   })
 
   it('duplicates a draft and replaces the draft index with the API result', async () => {

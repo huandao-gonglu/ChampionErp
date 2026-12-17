@@ -649,15 +649,17 @@ function focusGeminiCanvasSettings() {
 function canvasSidebarSummary(): string {
   const list = canvasStatus.value.accounts || []
   const enabledCount = list.filter(item => item.enabled !== false).length
-  const signedInCount = list.filter(item => item.status === 'signed_in').length
+  const signedInCount = list.filter(item => item.status === 'signed_in' || item.status === 'rate_limited').length
+  const failedCount = list.filter(item => item.status === 'signed_in' && item.last_error).length
   const expiredCount = expiredCanvasAccounts.value.length
   const restrictedCount = restrictedCanvasAccounts.value.length
   if (!desktopShell && !canvasStatus.value.desktop_online) return '固定 · 需桌面端登录'
   if (!list.length) return '固定 · 未登录 Google 账号'
-  if (expiredCount > 0 && signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${expiredCount} 个过期`
-  if (expiredCount > 0) return `固定 · ${expiredCount} 个账号需重新登录`
+  if (expiredCount > 0 && signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${expiredCount} 个待验证`
+  if (expiredCount > 0) return `固定 · ${expiredCount} 个账号待验证`
   if (restrictedCount > 0 && signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${restrictedCount} 个受限`
   if (restrictedCount > 0) return `固定 · ${restrictedCount} 个账号受 Google 限制`
+  if (failedCount) return `固定 · 已登录 ${signedInCount} / ${list.length} · ${failedCount} 个通道异常`
   if (signedInCount > 0) return `固定 · 已登录 ${signedInCount} / ${list.length} 个账号`
   return `固定 · ${enabledCount} 个账号待核验`
 }
@@ -2451,7 +2453,7 @@ function switchSection(next: AuthSettingsTab) {
             data-testid="auth-tab-canvas-expired-badge"
             class="ml-1.5 inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-caption font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-200"
           >
-            {{ expiredCanvasAccounts.length }} 个过期
+            {{ expiredCanvasAccounts.length }} 个待验证
           </span>
         </button>
       </nav>
@@ -2463,8 +2465,8 @@ function switchSection(next: AuthSettingsTab) {
         class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-100"
       >
         <p class="min-w-0 flex-1">
-          <span class="font-semibold">Gemini Canvas 有 {{ expiredCanvasAccounts.length }} 个 Google 账号登录已过期：</span>
-          <span>{{ expiredCanvasAccountLabels }}。修图时会自动跳过，请重新登录以恢复并发。</span>
+          <span class="font-semibold">Gemini Canvas 有 {{ expiredCanvasAccounts.length }} 个 Google 账号需登录或验证：</span>
+          <span>{{ expiredCanvasAccountLabels }}。修图时会优先使用可用账号。</span>
         </p>
         <button
           type="button"

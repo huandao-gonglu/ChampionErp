@@ -10,6 +10,7 @@ import uuid
 from typing import Any
 
 from erp_web.schemas.category_grouping import listing_group_name
+from .common import flat_pack_reason
 from .bundle_model import normalize_bundle_components, validate_and_recompute_bundle_skus
 from .package_facts import (
     EDGE_FIELDS,
@@ -240,12 +241,14 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
         sku_pkg_dims = {k: "" for k in PACKAGE_FIELDS}
         sku_pkg_estimates: dict[str, dict[str, Any]] = {}
 
+        flat_pack = bool(flat_pack_reason({"source": source}, raw))
         if raw_pkg_origin == "supplier":
             source_label = text(raw.get("package_dimensions_source")) or "1688 件重尺"
             accepted_dims, accepted_est, _ = supplier_declared_package_estimates(
                 raw_pkg,
                 sku_prod_dims,
                 source_label=source_label,
+                flat_pack=flat_pack,
             )
             sku_pkg_dims.update(accepted_dims)
             sku_pkg_estimates.update(accepted_est)
@@ -257,6 +260,7 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
                 source_pkg_decl,
                 sku_prod_dims,
                 source_label=source_pkg_label,
+                flat_pack=flat_pack,
             )
             for k in PACKAGE_FIELDS:
                 if not sku_pkg_dims[k] and decl_dims[k]:

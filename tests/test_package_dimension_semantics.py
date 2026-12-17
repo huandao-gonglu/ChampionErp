@@ -674,3 +674,45 @@ def test_sku_facts_update_returns_derived_packages_and_preview_supports_sku_ids_
     )
     assert len(sku_ids_only_preview.tier_verdicts) == 2
     assert all(v.verdict == "crosses" for v in sku_ids_only_preview.tier_verdicts)
+
+
+def test_flat_pack_components_never_use_assembled_bounds():
+    product = normalize_product_model({
+        "product_id": "table-set", "name": "折叠桌",
+        "sku_items": [
+            {"id": "single", "name": "单桌", "cost_cny": "15", "packaging_profile": "flat_pack",
+             "product_dimensions": {"length_cm": "70", "width_cm": "45", "height_cm": "80"}},
+            {"id": "pair", "name": "双桌", "bundle_components": [{"sku_id": "single", "quantity": 2}]},
+        ],
+    })
+    single, pair = product["sku_items"]
+    assert bundle_package_bounds(product, pair) is None
+    assert sku_missing_unresolvable_package(product, pair)
+    single["package_dimensions"].update(length_cm="75", width_cm="50", height_cm="6")
+    assert bundle_package_bounds(product, pair)["source_kind"] == "package"
+    pair["packaging_profile"] = "flat_pack"
+    assert bundle_package_bounds(product, pair) is None
+    derive_package_estimates(product)
+    assert not pair["package_dimensions"]["height_cm"]
+
+
+@pytest.mark.parametrize("variant, expected", [
+    ("空包装盒 需另拍", "carton"), ("空礼盒", "carton"), ("单拍纸箱", "carton"),
+    ("礼品袋单卖", "carton"), ("空礼盒 玻璃", "fragile"),
+    ("单杯含礼盒", "fragile"), ("杯子+空礼盒", "fragile"), ("真空盒", "fragile"),
+    ("单杯（礼盒另购）", "fragile"), ("杯子 空盒另拍", "fragile"),
+])
+def test_standalone_packaging_does_not_inherit_main_item_material(variant, expected):
+    product = {"name": "玻璃工艺品", "materials": ["玻璃"], "source": {"attributes": {"材质": "玻璃"}}}
+    sku = {"name": variant, "options": {"颜色": variant}, "product_dimension_basis": "玻璃工艺品配套"}
+    assert resolve_packaging_profile(product, sku)[0] == expected
+    assert resolve_packaging_profile(product, {**sku, "packaging_profile": "retail_box"})[0] == "retail_box"
+
+
+def test_packaging_sold_separately_respects_bundle_and_own_shipping_method():
+    product = {"name": "玻璃杯", "source": {"attributes": {"发货方式": "拆装发货"}}}
+    sku = {"name": "包装可选", "options": {"款式": "纸箱单卖"}}
+    assert resolve_packaging_profile(product, sku)[0] == "carton"
+    assert resolve_packaging_profile(product, {**sku, "bundle_components": [{"sku_id": "cup"}]})[0] == "flat_pack"
+    sku["options"]["发货方式"] = "折叠发货"
+    assert resolve_packaging_profile(product, sku)[0] == "flat_pack"

@@ -41,14 +41,20 @@ def iter_message_parts(message: ModelMessage):
                 yield ToolReturnPart(**nested) if isinstance(nested, dict) else nested
 
 
+_DIRECT_AND_PYTHON_DISCOVERY_PREFIX = (
+    "Use these as top-level tool calls for routine operations, including native batch requests. "
+    "They are also available inside `run_code` for data processing"
+)
+_PYTHON_USAGE_NOTE = (
+    "可选，用于计算、关联、循环翻页或压缩大量结果。仅调用一次工具（含读图、批量提交）优先用同名顶层工具，即使上一步用了 Python。\n\n"
+)
 _DIRECT_ONLY_DISCOVERY_PREFIX = (
     "New direct-only tools have been discovered. They are NOT available inside `run_code` "
     "and must be called directly as top-level tool calls"
 )
 _DIRECT_AND_PYTHON_SEARCH_NOTE = (
-    " Note: only discovered tools listed in the `run_code` available-functions catalog are callable "
-    "inside `run_code`; approval-required, persistent-job, or direct-only tools must be called "
-    "directly as top-level tool calls."
+    " Prefer top-level tool calls for simple operations. Only catalogued functions work in `run_code`. "
+    "Approval, job and direct-only tools must be called directly as top-level tool calls."
 )
 
 
@@ -86,6 +92,11 @@ class DirectAndPythonToolset(CodeModeToolset[AiAgentDependencies]):
         if not direct:
             return {}
         python = await super().get_tools(ctx)
+        if code := python.get("run_code"):
+            python["run_code"] = replace(
+                code,
+                tool_def=replace(code.tool_def, description=_PYTHON_USAGE_NOTE + (code.tool_def.description or "")),
+            )
         if "search_tools" in python and "search_tools" in direct and self.tool_selector != "all":
             base_desc = direct["search_tools"].tool_def.description or ""
             python["search_tools"] = replace(
@@ -111,7 +122,7 @@ class DirectAndPythonCodeMode(CodeMode[AiAgentDependencies]):
     def _announce_newly_discovered(self, ctx: RunContext[AiAgentDependencies], names: Sequence[str]) -> None:
         # Harness 0.34.0 在 dynamic_catalog=True 且 tools 为子集时，会把非沙箱工具（如审批、
         # 后台长任务、direct_only）一并广播为“可在 run_code 内调用”，误导模型在脚本里反复重试。
-        # 按 self.tools 拆分公告；上游按 tool_selector 过滤后再移除此覆写。
+        # 原生公告也只提沙箱。上游能按 tool_selector 准确说明直接调用和沙箱两种入口后移除此覆写。
         if not isinstance(self.tools, Sequence) or isinstance(self.tools, str):
             super()._announce_newly_discovered(ctx, names)
             return
@@ -121,12 +132,14 @@ class DirectAndPythonCodeMode(CodeMode[AiAgentDependencies]):
         allowed = set(self.tools)
         sandbox_fresh = [name for name in fresh if name in allowed]
         direct_only_fresh = [name for name in fresh if name not in allowed]
-        if sandbox_fresh:
-            super()._announce_newly_discovered(ctx, sandbox_fresh)
-        if direct_only_fresh:
-            self._announced_tools.update(direct_only_fresh)
-            listing = ", ".join(f"`{name}`" for name in direct_only_fresh)
-            ctx.enqueue(SystemPromptPart(content=f"{_DIRECT_ONLY_DISCOVERY_PREFIX}: {listing}."))
+        self._announced_tools.update(fresh)
+        for prefix, group in (
+            (_DIRECT_AND_PYTHON_DISCOVERY_PREFIX, sandbox_fresh),
+            (_DIRECT_ONLY_DISCOVERY_PREFIX, direct_only_fresh),
+        ):
+            if group:
+                listing = ", ".join(f"`{name}`" for name in group)
+                ctx.enqueue(SystemPromptPart(content=f"{prefix}: {listing}."))
 
 
 class PythonOutputLimits(ToolOutputLimits[AiAgentDependencies]):
