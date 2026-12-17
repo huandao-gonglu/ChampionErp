@@ -1134,7 +1134,9 @@ export interface BackendProductSku {
   product_dimensions?: Record<string, string>
   product_dimension_basis?: string
   product_dimension_sources?: Record<string, BackendProductDimensionSource>
-  packaging_profile?: "auto" | "soft_bag" | "carton" | "fragile" | "retail_box" | "flat_pack" | "manual"
+  packaging_profile?: "auto" | "soft_bag" | "carton" | "fragile" | "retail_box"
+  package_mode?: "derived" | "independent" | "manual"
+  rigid_capacity_ml?: number
   package_dimensions?: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>
   battery?: boolean

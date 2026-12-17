@@ -165,7 +165,8 @@ const batchFields = [
   ['product:width_cm', '产品宽 cm'],
   ['product:height_cm', '产品高 cm'],
   ['product:weight_kg', '产品净重 kg'],
-  ['packaging_profile', '包装形态'],
+  ['package_mode', '包装计算方式'],
+  ['packaging_profile', '包材模板'],
   ['supplier_stock', '供应商库存'],
   ['battery', '含电池'],
   ['liquid', '含液体'],
@@ -183,21 +184,28 @@ const fields = [
   ['weight_kg', '包装重 kg'],
 ] as const
 const packagingProfileOptions = [
-  { value: 'auto', label: '自动' },
+  { value: 'auto', label: '默认（纸箱）' },
   { value: 'soft_bag', label: '软袋/快递袋' },
   { value: 'carton', label: '普通纸箱' },
   { value: 'fragile', label: '易碎缓冲' },
   { value: 'retail_box', label: '自带彩盒' },
-  { value: 'flat_pack', label: '拆装或折叠发货' },
-  { value: 'manual', label: '手动' },
+] as const
+const packageModeOptions = [
+  { value: 'derived', label: '按本体推算' },
+  { value: 'independent', label: '独立估算' },
+  { value: 'manual', label: '手动填写' },
 ] as const
 
 const batchBoolean = computed(() => ['battery', 'liquid'].includes(batchField.value))
-const batchProfile = computed(() => batchField.value === 'packaging_profile')
+const batchOptions = computed(() => {
+  if (batchField.value === 'packaging_profile') return packagingProfileOptions
+  if (batchField.value === 'package_mode') return packageModeOptions
+  return null
+})
 const batchValid = computed(() => {
   if (batchValue.value === '') return false
   if (batchBoolean.value) return ['true', 'false'].includes(batchValue.value)
-  if (batchProfile.value) return packagingProfileOptions.some(opt => opt.value === batchValue.value)
+  if (batchOptions.value) return batchOptions.value.some(opt => opt.value === batchValue.value)
   const num = Number(batchValue.value)
   if (!Number.isFinite(num) || num < 0) return false
   const isMeasurement = ['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(batchField.value)
@@ -233,6 +241,11 @@ function rowHasActiveEstimates(row: ProductSku): boolean {
     const state = packageFieldState(row, key)
     return state === 'derived' || state === 'supplier' || state === 'ai'
   })
+}
+
+function setRigidCapacity(row: ProductSku, event: Event) {
+  const input = event.target as HTMLInputElement
+  row.rigid_capacity_ml = input.value === '' ? undefined : input.valueAsNumber
 }
 
 function setProductDimension(row: ProductSku, key: string, value: string) {
@@ -341,6 +354,8 @@ function applyBatch() {
     if (batchField.value.startsWith('product:')) {
       const key = batchField.value.slice('product:'.length)
       setProductDimension(row, key, String(batchValue.value))
+    } else if (batchField.value === 'package_mode') {
+      row.package_mode = batchValue.value as ProductSku['package_mode']
     } else if (batchField.value === 'packaging_profile') {
       row.packaging_profile = batchValue.value as ProductSku['packaging_profile']
     } else if (['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(batchField.value)) {
@@ -479,9 +494,9 @@ function add() {
         <option value="true">是</option>
         <option value="false">否</option>
       </select>
-      <select v-else-if="batchProfile" v-model="batchValue" class="input h-8 !w-auto !rounded-lg !py-0 text-xs" aria-label="批量设置值">
-        <option value="">请选择包装形态</option>
-        <option v-for="opt in packagingProfileOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+      <select v-else-if="batchOptions" v-model="batchValue" class="input h-8 !w-auto !rounded-lg !py-0 text-xs" aria-label="批量设置值">
+        <option value="">请选择</option>
+        <option v-for="opt in batchOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
       </select>
       <input
         v-else
@@ -520,7 +535,8 @@ function add() {
             <template v-if="showProductDimensions">
               <th v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 min-w-[5.5rem] px-1.5 py-2.5 whitespace-nowrap">{{ field[1] }}</th>
             </template>
-            <th class="w-32 min-w-[7.5rem] px-1.5 py-2.5 whitespace-nowrap">包装形态</th>
+            <th class="w-32 min-w-[7.5rem] px-1.5 py-2.5 whitespace-nowrap">包装计算方式</th>
+            <th class="w-32 min-w-[7.5rem] px-1.5 py-2.5 whitespace-nowrap">包材模板</th>
             <th v-for="field in fields" :key="field[0]" class="w-32 min-w-[7rem] px-1.5 py-2.5 whitespace-nowrap">{{ field[1] }}</th>
             <th class="w-28 px-2 py-2.5 text-right whitespace-nowrap">详情</th>
           </tr>
@@ -623,10 +639,22 @@ function add() {
               </template>
               <td class="w-32 min-w-[7.5rem] px-1.5 py-2">
                 <select
+                  :value="row.package_mode || 'derived'"
+                  class="input h-8 !rounded-lg !py-0 text-xs"
+                  aria-label="包装计算方式"
+                  title="独立估算只按净重推算毛重，手动填写停用包材模板。"
+                  :disabled="disabled"
+                  @change="row.package_mode = ($event.target as HTMLSelectElement).value as ProductSku['package_mode']"
+                >
+                  <option v-for="opt in packageModeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
+              </td>
+              <td class="w-32 min-w-[7.5rem] px-1.5 py-2">
+                <select
                   :value="row.packaging_profile || 'auto'"
                   class="input h-8 !rounded-lg !py-0 text-xs"
-                  aria-label="包装形态"
-                  :disabled="disabled"
+                  aria-label="包材模板"
+                  :disabled="disabled || row.package_mode === 'manual'"
                   @change="row.packaging_profile = ($event.target as HTMLSelectElement).value as ProductSku['packaging_profile']"
                 >
                   <option v-for="opt in packagingProfileOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
@@ -721,7 +749,7 @@ function add() {
               </td>
             </tr>
             <tr v-if="expanded === row.id">
-              <td :colspan="showProductDimensions ? 16 : 12" class="bg-accent-50/70 p-4 dark:bg-dark-950/70">
+              <td :colspan="showProductDimensions ? 17 : 13" class="bg-accent-50/70 p-4 dark:bg-dark-950/70">
                 <div class="grid gap-3 md:grid-cols-3">
                   <SkuImagePicker v-model="row.image_asset_id" :images="images" :disabled="disabled" :label="`${row.name} 的图片`" />
                   <label class="block text-xs font-medium text-accent-700 dark:text-accent-200">
@@ -739,6 +767,16 @@ function add() {
                   </label>
                   <label class="inline-flex cursor-pointer items-center gap-1.5">
                     <input v-model="row.liquid" type="checkbox" class="size-4 accent-primary-600" :disabled="disabled" />含液体
+                  </label>
+                  <label class="inline-flex items-center gap-1.5" title="仅填本款发货时不可压缩的容器总容量。单卖配件、适配容量或未确认时留空。">
+                    刚性容量 mL
+                    <input
+                      :value="row.rigid_capacity_ml"
+                      class="input h-8 !w-32 !rounded-lg !py-0 text-xs"
+                      type="number" min="0" step="any" placeholder="未确认留空"
+                      :disabled="disabled" aria-label="刚性容量 mL"
+                      @input="setRigidCapacity(row, $event)"
+                    />
                   </label>
                   <span v-if="row.source_sku_id" class="ml-auto font-mono text-caption text-accent-500 dark:text-accent-400">来源 SKU：{{ row.source_sku_id }}</span>
                 </div>

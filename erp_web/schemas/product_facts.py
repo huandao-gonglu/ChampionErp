@@ -3,9 +3,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from .product import PackageMode, PackagingProfile
+
 Identity = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Measurement = Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)]
-PackagingProfileInput = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "flat_pack", "manual"]
 
 
 class PackageDimensionsPatch(BaseModel):
@@ -46,8 +47,14 @@ class ProductSkuFactsChange(BaseModel):
     product_dimensions: PackageDimensionsPatch | None = None
     dimension_source: DimensionSource | None = None
     product_dimension_basis: Annotated[str, Field(max_length=500)] | None = None
-    packaging_profile: PackagingProfileInput | None = Field(
-        default=None, description="拆装、折叠等改变外形的发货方式用 flat_pack，保存本体但不按展开尺寸派生包装三边。"
+    packaging_profile: PackagingProfile | None = Field(
+        default=None, description="按本款实际售卖内容选择包材模板，auto 默认普通纸箱。"
+    )
+    package_mode: PackageMode | None = Field(
+        default=None, description="derived 按本体推算，independent 独立估算三边、仍推算毛重，manual 不按模板推算。"
+    )
+    rigid_capacity_ml: Measurement | None = Field(
+        default=None, description="仅填已确认本款发货时不可压缩的容器总容量（mL），不可套用主商品或适配容量。传 null 清除。"
     )
     package_dimensions: PackageDimensionsPatch | None = None
     package_image_asset_id: Identity | None = Field(
@@ -63,8 +70,8 @@ class ProductSkuFactsChange(BaseModel):
     @model_validator(mode="after")
     def check_fields(self):
         fields = self.model_fields_set - {"sku_id"}
-        if not fields or any(getattr(self, key) is None for key in fields):
-            raise ValueError("至少提供一个要修改的资料字段，不接受 null。")
+        if not fields or any(getattr(self, key) is None for key in fields - {"rigid_capacity_ml"}):
+            raise ValueError("至少提供一个要修改的资料字段，仅刚性容量可用 null 清除。")
         if self.dimension_source and self.dimension_source.kind == "ocr" and self.package_dimensions:
             raise ValueError("本款原图 OCR 仅用于本体字段，实测发货包装请另行提交。")
         if self.package_image_asset_id and self.package_dimensions and self.package_dimensions.model_fields_set - {"weight_kg"}:
@@ -96,7 +103,8 @@ class DerivedEdgeRange(BaseModel):
 
 class DerivedSkuPackageSummary(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    packaging_profile: str = "auto"
+    packaging_profile: PackagingProfile = "auto"
+    package_mode: PackageMode = "derived"
     dimensions: dict[str, DerivedEdgeRange] = Field(default_factory=dict)
 
 

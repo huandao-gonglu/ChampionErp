@@ -8,7 +8,7 @@ import json
 import math
 from typing import Any
 
-from .common import flat_pack_reason
+from .common import package_mode
 
 MAX_BUNDLE_COMPONENTS = 20
 MAX_BUNDLE_COMPONENT_QUANTITY = 1000
@@ -301,6 +301,8 @@ def build_bundle_basis(product: dict[str, Any], sku: dict[str, Any], *, compact:
                 "active": is_active,
                 "missing": False,
                 "image_asset_id": _text(child.get("image_asset_id")),
+                "package_mode": package_mode(child),
+                **({"rigid_capacity_ml": child["rigid_capacity_ml"]} if child.get("rigid_capacity_ml") else {}),
                 "package_dimensions": {
                     field: _text(dims.get(field))
                     for field in (*_EDGE_FIELDS, "weight_kg")
@@ -351,14 +353,13 @@ def bundle_package_bounds(
     product: dict[str, Any],
     sku: dict[str, Any],
     *,
-    nestable: bool = False,
     prefer_source: str = "product",
 ) -> dict[str, Any] | None:
     """根据子 SKU 已知三边计算组合 SKU 的内尺寸下界与可行装箱外形（不含包材余量）。
 
     prefer_source="product" 时优先使用全部子件的 product_dimensions；不完整时回退到全部子件的 package_dimensions。
     """
-    if not is_bundle_sku(sku) or flat_pack_reason(product, sku):
+    if not is_bundle_sku(sku) or package_mode(sku) != "derived":
         return None
     by_id = {
         _text(row.get("id")): row
@@ -380,8 +381,8 @@ def bundle_package_bounds(
             qty = int(comp.get("quantity") or 0)
             if qty < 1:
                 return None
-            # 拆装子件仅可使用已知发货外形。组合中不能将组装外廓用作刚性下限。
-            if field_key == "product_dimensions" and flat_pack_reason(product, child):
+            # 子件不按本体装箱时，仅提供其已知包装尺寸作参考。
+            if field_key == "product_dimensions" and package_mode(child) != "derived":
                 return None
             dims = _record(child.get(field_key))
             vals = [_positive_decimal(dims.get(edge)) for edge in _EDGE_FIELDS]
@@ -413,36 +414,29 @@ def bundle_package_bounds(
     max_w = max(w for _, w, _, _ in items)
     max_h = max(h for _, _, h, _ in items)
     total_vol = sum(qty * l * w * h for l, w, h, qty in items)
-    max_single_vol = max(l * w * h for l, w, h, _ in items)
-    eff_vol = max_single_vol if nestable else total_vol
-    h_lower = max(max_h, eff_vol / (max_l * max_w))
-    lower_sorted = sorted((max_l, max_w, h_lower), reverse=True)
+    # 任一轴均可排放多件，不能把沿某一轴叠放的长度当作通用下限。
+    lower_sorted = [max_l, max_w, max_h]
 
     stack_dims = sorted((max_l, max_w, sum(qty * h for _, _, h, qty in items)), reverse=True)
-    if nestable:
-        feasible_sorted = list(lower_sorted)
-        arrangement = "nestable"
-    else:
-        candidates = [
-            ("stack_shortest", stack_dims),
-            ("side_by_side_width", sorted((max_l, sum(qty * w for _, w, _, qty in items), max_h), reverse=True)),
-        ]
-        if total_units >= 2:
-            rows_half = math.ceil(total_units / 2)
-            candidates.append(
-                ("two_row_stack", sorted((max_l, 2.0 * max_w, rows_half * max_h), reverse=True))
-            )
-        arrangement, feasible_sorted = min(
-            candidates,
-            key=lambda pair: (pair[1][0] * pair[1][1] * pair[1][2], pair[1][0]),
+    candidates = [
+        ("stack_shortest", stack_dims),
+        ("side_by_side_width", sorted((max_l, sum(qty * w for _, w, _, qty in items), max_h), reverse=True)),
+    ]
+    if total_units >= 2:
+        rows_half = math.ceil(total_units / 2)
+        candidates.append(
+            ("two_row_stack", sorted((max_l, 2.0 * max_w, rows_half * max_h), reverse=True))
         )
+    arrangement, feasible_sorted = min(
+        candidates,
+        key=lambda pair: (pair[1][0] * pair[1][1] * pair[1][2], pair[1][0]),
+    )
 
     return {
         "source_kind": source_kind,
-        "nestable": bool(nestable),
         "total_units": total_units,
         "min_edges_cm": [_round_cm(v) for v in lower_sorted],
-        "min_volume_cm3": round(eff_vol, 1),
+        "min_volume_cm3": round(total_vol, 1),
         "feasible_cm": [_round_cm(v) for v in feasible_sorted],
         "feasible_arrangement": arrangement,
         "stack_upper_cm": [_round_cm(v) for v in stack_dims],

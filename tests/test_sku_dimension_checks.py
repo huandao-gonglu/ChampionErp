@@ -41,7 +41,7 @@ def _setup():
     for index, color in enumerate(("绿色", "深红", "蓝色", "橙色", "白色")):
         row = product["sku_items"][index]
         name = ("6寸树纹碗" if index < 4 else "6寸直身碗") + "-" + color
-        row.update(_row(name), image_asset_id=f"img_{index}", packaging_profile="manual")
+        row.update(_row(name), image_asset_id=f"img_{index}", package_mode="manual")
     base = product["source"]["image_pool"][0]
     product["source"]["image_pool"] = [
         {**base, "id": f"img_{i}", "url": f"https://example.com/{i}.jpg"} for i in range(5)
@@ -218,7 +218,8 @@ def test_package_comparison_is_conditional_on_shipping_assembled():
            "package_dimensions": dict(length_cm=45, width_cm=38, height_cm=8)}
     warning, = package_warnings({}, row)
     assert "若按本体原形整装发货" in warning and "8 cm" in warning and "28 cm" in warning
-    assert package_warnings({"source": {"attributes": {"装箱方式": "散件发货"}}}, row) == []
+    assert package_warnings({"source": {"attributes": {"装箱方式": "散件发货"}}}, row) == [warning]
+    assert not package_warnings({}, {**row, "package_mode": "independent"})
 
 
 def test_package_warnings_reach_preview_review_and_do_not_change_original():
@@ -315,7 +316,7 @@ def test_spec_sheet_reading_is_a_checked_reference_and_keeps_the_bound_image(mon
     pid = product["product_id"]
     for row in product["sku_items"]:
         color = row["name"].split("-")[-1]
-        row.update(_row("落地灯-" + color), product_dimensions={}, package_dimensions={}, packaging_profile="auto")
+        row.update(_row("落地灯-" + color), product_dimensions={}, package_dimensions={}, package_mode="derived")
     original = product["source"]["image_pool"][0]
     product["source"]["image_pool"].append({
         **original, "id": "spec", "usage": "detail", "origin": "source", "url": "https://example.com/spec.jpg",
@@ -332,14 +333,14 @@ def test_spec_sheet_reading_is_a_checked_reference_and_keeps_the_bound_image(mon
     def read(**kwargs):
         assert "SKU_BODY" in kwargs["instructions"]
         assert kwargs["generation_settings"]["reasoning"]["effort"] == "low"
-        assert "PACKING=flat_pack" in kwargs["instructions"]
-        return '灯杆分段平放入盒\nPACKING=flat_pack\n组装尺寸 40×30×135cm\nSKU_BODY={"length_cm":40,"width_cm":30,"height_cm":135}'
+        assert "PACKING=" not in kwargs["instructions"] and "装箱布局" in kwargs["instructions"]
+        return '灯杆分段平放入盒\n组装尺寸 40×30×135cm\nSKU_BODY={"length_cm":40,"width_cm":30,"height_cm":135}'
 
     monkeypatch.setattr("erp_web.runtime_units.image_capabilities._call_image_read_model", read)
     change = {
         **_change(0, dict(length_cm=40, width_cm=30, height_cm=135)),
         "dimension_source": {"kind": "image", "asset_id": "spec"},
-        "product_dimension_basis": "落地灯组装外形，灯杆分段发货", "packaging_profile": "flat_pack",
+        "product_dimension_basis": "落地灯组装外形，灯杆分段发货", "package_mode": "independent",
     }
 
     def write(item):
@@ -353,17 +354,16 @@ def test_spec_sheet_reading_is_a_checked_reference_and_keeps_the_bound_image(mon
         write({**change, "product_dimensions": {"height_cm": 13.5}})
     with pytest.raises(BusinessCapabilityError, match="未返回明确"):
         write({**change, "product_dimensions": {"weight_kg": 2}})
-    # 整装自动派生与装箱图冲突时，先保存本体并返回有原图编号的提醒，不能静默更改包装形态。
-    assembled = {k: v for k, v in change.items() if k != "packaging_profile"}
+    # 读图只提供依据。计算方式由主对话显式提交。
+    assembled = {k: v for k, v in change.items() if k != "package_mode"}
     auto = write(assembled)
-    assert "spec" in auto.package_warnings["sku-0"][0] and "flat_pack" in auto.package_warnings["sku-0"][0]
-    assert auto.derived_packages["sku-0"].packaging_profile == "auto"
+    assert auto.derived_packages["sku-0"].package_mode == "derived"
     saved = app.db.load_product_model(pid)
     result = write(change)
-    assert not result.derived_packages and "拆装" in result.package_warnings["sku-0"][0]
+    assert not result.derived_packages and "独立估算" in result.package_warnings["sku-0"][0]
     row = app.db.load_product_model(pid)["sku_items"][0]
     assert row["image_asset_id"] == "img_0"
-    assert row["packaging_profile"] == "flat_pack"
+    assert row["package_mode"] == "independent"
     assert float(row["product_dimensions"]["height_cm"]) == 135
     assert not row["package_dimensions"]["height_cm"]
     assert all(v["kind"] == "reference" and v["asset_id"] == "spec" for v in row["product_dimension_sources"].values())
@@ -423,7 +423,7 @@ def test_detail_weight_requires_direct_evidence_and_cannot_replace_existing_data
     assert update["sku-0"]["weight_kg"]["value"] == 2
 
 
-def test_flat_pack_keeps_weight_and_only_clears_edges_derived_from_assembled_size():
+def test_independent_mode_keeps_weight_and_only_clears_edges_derived_from_assembled_size():
     from erp_web.product_model.package_facts import derive_package_estimates, sku_missing_unresolvable_package
 
     row = {"id": "table", "name": "可拆卸餐桌", "product_dimensions": {
@@ -432,7 +432,7 @@ def test_flat_pack_keeps_weight_and_only_clears_edges_derived_from_assembled_siz
     product = {"sku_items": [row]}
     derive_package_estimates(product)
     assert row["package_estimates"]["height_cm"]["origin"] == "derived"
-    row["packaging_profile"] = "flat_pack"
+    row["package_mode"] = "independent"
     derive_package_estimates(product)
     assert row["package_dimensions"]["length_cm"] == "92"
     assert not row["package_dimensions"]["height_cm"]
@@ -444,11 +444,11 @@ def test_flat_pack_keeps_weight_and_only_clears_edges_derived_from_assembled_siz
     row["package_dimensions"]["weight_kg"] = "7"
     row.pop("package_estimates")
     assert "小于商品净重" in package_warnings(product, row)[0]
-    row["packaging_profile"] = "carton"
+    row["package_mode"] = "derived"
     assert any("小于本体" in msg for msg in package_warnings(product, row))
 
 
-def test_flat_pack_supplier_dimensions_require_shipping_evidence():
+def test_supplier_body_comparison_uses_only_explicit_sku_mode():
     from erp_web.product_model.sku_model import collected_skus
 
     source = {"title": "可折叠收纳架", "attributes": {"可折叠": "是"}, "skus": [{
@@ -457,6 +457,8 @@ def test_flat_pack_supplier_dimensions_require_shipping_evidence():
     }]}
     assert not collected_skus(source)[0]["package_dimensions"]["height_cm"]
     source["attributes"]["包装方式"] = "折叠发货"
+    assert not collected_skus(source)[0]["package_dimensions"]["height_cm"]
+    source["skus"][0]["package_mode"] = "independent"
     sku = collected_skus(source)[0]
     assert sku["package_dimensions"]["height_cm"] == "12"
     assert sku["package_estimates"]["height_cm"]["origin"] == "supplier"
@@ -567,19 +569,19 @@ def test_previous_photo_evidence_must_match_current_product_variant_and_bytes():
         request = ProductSkuFactsUpdateRequest.model_validate(_payload(current, _change(0, {"length_cm": 40})))
         return session.for_write(run, request, lambda _: current)
 
-    assert verify(product, "b") == ({}, set(), {})
-    assert verify({**product, "product_id": "other"}) == ({}, set(), {})
-    assert verify(product) == ({"img_0": {"length_cm": {Decimal(40)}}}, {"img_0"}, {"img_0": "305×210×8mm"})
-    assert verify({**product, "updated_at": "new"}) == ({"img_0": {"length_cm": {Decimal(40)}}}, {"img_0"}, {"img_0": "305×210×8mm"})
+    assert verify(product, "b") == ({}, {})
+    assert verify({**product, "product_id": "other"}) == ({}, {})
+    assert verify(product) == ({"img_0": {"length_cm": {Decimal(40)}}}, {"img_0": "305×210×8mm"})
+    assert verify({**product, "updated_at": "new"}) == ({"img_0": {"length_cm": {Decimal(40)}}}, {"img_0": "305×210×8mm"})
     for patch in ({"name": "加长款"}, {"options": {"尺码": "大"}}, {"image_asset_id": "img_1"}):
         changed = deepcopy(product)
         changed["sku_items"][0].update(patch)
-        assert verify(changed) == ({}, set(), {})
+        assert verify(changed) == ({}, {})
     for patch in ({"content_sha256": ""}, {"content_sha256": sha256(b"new").hexdigest()},
                   {"origin": "ai_generated"}, {"derived_from_id": "another"}, {"status": "failed"}):
         changed = deepcopy(product)
         changed["source"]["image_pool"][0].update(patch)
-        assert verify(changed) == ({}, set(), {})
+        assert verify(changed) == ({}, {})
 
 
 def test_explicit_package_correction_skips_photo_history():
@@ -593,7 +595,7 @@ def test_explicit_package_correction_skips_photo_history():
         "product_id": "p", "expected_updated_at": "v2",
         "changes": [{"sku_id": "sku", "package_dimensions": {"height_cm": 8}}],
     })
-    assert SkuImageReadings(history=unexpected_read).for_write(run, request, unexpected_read) == ({}, set(), {})
+    assert SkuImageReadings(history=unexpected_read).for_write(run, request, unexpected_read) == ({}, {})
 
 
 @pytest.mark.parametrize(("label", "expected"), [
@@ -606,7 +608,7 @@ def test_single_package_label_replaces_derived_edges_as_one_source(label, expect
 
     app, _, product = _setup()
     row = product["sku_items"][0]
-    row.update(packaging_profile="auto", product_dimensions={"length_cm": "22", "width_cm": "16", "height_cm": "40"},
+    row.update(package_mode="derived", product_dimensions={"length_cm": "22", "width_cm": "16", "height_cm": "40"},
                package_dimensions={"weight_kg": "2"}, package_estimates={})
     saved = app.products.save_product(product)
     before = saved["sku_items"][0]

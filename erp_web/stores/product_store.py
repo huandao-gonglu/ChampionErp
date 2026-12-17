@@ -1061,6 +1061,9 @@ class ProductStore:
                                 published_ids = self._db.published_sku_ids_for_product(product_id)
                             if old_row["id"] in published_ids:
                                 raise ValueError("该组合 SKU 已有平台发布记录，禁止修改包含的子 SKU，请停用后新建。")
+                            # 配比变化后不能继续沿用旧组合的总容量。
+                            if row.get("rigid_capacity_ml") == old_row.get("rigid_capacity_ml"):
+                                row.pop("rigid_capacity_ml", None)
                             if new_bundle and old_row["id"] not in (preserve_bundle_edges or ()):
                                 old_dims = old_row.get("package_dimensions") if isinstance(old_row.get("package_dimensions"), dict) else {}
                                 new_dims = row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {}
@@ -2242,7 +2245,6 @@ class ProductStore:
         self, payload: dict[str, Any], *,
         confirmed_estimates: dict[str, dict[str, ConfirmedEdgeEstimate]] | None = None,
         image_readings: ImageReadings | None = None,
-        flat_pack_assets: set[str] | None = None,
         package_labels: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         request = ProductSkuFactsUpdateRequest.model_validate(payload)
@@ -2306,6 +2308,11 @@ class ProductStore:
                     if origins or row.get("package_estimates"):
                         row["package_estimates"] = origins
                         estimate_updates[change.sku_id] = origins
+                elif key == "rigid_capacity_ml":
+                    if value is None:
+                        row.pop(key, None)
+                    else:
+                        row[key] = value
                 elif key == "product_dimensions":
                     row[key] = {**row.get(key, {}), **{field: str(v) for field, v in value.items()}}
                     if sources[change.sku_id] or row.get("product_dimension_sources"):
@@ -2325,19 +2332,18 @@ class ProductStore:
         )
         derived_packages: dict[str, dict[str, Any]] = {}
         saved_rows = {row["id"]: row for row in saved.get("sku_items", []) if isinstance(row, dict)}
-        packing_images = flat_pack_assets or set()
-        shared_image = min(packing_images & product_spec_assets(saved), default="") if packing_images else ""
         warnings = {}
         labeled_packages = {}
         for change in request.changes:
-            if not (change.product_dimensions or change.package_dimensions or change.packaging_profile or change.package_image_asset_id):
+            if not change.model_fields_set.intersection({
+                "product_dimensions", "package_dimensions", "package_mode", "packaging_profile",
+                "rigid_capacity_ml", "package_image_asset_id",
+            }):
                 continue
             row = saved_rows[change.sku_id]
             if change.package_image_asset_id:
                 labeled_packages[change.sku_id] = {edge: float(row["package_dimensions"][edge]) for edge in EDGE_FIELDS}
-            own = row.get("image_asset_id")
-            evidence = own if own in packing_images else shared_image
-            if issues := package_warnings(saved, row, flat_pack_asset=evidence):
+            if issues := package_warnings(saved, row):
                 warnings[change.sku_id] = issues
         if len(request.changes) <= 50:
             from erp_web.product_model.package_facts import PACKAGE_FIELDS, package_field_state
@@ -2359,6 +2365,7 @@ class ProductStore:
                 if derived_dims:
                     derived_packages[change.sku_id] = {
                         "packaging_profile": str(srow.get("packaging_profile") or "auto"),
+                        "package_mode": srow["package_mode"],
                         "dimensions": derived_dims,
                     }
         return {

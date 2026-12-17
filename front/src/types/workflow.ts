@@ -1,4 +1,4 @@
-import type { BackendConfirmedEdgeEstimate, BackendProductDimensionSource, BackendSourceVideoAsset, BackendVideoAsset } from './workflow.generated'
+import type { BackendConfirmedEdgeEstimate, BackendProductDimensionSource, BackendProductSku, BackendSourceVideoAsset, BackendVideoAsset } from './workflow.generated'
 
 // <schema-generated-types>
 export {
@@ -409,7 +409,9 @@ export interface ProductSku extends UnknownRecord {
   product_dimensions?: Record<string, string>
   product_dimension_basis?: string
   product_dimension_sources?: Record<string, BackendProductDimensionSource>
-  packaging_profile?: 'auto' | 'soft_bag' | 'carton' | 'fragile' | 'retail_box' | 'flat_pack' | 'manual'
+  packaging_profile?: BackendProductSku['packaging_profile']
+  package_mode?: BackendProductSku['package_mode']
+  rigid_capacity_ml?: number
   package_dimensions: Record<string, string>
   package_estimates?: Record<string, BackendConfirmedEdgeEstimate>
   battery?: boolean

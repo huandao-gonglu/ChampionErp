@@ -93,6 +93,24 @@ def test_invalid_product_facts_are_rejected(patch):
         ProductSkuFactsUpdateRequest(product_id='p', expected_updated_at='v', changes=[{'sku_id': 's', 'package_dimensions': patch}])
 
 
+def test_sku_packing_facts_are_shared_by_product_and_draft_readers():
+    app, draft_id = seed_draft()
+    product = app.db.load_product_model(app.products.draft_record(draft_id)["product_id"])
+    tools = build_global_chat_toolset(app).bindings
+    context = replace(execution(draft_id), permissions=frozenset({"product.read", "product.write", "draft.read"}))
+    tools["product_sku_facts_update"].executor({
+        "product_id": product["product_id"], "expected_updated_at": product["updated_at"],
+        "changes": [{"sku_id": "sku-0", "package_mode": "independent", "packaging_profile": "fragile",
+                     "rigid_capacity_ml": 2000}],
+    }, context)
+    read = tools["draft_attributes_read"].executor({"draft_id": draft_id, "scope": "sku"}, context)
+    rows = {row["sku_id"]: row for row in read["skus"]}
+    assert rows["sku-0"]["package_mode"] == "independent"
+    assert rows["sku-0"]["resolved_packaging_profile"] == "fragile"
+    assert rows["sku-0"]["rigid_capacity_ml"] == 2000
+    assert rows["sku-1"]["package_mode"] == "derived" and "rigid_capacity_ml" not in rows["sku-1"]
+
+
 def test_draft_and_pricing_cannot_write_product_facts():
     app, identifier = seed_draft()
     before = app.products.draft_record(identifier)
@@ -169,6 +187,13 @@ def test_package_dimensions_update_invalidates_pricing_and_precheck_without_flag
     assert after_pkg["target_sites"][0]["last_precheck"] == {}
     assert after_pkg["validation_errors"] == []
     assert after_pkg["target_sites"][0]["validation_errors"] == []
+
+    for key, value in (("package_mode", "independent"), ("rigid_capacity_ml", 2000), ("packaging_profile", "fragile")):
+        updated = deepcopy(base_product)
+        updated["sku_items"][0][key] = value
+        after = invalidate_source_changes(base_product, updated, draft)
+        assert not after["sku_items"][0]["pricing"]["applied"] and not after["last_precheck"]
+        assert not after["validation_errors"]
 
     # 2) 修改规格 options 等属性相关事实时，仍正常标待复核。
     opt_updated = deepcopy(base_product)

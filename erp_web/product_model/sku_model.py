@@ -6,11 +6,12 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 import uuid
 from typing import Any
 
 from erp_web.schemas.category_grouping import listing_group_name
-from .common import flat_pack_reason
+from .common import package_mode
 from .bundle_model import normalize_bundle_components, validate_and_recompute_bundle_skus
 from .package_facts import (
     EDGE_FIELDS,
@@ -33,6 +34,7 @@ SKU_FACT_FIELDS = (
     "product_dimensions",
     "product_dimension_basis",
     "packaging_profile",
+    "package_mode",
     "package_dimensions",
     "battery",
     "liquid",
@@ -113,7 +115,12 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
         product_dimensions = {key: text(record(raw.get("product_dimensions")).get(key)) for key in PACKAGE_FIELDS}
         product_dimension_basis = text(raw.get("product_dimension_basis"))
         dimension_sources = _dimension_sources(raw, product_dimensions)
-        packaging_profile = normalize_packaging_profile(raw.get("packaging_profile"))
+        capacity = raw.get("rigid_capacity_ml")
+        if capacity not in (None, ""):
+            value = positive_measurement(capacity)
+            if value is None or not 0 < float(value) < math.inf:
+                raise ValueError("本款发货时的刚性容量必须是有限正数（mL）。")
+            capacity = float(value)
         dimensions = {key: text(record(raw.get("package_dimensions")).get(key)) for key in PACKAGE_FIELDS}
         # 人工更改尺寸或毛重后，仅移除对应字段旧的估算标记；旧数据缺省 origin 视为 ai。
         estimates: dict[str, dict[str, Any]] = {}
@@ -143,7 +150,9 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
             "product_dimensions": product_dimensions,
             "product_dimension_basis": product_dimension_basis,
             **({"product_dimension_sources": dimension_sources} if dimension_sources else {}),
-            "packaging_profile": packaging_profile,
+            "packaging_profile": normalize_packaging_profile(raw.get("packaging_profile")),
+            "package_mode": package_mode(raw),
+            **({"rigid_capacity_ml": capacity} if capacity else {}),
             "package_dimensions": dimensions,
             **({"package_estimates": estimates} if estimates else {}),
             "battery": raw.get("battery") is True,
@@ -207,7 +216,9 @@ def _source_product_level_dimensions(source: dict[str, Any]) -> tuple[dict[str, 
     return product_dims, product_basis, package_decl, pkg_label
 
 
-def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
+def collected_skus(
+    source: dict[str, Any], *, previous: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """来源格式只在采集边界转换；无变体的商品也有一个真实销售规格。"""
     # 空白或失败的采集结果尚不能证明商品没有变体，不生成空的 single 记录。
     if not source.get("skus") and not text(source.get("title")):
@@ -241,14 +252,21 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
         sku_pkg_dims = {k: "" for k in PACKAGE_FIELDS}
         sku_pkg_estimates: dict[str, dict[str, Any]] = {}
 
-        flat_pack = bool(flat_pack_reason({"source": source}, raw))
+        # 按稳定身份复用本款已确认的装箱方式，避免重采集先按展开尺寸丢弃真实申报。
+        identity = text(source.get("source_url")).split("?")[0].rstrip("/") + "#" + supplier_id
+        sku_id = uuid.uuid5(uuid.NAMESPACE_URL, identity).hex
+        old = (previous or {}).get(sku_id)
+        mode = package_mode(raw)
+        previous_mode = record(old.get("source_snapshot")).get("package_mode", "derived") if old else None
+        use_saved_mode = old and old["package_mode"] != previous_mode
+        compare_body = (old["package_mode"] if use_saved_mode else mode) == "derived"
         if raw_pkg_origin == "supplier":
             source_label = text(raw.get("package_dimensions_source")) or "1688 件重尺"
             accepted_dims, accepted_est, _ = supplier_declared_package_estimates(
                 raw_pkg,
                 sku_prod_dims,
                 source_label=source_label,
-                flat_pack=flat_pack,
+                compare_body=compare_body,
             )
             sku_pkg_dims.update(accepted_dims)
             sku_pkg_estimates.update(accepted_est)
@@ -260,7 +278,7 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
                 source_pkg_decl,
                 sku_prod_dims,
                 source_label=source_pkg_label,
-                flat_pack=flat_pack,
+                compare_body=compare_body,
             )
             for k in PACKAGE_FIELDS:
                 if not sku_pkg_dims[k] and decl_dims[k]:
@@ -281,6 +299,7 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
             "product_dimensions": sku_prod_dims,
             "product_dimension_basis": sku_prod_basis,
             "packaging_profile": normalize_packaging_profile(raw.get("packaging_profile")),
+            "package_mode": mode,
             "package_dimensions": sku_pkg_dims,
         }
         snapshot_facts = {
@@ -290,10 +309,8 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
         # 原始申报即便未通过合理性检查，也保留供后续逐字段比对。
         if raw_pkg_origin == "supplier":
             snapshot_facts["supplier_package_dimensions"] = {k: text(raw_pkg.get(k)) for k in PACKAGE_FIELDS}
-        # URL 的查询参数不参与身份，刷新跟踪参数不会生成第二套 SKU。
-        identity = text(source.get("source_url")).split("?")[0].rstrip("/") + "#" + supplier_id
         result.append({
-            "id": uuid.uuid5(uuid.NAMESPACE_URL, identity).hex,
+            "id": sku_id,
             "source_sku_id": supplier_id,
             **facts,
             **({"package_estimates": sku_pkg_estimates} if sku_pkg_estimates else {}),
@@ -305,7 +322,7 @@ def collected_skus(source: dict[str, Any]) -> list[dict[str, Any]]:
 
 def merge_collected_skus(existing: Any, source: dict[str, Any]) -> list[dict[str, Any]]:
     previous = {row["id"]: row for row in normalize_product_skus(existing)}
-    incoming = collected_skus(source)
+    incoming = collected_skus(source, previous=previous)
     for row in incoming:
         old = previous.pop(row["id"], None)
         if not old:
@@ -359,6 +376,11 @@ def merge_collected_skus(existing: Any, source: dict[str, Any]) -> list[dict[str
             # 用户编辑过的事实保留；新来源事实仍完整写入 source_snapshot 供核对。
             if (field in snapshot and old.get(field) != snapshot.get(field)) or (field in {"battery", "liquid"} and field not in snapshot):
                 row[field] = deepcopy(old[field])
+        # 老快照没有独立的计算方式。重采集时保留用户设置及旧形态迁移出的方式。
+        if "package_mode" not in snapshot and old["package_mode"] != "derived":
+            row["package_mode"] = old["package_mode"]
+        if "rigid_capacity_ml" in old:
+            row["rigid_capacity_ml"] = old["rigid_capacity_ml"]
         if old.get("master_sku"):
             row["master_sku"] = text(old.get("master_sku")) or row["master_sku"]
         if sources := _dimension_sources(old, row["product_dimensions"]):

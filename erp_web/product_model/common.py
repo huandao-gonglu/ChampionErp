@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from erp_web.marketplace_registry import PLATFORMS
+from erp_web.schemas.product import PackageMode
 IMAGE_ORIGINS = ("source", "amazon", "1688", "ozon", "browser", "html_import", "manual", "local_upload", "ai_generated", "ai_translated", "chatgpt_import", "extension")
 IMAGE_USAGES = ("main", "detail", "size", "scene", "package", "selling_point", "material", "unknown", "other")
 SOURCE_IMAGE_ORIGINS = {"source", "amazon", "1688", "ozon", "browser", "html_import", "manual", "extension"}
@@ -126,23 +127,17 @@ def explicit_dimension_triplet(text: str) -> dict[str, str]:
     return values
 
 
-def flat_pack_reason(product: dict[str, Any], sku: dict[str, Any]) -> str:
-    """仅采信明确的发货形态。可拆卸、可折叠等使用功能本身不能证明实际装箱方式。"""
-    profile = str(sku.get("packaging_profile") or "auto").strip().lower()
-    if profile != "auto":
-        return "指定拆装或折叠发货" if profile == "flat_pack" else ""
-    source = product.get("source")
-    attrs = source.get("attributes") if isinstance(source, dict) else None
-    for fields in (sku.get("options"), attrs):
-        if not isinstance(fields, dict):
-            continue
-        for key in ("发货方式", "包装方式", "装箱方式", "发货形态"):
-            value = text_or_empty(fields.get(key))
-            if value in {"整装", "整装发货", "整机发货", "组装发货"}:
-                return ""
-            if value in {"拆装", "拆卸发货", "拆装发货", "平板包装", "平板发货", "折叠发货", "压缩发货", "散件发货"}:
-                return f"{key}为{value}"
-    return ""
+def package_mode(sku: dict[str, Any]) -> PackageMode:
+    """旧包装形态同时编码了计算方式。读入时拆开，后续只保存通用策略。"""
+    profile = str(sku.get("packaging_profile") or "").strip().lower()
+    if profile == "flat_pack":
+        return "independent"
+    if profile == "manual":
+        return "manual"
+    mode = sku.get("package_mode") or "derived"
+    if mode not in ("derived", "independent", "manual"):
+        raise ValueError("未知的包装计算方式。")
+    return mode
 
 
 def text_or_empty(value: Any) -> str:

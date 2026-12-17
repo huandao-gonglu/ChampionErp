@@ -949,7 +949,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
           sizeSet.length ? `缺失尺寸的 SKU：${sizeSet.join('、')}` : '',
           weightSet.length ? `缺失重量的 SKU：${weightSet.join('、')}` : '',
         ].filter(Boolean).join('；')
-    input.value = `请核查草稿 ${draftId} 中${missingDesc}。请先查原图和规格资料，读到明确产品本体尺寸或净重时优先补齐产品本体资料并按包装形态自动派生包装区间；无本体标注再估算外包装尺寸与毛重区间。请按已保存的核价设置一次比较${marketText}的物流档位影响，列出产品尺寸、包装区间和建议值供我确认。`
+    input.value = `请核查草稿 ${draftId} 中${missingDesc}。请先查原图和规格资料，读到明确产品本体尺寸或净重时优先补齐产品本体资料。逐款核实售卖内容和装箱方式，选择包材和计算方式，核对派生值后估算缺失的外包装尺寸与毛重区间。请按已保存的核价设置一次比较${marketText}的物流档位影响，列出产品尺寸、包装区间和建议值供我确认。`
     floatingOpen.value = true
     sendMessage()
   }

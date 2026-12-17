@@ -176,6 +176,25 @@ def test_purchase_payment_has_explicit_command_and_approved_agent_entry():
     assert status.fields['pay_channel'].choices == frozenset({'alipay', 'shegou'})
 
 
+def test_sku_packing_uses_the_shared_strategy_without_image_protocol():
+    """计算策略与包材模板分别声明，读图链路只为可核实的数值传递证据。"""
+    from typing import get_args
+    from erp_web.schemas.product import PackageMode, PackagingProfile
+    from erp_web.schemas.product_facts import ProductSkuFactsChange
+
+    schema = ProductSkuFactsChange.model_json_schema()["properties"]
+    for key, contract in (("package_mode", PackageMode), ("packaging_profile", PackagingProfile)):
+        assert schema[key]["anyOf"][0]["enum"] == list(get_args(contract))
+    assert set(get_args(PackageMode)).isdisjoint(get_args(PackagingProfile))
+    for path in (
+        "assets/systemAgents.md", "runtime_units/image_capabilities.py", "runtime_units/sku_image_readings.py",
+        "runtime_units/product_write_capabilities.py", "runtime_units/package_estimate_capabilities.py",
+        "stores/product_store.py",
+    ):
+        source = (ROOT / "erp_web" / path).read_text()
+        assert "PACKING=" not in source and "flat_pack" not in source, path
+
+
 def test_package_estimate_preview_stays_local():
     """包装预览只读取本地运费规则，不启动正式核价或外部请求。"""
     paths = [

@@ -97,7 +97,6 @@ class SkuImageReadings:
         self._digest = digest
         self._lock = Lock()
         self._products: dict[tuple[str, str], ImageReadings] = {}
-        self._flat_pack: dict[tuple[str, str], set[str]] = {}
         self._packages: dict[tuple[str, str], dict[str, dict[tuple[str, ...], str]]] = {}
         self._unbound: dict[tuple[str, str], dict[str, _Detail]] = {}
 
@@ -176,15 +175,12 @@ class SkuImageReadings:
             fields = json.loads(body.strip(), parse_float=Decimal) if marker else {}
         except ValueError:
             fields = {}
-        self.record_fields(execution, product_id, asset_id, fields, spec_image=spec_image,
-                           flat_pack="PACKING=flat_pack" in lines)
+        self.record_fields(execution, product_id, asset_id, fields, spec_image=spec_image)
 
     def record_fields(self, execution: AiExecutionContext, product_id: str, asset_id: str, fields: dict, *,
-                      spec_image: bool = False, flat_pack: bool = False) -> None:
+                      spec_image: bool = False) -> None:
         with self._lock:
             scope = self._key(execution, product_id)
-            if flat_pack:
-                self._flat_pack.setdefault(scope, set()).add(asset_id)
             images = self._products.setdefault(scope, {})
             observed = images.setdefault(asset_id, {})
             if isinstance(fields, dict):
@@ -198,15 +194,14 @@ class SkuImageReadings:
     def for_write(
         self, execution: AiExecutionContext, request: ProductSkuFactsUpdateRequest,
         load_product: Callable[[str], dict],
-    ) -> tuple[ImageReadings, set[str], dict[str, str]]:
+    ) -> tuple[ImageReadings, dict[str, str]]:
         pid = request.product_id
         self._check_references(execution, request, load_product)
         readings = self.snapshot(execution, pid)
-        packing = self.flat_pack_assets(execution, pid)
         packages = self.package_labels(execution, pid)
         cid = execution.business_scope.get("conversation_id")
         if not self._history or not cid or not any(c.product_dimensions or c.package_image_asset_id for c in request.changes):
-            return readings, packing, packages
+            return readings, packages
         # 历史回执只补充本轮未精读的图。用副本复核，避免旧快照进入下一次写入。
         prior = []
         for result in self._history(cid):
@@ -223,11 +218,11 @@ class SkuImageReadings:
                 elif result.evidence_key and len(result.images) == 1 and result.scanned_asset_ids == [aid]:
                     prior.append((aid, result.evidence_key, result.content))
         if not prior:
-            return readings, packing, packages
+            return readings, packages
         product = load_product(pid)
         # Store 在写锁内会再次核对这一版本及图片归属。
         if product.get("product_id") != pid or product.get("updated_at") != request.expected_updated_at:
-            return readings, packing, packages
+            return readings, packages
         images = {item["id"]: item for item in product["source"]["image_pool"]}
         shared = product_spec_assets(product)
         restored = SkuImageReadings()
@@ -240,19 +235,14 @@ class SkuImageReadings:
             else:
                 restored.record(execution, pid, aid, content, spec_image=aid in shared)
         readings.update(restored.snapshot(execution, pid))
-        packing.update(restored.flat_pack_assets(execution, pid))
         packages.update(restored.package_labels(execution, pid))
-        return readings, packing, packages
+        return readings, packages
 
     def package_labels(self, execution: AiExecutionContext, product_id: str) -> dict[str, str]:
         """整组三边取自同一回执。同图多次精读有分歧时不自动挑选。"""
         with self._lock:
             labels = self._packages.get(self._key(execution, product_id), {})
             return {aid: next(iter(values.values())) for aid, values in labels.items() if len(values) == 1}
-
-    def flat_pack_assets(self, execution: AiExecutionContext, product_id: str) -> set[str]:
-        with self._lock:
-            return set(self._flat_pack.get(self._key(execution, product_id), ()))
 
     def snapshot(self, execution: AiExecutionContext, product_id: str) -> ImageReadings:
         with self._lock:

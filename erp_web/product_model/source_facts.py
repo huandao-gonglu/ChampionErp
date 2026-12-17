@@ -121,6 +121,8 @@ def invalidate_source_changes(
             or _normalized_dims_snapshot(old.get("package_dimensions")) != _normalized_dims_snapshot(new.get("package_dimensions"))
             or _normalized_dims_snapshot(old.get("product_dimensions")) != _normalized_dims_snapshot(new.get("product_dimensions"))
             or _normalized_profile(old.get("packaging_profile")) != _normalized_profile(new.get("packaging_profile"))
+            or old.get("package_mode", "derived") != new.get("package_mode", "derived")
+            or old.get("rigid_capacity_ml") != new.get("rigid_capacity_ml")
             or _normalized_estimates(old.get("package_estimates")) != _normalized_estimates(new.get("package_estimates"))
         )
         # 包装尺寸/毛重属于物流核价事实（已使核价与预检失效），不影响颜色/材质/件数等类目属性，不误标全量属性待复核。

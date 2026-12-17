@@ -785,186 +785,59 @@ def test_size_check_evaluates_proposed_weight_interval():
     assert "整个区间已超过" in check({"low": 0.55, "suggested": 0.6, "high": 0.7})
 
 
-def test_propose_capacity_volume_sanity_check_catches_underestimates_without_false_positives():
-    """容积物理自检：拦截小于标称容积下限的刚性容器与组合估算，同时放行折叠/背包/可套叠/服装尺码。"""
+def test_capacity_checks_use_confirmed_sku_facts_and_ignore_estimate_wording():
     app, _ = seed_draft()
-    saved, draft_id = _seed_bundle_only_container_draft(app, extra_gallery_count=1)
-    # 选中单品 2.5L 与组合 SKU 一起验证。
-    saved["drafts"]["yandex"]["sku_items"] = [
-        {"sku_id": "sku-25l", "selected": True},
-        {"sku_id": "sku-175l", "selected": False},
-        {"sku_id": "bundle-mix-6", "selected": True},
-    ]
-    saved = app.products.save_product(saved)
-    draft_id = saved["drafts"]["yandex"]["draft_id"]
-    scope = PackageEstimateScope(app.products, app.tariffs.load, proposals=app.pricing_cache.package_proposals)
+    product, draft_id = _seed_bundle_only_container_draft(app, extra_gallery_count=1)
+    product["name"] = product["source"]["title"] = "2L 玻璃壶"
+    jar, lid, bundle = product["sku_items"]
+    jar["name"] = "整壶"
+    lid.update(name="单卖塑料盖（不含玻璃壶）", options={"适配": "2L"})
+    for row in product["drafts"]["yandex"]["sku_items"]:
+        row["selected"] = True
+    saved = app.products.save_product(product)
+    scope = PackageEstimateScope(app.products, app.tariffs.load)
 
-    # 1. 复现历史误判：2.5L 带盖储物罐猜 12×10×22 = 2640 cm³（仅 1.056×），必须拦截。
-    with pytest.raises(BusinessCapabilityError) as small_single:
-        draft_package_estimates_propose(
-            PackageEstimatesProposeRequest.model_validate({
-                "draft_id": draft_id,
-                "expected_product_updated_at": saved["updated_at"],
-                "require_full_coverage": False,
-                "estimates": [{
-                    "sku_id": "sku-25l",
-                    "dimensions": {
-                        "length_cm": {"low": 11, "suggested": 12, "high": 14},
-                        "width_cm": {"low": 9, "suggested": 10, "high": 11},
-                        "height_cm": {"low": 20, "suggested": 22, "high": 25},
-                    },
-                    "basis": "按 2.5L 粗估",
-                }],
-            }),
-            scope,
-        )
-    assert small_single.value.code == "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL"
-    assert small_single.value.details["violations"][0]["rated_capacity_ml"] == 2500.0
-
-    # 2. 组合 SKU（真实子件 2.5L×3 + 1.75L×3 = 12.75L，无视名称笔误 3.5L）：25×22×24 = 13200 cm³（1.035× < 1.12×）必须拦截。
-    with pytest.raises(BusinessCapabilityError) as small_bundle:
-        draft_package_estimates_propose(
-            PackageEstimatesProposeRequest.model_validate({
-                "draft_id": draft_id,
-                "expected_product_updated_at": saved["updated_at"],
-                "require_full_coverage": False,
-                "estimates": [{
-                    "sku_id": "bundle-mix-6",
-                    "dimensions": {
-                        "length_cm": {"low": 24, "suggested": 25, "high": 27},
-                        "width_cm": {"low": 20, "suggested": 22, "high": 24},
-                        "height_cm": {"low": 22, "suggested": 24, "high": 26},
-                    },
-                    "basis": "六件装箱估算",
-                }],
-            }),
-            scope,
-        )
-    assert small_bundle.value.code == "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL"
-    assert small_bundle.value.details["violations"][0]["rated_capacity_ml"] == 12750.0
-
-    # 3. 写明可套叠装箱的多件套装只需超过单件容积下限（2.5L * 1.12 = 2800 cm³），允许通过。
-    nested_ok = draft_package_estimates_propose(
-        PackageEstimatesProposeRequest.model_validate({
-            "draft_id": draft_id,
-            "expected_product_updated_at": saved["updated_at"],
-            "require_full_coverage": False,
-            "estimates": [{
-                "sku_id": "bundle-mix-6",
-                "dimensions": {
-                    "length_cm": {"low": 20, "suggested": 22, "high": 24},
-                    "width_cm": {"low": 15, "suggested": 16, "high": 18},
-                    "height_cm": {"low": 28, "suggested": 30, "high": 32},
-                },
-                "basis": "开放桶身可套叠装箱，叠放后总高约 30 cm",
-            }],
-        }),
-        scope,
-    )
-    assert nested_ok.sku_count == 1
-
-    # 4. 仅按颜色分 SKU 的单一容量刚性容器（标题含 5L 长方形储物桶）：3600 cm³ 拦截，9000 cm³ 通过。
-    color_saved = app.products.save_product({
-        "product_id": "prod_5l_bucket",
-        "name": "5L 长方形食品级储物桶带盖",
-        "source": {"platform": "1688", "title": "5L 长方形食品级储物桶带盖", "image_pool": []},
-        "sku_items": [
-            {
-                "id": "sku-white",
-                "active": True,
-                "name": "米白色",
-                "options": {"颜色": "米白色"},
-                "package_dimensions": {"length_cm": "", "width_cm": "", "height_cm": "", "weight_kg": "0.4"},
-            },
-        ],
-        "drafts": {
-            "yandex": {
-                "draft_id": "draft_5l",
-                "platform": "yandex",
-                "site": "RU",
-                "sku_items": [{"sku_id": "sku-white", "selected": True}],
-            },
-        },
-    })
-    color_draft_id = color_saved["drafts"]["yandex"]["draft_id"]
-    with pytest.raises(BusinessCapabilityError) as bucket_small:
-        draft_package_estimates_propose(
-            PackageEstimatesProposeRequest.model_validate({
-                "draft_id": color_draft_id,
-                "expected_product_updated_at": color_saved["updated_at"],
-                "estimates": [{
-                    "sku_id": "sku-white",
-                    "dimensions": {
-                        "length_cm": {"low": 14, "suggested": 15, "high": 16},
-                        "width_cm": {"low": 11, "suggested": 12, "high": 13},
-                        "height_cm": {"low": 18, "suggested": 20, "high": 22},
-                    },
-                    "basis": "5L 储物桶估算",
-                }],
-            }),
-            scope,
-        )
-    assert bucket_small.value.code == "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL"
-    assert draft_package_estimates_propose(
-        PackageEstimatesProposeRequest.model_validate({
-            "draft_id": color_draft_id,
-            "expected_product_updated_at": color_saved["updated_at"],
-            "estimates": [{
-                "sku_id": "sku-white",
-                "dimensions": {
-                    "length_cm": {"low": 24, "suggested": 25, "high": 27},
-                    "width_cm": {"low": 17, "suggested": 18, "high": 20},
-                    "height_cm": {"low": 19, "suggested": 20, "high": 22},
-                },
-                "basis": "5L 长方形储物桶含盖与外箱余量估算",
-            }],
-        }),
-        scope,
-    ).sku_count == 1
-
-    # 5. 折叠水桶、双肩包与服装 L/2XL 码均不得误报。
-    for prod_id, title, sku_name in (
-        ("prod_fold_bucket", "10L 户外折叠水桶", "10L 蓝色"),
-        ("prod_backpack", "30L 户外双肩包", "30L 黑色"),
-        ("prod_tshirt", "纯棉短袖T恤", "白色 2XL"),
-    ):
-        item_saved = app.products.save_product({
-            "product_id": prod_id,
-            "name": title,
-            "source": {"platform": "1688", "title": title, "image_pool": []},
-            "sku_items": [{
-                "id": "sku-1",
-                "active": True,
-                "name": sku_name,
-                "options": {"规格": sku_name},
-                "package_dimensions": {"length_cm": "", "width_cm": "", "height_cm": "", "weight_kg": "0.3"},
-            }],
-            "drafts": {
-                "yandex": {
-                    "draft_id": f"draft_{prod_id}",
-                    "platform": "yandex",
-                    "site": "RU",
-                    "sku_items": [{"sku_id": "sku-1", "selected": True}],
-                },
-            },
+    def update(*changes):
+        nonlocal saved
+        receipt = app.products.update_product_sku_facts({
+            "product_id": saved["product_id"], "expected_updated_at": saved["updated_at"], "changes": list(changes),
         })
-        item_draft_id = item_saved["drafts"]["yandex"]["draft_id"]
-        assert draft_package_estimates_propose(
-            PackageEstimatesProposeRequest.model_validate({
-                "draft_id": item_draft_id,
-                "expected_product_updated_at": item_saved["updated_at"],
-                "estimates": [{
-                    "sku_id": "sku-1",
-                    "dimensions": {
-                        "length_cm": {"low": 24, "suggested": 25, "high": 28},
-                        "width_cm": {"low": 18, "suggested": 20, "high": 22},
-                        "height_cm": {"low": 3, "suggested": 4, "high": 5},
-                    },
-                    "basis": "折叠/平铺包装估算",
-                }],
-            }),
-            scope,
-        ).sku_count == 1
+        saved = app.db.load_product_model(saved["product_id"])
+        assert receipt["updated_at"] == saved["updated_at"]
+
+    def propose(sku, basis, dimensions=(11, 11, 4)):
+        estimates = [{
+            "sku_id": sku["id"], "basis": basis,
+            "dimensions": {
+                key: dict(low=value, suggested=value, high=value + 1)
+                for key, value in zip(("length_cm", "width_cm", "height_cm"), dimensions)
+            },
+        }]
+        return draft_package_estimates_propose(PackageEstimatesProposeRequest(
+            draft_id=draft_id, expected_product_updated_at=saved["updated_at"],
+            require_full_coverage=False, estimates=estimates,
+        ), scope)
+
+    update({"sku_id": jar["id"], "rigid_capacity_ml": 2000, "packaging_profile": "fragile"})
+    for basis in ("按实际尺寸外扩", "按整壶发货，不含配件", "不可折叠，整装发货", "配件可套叠"):
+        assert propose(lid, basis).sku_count == 1
+        with pytest.raises(BusinessCapabilityError) as small:
+            propose(jar, basis)
+        assert small.value.code == "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL"
+        assert small.value.details["violations"][0]["rated_capacity_ml"] == 2000
+    assert propose(jar, "已计入防护余量", (15, 15, 20)).sku_count == 1
+    # 三只整壶已经占用 6000 mL。配件不继承整壶容量，组合名称中的数字也不当作事实。
+    with pytest.raises(BusinessCapabilityError) as small_bundle:
+        propose(bundle, "不可套叠", (20, 20, 14))
+    assert small_bundle.value.details["violations"][0]["rated_capacity_ml"] == 6000
+    assert propose(bundle, "并排摆放", (20, 20, 20)).sku_count == 1
+    update({"sku_id": bundle["id"], "package_mode": "independent", "rigid_capacity_ml": 2000})
+    assert propose(bundle, "实际装箱时桶身套叠", (20, 20, 14)).sku_count == 1
+    with pytest.raises(BusinessCapabilityError, match="刚性容量"):
+        propose(bundle, "已套叠")
+    update({"sku_id": jar["id"], "rigid_capacity_ml": None})
+    assert "rigid_capacity_ml" not in saved["sku_items"][0]
+    assert propose(jar, "仅名称含容量，不作为已确认约束").sku_count == 1
 
 
 def test_product_image_read_request_parameter_validation():

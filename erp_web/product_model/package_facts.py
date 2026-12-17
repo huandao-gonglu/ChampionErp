@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 import math
 import re
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from .common import explicit_dimension_triplet, flat_pack_reason
+from erp_web.schemas.product import PackagingProfile
+
+from .common import explicit_dimension_triplet, package_mode
 from .bundle_model import (
     bundle_package_bounds,
     is_bundle_sku,
@@ -17,24 +19,20 @@ from .bundle_model import (
 
 PACKAGE_FIELDS: tuple[str, ...] = ("length_cm", "width_cm", "height_cm", "weight_kg")
 EDGE_FIELDS: tuple[str, ...] = ("length_cm", "width_cm", "height_cm")
-PACKAGING_PROFILES: tuple[str, ...] = ("auto", "soft_bag", "carton", "fragile", "retail_box", "flat_pack", "manual")
+PACKAGING_PROFILES: tuple[str, ...] = get_args(PackagingProfile)
 ESTIMATE_ORIGINS: tuple[str, ...] = ("ai", "derived", "supplier")
 
 PackageFieldState = Literal["measured", "ai", "derived", "supplier", "missing"]
-PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "flat_pack", "manual"]
 EstimateEndpoint = Literal["low", "high"]
 
 PACKAGING_PROFILE_LABELS: dict[str, str] = {
-    "auto": "自动判断",
     "soft_bag": "软袋/快递袋",
     "carton": "普通纸箱",
     "fragile": "易碎加缓冲",
     "retail_box": "自带彩盒",
-    "flat_pack": "拆装或折叠发货",
-    "manual": "手动（不派生）",
 }
 
-# 各形态尺寸余量 (low, suggested, high) 单位 cm；soft_bag 高度先乘压缩系数再加余量。
+# 各包材模板尺寸余量 (low, suggested, high) 单位 cm；soft_bag 高度先乘压缩系数再加余量。
 # 毛重增量 (low, suggested, high)，每项为 (固定公斤, 净重比例)，取 max(固定, 净重 * 比例)。
 PACKAGING_PROFILE_RULES: dict[str, dict[str, Any]] = {
     "soft_bag": {
@@ -79,41 +77,9 @@ PACKAGING_PROFILE_RULES: dict[str, dict[str, Any]] = {
     },
 }
 
-_FRAGILE_KEYWORDS = ("玻璃", "陶瓷", "瓷", "水晶", "灯泡", "镜", "屏", "易碎")
-_SOFT_BAG_KEYWORDS = ("服装", "衣", "裤", "裙", "袜", "帽", "围巾", "毛巾", "布", "纺织", "抱枕套", "床品", "软")
-_SOFT_BAG_EXCLUDE_KEYWORDS = ("硬壳", "箱")
-_RETAIL_BOX_KEYWORDS = ("彩盒", "礼盒", "盒装")
-_RETAIL_BOX_BASIS_KEYWORDS = ("彩盒", "礼盒", "包装", "盒装")
-_PACKAGING_NOUN = r"(?:礼品盒|礼盒|包装盒|彩盒|纸盒|盒子?|纸箱|包装箱|礼品袋|手提袋|包装袋)"
-_SEPARATE_PACKAGING = re.compile(
-    rf"^[\s【(（]*(?:(?:空|仅含?|只含|单卖|单拍|单独购买){_PACKAGING_NOUN}"
-    rf"|{_PACKAGING_NOUN}[\s（(【\-]*(?:单卖|单独购买|单拍|另拍|另购|不含商品))"
-)
-
 _SUPPLIER_PLACEHOLDER_EDGES = frozenset({Decimal("1"), Decimal("10"), Decimal("100")})
 _SUPPLIER_HIGH_EDGE_MARGIN_CM = Decimal("4.0")
 _SUPPLIER_HIGH_WEIGHT_FACTOR = Decimal("1.15")
-
-_CAPACITY_RANGE_RE = re.compile(
-    r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?\s*(?:ml|mL|ML|毫升|l|L|升)?\s*[-~～至到]\s*\d+(?:\.\d+)?\s*(?:ml|mL|ML|毫升|l|L|升)(?![A-Za-z])"
-)
-_CAPACITY_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(ml|mL|ML|毫升|l|L|升)(?![A-Za-z])(?:\s*[*xX×]\s*(\d{1,3})(?![A-Za-z0-9.]))?"
-)
-NON_RIGID_OR_ACCESSORY_KEYWORDS = (
-    "折叠", "可折叠", "伸缩", "充气", "气囊", "抽真空",
-    "真空袋", "压缩袋", "垃圾袋", "收纳袋", "防水袋", "手提袋", "包装袋",
-    "购物袋", "保鲜袋", "密封袋", "自封袋", "布袋", "行李袋", "软袋", "水袋", "冰袋", "米袋",
-    "背包", "双肩包", "书包", "斜挎包", "旅行包", "帆布包", "无纺布", "软包", "软瓶",
-    "平板包装", "平板发货", "拆装", "拼装", "自装",
-    "替换芯", "替换装", "补充装", "滤芯", "内胆", "密封圈", "配件", "专用盖",
-    "浓缩", "泡腾", "兑水", "适用", "适配",
-    "foldable", "collapsible", "inflatable", "backpack", "bag", "pouch", "sack",
-    "flat-pack", "unassembled", "replacement", "refill", "filter", "gasket", "concentrate",
-)
-NESTABLE_KEYWORDS = (
-    "套叠", "嵌套", "叠放", "叠装", "可叠", "堆叠发货", "nestable", "nested", "stackable",
-)
 
 _COLOR_OPTION_TOKENS = ("颜色", "颜色分类", "色彩", "花色", "色号", "color", "colour")
 _NON_COLOR_SIZE_TOKENS = (
@@ -161,6 +127,8 @@ def _round_weight_kg(value: Decimal) -> Decimal:
 
 def normalize_packaging_profile(value: Any) -> PackagingProfile:
     raw = _text(value).lower()
+    if raw == "flat_pack":
+        return "carton"
     if raw in PACKAGING_PROFILES:
         return raw  # type: ignore[return-value]
     return "auto"
@@ -280,167 +248,27 @@ def can_allocate_product_dimensions_to_skus(raw_skus: list[dict[str, Any]]) -> b
     return len(keys) == 1 and None not in keys
 
 
-def parse_capacity_text_ml(text_val: str) -> tuple[float, float, int] | None:
-    raw = str(text_val or "").strip()
-    if not raw or _CAPACITY_RANGE_RE.search(raw):
-        return None
-    segments = [seg.strip() for seg in re.split(r"[+＋]", raw) if seg.strip()]
-    if not segments:
-        return None
-    total_ml = 0.0
-    max_single_ml = 0.0
-    total_units = 0
-    matched_any = False
-
-    for segment in segments:
-        matches = list(_CAPACITY_TOKEN_RE.finditer(segment))
-        if not matches:
-            continue
-        parsed_values: list[tuple[float, int]] = []
-        for match in matches:
-            try:
-                amount = float(match.group(1))
-            except ValueError:
-                return None
-            unit = match.group(2).lower()
-            single_ml = amount * 1000.0 if unit in {"l", "升"} else amount
-            if not (50.0 <= single_ml <= 200_000.0):
-                continue
-            mult = int(match.group(3)) if match.group(3) else 1
-            if mult < 1 or mult > 100:
-                continue
-            parsed_values.append((single_ml, mult))
-        if not parsed_values:
-            continue
-        if len(parsed_values) > 1:
-            base_ml, base_mult = parsed_values[0]
-            if all(
-                mult == base_mult and abs(val - base_ml) <= max(base_ml * 0.05, 1.0)
-                for val, mult in parsed_values[1:]
-            ):
-                parsed_values = [(base_ml, base_mult)]
-            else:
-                return None
-        single_ml, mult = parsed_values[0]
-        total_ml += single_ml * mult
-        max_single_ml = max(max_single_ml, single_ml)
-        total_units += mult
-        matched_any = True
-
-    if not matched_any or total_ml <= 0:
-        return None
-    return total_ml, max_single_ml, max(1, total_units)
-
-
-def sku_rated_capacity_ml(
-    row: dict[str, Any],
-    all_skus_by_id: dict[str, dict[str, Any]],
-    *,
-    title_fallback: tuple[float, float, int] | None = None,
-    title_label: str = "",
-) -> tuple[float, float, int, str] | None:
-    components = row.get("bundle_components") or []
-    if components:
-        total_ml = 0.0
-        max_single_ml = 0.0
-        total_units = 0
-        parts: list[str] = []
-        for comp in components:
-            if not isinstance(comp, dict):
-                continue
-            child = all_skus_by_id.get(_text(comp.get("sku_id")))
-            if not child:
-                continue
-            qty = max(1, int(comp.get("quantity") or 1))
-            parsed = parse_capacity_text_ml(_text(child.get("name")))
-            if parsed is None and isinstance(child.get("options"), dict):
-                parsed = parse_capacity_text_ml(" ".join(_text(v) for v in child["options"].values()))
-            if parsed is None and title_fallback is not None:
-                parsed = title_fallback
-            if parsed is None:
-                continue
-            child_total, child_max_single, child_units = parsed
-            total_ml += child_total * qty
-            max_single_ml = max(max_single_ml, child_max_single)
-            total_units += child_units * qty
-            parts.append(f"{child.get('name') or child.get('id')}×{qty}")
-        if total_ml > 0:
-            return total_ml, max_single_ml, max(1, total_units), " + ".join(parts)
-        return None
-
-    name = _text(row.get("name"))
-    parsed = parse_capacity_text_ml(name)
-    if parsed is None and isinstance(row.get("options"), dict):
-        parsed = parse_capacity_text_ml(" ".join(_text(v) for v in row["options"].values()))
-    if parsed is None and title_fallback is not None:
-        total_ml, max_single_ml, total_units = title_fallback
-        return total_ml, max_single_ml, total_units, title_label or name or _text(row.get("id"))
-    if parsed is None:
-        return None
-    total_ml, max_single_ml, total_units = parsed
-    return total_ml, max_single_ml, total_units, name or _text(row.get("id"))
-
-
-def _product_title_text(product: dict[str, Any]) -> str:
-    source = _record(product.get("source"))
-    return " ".join(
-        _text(value)
-        for value in (product.get("name"), product.get("title"), source.get("title"))
-        if _text(value)
-    )
-
-
 def resolve_packaging_profile(
     product: dict[str, Any],
     sku: dict[str, Any],
 ) -> tuple[str, str]:
-    """解析 SKU 生效的包装形态及原因（确定性规则）。"""
-    explicit = normalize_packaging_profile(sku.get("packaging_profile"))
-    if explicit != "auto":
-        return explicit, f"手动指定包装形态：{PACKAGING_PROFILE_LABELS[explicit]}"
+    """包材只取本款设置。未指定时给出可复核的默认值，不猜测材质。"""
+    profile = normalize_packaging_profile(sku.get("packaging_profile"))
+    if profile == "auto":
+        return "carton", "本款未指定包材，默认按普通纸箱估算"
+    return profile, f"本款指定包材：{PACKAGING_PROFILE_LABELS[profile]}"
 
-    options = _record(sku.get("options"))
-    variant_parts = [_text(sku.get("name")), *(_text(v) for v in options.values())]
-    variant = " ".join(variant_parts)
-    # 单独出售的包材是独立商品。只用该款的材质和发货说明，避免继承主商品的防护方式。
-    separate = (not is_bundle_sku(sku) and any(_SEPARATE_PACKAGING.match(v) for v in variant_parts)
-                and not re.search(r"[+＋]|附赠|搭配|套装", variant))
-    if separate:
-        product = {}
-    if reason := flat_pack_reason(product, sku):
-        return "flat_pack", reason
-    source = _record(product.get("source"))
-    attrs = _record(source.get("attributes"))
-    materials = product.get("materials") if isinstance(product.get("materials"), list) else []
-    basis_text = "" if separate else _text(sku.get("product_dimension_basis"))
-    context_text = " ".join(
-        part
-        for part in (
-            _product_title_text(product),
-            _text(product.get("category")),
-            " ".join(_text(m) for m in materials),
-            _text(source.get("material")),
-            " ".join(f"{_text(k)} {_text(v)}" for k, v in attrs.items()),
-            variant,
-            basis_text,
-        )
-        if part
-    )
-    lowered = context_text.lower()
-    for kw in _FRAGILE_KEYWORDS:
-        if kw in lowered:
-            return "fragile", f"自动判定易碎加缓冲（命中关键词「{kw}」）"
-    if not any(ex in lowered for ex in _SOFT_BAG_EXCLUDE_KEYWORDS):
-        for kw in _SOFT_BAG_KEYWORDS:
-            if kw in lowered:
-                return "soft_bag", f"自动判定软袋/快递袋（命中关键词「{kw}」）"
-    attr_text = " ".join(f"{_text(k)} {_text(v)}" for k, v in attrs.items()).lower()
-    if (
-        any(kw in attr_text for kw in _RETAIL_BOX_KEYWORDS)
-        and any(kw in basis_text.lower() for kw in _RETAIL_BOX_BASIS_KEYWORDS)
-    ):
-        return "retail_box", "自动判定自带彩盒（来源含彩盒/礼盒且产品尺寸来自盒装标注）"
-    return "carton", "单独出售的包材，按普通纸箱估算" if separate else "自动判定普通纸箱（默认规则）"
+
+def rigid_capacity_ml(sku: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> Decimal:
+    """只合计发货状态已核实的刚性容积。独立装箱时不假设子件体积可相加。"""
+    confirmed = _positive_decimal(sku.get("rigid_capacity_ml")) or Decimal(0)
+    if not is_bundle_sku(sku) or package_mode(sku) != "derived":
+        return confirmed
+    child_total = sum((
+        (_positive_decimal(by_id.get(part["sku_id"], {}).get("rigid_capacity_ml")) or Decimal(0))
+        * int(part["quantity"]) for part in sku["bundle_components"]
+    ), Decimal(0))
+    return max(confirmed, child_total)
 
 
 def _supplier_edge_estimate(value: Decimal, source_label: str, *, suggested: Decimal) -> dict[str, Any]:
@@ -478,7 +306,7 @@ def supplier_declared_package_estimates(
     product_dims: dict[str, Any] | None = None,
     *,
     source_label: str = "供应商申报",
-    flat_pack: bool = False,
+    compare_body: bool = True,
 ) -> tuple[dict[str, str], dict[str, dict[str, Any]], list[str]]:
     """校验供应商申报包装尺寸/毛重，通过时输出未核实估算区间（origin=supplier），不通过时降级为空。"""
     pkg = _record(declared_pkg)
@@ -500,7 +328,7 @@ def supplier_declared_package_estimates(
             if vals[0] == vals[1] == vals[2] and vals[0] in _SUPPLIER_PLACEHOLDER_EDGES:
                 edges_ok = False
                 rejected.append(f"申报三边均为常见占位值 {_format_decimal(vals[0])} cm")
-            elif not flat_pack and len(prod_edges) == 3:
+            elif compare_body and len(prod_edges) == 3:
                 d_sorted = sorted(vals, reverse=True)
                 p_sorted = sorted(prod_edges, reverse=True)
                 if all(abs(d - p) <= Decimal("0.5") for d, p in zip(d_sorted, p_sorted)):
@@ -552,9 +380,7 @@ def supplier_declared_package_estimates(
 
 
 def _derive_edges_from_triple(
-    base_low: list[Decimal],
-    base_mid: list[Decimal],
-    base_high: list[Decimal],
+    base: list[Decimal],
     profile: str,
 ) -> dict[str, tuple[Decimal, Decimal, Decimal]]:
     rule = PACKAGING_PROFILE_RULES[profile]
@@ -564,25 +390,25 @@ def _derive_edges_from_triple(
 
     low_triple = sorted(
         (
-            _round_edge_cm(base_low[0] + lw_low),
-            _round_edge_cm(base_low[1] + lw_low),
-            _round_edge_cm(base_low[2] * h_s_low + h_m_low),
+            _round_edge_cm(base[0] + lw_low),
+            _round_edge_cm(base[1] + lw_low),
+            _round_edge_cm(base[2] * h_s_low + h_m_low),
         ),
         reverse=True,
     )
     sug_triple = sorted(
         (
-            _round_edge_cm(base_mid[0] + lw_sug),
-            _round_edge_cm(base_mid[1] + lw_sug),
-            _round_edge_cm(base_mid[2] * h_s_sug + h_m_sug),
+            _round_edge_cm(base[0] + lw_sug),
+            _round_edge_cm(base[1] + lw_sug),
+            _round_edge_cm(base[2] * h_s_sug + h_m_sug),
         ),
         reverse=True,
     )
     high_triple = sorted(
         (
-            _round_edge_cm(base_high[0] + lw_high),
-            _round_edge_cm(base_high[1] + lw_high),
-            _round_edge_cm(base_high[2] * h_s_high + h_m_high),
+            _round_edge_cm(base[0] + lw_high),
+            _round_edge_cm(base[1] + lw_high),
+            _round_edge_cm(base[2] * h_s_high + h_m_high),
         ),
         reverse=True,
     )
@@ -596,344 +422,127 @@ def _derive_edges_from_triple(
 
 
 def _derive_weight_from_net(net_kg: Decimal, profile: str) -> tuple[Decimal, Decimal, Decimal]:
-    # 拆装不改变净重。缺少单独的包材资料时沿用普通纸箱的毛重增量。
-    weight_profile = "carton" if profile == "flat_pack" else profile
-    inc_low, inc_sug, inc_high = PACKAGING_PROFILE_RULES[weight_profile]["weight_inc"]
+    inc_low, inc_sug, inc_high = PACKAGING_PROFILE_RULES[profile]["weight_inc"]
     lo = _round_weight_kg(net_kg + max(inc_low[0], net_kg * inc_low[1]))
     su = max(lo, _round_weight_kg(net_kg + max(inc_sug[0], net_kg * inc_sug[1])))
     hi = max(su, _round_weight_kg(net_kg + max(inc_high[0], net_kg * inc_high[1])))
     return lo, su, hi
 
 
-def _apply_capacity_floor_if_needed(
-    *,
-    product: dict[str, Any],
-    sku: dict[str, Any],
-    all_skus_by_id: dict[str, dict[str, Any]],
-    title_fallback: tuple[float, float, int] | None,
-    profile: str,
-    derived_edges: dict[str, tuple[Decimal, Decimal, Decimal]],
-) -> tuple[dict[str, tuple[Decimal, Decimal, Decimal]], bool]:
-    if profile == "soft_bag":
-        return derived_edges, False
-    title_text = _product_title_text(product)
-    options = _record(sku.get("options"))
-    context_text = " ".join(
-        (
-            title_text,
-            _text(sku.get("name")),
-            " ".join(_text(v) for v in options.values()),
-            _text(sku.get("product_dimension_basis")),
-        )
-    ).lower()
-    if any(kw in context_text for kw in NON_RIGID_OR_ACCESSORY_KEYWORDS):
-        return derived_edges, False
-    rated = sku_rated_capacity_ml(
-        sku,
-        all_skus_by_id,
-        title_fallback=title_fallback,
-        title_label=title_text[:40],
-    )
-    if rated is None:
-        return derived_edges, False
-    total_ml, max_single_ml, total_units, _ = rated
-    is_nestable = total_units >= 2 and any(kw in context_text for kw in NESTABLE_KEYWORDS)
-    effective_ml = max_single_ml if is_nestable else total_ml
-    min_ratio = 1.12 if max_single_ml < 10_000.0 else 1.05
-    min_vol = effective_ml * min_ratio
-    lo_vol = float(derived_edges["length_cm"][0] * derived_edges["width_cm"][0] * derived_edges["height_cm"][0])
-    if lo_vol >= min_vol or lo_vol <= 0:
-        return derived_edges, False
-    scale = Decimal(str(math.pow(min_vol / lo_vol, 1.0 / 3.0)))
-    adjusted: dict[str, tuple[Decimal, Decimal, Decimal]] = {}
-    for edge, (lo, su, hi) in derived_edges.items():
-        next_lo = _round_edge_cm(lo * scale)
-        next_su = max(next_lo, su)
-        next_hi = max(next_su, hi)
-        adjusted[edge] = (next_lo, next_su, next_hi)
-    return adjusted, True
-
-
-def _apply_density_guard_if_needed(
-    derived_edges: dict[str, tuple[Decimal, Decimal, Decimal]],
+def _apply_volume_floor(
+    edges: dict[str, tuple[Decimal, Decimal, Decimal]],
     weight_kg: Decimal | None,
-) -> tuple[dict[str, tuple[Decimal, Decimal, Decimal]], bool]:
-    if weight_kg is None or weight_kg <= 0:
-        return derived_edges, False
-    min_vol = float(weight_kg * Decimal("1000") / Decimal("24.5"))
-    lo_vol = float(derived_edges["length_cm"][0] * derived_edges["width_cm"][0] * derived_edges["height_cm"][0])
-    if lo_vol >= min_vol or lo_vol <= 0:
-        return derived_edges, False
-    scale = Decimal(str(math.pow(min_vol / lo_vol, 1.0 / 3.0)))
-    adjusted: dict[str, tuple[Decimal, Decimal, Decimal]] = {}
-    for edge, (lo, su, hi) in derived_edges.items():
-        next_lo = _round_edge_cm(lo * scale)
-        next_su = max(next_lo, su)
-        next_hi = max(next_su, hi)
-        adjusted[edge] = (next_lo, next_su, next_hi)
-    return adjusted, True
+    capacity_ml: Decimal,
+) -> tuple[dict[str, tuple[Decimal, Decimal, Decimal]], str]:
+    """只根据数值事实校正体积。1 mL 等于 1 cm³，不预设容器壁厚或包材比例。"""
+    density_floor = (weight_kg or Decimal(0)) * 1000 / Decimal("24.5")
+    minimum = max(capacity_ml, density_floor)
+    volume = math.prod(edges[key][0] for key in EDGE_FIELDS)
+    if volume >= minimum or volume <= 0:
+        return edges, ""
+    scale = (minimum / volume) ** (Decimal(1) / 3)
+    adjusted = {}
+    for key, (low, suggested, high) in edges.items():
+        low = (low * scale).quantize(Decimal("0.1"), rounding=ROUND_CEILING)
+        adjusted[key] = (low, max(low, suggested), max(low, suggested, high))
+    reason = f"本款已确认刚性容量 {capacity_ml} mL" if capacity_ml >= density_floor else "密度上限"
+    return adjusted, f"（已按{reason}校正）"
 
 
-def _clear_derived_fields(sku: dict[str, Any], fields: tuple[str, ...]) -> None:
-    dims = dict(_record(sku.get("package_dimensions")))
+def _packing_shape(
+    product: dict[str, Any], sku: dict[str, Any],
+) -> tuple[list[Decimal], str] | None:
+    """三边按同一个可行摆法推算。各轴独立的物理下限不代表可行的箱型。"""
+    if package_mode(sku) != "derived":
+        return None
+    if is_bundle_sku(sku):
+        bounds = bundle_package_bounds(product, sku)
+        if not bounds or bounds["source_kind"] != "product":
+            return None
+        labels = {"stack_shortest": "最短边叠放", "side_by_side_width": "按宽并排", "two_row_stack": "双排叠放"}
+        arrangement = labels[bounds["feasible_arrangement"]]
+        return [Decimal(str(v)) for v in bounds["feasible_cm"]], f"组合子件本体尺寸（{arrangement}）"
+    body = _record(sku.get("product_dimensions"))
+    edges = [value for k in EDGE_FIELDS if (value := _positive_decimal(body.get(k))) is not None]
+    if len(edges) != 3:
+        return None
+    return sorted(edges, reverse=True), "产品本体尺寸"
+
+
+def _derive_sku_package(
+    product: dict[str, Any], sku: dict[str, Any], by_id: dict[str, dict[str, Any]],
+) -> None:
+    if package_mode(sku) == "manual":
+        return
+    profile, reason = resolve_packaging_profile(product, sku)
+    dims = sku["package_dimensions"]
     estimates = dict(_record(sku.get("package_estimates")))
-    changed = False
-    for field in fields:
-        if package_field_state(sku, field) == "derived":
-            dims[field] = ""
-            estimates.pop(field, None)
-            changed = True
-    if changed:
-        sku["package_dimensions"] = dims
-        if estimates:
-            sku["package_estimates"] = estimates
-        else:
-            sku.pop("package_estimates", None)
 
+    def assign(key: str, values: tuple[Decimal, Decimal, Decimal], basis: str) -> None:
+        low, suggested, high = values
+        dims[key] = _format_decimal(suggested)
+        estimates[key] = {
+            "low": float(low), "suggested": float(suggested), "high": float(high),
+            "basis": basis, "origin": "derived",
+        }
 
-def _sku_is_nestable_bundle(sku: dict[str, Any]) -> bool:
-    options = _record(sku.get("options"))
-    context = " ".join(
-        (
-            _text(sku.get("name")),
-            " ".join(_text(v) for v in options.values()),
-            _text(sku.get("product_dimension_basis")),
+    # 组合有完整净重时用一套包材替代子件毛重求和，保留单独确认的组合毛重。
+    bundle = is_bundle_sku(sku)
+    net = _positive_decimal(_record(sku.get("product_dimensions")).get("weight_kg"))
+    weight_state = package_field_state(sku, "weight_kg")
+    can_replace_sum = bundle and not sku.get("weight_override") and weight_state == "measured"
+    if net is not None and (weight_state == "missing" or can_replace_sum):
+        label = "组合子件总净重" if bundle else "产品净重"
+        assign("weight_kg", _derive_weight_from_net(net, profile),
+               f"按{label} {_format_decimal(net)} kg 和单包包材增量派生（{reason}）")
+
+    missing = [key for key in EDGE_FIELDS if package_field_state(sku, key) == "missing"]
+    if missing and (shape := _packing_shape(product, sku)):
+        base, source = shape
+        edges, note = _apply_volume_floor(
+            _derive_edges_from_triple(base, profile), _positive_decimal(dims.get("weight_kg")), rigid_capacity_ml(sku, by_id),
         )
-    ).lower()
-    return any(kw in context for kw in NESTABLE_KEYWORDS)
+        size = "×".join(_format_decimal(v) for v in base)
+        origin = _text(sku.get("product_dimension_basis"))
+        basis = f"按{source} {size} cm 派生（{reason}）{note}"
+        if origin:
+            basis += f"，来源：{origin}"
+        for key in missing:
+            assign(key, edges[key], basis)
+    if estimates:
+        sku["package_estimates"] = estimates
 
 
 def derive_package_estimates(product: dict[str, Any], *, copy_input: bool = False) -> dict[str, Any]:
-    """根据 SKU 产品本体尺寸与包装形态确定性派生/刷新 origin=derived 的包装区间。
-
-    不覆盖已有实测值、ai 估算或 supplier 申报值；仅填充缺失或重算 derived 字段。
-    """
+    """只刷新规则派生字段，保留实测、已审批估算和供应商申报。"""
     target = deepcopy(product) if copy_input else product
-    sku_items = target.get("sku_items")
-    if not isinstance(sku_items, list) or not sku_items:
+    rows = target.get("sku_items")
+    if not isinstance(rows, list) or not rows:
         return target
-
-    all_skus_by_id = {
-        _text(row.get("id")): row
-        for row in sku_items
-        if isinstance(row, dict) and _text(row.get("id"))
-    }
-    product_title = _product_title_text(target)
-    any_atomic_has_capacity = any(
-        (
-            parse_capacity_text_ml(_text(sku.get("name"))) is not None
-            or (
-                isinstance(sku.get("options"), dict)
-                and parse_capacity_text_ml(" ".join(_text(v) for v in sku["options"].values())) is not None
-            )
-        )
-        for sku in all_skus_by_id.values()
-        if not is_bundle_sku(sku)
-    )
-    title_fallback = None if any_atomic_has_capacity else parse_capacity_text_ml(product_title)
-
-    # 第一遍：原子 SKU
-    for sku in sku_items:
-        if not isinstance(sku, dict) or is_bundle_sku(sku):
+    by_id = {_text(row.get("id")): row for row in rows if isinstance(row, dict) and row.get("id")}
+    for sku in rows:
+        if not isinstance(sku, dict):
             continue
-        profile, profile_reason = resolve_packaging_profile(target, sku)
-        if profile == "manual":
-            _clear_derived_fields(sku, PACKAGE_FIELDS)
-            continue
-
-        prod = _record(sku.get("product_dimensions"))
-        prod_edges = [_positive_decimal(prod.get(edge)) for edge in EDGE_FIELDS]
-        prod_net_weight = _positive_decimal(prod.get("weight_kg"))
-
-        dims = dict(_record(sku.get("package_dimensions")))
+        dims = _record(sku.get("package_dimensions"))
         estimates = dict(_record(sku.get("package_estimates")))
-        profile_label = PACKAGING_PROFILE_LABELS[profile]
-
-        # 派生毛重
-        weight_state = package_field_state(sku, "weight_kg")
-        derived_weight_sug: Decimal | None = None
-        if prod_net_weight is not None:
-            w_lo, w_su, w_hi = _derive_weight_from_net(prod_net_weight, profile)
-            derived_weight_sug = w_su
-            if weight_state in {"missing", "derived"}:
-                dims["weight_kg"] = _format_decimal(w_su)
-                estimates["weight_kg"] = {
-                    "low": float(w_lo),
-                    "suggested": float(w_su),
-                    "high": float(w_hi),
-                    "basis": (
-                        f"按产品净重 {_format_decimal(prod_net_weight)} kg 与「{profile_label}」包材增量规则派生"
-                        f"（{profile_reason}）"
-                    ),
-                    "origin": "derived",
-                }
-        elif weight_state == "derived":
-            dims["weight_kg"] = ""
-            estimates.pop("weight_kg", None)
-
-        # 派生三边
-        if profile != "flat_pack" and all(v is not None for v in prod_edges):
-            ordered = sorted((v for v in prod_edges if v is not None), reverse=True)
-            derived_edges = _derive_edges_from_triple(ordered, ordered, ordered, profile)
-            derived_edges, cap_adjusted = _apply_capacity_floor_if_needed(
-                product=target,
-                sku=sku,
-                all_skus_by_id=all_skus_by_id,
-                title_fallback=title_fallback,
-                profile=profile,
-                derived_edges=derived_edges,
-            )
-            eff_weight = derived_weight_sug or _positive_decimal(dims.get("weight_kg"))
-            derived_edges, dens_adjusted = _apply_density_guard_if_needed(derived_edges, eff_weight)
-            notes = []
-            if cap_adjusted:
-                notes.append("已按标称容积物理下限校正")
-            if dens_adjusted:
-                notes.append("已按密度上限校正")
-            note_suffix = f"（{'；'.join(notes)}）" if notes else ""
-            raw_dim_str = "×".join(_format_decimal(v) for v in ordered)
-            basis_prefix = _text(sku.get("product_dimension_basis"))
-            src_note = f"，来源：{basis_prefix}" if basis_prefix else ""
-            edge_basis = (
-                f"按产品本体尺寸 {raw_dim_str} cm 与「{profile_label}」包装规则派生"
-                f"（{profile_reason}{src_note}）{note_suffix}"
-            )
-            for edge in EDGE_FIELDS:
-                if package_field_state(sku, edge) in {"missing", "derived"}:
-                    lo, su, hi = derived_edges[edge]
-                    dims[edge] = _format_decimal(su)
-                    estimates[edge] = {
-                        "low": float(lo),
-                        "suggested": float(su),
-                        "high": float(hi),
-                        "basis": edge_basis,
-                        "origin": "derived",
-                    }
-        else:
-            for edge in EDGE_FIELDS:
-                if package_field_state(sku, edge) == "derived":
-                    dims[edge] = ""
-                    estimates.pop(edge, None)
-
-        sku["package_dimensions"] = {field: _text(dims.get(field)) for field in PACKAGE_FIELDS}
+        refreshed = {key: _text(dims.get(key)) for key in PACKAGE_FIELDS}
+        for key in PACKAGE_FIELDS:
+            if package_field_state(sku, key) == "derived":
+                refreshed[key] = ""
+                estimates.pop(key, None)
+        sku["package_dimensions"] = refreshed
         if estimates:
             sku["package_estimates"] = estimates
         else:
             sku.pop("package_estimates", None)
+        if not is_bundle_sku(sku):
+            _derive_sku_package(target, sku, by_id)
 
-    # 先同步一次组合 SKU 的子件派生（成本、净重和、毛重和、库存、带电/液体）
-    validate_and_recompute_bundle_skus(sku_items)
-
-    # 第二遍：组合 SKU（单包规则派生边长与毛重）
-    for sku in sku_items:
-        if not isinstance(sku, dict) or not is_bundle_sku(sku):
-            continue
-        profile, profile_reason = resolve_packaging_profile(target, sku)
-        if profile == "manual":
-            had_derived_weight = package_field_state(sku, "weight_kg") == "derived"
-            _clear_derived_fields(sku, PACKAGE_FIELDS)
-            if had_derived_weight:
-                validate_and_recompute_bundle_skus(sku_items)
-            continue
-
-        dims = dict(_record(sku.get("package_dimensions")))
-        estimates = dict(_record(sku.get("package_estimates")))
-        profile_label = PACKAGING_PROFILE_LABELS[profile]
-
-        # 组合毛重：全部子件有净重且未手动覆盖时，按单包规则派生（避免叠加子件包材）
-        bundle_net_weight = _positive_decimal(_record(sku.get("product_dimensions")).get("weight_kg"))
-        weight_state = package_field_state(sku, "weight_kg")
-        derived_weight_sug: Decimal | None = None
-        if bundle_net_weight is not None and sku.get("weight_override") is not True:
-            w_lo, w_su, w_hi = _derive_weight_from_net(bundle_net_weight, profile)
-            derived_weight_sug = w_su
-            # 组合毛重非 ai/supplier 且非 weight_override 时允许用单包派生替代子件求和
-            if weight_state not in {"ai", "supplier"}:
-                dims["weight_kg"] = _format_decimal(w_su)
-                estimates["weight_kg"] = {
-                    "low": float(w_lo),
-                    "suggested": float(w_su),
-                    "high": float(w_hi),
-                    "basis": (
-                        f"组合子件总净重 {_format_decimal(bundle_net_weight)} kg 按单包「{profile_label}」包材增量规则派生"
-                        f"（{profile_reason}）"
-                    ),
-                    "origin": "derived",
-                }
-        elif weight_state == "derived":
-            dims["weight_kg"] = ""
-            estimates.pop("weight_kg", None)
-            sku["package_dimensions"] = {field: _text(dims.get(field)) for field in PACKAGE_FIELDS}
-            if estimates:
-                sku["package_estimates"] = estimates
-            else:
-                sku.pop("package_estimates", None)
-            validate_and_recompute_bundle_skus(sku_items)
-            dims = dict(_record(sku.get("package_dimensions")))
-            estimates = dict(_record(sku.get("package_estimates")))
-
-        # 组合外尺寸：子件具备产品本体尺寸且非可套叠时确定性派生
-        if profile == "flat_pack" or _sku_is_nestable_bundle(sku):
-            for edge in EDGE_FIELDS:
-                if package_field_state(sku, edge) == "derived":
-                    dims[edge] = ""
-                    estimates.pop(edge, None)
-        else:
-            bounds = bundle_package_bounds(target, sku, nestable=False, prefer_source="product")
-            if bounds and bounds.get("source_kind") == "product":
-                base_low = [Decimal(str(v)) for v in bounds["min_edges_cm"]]
-                base_feas = [Decimal(str(v)) for v in bounds["feasible_cm"]]
-                derived_edges = _derive_edges_from_triple(base_low, base_feas, base_feas, profile)
-                derived_edges, cap_adjusted = _apply_capacity_floor_if_needed(
-                    product=target,
-                    sku=sku,
-                    all_skus_by_id=all_skus_by_id,
-                    title_fallback=title_fallback,
-                    profile=profile,
-                    derived_edges=derived_edges,
-                )
-                eff_weight = derived_weight_sug or _positive_decimal(dims.get("weight_kg"))
-                derived_edges, dens_adjusted = _apply_density_guard_if_needed(derived_edges, eff_weight)
-                notes = []
-                if cap_adjusted:
-                    notes.append("已按标称容积物理下限校正")
-                if dens_adjusted:
-                    notes.append("已按密度上限校正")
-                note_suffix = f"（{'；'.join(notes)}）" if notes else ""
-                arr_labels = {
-                    "stack_shortest": "最短边叠放",
-                    "side_by_side_width": "按宽并排",
-                    "two_row_stack": "双排叠放",
-                }
-                arr_name = arr_labels.get(str(bounds.get("feasible_arrangement") or ""), "组合装箱")
-                feas_str = "×".join(_format_decimal(v) for v in base_feas)
-                edge_basis = (
-                    f"按组合子件本体尺寸（{arr_name}内形 {feas_str} cm）与「{profile_label}」包装规则派生"
-                    f"（{profile_reason}）{note_suffix}"
-                )
-                for edge in EDGE_FIELDS:
-                    if package_field_state(sku, edge) in {"missing", "derived"}:
-                        lo, su, hi = derived_edges[edge]
-                        dims[edge] = _format_decimal(su)
-                        estimates[edge] = {
-                            "low": float(lo),
-                            "suggested": float(su),
-                            "high": float(hi),
-                            "basis": edge_basis,
-                            "origin": "derived",
-                        }
-            else:
-                for edge in EDGE_FIELDS:
-                    if package_field_state(sku, edge) == "derived":
-                        dims[edge] = ""
-                        estimates.pop(edge, None)
-
-        sku["package_dimensions"] = {field: _text(dims.get(field)) for field in PACKAGE_FIELDS}
-        if estimates:
-            sku["package_estimates"] = estimates
-        else:
-            sku.pop("package_estimates", None)
-
+    # 子件更新后一次性重算组合成本、净重、毛重和，再决定是否使用单包规则。
+    validate_and_recompute_bundle_skus(rows)
+    for sku in rows:
+        if isinstance(sku, dict) and is_bundle_sku(sku):
+            _derive_sku_package(target, sku, by_id)
     return target
 
 
@@ -994,23 +603,12 @@ def sku_missing_unresolvable_package(product: dict[str, Any], sku: dict[str, Any
     dims = _record(sku.get("package_dimensions"))
     if all(_positive_decimal(dims.get(edge)) is not None for edge in EDGE_FIELDS):
         return False
-    profile, _ = resolve_packaging_profile(product, sku)
-    if profile in {"manual", "flat_pack"}:
-        return True
-    if is_bundle_sku(sku):
-        if _sku_is_nestable_bundle(sku):
-            return True
-        bounds = bundle_package_bounds(product, sku, nestable=False, prefer_source="product")
-        return not (bounds and bounds.get("source_kind") == "product")
-    prod = _record(sku.get("product_dimensions"))
-    return any(_positive_decimal(prod.get(edge)) is None for edge in EDGE_FIELDS)
+    return _packing_shape(product, sku) is None
 
 
 __all__ = [
     "EDGE_FIELDS",
     "ESTIMATE_ORIGINS",
-    "NESTABLE_KEYWORDS",
-    "NON_RIGID_OR_ACCESSORY_KEYWORDS",
     "PACKAGE_FIELDS",
     "PACKAGING_PROFILES",
     "PACKAGING_PROFILE_LABELS",
@@ -1025,12 +623,11 @@ __all__ = [
     "normalize_packaging_profile",
     "package_endpoint_product",
     "package_field_state",
-    "parse_capacity_text_ml",
     "pricing_package_dimensions",
     "resolve_packaging_profile",
+    "rigid_capacity_ml",
     "sku_has_active_estimate",
     "sku_missing_unresolvable_package",
     "sku_package_states",
-    "sku_rated_capacity_ml",
     "supplier_declared_package_estimates",
 ]

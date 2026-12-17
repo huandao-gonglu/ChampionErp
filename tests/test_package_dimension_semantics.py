@@ -124,10 +124,10 @@ def test_multi_sku_color_only_vs_size_variant_allocation_and_piece_weight_scale_
     assert sku_red["package_estimates"]["length_cm"]["low"] == 25.0
     assert sku_red["package_estimates"]["length_cm"]["high"] == 29.0
     assert sku_red["package_estimates"]["weight_kg"]["high"] == 0.46
-    # 蓝色 SKU 的件重尺为 10x10x10 占位值 → 被合理性检查拦截，自动由纯颜色继承的产品尺寸按 soft_bag（围巾）派生！
+    # 蓝色 SKU 的件重尺为 10x10x10 占位值 → 被合理性检查拦截，继承纯颜色变体的本体尺寸，包材未指定时使用默认纸箱。
     assert sku_blue["product_dimensions"]["length_cm"] == "20"
     assert package_field_state(sku_blue, "length_cm") == "derived"
-    assert resolve_packaging_profile(product, sku_blue)[0] == "soft_bag"
+    assert resolve_packaging_profile(product, sku_blue)[0] == "carton"
 
     # 含“尺码”维度的多规格商品，产品级尺寸不得平铺到各 SKU
     size_html = color_html.replace('"prop":"颜色"', '"prop":"尺码"').replace('"红"', '"S"').replace('"蓝"', '"XL"').replace('pieceWeightScaleInfo":[', 'pieceWeightScaleInfo_disabled":[')
@@ -165,6 +165,7 @@ def test_packaging_profiles_and_bundle_derivation_and_propose_lower_bound():
             {
                 "id": "c1",
                 "name": "单杯",
+                "packaging_profile": "fragile",
                 "cost_cny": "10",
                 "product_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "10", "weight_kg": "0.3"},
                 "package_dimensions": {},
@@ -172,13 +173,14 @@ def test_packaging_profiles_and_bundle_derivation_and_propose_lower_bound():
             {
                 "id": "b1",
                 "name": "双杯套装",
+                "packaging_profile": "fragile",
                 "bundle_components": [{"sku_id": "c1", "quantity": 2}],
                 "package_dimensions": {},
             },
         ],
     })
     child, bundle = product["sku_items"]
-    # 陶瓷命中 fragile（+3/+5/+8 cm，毛重 max(0.1,15%)/max(0.2,25%)/max(0.4,40%)）
+    # 明确指定 fragile（+3/+5/+8 cm，毛重 max(0.1,15%)/max(0.2,25%)/max(0.4,40%)）
     assert resolve_packaging_profile(product, child)[0] == "fragile"
     assert child["package_dimensions"] == {"length_cm": "15", "width_cm": "15", "height_cm": "15", "weight_kg": "0.5"}
     # 组合 SKU：2 件 10x10x10 最小体积装法 20x10x10，加 fragile (+3/+5/+8) -> low 23x13x13, sug 25x15x15, high 28x18x18
@@ -192,15 +194,17 @@ def test_packaging_profiles_and_bundle_derivation_and_propose_lower_bound():
 
     bounds = bundle_package_bounds(product, bundle)
     assert bounds is not None
-    assert bounds["min_edges_cm"] == [20.0, 10.0, 10.0]
+    assert bounds["min_edges_cm"] == [10.0, 10.0, 10.0]
+    assert bounds["feasible_cm"] == [20.0, 10.0, 10.0]
     assert bounds["min_volume_cm3"] == 2000.0
 
     # 切换 manual 后清空派生值
-    child["packaging_profile"] = "manual"
+    child["package_mode"] = "manual"
     derive_package_estimates(product)
     assert child["package_dimensions"] == {"length_cm": "", "width_cm": "", "height_cm": "", "weight_kg": ""}
 
     # 人工设置实测值后，derive 不会覆盖实测值
+    child["package_mode"] = "derived"
     child["packaging_profile"] = "carton"
     child["package_dimensions"] = {"length_cm": "14", "width_cm": "14", "height_cm": "14", "weight_kg": "0.45"}
     derive_package_estimates(product)
@@ -208,42 +212,43 @@ def test_packaging_profiles_and_bundle_derivation_and_propose_lower_bound():
     assert child["package_dimensions"]["length_cm"] == "14"
 
 
-def test_propose_rejects_bundle_below_child_lower_bound(tmp_path):
+def test_bundle_bounds_use_child_facts_and_allow_alternative_layouts():
     app, draft_id = seed_draft()
     product = app.db.load_product_model(app.products.draft_record(draft_id)["product_id"])
     product["sku_items"].append({
-        "id": "bundle-1",
-        "name": "2件装",
-        "active": True,
-        "bundle_components": [{"sku_id": "sku-0", "quantity": 2}],
-        "package_dimensions": {},
+        "id": "bundle-1", "name": "4件装，不可套叠", "active": True,
+        "bundle_components": [{"sku_id": "sku-0", "quantity": 4}],
     })
-    product["sku_items"][0]["package_dimensions"] = {"length_cm": "20", "width_cm": "15", "height_cm": "10", "weight_kg": "0.3"}
+    child = product["sku_items"][0]
+    child["product_dimensions"] = dict(length_cm=10, width_cm=10, height_cm=10, weight_kg=0.3)
     saved = app.products.save_product(product)
     draft = app.products.draft_record(draft_id)
     draft["sku_items"].append({"sku_id": "bundle-1", "selected": True, "sku": "B-1", "stock": "5"})
     app.products.save_draft_content(draft)
-
     scope = PackageEstimateScope(products=app.products, load_tariff=lambda *a, **k: {})
-    with pytest.raises(BusinessCapabilityError) as exc:
-        draft_package_estimates_propose(
-            PackageEstimatesProposeRequest(
-                draft_id=draft_id,
-                expected_product_updated_at=saved["updated_at"],
-                require_full_coverage=False,
-                estimates=[{
-                    "sku_id": "bundle-1",
-                    "dimensions": {
-                        "length_cm": {"low": 15, "suggested": 16, "high": 18},
-                        "width_cm": {"low": 10, "suggested": 12, "high": 14},
-                        "height_cm": {"low": 10, "suggested": 12, "high": 14},
-                    },
-                    "basis": "并排装箱估算",
-                }],
-            ),
-            scope,
-        )
-    assert exc.value.code == "PACKAGE_ESTIMATE_BUNDLE_TOO_SMALL"
+
+    def propose(edges, basis):
+        keys = ("length_cm", "width_cm", "height_cm")
+        return draft_package_estimates_propose(PackageEstimatesProposeRequest(
+            draft_id=draft_id, expected_product_updated_at=saved["updated_at"], require_full_coverage=False,
+            estimates=[{
+                "sku_id": "bundle-1", "allow_overwrite": True, "basis": basis,
+                "dimensions": {k: dict(low=v, suggested=v, high=v + 2) for k, v in zip(keys, edges)},
+                "overwrite_reasons": {k: "按子件核实外箱" for k in keys},
+            }],
+        ), scope)
+
+    # 四只立方体可以两行摆放，不要求把四件叠成 40 cm 高。
+    assert propose((22, 22, 12), "按两行并排").sku_count == 1
+    for text in ("不可套叠", "开放桶可套叠", "不含配件"):
+        with pytest.raises(BusinessCapabilityError) as exc:
+            propose((15, 15, 12), text)
+        assert exc.value.code == "PACKAGE_ESTIMATE_BUNDLE_TOO_SMALL"
+    saved = app.products.update_product_sku_facts({
+        "product_id": product["product_id"], "expected_updated_at": saved["updated_at"],
+        "changes": [{"sku_id": "bundle-1", "package_mode": "independent"}],
+    })
+    assert propose((15, 15, 12), "按装箱图核对").sku_count == 1
 
 
 def _fake_pricing_calculator(payload: dict):
@@ -686,33 +691,100 @@ def test_flat_pack_components_never_use_assembled_bounds():
         ],
     })
     single, pair = product["sku_items"]
+    assert (single["package_mode"], single["packaging_profile"]) == ("independent", "carton")
     assert bundle_package_bounds(product, pair) is None
     assert sku_missing_unresolvable_package(product, pair)
     single["package_dimensions"].update(length_cm="75", width_cm="50", height_cm="6")
     assert bundle_package_bounds(product, pair)["source_kind"] == "package"
-    pair["packaging_profile"] = "flat_pack"
+    pair["package_mode"] = "independent"
     assert bundle_package_bounds(product, pair) is None
     derive_package_estimates(product)
     assert not pair["package_dimensions"]["height_cm"]
 
 
-@pytest.mark.parametrize("variant, expected", [
-    ("空包装盒 需另拍", "carton"), ("空礼盒", "carton"), ("单拍纸箱", "carton"),
-    ("礼品袋单卖", "carton"), ("空礼盒 玻璃", "fragile"),
-    ("单杯含礼盒", "fragile"), ("杯子+空礼盒", "fragile"), ("真空盒", "fragile"),
-    ("单杯（礼盒另购）", "fragile"), ("杯子 空盒另拍", "fragile"),
+@pytest.mark.parametrize("variant", [
+    "空礼盒单拍", "单卖塑料盖（不含玻璃杯）", "单卖木底座", "单卖硅胶吸管", "单卖杯刷", "适配 2L 玻璃壶",
 ])
-def test_standalone_packaging_does_not_inherit_main_item_material(variant, expected):
-    product = {"name": "玻璃工艺品", "materials": ["玻璃"], "source": {"attributes": {"材质": "玻璃"}}}
-    sku = {"name": variant, "options": {"颜色": variant}, "product_dimension_basis": "玻璃工艺品配套"}
-    assert resolve_packaging_profile(product, sku)[0] == expected
-    assert resolve_packaging_profile(product, {**sku, "packaging_profile": "retail_box"})[0] == "retail_box"
-
-
-def test_packaging_sold_separately_respects_bundle_and_own_shipping_method():
-    product = {"name": "玻璃杯", "source": {"attributes": {"发货方式": "拆装发货"}}}
-    sku = {"name": "包装可选", "options": {"款式": "纸箱单卖"}}
+def test_packaging_defaults_ignore_title_material_variant_and_basis(variant):
+    product = normalize_product_model({
+        "product_id": "glass", "name": "2L 玻璃壶", "materials": ["玻璃"],
+        "source": {"attributes": {"材质": "玻璃", "发货方式": "拆装发货"}},
+        "sku_items": [{
+            "id": "lid", "name": variant, "options": {"款式": variant},
+            "product_dimension_basis": "适配玻璃壶，按盖子实物尺寸外扩",
+            "product_dimensions": dict(length_cm=9, width_cm=9, height_cm=2, weight_kg=0.03),
+        }],
+    })
+    sku = product["sku_items"][0]
     assert resolve_packaging_profile(product, sku)[0] == "carton"
-    assert resolve_packaging_profile(product, {**sku, "bundle_components": [{"sku_id": "cup"}]})[0] == "flat_pack"
-    sku["options"]["发货方式"] = "折叠发货"
-    assert resolve_packaging_profile(product, sku)[0] == "flat_pack"
+    assert sku["package_dimensions"] == dict(length_cm="11", width_cm="11", height_cm="4", weight_kg="0.13")
+    assert resolve_packaging_profile(product, {**sku, "packaging_profile": "fragile"})[0] == "fragile"
+
+
+def test_legacy_packaging_modes_are_migrated_and_preserved_on_recollection():
+    from erp_web.product_model.sku_model import collected_skus, merge_collected_skus
+
+    source = {"title": "灯", "skus": [{"id": "a"}, {"id": "b"}]}
+    old = collected_skus(source)
+    for row, profile in zip(old, ("flat_pack", "manual")):
+        row.pop("package_mode")
+        row["source_snapshot"].pop("package_mode")
+        row["packaging_profile"] = profile
+        row["product_dimensions"] = dict(length_cm="135", width_cm="40", height_cm="30", weight_kg="2")
+    product = normalize_product_model({"product_id": "lamp", "sku_items": merge_collected_skus(old, source)})
+    first, second = product["sku_items"]
+    assert first["package_mode"] == "independent" and first["packaging_profile"] == "carton"
+    assert first["package_dimensions"] == dict(length_cm="", width_cm="", height_cm="", weight_kg="2.2")
+    assert second["package_mode"] == "manual" and not any(second["package_dimensions"].values())
+    assert normalize_product_model(product)["sku_items"] == product["sku_items"]
+
+
+def test_offline_migration_preserves_flat_pack_shipping_measurements():
+    package = dict(length_cm="50", width_cm="35", height_cm="15", weight_kg="2.3")
+    old = {"schema_version": 5, "product_id": "lamp", "sku_items": [{
+        "id": "s", "source_sku_id": "single", "packaging_profile": "flat_pack",
+        "product_dimensions": dict(length_cm="135", width_cm="40", height_cm="30"),
+        "package_dimensions": package, "source_snapshot": {"package_dimensions": package},
+    }]}
+    migrated, *_ = migrate_product_dimension_semantics(old, [])
+    row, = migrated["sku_items"]
+    assert row["package_mode"] == "independent" and row["packaging_profile"] == "carton"
+    assert row["package_dimensions"] == package and row["product_dimensions"]["length_cm"] == "135"
+    assert migrate_product_dimension_semantics(migrated, [])[0]["sku_items"] == [row]
+
+
+def test_recollection_checks_new_supplier_edges_in_saved_packing_mode():
+    from erp_web.product_model.sku_model import collected_skus, merge_collected_skus
+
+    source = {"title": "台灯", "skus": [{
+        "id": "s", "product_dimensions": dict(length_cm=80, width_cm=30, height_cm=15),
+    }]}
+    rows = collected_skus(source)
+    rows[0].update(package_mode="independent", packaging_profile="fragile")
+    source["skus"][0].update(
+        package_dimensions_origin="supplier", package_dimensions=dict(length_cm=40, width_cm=25, height_cm=8),
+    )
+    row, = merge_collected_skus(rows, source)
+    assert (row["package_mode"], row["packaging_profile"]) == ("independent", "fragile")
+    assert row["package_dimensions"]["height_cm"] == "8"
+    assert package_field_state(row, "height_cm") == "supplier"
+
+
+def test_mode_switch_preserves_non_derived_edges_and_uses_the_selected_weight_template():
+    product = normalize_product_model({"product_id": "p", "sku_items": [{
+        "id": "s", "packaging_profile": "fragile",
+        "product_dimensions": dict(length_cm=135, width_cm=40, height_cm=30, weight_kg=2),
+        "package_dimensions": dict(length_cm=50, width_cm=35, height_cm=15),
+        "package_estimates": {
+            "width_cm": dict(low=33, suggested=35, high=37, origin="ai", basis="装箱图"),
+            "height_cm": dict(low=15, suggested=15, high=19, origin="supplier", basis="件重尺"),
+        },
+    }]})
+    row = product["sku_items"][0]
+    for mode, weight in (("independent", "2.5"), ("manual", ""), ("derived", "2.5")):
+        row["package_mode"] = mode
+        derive_package_estimates(product)
+        assert row["package_dimensions"] == dict(length_cm="50", width_cm="35", height_cm="15", weight_kg=weight)
+        assert [package_field_state(row, k) for k in ("length_cm", "width_cm", "height_cm")] == [
+            "measured", "ai", "supplier",
+        ]

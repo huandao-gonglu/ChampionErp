@@ -111,7 +111,6 @@ class ProductDraftWriteStore(Protocol):
 
     def update_product_sku_facts(
         self, payload: dict[str, Any], *, image_readings: ImageReadings | None = None,
-        flat_pack_assets: set[str] | None = None,
         package_labels: dict[str, str] | None = None,
     ) -> dict[str, Any]: ...
 
@@ -744,7 +743,7 @@ def product_profile_patch(
 @ai_tool(
     name="product_sku_facts_update",
     description=(
-        "批量修改共享商品的成本、本体、包装形态、实测发货包装、条码、规格、供应商库存和电池/液体属性。"
+        "批量修改共享商品的成本、本体、包材和计算方式、实测发货包装、条码、规格、供应商库存和电池/液体属性。"
         "复用 draft_attributes_read 的 product.updated_at 和 SKU ID，缺少时用 product_read，传商品版本 expected_updated_at。"
         "单款或多款均可直接提交 changes。若用 Python 构造批量数据，逐项追加前声明 changes: list[ProductSkuFactsChange] = []，单独定义的尺寸字典用 PackageDimensionsPatch 标注。"
         "只提交指定字段。product_dimensions 用 cm、kg，product_dimension_basis 写明原标注、单位和适用款式。"
@@ -754,7 +753,7 @@ def product_profile_patch(
         "可随本体一起提交，续答复用本对话已精读的原图。仅用户给定或实测的单件发货值用 package_dimensions。"
         "kind=group 传同规格原图精读代表款 source_sku_id，不能转引推断。kind=reference 不传 asset_id，限独立规格表明确匹配的型号、详情图 SKU_MATCHES 匹配的本款边长或用户确认的数据。依据注明真实图号和规格，未能对应的字段不提交。"
         "待填数值或适用规格与原图冲突时先精读，不能改用 reference。估算值不得直接写 package_dimensions。"
-        "拆装、折叠等用 flat_pack，不按组装三边派生，仅缺失时估算。核对 derived_packages 和 package_warnings。商品事实被所有引用草稿共享，相关售价和平台属性使用前需复核。"
+        "按本款售卖内容选包材，外箱不能从本体推算时设 package_mode=independent。核对 derived_packages 和 package_warnings。商品事实被所有引用草稿共享，相关售价和平台属性使用前需复核。"
     ),
     permission="product.write", side_effect="write", approval_required=False,
     idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual", version="1",
@@ -767,11 +766,11 @@ def product_sku_facts_update(request: ProductSkuFactsUpdateRequest,
         for change in request.changes:
             if change.product_dimensions and not change.dimension_source:
                 raise ValueError(f"{change.sku_id} 缺少 dimension_source，请区分本款原图 image、本机识别 ocr、同组推断 group 和独立资料 reference。")
-        readings, packing, labels = scope.sku_readings.for_write(
+        readings, labels = scope.sku_readings.for_write(
             execution, request, lambda pid: scope.products.load_product_from_index(pid, include_drafts=False),
         )
         return ProductSkuFactsUpdateResult.model_validate(scope.products.update_product_sku_facts(
-            request.model_dump(exclude_unset=True), image_readings=readings, flat_pack_assets=packing, package_labels=labels,
+            request.model_dump(exclude_unset=True), image_readings=readings, package_labels=labels,
         ))
     except ValueError as exc:
         raise BusinessCapabilityError("PRODUCT_FACTS_UPDATE_FAILED", str(exc)) from exc

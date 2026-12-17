@@ -68,7 +68,7 @@ BUSINESS_QUERIES = BusinessQueries((
     BusinessQuery('product.sku_ocr', '本机识别的 SKU 原图标注。可用 params.sku_ids 限定非组合款。candidates 为本体候选 cm/kg，match_text 为去空白并合并全半角的款名比对文本，lines 含原文、置信度和坐标。pending 未识别，empty 无文字，unavailable 无可用原图。', SkuOcrQuery,
                   product_ocr, 'rows', ('sku_id', 'asset_id', 'sha256', 'status', 'candidates'), permission='product.read', not_found_status=404),
     BusinessQuery('product.skus', '商品规格事实、成本、本体和包装尺寸重量及状态。可用 params.sku_ids 定向补查，metadata.updated_at 为商品版本。', ProductDataParameters,
-                  product_skus, 'rows', ('id', 'product_dimensions', 'package_dimensions', 'packaging_profile', 'package_field_states'), permission='product.read'),
+                  product_skus, 'rows', ('id', 'product_dimensions', 'package_dimensions', 'packaging_profile', 'package_mode', 'rigid_capacity_ml', 'package_field_states'), permission='product.read'),
     BusinessQuery('logistics.settings', '报单货代、采购收货仓及地址配置；包含启用/默认状态和已确认物流商承接规则；用于采购/报单，不参与核价选渠道。缺少本地收货点不能据此排除核价渠道，核价发布仓见 yandex.warehouses。warehouses 为合作仓目录，carriers 为可配置枚举，不代表已经配置。只读本地缓存，不刷新远端。', NoDataParameters,
                   lambda context, _: context.fulfillment.receiving.logistics.detail(), 'addresses',
                   ('id', 'name', 'warehouse_id', 'warehouse_name', 'enabled', 'is_default', 'rules', 'remark'),

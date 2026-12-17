@@ -6,22 +6,13 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 import hashlib
 import json
-import re
 from typing import Annotated, Any, Protocol
 from uuid import uuid4
 
 from erp_web.international_shipping.tables import extra_small_size_excess
 from erp_web.product_model.bundle_model import bundle_package_bounds, is_bundle_sku, validate_and_recompute_bundle_skus
-from erp_web.product_model.common import flat_pack_reason
 from erp_web.product_model.dimension_checks import FIELD_NAMES, gross_weight_error, package_warnings
-from erp_web.product_model.package_facts import (
-    NESTABLE_KEYWORDS as _NESTABLE_KEYWORDS,
-    NON_RIGID_OR_ACCESSORY_KEYWORDS as _NON_RIGID_OR_ACCESSORY_KEYWORDS,
-    package_endpoint_product,
-    parse_capacity_text_ml as _parse_capacity_text_ml,
-    sku_has_active_estimate,
-    sku_rated_capacity_ml as _sku_rated_capacity_ml,
-)
+from erp_web.product_model.package_facts import EDGE_FIELDS, package_endpoint_product, rigid_capacity_ml, sku_has_active_estimate
 from erp_web.product_model.sku_model import PACKAGE_FIELDS, positive_measurement
 from erp_web.runtime_units.market_capability_support import load_draft
 from erp_web.schemas.ai_tools import ToolApprovalSnapshot
@@ -64,185 +55,47 @@ class PackageEstimateScope:
     proposals: ExpiringCache = field(default_factory=lambda: ExpiringCache(ttl=1800, capacity=256))
 
 
-def _check_bundle_package_bounds(
-    *,
-    product: dict[str, Any],
-    expanded: list[SkuPackageEstimate],
+def _check_package_bounds(
+    product: dict[str, Any], candidates: dict[str, dict[str, Decimal]],
 ) -> None:
-    """校验组合 SKU 建议外尺寸不低于子件已知尺寸推导的物理下界。"""
-    all_skus_by_id = {
-        str(sku.get("id") or "").strip(): sku
-        for sku in product.get("sku_items") or []
-        if isinstance(sku, dict) and str(sku.get("id") or "").strip()
-    }
-    violations: list[dict[str, Any]] = []
-    for item in expanded:
-        row = all_skus_by_id.get(item.sku_id)
-        if not row or not is_bundle_sku(row):
+    """按本次改动的 SKU 汇总可核实的冲突，描述文字不参与判定。"""
+    if not candidates:
+        return
+    by_id = {row["id"]: row for row in product["sku_items"]}
+    violations = []
+    for sku_id, dimensions in candidates.items():
+        row = by_id[sku_id]
+        edges = sorted((dimensions[k] for k in EDGE_FIELDS), reverse=True)
+        volume = edges[0] * edges[1] * edges[2]
+        capacity = rigid_capacity_ml(row, by_id)
+        name = row.get("name") or sku_id
+        if volume < capacity:
+            violations.append({
+                "sku_id": sku_id, "sku_name": name, "code": "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL",
+                "rated_capacity_ml": float(capacity), "proposed_box_volume_cm3": float(volume),
+                "message": f"{name} 建议包装体积 {volume} cm³ 小于本款已确认的刚性容量 {capacity} mL",
+            })
             continue
-        if not any(edge in item.dimensions for edge in PACKAGE_FIELDS[:3]):
+        if not is_bundle_sku(row):
             continue
-        existing_dims = row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {}
-        resolved_edges: dict[str, Decimal] = {}
-        for edge in PACKAGE_FIELDS[:3]:
-            if edge in item.dimensions:
-                resolved_edges[edge] = item.dimensions[edge].suggested
-            elif (existing_val := positive_measurement(existing_dims.get(edge))) is not None:
-                resolved_edges[edge] = existing_val
-        if len(resolved_edges) < 3:
+        bounds = bundle_package_bounds(product, row)
+        # 单品独立外箱大小不能作为多件合箱的硬下限。
+        if not bounds or bounds["source_kind"] != "product":
             continue
-        basis_lower = str(item.basis or "").lower()
-        is_nestable = any(keyword in basis_lower for keyword in _NESTABLE_KEYWORDS)
-        bounds = bundle_package_bounds(product, row, nestable=is_nestable, prefer_source="product")
-        if not bounds:
-            continue
-        suggested_sorted = sorted(
-            (float(resolved_edges["length_cm"]), float(resolved_edges["width_cm"]), float(resolved_edges["height_cm"])),
-            reverse=True,
-        )
-        min_edges = bounds["min_edges_cm"]
-        min_vol = float(bounds["min_volume_cm3"])
-        suggested_vol = suggested_sorted[0] * suggested_sorted[1] * suggested_sorted[2]
-        edge_too_small = any(s + 0.05 < m for s, m in zip(suggested_sorted, min_edges))
-        vol_too_small = suggested_vol + 1e-6 < min_vol * 0.99
-        if edge_too_small or vol_too_small:
-            violations.append(
-                {
-                    "sku_id": item.sku_id,
-                    "sku_name": str(row.get("name") or item.sku_id),
-                    "suggested_edges_cm": [round(v, 1) for v in suggested_sorted],
-                    "min_edges_cm": min_edges,
-                    "suggested_volume_cm3": round(suggested_vol, 1),
-                    "min_volume_cm3": round(min_vol, 1),
-                    "feasible_cm": bounds["feasible_cm"],
-                    "source_kind": bounds["source_kind"],
-                }
-            )
+        minimum = bounds["min_edges_cm"]
+        if any(float(v) + 0.05 < m for v, m in zip(edges, minimum)) or float(volume) + 1e-6 < bounds["min_volume_cm3"]:
+            violations.append({
+                "sku_id": sku_id, "sku_name": name, "code": "PACKAGE_ESTIMATE_BUNDLE_TOO_SMALL",
+                "suggested_edges_cm": [float(v) for v in edges], "suggested_volume_cm3": float(volume),
+                **bounds,
+                "message": f"{name} 建议包装小于子件本体下限（各边 {minimum} cm，体积 {bounds['min_volume_cm3']} cm³）",
+            })
     if violations:
-        sample = "；".join(
-            f"{v['sku_name']} 建议 {'×'.join(str(x) for x in v['suggested_edges_cm'])} cm 低于子件下界 {'×'.join(str(x) for x in v['min_edges_cm'])} cm（最小体积 {int(round(v['min_volume_cm3']))} cm³）"
-            for v in violations[:4]
-        )
+        sample = "；".join(v["message"] for v in violations[:4])
         raise BusinessCapabilityError(
-            "PACKAGE_ESTIMATE_BUNDLE_TOO_SMALL",
-            (
-                f"组合 SKU 包装尺寸低于子件物理下界（共 {len(violations)} 个规格）：{sample}。"
-                "请按子件实际尺寸与装箱方式重新估算；若确属可套叠发货，请在 basis 中明确说明套叠方式。"
-            ),
-            retryable=True,
-            details={"violation_count": len(violations), "violations": violations[:20]},
-        )
-
-
-def _check_capacity_volume_consistency(
-    *,
-    product: dict[str, Any],
-    expanded: list[SkuPackageEstimate],
-) -> None:
-    all_skus_by_id = {
-        str(sku.get("id") or "").strip(): sku
-        for sku in product.get("sku_items") or []
-        if isinstance(sku, dict) and str(sku.get("id") or "").strip()
-    }
-    source = product.get("source") if isinstance(product.get("source"), dict) else {}
-    product_title = " ".join(
-        str(value or "")
-        for value in (product.get("name"), product.get("title"), source.get("title"))
-        if value
-    )
-    # 若全部原子 SKU 均未在规格名/选项写明容量（例如仅按颜色分 SKU 的“5L长方形储物桶”），才回退读取商品标题的单一容量。
-    any_atomic_has_capacity = any(
-        (
-            _parse_capacity_text_ml(str(sku.get("name") or "")) is not None
-            or (
-                isinstance(sku.get("options"), dict)
-                and _parse_capacity_text_ml(" ".join(str(v or "") for v in sku["options"].values())) is not None
-            )
-        )
-        for sku in all_skus_by_id.values()
-        if not sku.get("bundle_components")
-    )
-    title_fallback = None if any_atomic_has_capacity else _parse_capacity_text_ml(product_title)
-
-    violations: list[dict[str, Any]] = []
-    for item in expanded:
-        row = all_skus_by_id.get(item.sku_id)
-        if not row:
-            continue
-        options = row.get("options") if isinstance(row.get("options"), dict) else {}
-        context_text = " ".join(
-            [
-                product_title,
-                str(row.get("name") or ""),
-                " ".join(str(v or "") for v in options.values()),
-                str(item.basis or ""),
-            ]
-        ).lower()
-        if flat_pack_reason(product, row) or any(keyword in context_text for keyword in _NON_RIGID_OR_ACCESSORY_KEYWORDS):
-            continue
-        rated = _sku_rated_capacity_ml(
-            row,
-            all_skus_by_id,
-            title_fallback=title_fallback,
-            title_label=product_title[:40],
-        )
-        if rated is None:
-            continue
-        total_ml, max_single_ml, total_units, breakdown = rated
-
-        existing_dims = row.get("package_dimensions") if isinstance(row.get("package_dimensions"), dict) else {}
-        resolved_edges: dict[str, Decimal] = {}
-        for edge in PACKAGE_FIELDS[:3]:
-            if edge in item.dimensions:
-                resolved_edges[edge] = item.dimensions[edge].suggested
-            else:
-                existing_val = positive_measurement(existing_dims.get(edge))
-                if existing_val is not None:
-                    resolved_edges[edge] = existing_val
-        if len(resolved_edges) < 3:
-            continue
-
-        is_nestable = total_units >= 2 and any(keyword in context_text for keyword in _NESTABLE_KEYWORDS)
-        effective_ml = max_single_ml if is_nestable else total_ml
-        min_ratio = 1.12 if max_single_ml < 10_000.0 else 1.05
-        box_vol_cm3 = float(
-            resolved_edges["length_cm"] * resolved_edges["width_cm"] * resolved_edges["height_cm"]
-        )
-        if box_vol_cm3 < effective_ml * min_ratio:
-            violations.append(
-                {
-                    "sku_id": item.sku_id,
-                    "sku_name": str(row.get("name") or item.sku_id),
-                    "rated_capacity_ml": round(effective_ml, 1),
-                    "rated_breakdown": breakdown,
-                    "proposed_box_volume_cm3": round(box_vol_cm3, 1),
-                    "volume_ratio": round(box_vol_cm3 / effective_ml, 3),
-                    "min_required_ratio": min_ratio,
-                    "suggested_edges_cm": {
-                        edge: float(resolved_edges[edge]) for edge in PACKAGE_FIELDS[:3]
-                    },
-                }
-            )
-
-    if violations:
-        sample = "；".join(
-            (
-                f"{v['sku_name']} 标称容积 {round(v['rated_capacity_ml'] / 1000.0, 2)}L"
-                f"（{int(round(v['rated_capacity_ml']))} cm³），当前建议外箱仅 "
-                f"{int(round(v['proposed_box_volume_cm3']))} cm³（{v['volume_ratio']:.2f}×，"
-                f"低于刚性容器最小外包下限 {v['min_required_ratio']:.2f}×）"
-            )
-            for v in violations[:4]
-        )
-        raise BusinessCapabilityError(
-            "PACKAGE_ESTIMATE_VOLUME_TOO_SMALL",
-            (
-                f"物理容积自检未通过（共 {len(violations)} 个规格）：{sample}。"
-                "刚性容器包装外箱体积须计入壁厚、盖子/提手/量杯等凸起结构与装箱余量（常见带盖容器外包体积约为标称容积的 1.4–2.3 倍），"
-                "不能把内部标称容积直接当成外箱长×宽×高；若该商品确属可嵌套叠放或拆装/平板发货，请在 basis 中明确说明套叠或拆装方式后重新提议。"
-            ),
-            retryable=True,
-            details={"violation_count": len(violations), "violations": violations[:20]},
+            violations[0]["code"],
+            f"共 {len(violations)} 款包装尺寸需复核，{sample}。请核对发货内容和尺寸，不能按本体合箱时先将组合设为独立估算。",
+            retryable=True, details={"violation_count": len(violations), "violations": violations[:20]},
         )
 
 
@@ -305,6 +158,7 @@ def _validate_estimates(
         if isinstance(comp, dict) and str(comp.get("sku_id") or "").strip()
     }
     covered_edges: dict[str, set[str]] = {}
+    candidates: dict[str, dict[str, Decimal]] = {}
     for item in estimates:
         row = rows.get(item.sku_id)
         in_selected = item.sku_id in selected
@@ -366,6 +220,8 @@ def _validate_estimates(
                     f"{item.sku_id} 建议毛重与包装体积密度达 {density_g_per_cm3:.1f} g/cm³（超过 25 g/cm³），请核对 g/kg 与 mm/cm 单位换算。",
                     retryable=True,
                 )
+        if not item.dimensions.keys().isdisjoint(EDGE_FIELDS) and all(k in merged_dims for k in EDGE_FIELDS):
+            candidates[item.sku_id] = merged_dims
         covered_edges[item.sku_id] = set(item.dimensions.keys())
     if require_full_coverage:
         proposed_fields = {key for item in estimates for key in item.dimensions}
@@ -413,6 +269,7 @@ def _validate_estimates(
                 f"提议未覆盖本次估算所需的全部缺失包装字段：仍缺 {len(missing_skus)} 个（如 {sample}）。请补齐后重新提议。",
                 details={"missing_count": len(missing_skus), "missing_skus": missing_skus[:30]},
             )
+    _check_package_bounds(product, candidates)
     return draft, product, rows
 
 
@@ -608,8 +465,8 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
     description=(
         "生成包装尺寸（cm）或毛重（kg）估算及纠正提议，不写入商品，返回 proposal_id 供 "
         "draft_package_estimates_confirm 审批保存。用于包装缺口、拆装或折叠发货、纠正已有包装。即使已有本体尺寸也可估算。"
-        "先用 product_sku_facts_update 保存明确的本体标注，核对派生结果；flat_pack 按部件摆放及包装标注估算。"
-        "可直接提交单款或多款，同一估算适用的规格可合并到 groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及容积物理下限。"
+        "先用 product_sku_facts_update 保存本体及适用的装箱策略，核对派生结果。独立估算按部件摆放和包装标注计算。"
+        "可直接提交单款或多款，同一估算适用的规格可合并到 groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及本款已确认的刚性容量和适用的子件下限。"
         "先复用可靠且适用的资料；证据不足或冲突时按需读图，数值模糊时精读，不要求读完所有关联图片。"
         "basis 写明来源、原值单位、对应规格与包装假设。毛重下限须计入包材增量并大于已知净重。"
         "不同规格仅在同一估算确实适用时分组；组合须说明数量、套叠/并排方式，组合毛重对原子子 SKU 估算由系统自动求和派生。"
@@ -631,14 +488,6 @@ def draft_package_estimates_propose(
             estimates=expanded,
             scope=scope,
             require_full_coverage=request.require_full_coverage,
-        )
-        _check_capacity_volume_consistency(
-            product=product,
-            expanded=expanded,
-        )
-        _check_bundle_package_bounds(
-            product=product,
-            expanded=expanded,
         )
     warnings = {
         item.sku_id: issues for item in expanded

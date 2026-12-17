@@ -109,7 +109,7 @@ def test_batch_deduplicates_files_while_preserving_own_evidence_and_rechecks_on_
     request = ProductSkuFactsUpdateRequest.model_validate(_payload(product, *[
         _change(i, {"length_cm": size}) for i, size in enumerate((12, 12, 14))
     ]))
-    recovered, _, _ = readings.for_write(run, request, lambda _: product)
+    recovered, _ = readings.for_write(run, request, lambda _: product)
     assert set(recovered) == set(result.scanned_asset_ids)
     other = deepcopy(product)
     other["source"]["image_pool"][1]["url"] = "https://example.com/other"

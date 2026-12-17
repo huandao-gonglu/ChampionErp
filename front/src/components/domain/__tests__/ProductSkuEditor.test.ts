@@ -38,6 +38,22 @@ describe('商品 SKU 批量资料编辑', () => {
     expect(rows.map(row => row.package_dimensions.weight_kg)).toEqual(['1', '2', '3'])
   })
 
+  it('批量设置计算方式和包材，单款刚性容量可独立清除', async () => {
+    const { rows, wrapper } = setup()
+    for (const [field, value] of [['package_mode', 'independent'], ['packaging_profile', 'soft_bag']]) {
+      await wrapper.get('select[aria-label="批量修改字段"]').setValue(field)
+      await wrapper.get('select[aria-label="批量设置值"]').setValue(value)
+      await wrapper.findAll('button').find(item => item.text().startsWith('应用到选中'))!.trigger('click')
+    }
+    expect(rows.map(row => row.package_mode)).toEqual([undefined, 'independent', undefined])
+    expect(rows.map(row => row.packaging_profile)).toEqual([undefined, 'soft_bag', undefined])
+    const capacity = wrapper.get('input[aria-label="刚性容量 mL"]')
+    await capacity.setValue('2000')
+    expect(rows[1].rigid_capacity_ml).toBe(2000)
+    await capacity.setValue('')
+    expect(rows[1].rigid_capacity_ml).toBeUndefined()
+  })
+
   it('包装拒绝零值，布尔字段可批量明确设置', async () => {
     const { rows, wrapper } = setup()
     await wrapper.get('select[aria-label="批量修改字段"]').setValue('weight_kg')
@@ -132,7 +148,7 @@ describe('商品 SKU 图片展示', () => {
 })
 
 describe('产品本体尺寸与发货包装语义及确认实测', () => {
-  it('切换显示产品本体尺寸、修改包装形态、展示估算状态并触发确认为实测事件', async () => {
+  it('切换显示产品本体尺寸、修改包材及计算方式、展示估算状态并触发确认为实测事件', async () => {
     const rows = reactive<ProductSku[]>([
       {
         id: 'sku-est',
@@ -176,11 +192,15 @@ describe('产品本体尺寸与发货包装语义及确认实测', () => {
     expect(wrapper.text()).toContain('本款原图')
     expect(rows[0].product_dimensions?.length_cm).toBe('21')
 
-    // 修改包装形态
-    await wrapper.get('select[aria-label="包装形态"]').setValue('fragile')
+    // 修改包材及计算方式
+    await wrapper.get('select[aria-label="包材模板"]').setValue('fragile')
     expect(rows[0].packaging_profile).toBe('fragile')
-    await wrapper.get('select[aria-label="包装形态"]').setValue('flat_pack')
-    expect(rows[0].packaging_profile).toBe('flat_pack')
+    const mode = wrapper.get('select[aria-label="包装计算方式"]')
+    await mode.setValue('manual')
+    expect(wrapper.get('select[aria-label="包材模板"]').attributes('disabled')).toBeDefined()
+    await mode.setValue('independent')
+    expect(rows[0].package_mode).toBe('independent')
+    expect(rows[0].packaging_profile).toBe('fragile')
 
     // 点击单字段「确认为实测」与「整行实测」
     await wrapper.get('[data-testid="confirm-measured-sku-est-length_cm"]').trigger('click')

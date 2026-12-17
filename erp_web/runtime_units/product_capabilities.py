@@ -735,6 +735,7 @@ def _read_draft_attributes(
     items = []
     if request.scope == "sku":
         from erp_web.product_model.bundle_model import build_bundle_basis, bundle_package_bounds, is_bundle_sku
+        from erp_web.product_model.common import package_mode
         from erp_web.product_model.package_facts import (
             normalize_packaging_profile,
             resolve_packaging_profile,
@@ -757,6 +758,8 @@ def _read_draft_attributes(
                 "product_dimension_basis": _text(fact.get("product_dimension_basis")),
                 "packaging_profile": normalize_packaging_profile(fact.get("packaging_profile")),
                 "resolved_packaging_profile": resolved_profile,
+                "package_mode": package_mode(fact),
+                **({"rigid_capacity_ml": fact["rigid_capacity_ml"]} if fact.get("rigid_capacity_ml") else {}),
                 "package_dimensions": deepcopy(fact.get("package_dimensions") or {}),
                 "package_field_states": sku_package_states(fact),
                 "source_package_dimensions": {
@@ -782,10 +785,12 @@ def _read_draft_attributes(
                         "unit_cost_cny": comp.get("unit_cost_cny", ""),
                         "image_asset_id": comp.get("image_asset_id", ""),
                         "package_dimensions": comp.get("package_dimensions") or {},
+                        "package_mode": comp.get("package_mode"),
+                        **({"rigid_capacity_ml": comp["rigid_capacity_ml"]} if comp.get("rigid_capacity_ml") else {}),
                     }
                     for comp in basis.get("components") or []
                 ]
-                bounds = bundle_package_bounds(product, fact, nestable=False, prefer_source="product")
+                bounds = bundle_package_bounds(product, fact)
                 if bounds:
                     sku_entry["bundle_package_bounds"] = bounds
             if row["sku_id"] in package_warnings_by_sku:

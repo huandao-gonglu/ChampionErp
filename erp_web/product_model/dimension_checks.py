@@ -6,10 +6,10 @@ from typing import Any
 from erp_web.schemas.product import ProductDimensionSource
 from erp_web.schemas.sku_ocr import OCR_VERSION, SkuOcrRow
 from erp_web.schemas.product_facts import ProductSkuFactsChange
-from .common import SOURCE_IMAGE_ORIGINS
+from .common import SOURCE_IMAGE_ORIGINS, package_mode
 from .package_facts import (
-    EDGE_FIELDS, NESTABLE_KEYWORDS, PACKAGE_FIELDS, can_allocate_product_dimensions_to_skus,
-    dimension_group_key, resolve_packaging_profile,
+    EDGE_FIELDS, PACKAGE_FIELDS, can_allocate_product_dimensions_to_skus,
+    dimension_group_key, rigid_capacity_ml,
 )
 from .sku_model import package_measurement_warnings, positive_measurement, record
 
@@ -183,7 +183,7 @@ def gross_weight_error(row: dict[str, Any], gross: Any, *, estimated: bool = Fal
     return ""
 
 
-def package_warnings(product: dict[str, Any], row: dict[str, Any], *, flat_pack_asset: str = "") -> list[str]:
+def package_warnings(product: dict[str, Any], row: dict[str, Any]) -> list[str]:
     """对当前值或提议副本进行同一套复核。旧数据只提示，不在读取时更改。"""
     pkg = record(row.get("package_dimensions"))
     body = record(row.get("product_dimensions"))
@@ -198,27 +198,21 @@ def package_warnings(product: dict[str, Any], row: dict[str, Any], *, flat_pack_
     inner = sorted(positive_measurement(body.get(k)) or Decimal(0) for k in EDGE_FIELDS)
     outer = sorted((positive_measurement(lows.get(k)) or Decimal("Infinity"), k) for k in EDGE_FIELDS)
     smaller = [(k, v, size) for (v, k), size in zip(outer, inner) if v < size]
-    profile, _ = resolve_packaging_profile(product, row)
-    if profile == "flat_pack":
+    if package_mode(row) == "independent":
         if any(not positive_measurement(pkg.get(edge)) for edge in EDGE_FIELDS):
-            warnings.append("拆装或折叠发货不按组装尺寸推算外箱。请依据装箱图、部件叠放厚度及防护余量估算缺失边长。")
-    elif (flat_pack_asset and row.get("packaging_profile") == "auto"
-          and any(record(estimates.get(k)).get("origin") == "derived" for k in EDGE_FIELDS)):
-        # 识图线索只用于复核，不隐式覆盖包装形态或阻断本体保存。
-        warnings.append(
-            f"原图 {flat_pack_asset} 识别到拆装或折叠入盒。请在核价前复核，若适用请改为 flat_pack，"
-            "按装箱状态另估外箱，不沿用组装尺寸派生的边长。"
-        )
-    if profile != "flat_pack" and smaller:
-        hints = " ".join([str(row.get("name") or ""), str(row.get("product_dimension_basis") or ""),
-                          *(str(record(estimates.get(k)).get("basis") or "") for k in EDGE_FIELDS)])
-        flexible = profile == "soft_bag" or any(
-            token in hints.lower() for token in (*NESTABLE_KEYWORDS, "折叠", "拆装", "拆卸", "压缩", "卷起")
-        )
-        note = "请核对拆装、折叠、套叠或压缩后的实际外尺寸" if flexible else "请核对装箱方式或尺寸"
+            warnings.append("独立估算不按本体推算外箱，请依据实际装箱布局及防护余量补齐缺失边长。")
+    elif smaller:
+        note = "请核对压缩后的实际外尺寸" if row.get("packaging_profile") == "soft_bag" else "请核对装箱方式或尺寸"
         for field, value, size in smaller:
             label = "下限" if value != positive_measurement(pkg.get(field)) else ""
             warnings.append(f"若按本体原形整装发货，包装{FIELD_NAMES[field]}{label} {value} cm 小于本体对应边 {size} cm，{note}。")
+
+    if all(value.is_finite() for value, _ in outer):
+        children = {r["id"]: r for r in product.get("sku_items", [])} if row.get("bundle_components") else {}
+        capacity = rigid_capacity_ml(row, children)
+        volume = outer[0][0] * outer[1][0] * outer[2][0]
+        if volume < capacity:
+            warnings.append(f"包装体积下限 {volume} cm³ 小于已确认的刚性容量 {capacity} mL，请核对本款装箱资料。")
 
     snapshot = record(row.get("source_snapshot"))
     for field, label in FIELD_NAMES.items():

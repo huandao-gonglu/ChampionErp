@@ -9,7 +9,8 @@ from .mercadolibre import MercadoLibrePublication
 PRODUCT_SCHEMA_VERSION = 5
 
 PackageEstimateOrigin = Literal["ai", "derived", "supplier"]
-PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box", "flat_pack", "manual"]
+PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box"]
+PackageMode = Literal["derived", "independent", "manual"]
 
 
 class ConfirmedEdgeEstimate(TypedDict):
@@ -54,6 +55,8 @@ class ProductSku(TypedDict, total=False):
     product_dimension_basis: str
     product_dimension_sources: dict[str, ProductDimensionSource]
     packaging_profile: PackagingProfile
+    package_mode: PackageMode
+    rigid_capacity_ml: float
     package_dimensions: dict[str, str]
     package_estimates: dict[str, ConfirmedEdgeEstimate]
     battery: bool
@@ -242,6 +245,7 @@ class Product(TypedDict, total=False):
 __all__ = [
     "PRODUCT_SCHEMA_VERSION",
     "PackageEstimateOrigin",
+    "PackageMode",
     "PackagingProfile",
     "DraftCategoryBlock",
     "DraftTargetSite",

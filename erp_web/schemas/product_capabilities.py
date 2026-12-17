@@ -228,6 +228,8 @@ class DraftAttributeSku(TypedDict):
     product_dimension_sources: NotRequired[dict[str, JsonValue]]
     product_dimension_basis: NotRequired[str]
     packaging_profile: NotRequired[str]
+    package_mode: NotRequired[str]
+    rigid_capacity_ml: NotRequired[float]
     resolved_packaging_profile: NotRequired[str]
     package_dimensions: dict[str, JsonValue]
     source_package_dimensions: NotRequired[Annotated[dict[str, JsonValue], Field(

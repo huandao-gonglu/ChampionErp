@@ -83,7 +83,7 @@ def migrate_product_dimension_semantics(
             continue
 
         source_sku_id = _text(sku.get("source_sku_id"))
-        if source_sku_id == "single":
+        if source_sku_id == "single" and sku["package_mode"] == "derived":
             prod_dims = dict(_record(sku.get("product_dimensions")))
             for field in PACKAGE_FIELDS:
                 if not _text(prod_dims.get(field)) and _text(pkg.get(field)):
@@ -107,6 +107,7 @@ def migrate_product_dimension_semantics(
                 pkg,
                 _record(sku.get("product_dimensions")),
                 source_label="1688 件重尺",
+                compare_body=sku["package_mode"] == "derived",
             )
             sku["package_dimensions"] = accepted_dims
             if accepted_est:

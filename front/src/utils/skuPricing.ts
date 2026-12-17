@@ -47,7 +47,7 @@ export interface SkuPricingEntry {
   cost: unknown
   dimensions: UnknownRecord
   productDimensions: UnknownRecord
-  packagingProfile: string
+  packageMode: ProductSku['package_mode']
   packageEstimates: Record<string, BackendConfirmedEdgeEstimate>
   packageEstimateCheck: PackageEstimateCheck | null
   quote: UnknownRecord | null
@@ -95,7 +95,7 @@ export function buildSkuPricingEntries(rows: DraftSku[], skus: ProductSku[], tar
         cost: sku?.cost_cny,
         dimensions: { ...sku?.package_dimensions },
         productDimensions: { ...sku?.product_dimensions },
-        packagingProfile: sku?.packaging_profile || 'auto',
+        packageMode: sku?.package_mode || 'derived',
         packageEstimates: { ...(sku?.package_estimates || {}) },
         packageEstimateCheck,
         quote, errors,

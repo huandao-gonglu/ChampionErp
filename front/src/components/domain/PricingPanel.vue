@@ -44,14 +44,14 @@ const entries = computed(() => buildSkuPricingEntries(props.skuItems, props.prod
 const missingSizeIds = computed(() => [...new Set(entries.value.filter(entry => {
   const pkgMissing = ['length_cm', 'width_cm', 'height_cm'].some(key => !Number.isFinite(Number(entry.dimensions[key])) || Number(entry.dimensions[key]) <= 0)
   if (!pkgMissing) return false
-  if (entry.packagingProfile === 'manual') return true
+  if (entry.packageMode !== 'derived') return true
   const prodComplete = ['length_cm', 'width_cm', 'height_cm'].every(key => Number.isFinite(Number(entry.productDimensions[key])) && Number(entry.productDimensions[key]) > 0)
   return !prodComplete
 }).map(entry => entry.row.sku_id))])
 const missingWeightIds = computed(() => [...new Set(entries.value.filter(entry => {
   const pkgWeightMissing = !Number.isFinite(Number(entry.dimensions.weight_kg)) || Number(entry.dimensions.weight_kg) <= 0
   if (!pkgWeightMissing) return false
-  if (entry.packagingProfile === 'manual') return true
+  if (entry.packageMode === 'manual') return true
   const prodWeightPresent = Number.isFinite(Number(entry.productDimensions.weight_kg)) && Number(entry.productDimensions.weight_kg) > 0
   return !prodWeightPresent
 }).map(entry => entry.row.sku_id))])
@@ -99,7 +99,7 @@ const now = useNow({ interval: 1000 })
 const startedAt = ref(Date.now())
 const elapsedSeconds = computed(() => Math.max(0, Math.floor((now.value.getTime() - startedAt.value) / 1000)))
 const fingerprint = computed(() => pricingWorkspaceFingerprint(props.input, props.skuItems)
-  + JSON.stringify(props.productContext.skuItems.map(sku => [sku.id, sku.cost_cny, sku.package_dimensions, sku.package_estimates, sku.product_dimensions, sku.packaging_profile, sku.battery, sku.liquid])))
+  + JSON.stringify(props.productContext.skuItems.map(sku => [sku.id, sku.cost_cny, sku.package_dimensions, sku.package_estimates, sku.product_dimensions, sku.packaging_profile, sku.package_mode, sku.rigid_capacity_ml, sku.battery, sku.liquid])))
 function quoteSnapshot() {
   return {
     draftId: props.draftId,
