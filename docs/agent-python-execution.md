@@ -24,6 +24,7 @@
 2. 官方 ToolOutputLimits 默认提供溢出文件读取工具。本项目只使用截断，因此按官方 Coder 的做法关闭该额外工具，不生成溢出文件。若上游支持直接关闭该工具，可移除子类。
 3. Core 2.44.0 的 `Tool.from_schema` 不接收返回 Schema，因此 Bridge 使用原生 `Tool.prepare` 设置 `ToolDefinition.return_schema`，交由官方 CodeMode 生成返回类型。官方 Python 签名省略 `maximum`、`maxItems` 等约束，`ai_tool_contract_description.py` 从已有 Schema 机械生成约束说明，不实现类型编译器或另一套校验。上游签名能完整显示约束后删除这份补充说明。
 4. Harness 0.34.0 的 `CodeMode(tools=...)` 会移除选中工具的直接入口。启用 `dynamic_catalog` 时，默认公告只说明如何从脚本调用工具，且未按 `tool_selector` 排除审批、持久 Job 与 `direct_only` 工具。`DirectAndPythonCodeMode` 通过 `get_wrapper_toolset` 保留直接入口，按 `self.tools` 分组公告。双入口工具先说明可直接调用，再说明可用 Python 加工数据。其余工具只公告直接入口。`DirectAndPythonToolset` 在 `get_tools` 中合并两类工具并说明 `search_tools`、`run_code` 的适用范围，保留原生沙箱说明。调用、重试、REPL、生命周期和嵌套调度全部继承官方实现。上游支持保留直接入口并按 `tool_selector` 准确说明可用入口后删除这两个适配类。
+5. Harness 0.34.0 的动态目录默认把顶层工具说明再写入 Python 函数文档，未提供单独关闭该段的开关。仅在双入口的动态目录渲染处覆写私有方法 `DirectAndPythonToolset._render_catalog`，给原生渲染器传入省略顶层说明的定义副本。顶层说明、参数约束、Python 签名、返回类型、权限与执行仍使用原有契约。升级时回归直调和脚本的实际调用及目录内容，上游支持按需省略该段后删除覆写。
 
 两种入口并存有上下文成本：2026-09-25 对完整主对话工具集的隔离测量中，原来的 Python 入口方案为 8 个顶层工具，工具名称、说明和参数 Schema 的 JSON 共 52,338 字符；并存后为 60 个、99,283 字符。仅直接入口为 59 个、50,305 字符。这里是字符数，不是 token 或实际网络请求大小；不同模型的编码与缓存会影响真实费用和延迟。恢复直接调用减少了简单操作写脚本的必要性，但不保证总耗时下降。当前保留完整的参数、业务规则和 Python 返回类型说明，未通过删减校验契约来压缩上下文。
 

@@ -213,6 +213,14 @@ def test_rotation_folding_and_gross_weight_are_checked_independently():
     assert not dims["weight_kg"] and set(estimates) == {"length_cm", "width_cm", "height_cm"}
 
 
+def test_package_comparison_is_conditional_on_shipping_assembled():
+    row = {"product_dimensions": dict(length_cm=40, width_cm=28, height_cm=35),
+           "package_dimensions": dict(length_cm=45, width_cm=38, height_cm=8)}
+    warning, = package_warnings({}, row)
+    assert "若按本体原形整装发货" in warning and "8 cm" in warning and "28 cm" in warning
+    assert package_warnings({"source": {"attributes": {"装箱方式": "散件发货"}}}, row) == []
+
+
 def test_package_warnings_reach_preview_review_and_do_not_change_original():
     app, product, scope, args = _package_setup()
     original = app.db.load_product_model(product["product_id"])

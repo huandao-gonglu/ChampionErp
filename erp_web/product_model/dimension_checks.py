@@ -218,7 +218,7 @@ def package_warnings(product: dict[str, Any], row: dict[str, Any], *, flat_pack_
         note = "请核对拆装、折叠、套叠或压缩后的实际外尺寸" if flexible else "请核对装箱方式或尺寸"
         for field, value, size in smaller:
             label = "下限" if value != positive_measurement(pkg.get(field)) else ""
-            warnings.append(f"包装{FIELD_NAMES[field]}{label} {value} cm 小于本体对应边 {size} cm，{note}。")
+            warnings.append(f"若按本体原形整装发货，包装{FIELD_NAMES[field]}{label} {value} cm 小于本体对应边 {size} cm，{note}。")
 
     snapshot = record(row.get("source_snapshot"))
     for field, label in FIELD_NAMES.items():

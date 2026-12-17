@@ -748,10 +748,13 @@ def test_python_execution_uses_official_code_mode_at_one_boundary() -> None:
     assert 'definition.execution_mode != "persistent_job"' in source
     assert "binding.direct_only" in source
     assert not any(name in source for name in ("exec(", "eval(", "subprocess", "sqlite3", "runtime_units", "draft_id", "sku_id"))
-    # 两种入口只调整可见工具，不能重新实现官方执行、重试或 REPL 生命周期。
+    # 两种入口只调整可见工具和目录展示，不能重新实现官方执行、重试或 REPL 生命周期。
     tree = parse_python(ROOT / "erp_web/services/ai_code_mode.py")
     wrapper = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "DirectAndPythonToolset")
-    assert {node.name for node in wrapper.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))} == {"get_tools"}
+    assert {node.name for node in wrapper.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))} == {
+        "get_tools", "_render_catalog",
+    }
+    assert "CodeModeToolset._render_catalog(" in source
     from erp_web.services.global_agent_chat_service import GLOBAL_CHAT_PROFILE
     assert GLOBAL_CHAT_PROFILE.python_tools
 

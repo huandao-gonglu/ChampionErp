@@ -85,7 +85,14 @@ def _uses_unsupported_typing_cast(code: str) -> bool:
 
 
 class DirectAndPythonToolset(CodeModeToolset[AiAgentDependencies]):
-    """只调整工具可见性，调用与沙箱仍完全由官方 Toolset 执行。"""
+    """保留原生直调和 Python 签名，调用与沙箱仍由官方 Toolset 执行。"""
+
+    @staticmethod
+    def _render_catalog(callable_defs: dict[str, ToolDefinition]) -> str:
+        # Harness 0.34.0 的动态目录会把顶层工具说明再写进函数文档。
+        # 仅给渲染器传副本，保留参数说明、返回类型和运行时契约。上游支持省略重复说明后移除。
+        signatures = {name: replace(tool, description=None) for name, tool in callable_defs.items()}
+        return CodeModeToolset._render_catalog(signatures)
 
     async def get_tools(self, ctx: RunContext[AiAgentDependencies]) -> dict[str, ToolsetTool[AiAgentDependencies]]:
         direct = await self.wrapped.get_tools(ctx)

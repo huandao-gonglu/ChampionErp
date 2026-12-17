@@ -72,7 +72,22 @@ def test_dimension_rules_distinguish_color_labels_from_measurement_conflicts():
     assert "“红色”和“深红”" in rules and "不因此额外精读、提示异常或询问" in rules
     assert "图上色名与实拍明显不符" in rules and "无需用户确认色名" in rules
     assert "不得据此修改 SKU 名称、颜色属性或图片绑定" in rules
-    assert "才暂停受影响的字段并询问用户" in rules
+    assert "关键冲突无法消解" in rules and "只问受影响的差异项" in rules
+
+
+def test_draft_dimension_completion_includes_estimates_within_user_scope():
+    """处理尺寸重量默认推进到运费试算和送审，查询和限制来源时遵守用户范围。"""
+    rules = load_system_agent_instructions().partition("## 商品事实与包装")[2].partition("\n## ")[0]
+    assert "主动估算缺失的发货包装尺寸和毛重" in rules
+    assert "只问现状时只读不写" in rules and "仅按原始标注或禁止估算时不估算" in rules
+    assert "归属未明的标注不得写成商品事实" in rules and "作为包装估算参考" in rules
+    assert "require_full_coverage=false" in rules and "列明剩余缺口" in rules
+    assert "缺费率说明限制，估算仍可送审" in rules
+    assert (
+        rules.index("draft_package_estimates_preview")
+        < rules.index("draft_package_estimates_propose")
+        < rules.index("draft_package_estimates_confirm")
+    )
 
 
 def test_draft_instructions_leave_python_optional_for_native_operations(tmp_path):

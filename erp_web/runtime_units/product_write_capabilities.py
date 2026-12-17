@@ -752,7 +752,7 @@ def product_profile_patch(
         "kind=ocr 传 product.sku_ocr 的本款 asset_id、sha256 和已核对候选，kind=image 传精读的本款绑定图或单规格、纯颜色变体的未绑定详情图 asset_id，限 SKU_BODY 或 measurements 对应 body 的明示值。"
         "原图有 SKU_PACKAGE 时用 package_image_asset_id 引用该图，服务端按原单位保存三边为供应商标注，回执见 labeled_packages。"
         "可随本体一起提交，续答复用本对话已精读的原图。仅用户给定或实测的单件发货值用 package_dimensions。"
-        "kind=group 传同规格原图精读代表款 source_sku_id，不能转引推断。kind=reference 不传 asset_id，限独立规格表明确匹配的型号、详情图 SKU_MATCHES 匹配的本款边长或用户确认的数据。依据注明真实图号和规格，仅对未能对应的款式询问。"
+        "kind=group 传同规格原图精读代表款 source_sku_id，不能转引推断。kind=reference 不传 asset_id，限独立规格表明确匹配的型号、详情图 SKU_MATCHES 匹配的本款边长或用户确认的数据。依据注明真实图号和规格，未能对应的字段不提交。"
         "待填数值或适用规格与原图冲突时先精读，不能改用 reference。估算值不得直接写 package_dimensions。"
         "拆装、折叠等用 flat_pack，不按组装三边派生，仅缺失时估算。核对 derived_packages 和 package_warnings。商品事实被所有引用草稿共享，相关售价和平台属性使用前需复核。"
     ),

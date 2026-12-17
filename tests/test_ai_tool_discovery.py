@@ -12,7 +12,8 @@ from pydantic_ai.tools import ToolDefinition
 from erp_web.context import get_context
 from erp_web.facades.agent_capability_facade import build_global_chat_toolset
 from erp_web.services.ai_tool_discovery import close_search_arguments, match_tool_queries
-from tests.ai_code_mode_helpers import business_returns
+from tests.ai_code_mode_helpers import business_returns, python_call
+from tests.test_draft_edit_capabilities import seed_draft
 from tests.test_native_agent_integration import CONVERSATION, binding, body, service, tools
 
 
@@ -41,6 +42,51 @@ def test_chinese_compound_query_discovers_copy_tools():
     assert {"copy_generate", "copy_generate_batch"} <= set(ranked[:10])
     ranked_guess = match_tool_queries(None, ["draft_text_generate"], corpus)
     assert {"copy_generate", "copy_generate_batch"} <= set(ranked_guess[:10])
+
+
+@pytest.mark.parametrize("query", ["尺寸重量", "包装信息"])
+def test_measurement_queries_find_both_draft_readers(query):
+    toolset = build_global_chat_toolset(get_context())
+    corpus = [
+        ToolDefinition(name=b.definition.name, description=b.definition.description)
+        for b in toolset.bindings.values()
+    ]
+    assert {"draft_attributes_read", "draft_attributes_read_batch"} <= set(match_tool_queries(None, [query], corpus)[:10])
+
+
+@pytest.mark.parametrize("via_python", [False, True])
+def test_image_list_keeps_catalog_stable_and_shares_direct_description(tmp_path, via_python):
+    app, draft_id = seed_draft()
+    product_id = app.products.draft_record(draft_id)["product_id"]
+    steps = []
+    receipts = []
+
+    async def model(messages, info):
+        steps.append(({t.name: t for t in info.function_tools}, info.instructions or ""))
+        if len(steps) == 1:
+            yield {0: DeltaToolCall(name="search_tools", json_args='{"queries":["product_image_read"]}', tool_call_id="find")}
+        elif len(steps) == 2:
+            call = python_call if via_python else DeltaToolCall
+            args = {"product_id": product_id, "draft_id": draft_id, "mode": "list"}
+            yield {0: call(name="product_image_read", json_args=json.dumps(args), tool_call_id="images")}
+        else:
+            receipts.extend(business_returns(messages))
+            yield "已读取图片目录。"
+
+    config = {"ai_models": [{"id": "test", "capabilities": ["chat", "tool_calling", "image_understanding"]}],
+              "ai_use_case_bindings": {"global.chat": {"model_id": "test"}}}
+    ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app, chat_config=config))
+    asyncio.run(ui.prepare_run(body("只列出图片", page_context={"page": "draft_editor", "draft_id": draft_id})).stream(lambda _: None))
+    (initial, _), (found, catalog), (after, _) = steps
+    assert set(found) == set(after) == set(initial) | {"product_image_read"}
+    assert not {"product_read", "product_sku_facts_update", "draft_package_estimates_preview"} & set(after)
+    assert [r.tool_name for r in receipts] == ["product_image_read"]
+    assert receipts[0].content["product_id"] == product_id
+    image = found["product_image_read"]
+    assert "多 SKU 取尺寸重量首选" in image.description
+    assert image.parameters_json_schema["properties"]["asset_ids"]["maxItems"] == 24
+    assert "多 SKU 取尺寸重量首选" not in catalog
+    assert "async def product_image_read(" in catalog and "ProductImageReadResult" in catalog
 
 
 def test_agent_budget_instructions_stay_static_across_normal_turns():

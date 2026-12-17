@@ -509,7 +509,7 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
     return AiToolSet(
         toolset_id=toolset.toolset_id,
         defer_loading=True,
-        prepare_tools=prepare_chat_tools(active.products),
+        prepare_tools=prepare_chat_tools,
         bindings={
             name: replace(
                 guarded(binding) if binding.definition.side_effect == "write" else binding,

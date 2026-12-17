@@ -16,7 +16,7 @@ Option = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, m
 def request_user_input(
     title: Title, question: Question, options: Annotated[list[Option], Field(max_length=8)] | None = None,
 ) -> str:
-    """执行任务完成全部独立步骤后，若仍有阻塞项需用户补资料（如缺真实库存/包装）或做决定（如重复变体方案），用此工具合批弹出卡片等待回复（会暂停本轮，先做完不依赖答案的步骤再调用；纯查询或用户排除项不调用）。title 是摘要标题，question 是完整问题，options 是可选项。"""
+    """先完成不依赖答复的工作。仅在补查后仍缺必要资料（如真实库存）或确需用户决定（如重复变体方案）时，合并问题弹出卡片，暂停本轮等待回复。纯查询或用户排除项不调用。title 是摘要标题，question 是完整问题，options 是可选项。"""
     raise CallDeferred()
 
 

@@ -34,13 +34,13 @@ from erp_web.schemas.image_capabilities import ProductImageReadRequest
 from erp_web.services import ai_direct_request_service
 from erp_web.services.ai_model_factory import PydanticModelBinding
 from erp_web.services.capability_errors import BusinessCapabilityError
-from tests.ai_code_mode_helpers import discovering_tools, python_call
+from tests.ai_code_mode_helpers import business_returns, discovering_tools, python_call
 from tests.test_draft_edit_capabilities import seed_draft
 from tests.test_native_agent_integration import CONVERSATION, body, service
 
 
 @pytest.mark.parametrize("vision,complete", [(True, False), (False, False), (True, True)])
-def test_draft_page_discloses_package_tools_before_search(tmp_path, vision, complete):
+def test_draft_page_preloads_reader_and_discovers_package_tools_by_name(tmp_path, vision, complete):
     app, draft_id = seed_draft()
     if complete:
         product, _ = proposal(app, draft_id)
@@ -53,6 +53,11 @@ def test_draft_page_discloses_package_tools_before_search(tmp_path, vision, comp
 
     async def model(messages, info):
         seen.append({tool.name for tool in info.function_tools})
+        if len(seen) == 1:
+            yield {0: DeltaToolCall(name="search_tools", json_args=json.dumps({"queries": [
+                "draft_package_estimates_preview", "product_sku_facts_update", "product_image_read", CONFIRM,
+            ]}), tool_call_id="find-package")}
+            return
         yield "已核对工具。"
 
     caps = ["chat", "tool_calling"] + (["image_understanding"] if vision else [])
@@ -61,17 +66,20 @@ def test_draft_page_discloses_package_tools_before_search(tmp_path, vision, comp
     ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app, chat_config=config))
     run = ui.prepare_run(body("准备这个草稿", page_context={"page": "draft_editor", "draft_id": draft_id}))
     asyncio.run(run.stream(lambda _: None))
-    names, = seen
-    assert (CONFIRM in names) == (not complete)
-    assert ("draft_package_estimates_preview" in names) == (not complete)
-    assert ("product_sku_facts_update" in names) == (not complete)
-    assert ("product_image_read" in names) == (vision and not complete)
+    first, found = seen
+    package = {CONFIRM, "draft_package_estimates_preview", "product_sku_facts_update"}
+    assert "draft_attributes_read" in first
+    assert not first & (package | {"product_image_read", "product_read"})
+    assert package <= found
+    assert ("product_image_read" in found) == vision
 
 
 @pytest.mark.parametrize("via_python", [False, True])
-def test_pricing_missing_size_discloses_tools_without_page_or_target(tmp_path, via_python):
+def test_pricing_error_does_not_preload_package_tools_without_page_or_target(tmp_path, via_python):
     app, draft_id = seed_draft()
     seen = []
+    receipts = []
+
     async def model(messages, info):
         names = {tool.name for tool in info.function_tools}
         seen.append(names)
@@ -81,36 +89,34 @@ def test_pricing_missing_size_discloses_tools_without_page_or_target(tmp_path, v
             call = python_call if via_python else DeltaToolCall
             yield {0: call(name="draft_pricing_preview", json_args=json.dumps({"draft_id": draft_id}), tool_call_id="price")}
         else:
+            receipts.extend(business_returns(messages))
             yield "已收到包装资料缺项。"
     ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
     asyncio.run(ui.prepare_run(body("核价")).stream(lambda _: None))
+    assert receipts[0].content["error"]["code"] == "PRICING_INPUT_INVALID"
     assert len(seen) == 3 and all(CONFIRM not in names for names in seen[:2])
-    assert {CONFIRM, "draft_package_estimates_preview", "product_read"} <= seen[2]
+    assert not {CONFIRM, "draft_package_estimates_preview", "product_read"} & seen[2]
 
 
-def test_package_tools_stay_visible_across_followup_user_reply_without_oscillating(tmp_path):
-    """缺尺寸草稿激活包装工具后，后续用户回复新消息（如回答其他缺口）不得撤回包装工具导致缓存震荡。"""
-    app, draft_id = seed_draft()
-    seen: list[set[str]] = []
+def test_discovered_package_tool_survives_reply_without_expanding_the_group(tmp_path):
+    app, _ = seed_draft()
+    seen = []
 
     async def model(messages, info):
-        names = {tool.name for tool in info.function_tools}
-        seen.append(names)
+        seen.append({tool.name for tool in info.function_tools})
         if len(seen) == 1:
-            yield {0: DeltaToolCall(name="search_tools", json_args='{"queries":["draft_pricing_preview"]}', tool_call_id="find")}
-        elif len(seen) == 2:
-            yield {0: DeltaToolCall(name="draft_pricing_preview", json_args=json.dumps({"draft_id": draft_id}), tool_call_id="price")}
-        elif len(seen) == 3:
-            yield "请先确认其他商品库存。"
+            yield {0: DeltaToolCall(name="search_tools", json_args=json.dumps({"queries": [PROPOSE]}),
+                                    tool_call_id="find-proposal")}
         else:
-            yield "已收到库存回复，继续处理包装估算。"
+            yield "已找到提议工具。"
 
     ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
-    asyncio.run(ui.prepare_run(body("核价", message_id="m1")).stream(lambda _: None))
-    asyncio.run(ui.prepare_run(body("100", message_id="m2")).stream(lambda _: None))
-    assert len(seen) == 4
-    assert {CONFIRM, "draft_package_estimates_preview", "product_read"} <= seen[2]
-    assert {CONFIRM, "draft_package_estimates_preview", "product_read"} <= seen[3]
+    asyncio.run(ui.prepare_run(body("检查包装估算能力", message_id="m1")).stream(lambda _: None))
+    asyncio.run(ui.prepare_run(body("继续", message_id="m2")).stream(lambda _: None))
+    first, found, resumed = seen
+    assert PROPOSE not in first
+    assert PROPOSE in found and PROPOSE in resumed
+    assert not {CONFIRM, "draft_package_estimates_preview", "product_read"} & (found | resumed)
 
 
 def proposal(app, draft_id):

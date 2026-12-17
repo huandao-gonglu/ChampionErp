@@ -209,7 +209,9 @@ def test_unbound_detail_cannot_be_relabelled_as_a_shared_reference(monkeypatch):
     run = AiExecutionContext.create(budget_profile="test", timeout_seconds=60)
     monkeypatch.setattr("erp_web.runtime_units.image_capabilities._call_image_read_model",
                         lambda **kwargs: "P-00 和 P-10，宽 12cm")
-    product_image_read(ProductImageReadRequest(product_id=pid, asset_id="specs"), images, run)
+    result = product_image_read(ProductImageReadRequest(product_id=pid, asset_id="specs"), images, run)
+    assert "归属未明的标注不写成事实" in result.content and "包装估算参考" in result.content
+    assert "请用户确认适用范围" not in result.content
 
     def submit(basis):
         changes = [{"sku_id": f"sku-{i}", "product_dimensions": {"width_cm": 12},
@@ -218,8 +220,9 @@ def test_unbound_detail_cannot_be_relabelled_as_a_shared_reference(monkeypatch):
         return product_sku_facts_update(ProductSkuFactsUpdateRequest.model_validate(_payload(product, *changes)), writes, run)
 
     for basis in ("详情规格图 specs 明示宽 12cm", "同系列宽度通用", "规格图 specs 标注 P-{} 宽 12cm"):
-        with pytest.raises(BusinessCapabilityError, match="跨规格"):
+        with pytest.raises(BusinessCapabilityError, match="跨规格") as error:
             submit(basis)
+        assert "包装估算另行提议" in str(error.value)
         assert app.products.load_product_from_index(pid)["updated_at"] == product["updated_at"]
     images.sku_readings.note_unbound(run, pid, "table", "P-0 宽 12cm，P-1 宽 12cm")
     with pytest.raises(BusinessCapabilityError, match="跨规格"):

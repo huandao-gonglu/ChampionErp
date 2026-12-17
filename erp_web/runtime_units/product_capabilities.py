@@ -806,7 +806,7 @@ def _read_draft_attributes(
 
 @ai_tool(
     name="draft_attributes_read",
-    description="属性任务优先使用此工具：默认返回商品/来源事实（含 weight_kg/dimensions/updated_at）、全部平台目标的类目和已填公共属性，不含图片与 SKU 列表，无需先调用 draft_read/product_read。多份草稿批量读取请优先使用 draft_attributes_read_batch。SKU 任务用 scope=sku 并明确平台/站点，一次返回范围内全部事实和属性；默认全部已选启用 SKU，局部核实用 sku_ids，分页用 limit 和 next_offset。先明确本轮全部 category_attributes_query 定义，复用本次读取的事实批量补齐候选，再同时计算颜色、规格等本轮所需属性并合并提交，不按属性分轮重读整批 SKU。保存回执已有实际值，无需再次读取确认。整组差异任务用 draft_sku_variants_check 核对组合。返回成本、当前包装和采集快照 source_package_dimensions（空表示无本款标注），无需为此另查 product.skus；核价直接用 draft_pricing_preview/apply，不为核价预读成本。大批量结果仅汇总数量、缺口及必要样本。",
+    description="读取草稿属性、库存、尺寸重量和包装信息。查各款本体尺寸、净重、发货包装及毛重用 scope=sku。默认返回商品/来源事实（含 weight_kg/dimensions/updated_at）、全部平台目标的类目和已填公共属性，不含图片与 SKU 列表，无需先调用 draft_read/product_read。多份草稿批量读取请优先使用 draft_attributes_read_batch。多目标草稿读取 SKU 时指定平台/站点，一次返回范围内全部事实和属性；默认全部已选启用 SKU，局部核实用 sku_ids，分页用 limit 和 next_offset。先明确本轮全部 category_attributes_query 定义，复用本次读取的事实批量补齐候选，再同时计算颜色、规格等本轮所需属性并合并提交，不按属性分轮重读整批 SKU。保存回执已有实际值，无需再次读取确认。整组差异任务用 draft_sku_variants_check 核对组合。返回成本、当前包装和采集快照 source_package_dimensions（空表示无本款标注），无需为此另查 product.skus；核价直接用 draft_pricing_preview/apply，不为核价预读成本。大批量结果仅汇总数量、缺口及必要样本。",
     permission="product.read", side_effect="none", recovery_policy="retry_safe", version="2",
 )
 def draft_attributes_read(
@@ -819,7 +819,7 @@ def draft_attributes_read(
 @ai_tool(
     name="draft_attributes_read_batch",
     description=(
-        "批量并发读取多份草稿的商品主档事实（含 product_id、updated_at、weight_kg、dimensions、source_attributes）、"
+        "批量读取多份草稿属性、库存、尺寸重量和包装信息。返回商品主档事实（含 product_id、updated_at、weight_kg、dimensions、source_attributes）、"
         "目标类目、已填公共属性及全范围 missing_stock_sku_count/missing_package_sku_count/suspicious_package_sku_count（缺失数为零不表示已核实）；scope=sku 时额外返回每份草稿全部已选启用 SKU 事实与属性。"
         "两种范围均可直接调用。大量明细需要跨页比对时可用 run_code 汇总，保留覆盖范围和疑点。"
         "单份草稿优先 draft_attributes_read；多份用 max_skus_per_draft 限量，按各自 next_offset 用 draft_attributes_read 续读。"

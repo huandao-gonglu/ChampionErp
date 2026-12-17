@@ -1,4 +1,4 @@
-"""长批量任务上下文治理回归：诊断面板、阶段边界收口、Harness 分层压缩、批量工具常驻与标签拦截。"""
+"""长批量任务上下文治理回归：诊断面板、阶段边界收口、Harness 分层压缩、草稿读取预载与标签拦截。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage
 
 from erp_web.facades.agent_capability_facade import build_global_chat_toolset
-from erp_web.facades.agent_tool_visibility import BATCH_DRAFT_TOOLS
+from erp_web.facades.agent_tool_visibility import prepare_chat_tools
 from erp_web.services.ai_context_compaction import (
     apply_tiered_context_compaction,
     compact_completed_stages,
@@ -235,90 +235,51 @@ def test_context_diagnostics_projects_breakdown_timeline_and_compactions():
     assert len(diag["timeline"]) == 4
 
 
-def test_multi_draft_selection_pre_discloses_batch_draft_tools_without_search(tmp_path):
-    """多草稿批量场景首轮即常驻批量工具，避免长上下文中途 search_tools 击穿前缀缓存。"""
+def test_multi_draft_selection_only_preloads_batch_reader(tmp_path):
+    """多草稿首轮直接提供批量读取，其余能力按需发现。"""
     app, d1 = seed_draft()
     _, d2 = seed_draft()
-    seen_tools: list[set[str]] = []
+    seen = []
 
     async def model(messages, info):
-        seen_tools.append({tool.name for tool in info.function_tools})
-        yield "批量工具已就绪。"
+        seen.append(({tool.name for tool in info.function_tools}, info.instructions or ""))
+        yield "已读取工具目录。"
 
     ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
     asyncio.run(
-        ui.prepare_run(body("批量处理选中草稿", page_context={"page": "drafts", "selected_draft_ids": [d1, d2]})).stream(lambda _: None)
+        ui.prepare_run(body("查询选中草稿", page_context={"page": "drafts", "selected_draft_ids": [d1, d2]})).stream(lambda _: None)
     )
-    assert len(seen_tools) == 1
-    assert BATCH_DRAFT_TOOLS <= seen_tools[0]
+    (names, instructions), = seen
+    assert "draft_attributes_read_batch" in names
+    assert "async def draft_attributes_read_batch(" in instructions
+    assert not names & {"draft_attributes_read", "copy_generate_batch", "draft_changes_apply",
+                        "draft_pricing_preview_batch", "product_publish_validate_batch", "product_sku_facts_update"}
+    assert "async def draft_pricing_apply_batch(" not in instructions
 
 
-def test_single_draft_batch_call_does_not_expand_all_batch_tools_while_multi_draft_stays_monotonic(tmp_path):
-    """单草稿调用单个 *_batch 工具不得中途展开其余 BATCH_DRAFT_TOOLS 击穿前缀缓存；多草稿续跑仍单调保持可见。"""
+def test_current_draft_reader_ignores_previous_selections_and_does_not_grant_permissions():
     from pydantic_ai.tools import ToolDefinition
-    from erp_web.facades.agent_tool_visibility import prepare_chat_tools
 
-    app, d1 = seed_draft()
-    _, d2 = seed_draft()
-    prepare = prepare_chat_tools(app.products)
-    all_defs = [
-        ToolDefinition(name=name, description=name, defer_loading=True)
-        for name in (*BATCH_DRAFT_TOOLS, "business_data_catalog", "business_data_read", "draft_read")
+    common = {"business_data_catalog", "business_data_read"}
+    tools = [
+        ToolDefinition(name=name, defer_loading=True)
+        for name in (*common, "draft_attributes_read", "draft_attributes_read_batch", "product_sku_facts_update")
     ]
+    support = SimpleNamespace(target_draft_ids=("old-1", "old-2"), page_context=None)
+    deps = SimpleNamespace(permissions={"product.read", "draft.read"}, tool_runtime=SimpleNamespace(run_support=support))
+    ctx = SimpleNamespace(deps=deps)
 
-    # 1) 单草稿仅调用了 category_match_batch([d1])，不应顺带把其余 *_batch 工具全部 defer_loading=False。
-    single_support = SimpleNamespace(page_context={"page": "drafts", "selected_draft_ids": [d1]}, target_draft_ids=())
-    single_ctx = SimpleNamespace(
-        run_id="r_single",
-        run_step=1,
-        messages=[
-            ModelRequest(
-                parts=[UserPromptPart(content="处理选中的草稿")],
-                metadata={"page_context": {"page": "drafts", "selected_draft_ids": [d1]}},
-            ),
-            ModelResponse(
-                parts=[ToolCallPart(tool_name="category_match_batch", args={"draft_ids": [d1]}, tool_call_id="c1")]
-            ),
-            ModelRequest(
-                parts=[
-                    ToolReturnPart(
-                        tool_name="category_match_batch",
-                        content={"total": 1, "items": [{"draft_id": d1, "ok": True}]},
-                        tool_call_id="c1",
-                    )
-                ]
-            ),
-        ],
-        deps=SimpleNamespace(
-            permissions=frozenset({"product.read", "draft.read"}),
-            tool_runtime=SimpleNamespace(run_support=single_support),
-        ),
-    )
-    single_out = asyncio.run(prepare(single_ctx, all_defs))
-    single_disclosed = {t.name for t in single_out if not t.defer_loading}
-    assert "draft_pricing_preview_batch" not in single_disclosed
-    assert "product_publish_validate_batch" not in single_disclosed
+    def visible(page):
+        support.page_context = page
+        return {t.name for t in asyncio.run(prepare_chat_tools(ctx, tools)) if not t.defer_loading}
 
-    # 2) 多草稿场景在用户回答 request_user_input（新消息 page_context=None）后仍保持 BATCH_DRAFT_TOOLS 可见。
-    multi_support = SimpleNamespace(page_context=None, target_draft_ids=())
-    multi_ctx = SimpleNamespace(
-        run_id="r_multi",
-        run_step=2,
-        messages=[
-            ModelRequest(
-                parts=[UserPromptPart(content="处理选中的草稿")],
-                metadata={"page_context": {"page": "drafts", "selected_draft_ids": [d1, d2]}},
-            ),
-            ModelRequest(parts=[UserPromptPart(content="保修期填 30 天")], metadata={"page_context": None}),
-        ],
-        deps=SimpleNamespace(
-            permissions=frozenset({"product.read", "draft.read"}),
-            tool_runtime=SimpleNamespace(run_support=multi_support),
-        ),
-    )
-    multi_out = asyncio.run(prepare(multi_ctx, all_defs))
-    multi_disclosed = {t.name for t in multi_out if not t.defer_loading}
-    assert BATCH_DRAFT_TOOLS <= multi_disclosed
+    assert visible(None) == common | {"draft_attributes_read_batch"}
+    assert visible({"draft_id": "new"}) == common | {"draft_attributes_read"}
+    assert visible({"selected_draft_ids": ["new", "new"]}) == common | {"draft_attributes_read"}
+    assert visible({"selected_draft_ids": []}) == common
+    deps.permissions = {"draft.read"}
+    assert visible({"draft_id": "new"}) == common
+    assert all(t.defer_loading for t in tools)
 
 
 def test_reply_guard_rejects_analysis_summary_and_thinking_tags(tmp_path):
