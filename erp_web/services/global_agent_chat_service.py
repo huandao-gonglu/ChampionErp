@@ -15,11 +15,10 @@ from erp_web.services.chat_reply_text import (
     is_tool_call_text,
     visible_reply,
 )
-from erp_web.ai_capability_composition import application_capability_permissions
+from erp_web.ai_capability_composition import GLOBAL_CHAT_TOOL_NAMES, application_capability_permissions
 from erp_web.services.ai_agent_factory import AiAgentExecutionProfile, AiAgentFactory
-from erp_web.services.ai_prompt_templates import load_ai_use_case_prompt_pair
 from erp_web.services.agent_run_storage import AgentRunStorage
-from erp_web.services.agent_instructions import load_system_agent_instructions
+from erp_web.services.agent_instructions import load_instruction_sections
 from erp_web.services.chat_images import chat_image_reason
 from erp_web.services.user_agents import load_user_agent_instructions
 from erp_web.services.online_product_completion import validate_online_completion
@@ -49,24 +48,6 @@ GLOBAL_CHAT_PROFILE = AiAgentExecutionProfile(
     python_retries=4,
     user_input_tool=True,
 )
-
-NATIVE_INSTRUCTIONS = """## 工具与执行
-- 以当前工具及 Schema 为准。缺少能力时用 search_tools 的 queries 数组一次列出需要的工具全名，未知名称才按关键词搜，不重复已发现的工具。只调用已提供的能力，禁访问宿主、数据库或外网。
-- 普通业务查询用 business_data_catalog 一次查相关资源，根据 parameter_hints 调 business_data_read，已知资源和参数时直接读。先查同域详情，跨域需有实际关联。按 available_fields 用 fields 或 path 展开，沿 next_offset 翻页。若 limited=true 且无下一页，按 notice 缩小字段后补读。报告未找到前检查检索字段、实际取值路径、过滤条件和分页，缺字段不能当零值或无记录。
-- 当前状态查业务数据，先前执行看原生历史回执。复用目标、版本仍有效的事实。执行前拒绝表示未执行，超时先核实，已存在的值不能证明由你写入。
-- 优先直接调用业务工具，即在回复中发出同名工具调用。首次取数、读图、保存和复核都可直接做，批量操作直接传多项。独立读取可在同一响应并列调用。无需为了暂存变量、转交参数、取一个字段或原样返回结果写脚本。
-- 需要循环分页、跨表关联、计算或压缩大量结果时可选 run_code。可把相关处理合并，需判断、审批或补资料时再返回。后续操作仍可直接调用工具。
-- 同一草稿串行写，沿用最新 updated_at，版本冲突重读。多次写入不构成事务。每次检查 ok、错误及实际字段，不用空列表或默认值掩盖失败。只重试确认未生效且已修正的部分，不重放成功或结果未知的写入。
-- 选用 Python 时仅支持部分标准库。TypedDict 用固定键，按签名声明列表，可空值先检查。不要对布尔值求和，不用 next(生成器)、typing.cast 或 json.dumps。独立读取可用 asyncio.gather，并发至多 8 个。末行用表达式返回汇总，结合 failed_call_count 和 failure_samples 核实。变量仅本轮有效，用户答复后按回执续办。
-- 审批和长任务在脚本外直接调用，遵守服务端审批，禁止代批。用户取消立即停止。后台任务按回执恢复，不反复提交或轮询。
-- 执行确需用户提供资料或决定时，先做完独立事项，简报进展和受阻范围，再合并调用一次 request_user_input。结合 required_inputs、needs_confirmation 提出能区分对象和缺口的问题，可附选项。纯查询、排除项和已批准事项不弹卡片。"""
-
-
-GLOBAL_RESPONSE_INSTRUCTIONS = """## 与用户沟通
-- 默认用中文。新任务需要工具时，在第一个工具调用（含 search_tools、run_code）前用一句简短正文说明目标和下一步，随即执行。纯文字问题直接回答。只更新有意义的进展、阻塞或范围变化，恢复时不重复开场。
-- 最终先给结果或核心判断，再补必要依据和限制。简单追问简短回答，复杂问题按需展开。用名称、款式、规格或卖家 SKU 区分对象，内部 ID 不能冒充业务编码。除非用户需要技术诊断，省略工具名、原始字段、日志和调用过程。
-- 批量汇报总数、实际完成数和异常范围，合并同类问题并指出受影响对象。保留会影响使用的时效、推断、未核实及未知结果，别把部分进展说成全部完成。只提与本轮有关的发现，不套模板，不重复计划或例行邀请继续。"""
-
 
 def _is_user_input_only_deferred(requests: DeferredToolRequests) -> bool:
     """仅等待用户回答 request_user_input 时，用户回复开启新的人类交互回合，不沿用上一回合额度残余。"""
@@ -135,14 +116,10 @@ class GlobalAgentChatService:
 
     def instruction_sections(self) -> dict[str, str]:
         """先给目标与判断方法，再装配执行契约、领域规则、个人偏好和答复要求。"""
-        pair = load_ai_use_case_prompt_pair(GLOBAL_CHAT_USE_CASE_ID)
-        return {
-            'business': str(pair.get("system") or ""),
-            'execution': NATIVE_INSTRUCTIONS,
-            'system': load_system_agent_instructions(),
-            'user': load_user_agent_instructions(self.app_dir),
-            'response': GLOBAL_RESPONSE_INSTRUCTIONS,
-        }
+        return load_instruction_sections(
+            user=load_user_agent_instructions(self.app_dir),
+            tool_names=GLOBAL_CHAT_TOOL_NAMES,
+        )
 
     def instructions(self) -> str:
         return "\n\n".join(filter(None, self.instruction_sections().values()))

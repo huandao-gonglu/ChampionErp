@@ -187,7 +187,8 @@ def test_sku_packing_uses_the_shared_strategy_without_image_protocol():
         assert schema[key]["anyOf"][0]["enum"] == list(get_args(contract))
     assert set(get_args(PackageMode)).isdisjoint(get_args(PackagingProfile))
     for path in (
-        "assets/systemAgents.md", "runtime_units/image_capabilities.py", "runtime_units/sku_image_readings.py",
+        "assets/systemAgents.md", *(ROOT / "erp_web/assets/prompts/global_chat").glob("*.md"),
+        "runtime_units/image_capabilities.py", "runtime_units/sku_image_readings.py",
         "runtime_units/product_write_capabilities.py", "runtime_units/package_estimate_capabilities.py",
         "stores/product_store.py",
     ):

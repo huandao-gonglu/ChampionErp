@@ -252,6 +252,7 @@ INTERNAL_ONLY_CAPABILITIES = frozenset[str](
 )
 
 GLOBAL_CHAT_TOOLSET_ID = "global.chat"
+GLOBAL_CHAT_TOOL_NAMES = GLOBAL_CHAT_CAPABILITIES | _WRITE_CAPABILITIES
 
 
 def application_capability_permissions() -> frozenset[str]:
@@ -305,7 +306,7 @@ def bind_global_chat_toolset(
     validate_capability_exposure()
     return APPLICATION_CAPABILITY_CATALOG.bind(
         toolset_id=GLOBAL_CHAT_TOOLSET_ID,
-        allowed_tools=sorted(GLOBAL_CHAT_CAPABILITIES | _WRITE_CAPABILITIES),
+        allowed_tools=sorted(GLOBAL_CHAT_TOOL_NAMES),
         scope=scope,
         declared_permissions=declared_permissions,
         allow_write=True,
@@ -323,6 +324,7 @@ __all__ = [
     "DRAFT_WRITE_CAPABILITIES",
     "GLOBAL_CHAT_CAPABILITIES",
     "GLOBAL_CHAT_TOOLSET_ID",
+    "GLOBAL_CHAT_TOOL_NAMES",
     "_WRITE_CAPABILITIES",
     "IMAGE_CAPABILITIES",
     "INTERNAL_ONLY_CAPABILITIES",

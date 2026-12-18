@@ -1,6 +1,8 @@
 """用户偏好跨对话加载与系统规则隔离。"""
 
 import asyncio
+import json
+import shutil
 
 import pytest
 from pydantic_ai.messages import UserPromptPart
@@ -11,8 +13,59 @@ from erp_web.services.user_agents import (
     load_user_agent_instructions,
 )
 from erp_web.schemas.agent_instructions import MAX_USER_AGENTS_BYTES
-from erp_web.services.agent_instructions import load_system_agent_instructions
+from erp_web.ai_capability_composition import GLOBAL_CHAT_TOOL_NAMES
+from erp_web.services import agent_instructions, ai_prompt_templates
 from tests.test_native_agent_integration import CONVERSATION, body, service
+
+
+def sections_for_test(user=""):
+    return agent_instructions.load_instruction_sections(user=user, tool_names=GLOBAL_CHAT_TOOL_NAMES)
+
+
+@pytest.fixture
+def prompt_package(tmp_path, monkeypatch):
+    assets = tmp_path / "assets"
+    root = agent_instructions._ASSETS
+    shutil.copytree(root / "prompts", assets / "prompts")
+    shutil.copyfile(root / "systemAgents.md", assets / "systemAgents.md")
+    monkeypatch.setattr(agent_instructions, "_ASSETS", assets)
+    monkeypatch.setattr(ai_prompt_templates, "SYSTEM_PROMPT_DIR", assets / "prompts")
+    return assets / "prompts" / "global_chat"
+
+
+def test_domain_manifest_has_exactly_one_owner_for_each_resource(prompt_package, monkeypatch):
+    modules = agent_instructions.DOMAIN_MODULES
+    names = {"execution", *modules, "response"}
+    assert names == {p.stem for p in prompt_package.glob("*.md")}
+    marker = "我的参数 {input_text} 和 {{tool:unknown}}"
+    result = sections_for_test(marker)
+    assert result["user"] == marker
+    assert "{{tool:" not in "".join(text for key, text in result.items() if key != "user")
+    for keys in ((*modules, modules[0]), ("response",), ("../escape",)):
+        monkeypatch.setattr(agent_instructions, "DOMAIN_MODULES", keys)
+        with pytest.raises(ValueError, match="重复或无效"):
+            sections_for_test()
+
+
+@pytest.mark.parametrize("value", [None, " ", "{{tool:product_save}}", "{{tool:missing}}", "{$message}", "{name}", "{{tool:}}"])
+def test_broken_module_prevents_run(prompt_package, value):
+    path = prompt_package / "drafts.md"
+    if value is None:
+        path.unlink()
+    else:
+        path.write_text(value, encoding="utf-8")
+    with pytest.raises(ValueError, match="drafts.md"):
+        sections_for_test()
+
+
+@pytest.mark.parametrize(("key", "value"), [("user", "{$unknown}"), ("user", "{$input_text}{$input_text}"), ("system", "{input_text}")])
+def test_chat_template_has_one_input_and_no_system_variables(prompt_package, key, value):
+    path = prompt_package.with_suffix(".json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[key] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="global_chat.json"):
+        sections_for_test()
 
 
 def write_memory(app_dir, text):
@@ -38,7 +91,7 @@ def test_instance_copies_cannot_override_system_rules(tmp_path):
     (tmp_path / "config").mkdir()
     for name in ("agents.md", "systemAgents.md"):
         (tmp_path / "config" / name).write_text("实例旧规则标记", encoding="utf-8")
-    instructions = load_system_agent_instructions()
+    instructions = sections_for_test()["system"]
     assert "实例旧规则标记" not in instructions
     assert "买家沟通" in instructions and "系统级" in instructions
 
@@ -68,7 +121,7 @@ def test_native_run_uses_current_system_prompts_and_ignores_legacy_copies(tmp_pa
 
 def test_dimension_rules_distinguish_color_labels_from_measurement_conflicts():
     """色名差异的处理仅适用于尺寸和重量，真实冲突仍需逐字段核实。"""
-    rules = load_system_agent_instructions().partition("## 商品事实与包装")[2].partition("\n## ")[0]
+    rules = sections_for_test()["system"].partition("## 商品事实与包装")[2].partition("\n## ")[0]
     assert "“红色”和“深红”" in rules and "不因此额外精读、提示异常或询问" in rules
     assert "图上色名与实拍明显不符" in rules and "无需用户确认色名" in rules
     assert "不得据此修改 SKU 名称、颜色属性或图片绑定" in rules
@@ -77,7 +130,7 @@ def test_dimension_rules_distinguish_color_labels_from_measurement_conflicts():
 
 def test_draft_dimension_completion_includes_estimates_within_user_scope():
     """处理尺寸重量默认推进到运费试算和送审，查询和限制来源时遵守用户范围。"""
-    rules = load_system_agent_instructions().partition("## 商品事实与包装")[2].partition("\n## ")[0]
+    rules = sections_for_test()["system"].partition("## 商品事实与包装")[2].partition("\n## ")[0]
     assert "主动估算缺失的发货包装尺寸和毛重" in rules
     assert "只问现状时只读不写" in rules and "仅按原始标注或禁止估算时不估算" in rules
     assert "归属未明的标注不得写成商品事实" in rules and "作为包装估算参考" in rules

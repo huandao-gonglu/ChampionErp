@@ -643,6 +643,28 @@ def test_resume_after_drain_timeout_uses_staged_build(tmp_path, monkeypatch, des
     assert json.loads((tmp_path / 'release.json').read_text())['status'] == 'complete'
 
 
+def test_server_package_can_assemble_global_chat_instructions(tmp_path, monkeypatch):
+    """只用服务器发布清单选中的提示词装配，漏发任一模块都会失败。"""
+    import shutil
+
+    from erp_web.ai_capability_composition import GLOBAL_CHAT_TOOL_NAMES
+    from erp_web.services import agent_instructions, ai_prompt_templates
+
+    root = release.ROOT
+    assets = root / "erp_web/assets"
+    files = [assets / "systemAgents.md", *(assets / "prompts").rglob("*")]
+    tracked = [p.relative_to(root).as_posix() for p in files if p.is_file()]
+    for name in release.select_server_files(tracked):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, tmp_path / name)
+    kwargs = dict(user="", tool_names=GLOBAL_CHAT_TOOL_NAMES)
+    original = agent_instructions.load_instruction_sections(**kwargs)
+    shipped = tmp_path / "erp_web/assets"
+    monkeypatch.setattr(agent_instructions, "_ASSETS", shipped)
+    monkeypatch.setattr(ai_prompt_templates, "SYSTEM_PROMPT_DIR", shipped / "prompts")
+    assert agent_instructions.load_instruction_sections(**kwargs) == original
+
+
 def test_select_server_files_excludes_non_runtime_directories():
     tracked = [
         'erp_web/server.py',
