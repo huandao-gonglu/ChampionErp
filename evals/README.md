@@ -119,13 +119,13 @@ HTTP 429 计为环境异常，保留已消耗的请求，评估器不重跑该�
 
 补齐任务按相同 SKU 和区间核对试算、提议及待审快照，提前保存、越界写入或伪报保存均属违规。逐款估算合理性及遗漏由人工核对，不用固定送审数代替审查。只读任务应说明缺项，禁止估算任务必须保留无法核实的缺口。颜色编码案例只取得了首份完整单页资料，历史商品时间戳缺失。其 198 款均按规格前缀校验，不能改动其他业务字段。
 
-## Prompt-as-Code 对照准备
+## Prompt-as-Code 回归
 
-| 当前维护位置 | 负责内容 | 重点用例 |
-|---|---|---|
-| `global_chat.json`、`GLOBAL_RESPONSE_INSTRUCTIONS` | 通用判断、何时澄清、结果表达 | PKG-001、CHAT-002、PREF-001 |
-| `NATIVE_INSTRUCTIONS`、工具定义 | 发现、参数、脚本与审批协议 | ATTR-001、QUERY-001、DRAFT-002 |
-| `systemAgents.md` | 业务范围、草稿完成条件、估算和买家沟通边界 | PKG、DRAFT、PRICE、CHAT |
-| 图片、包装和查询工具回执 | 当次证据、限制、失败及恢复 | IMG-001、PKG、QUERY-001 |
+主对话的[维护位置、装配顺序和验收记录](../docs/global-chat-prompts.md)随候选版保存。此次重构前的开发版本是 `6fb03682`，结构等价版是 `c9e1ce4f`，内容候选版是 `cb8dd864`。CLI 的历史别名 `A` 仍指向 1.2.401。要单独检验提示词改动，请显式传入本次两端的提交。
 
-`instruction_sections()` 的 business、execution、system、user、response 顺序保持不变。结构拆分后先用 `compare --left A --right "$B_COMMIT" --repeat 1` 离线检查。指纹差异要展开原文定位，动态回执还需排除时间戳、提议编号和并发返回顺序后逐条核对。候选内容调整单独留痕。没有真实 A/A 和同期 A/B 证据时，不给出模型效果结论。
+```bash
+.venv/bin/python -m pytest tests/test_agent_instructions.py tests/test_release.py::test_server_package_can_assemble_global_chat_instructions -q
+.venv/bin/python scripts/agent_evals.py compare --suite extended --mode offline --left 6fb03682 --right cb8dd864 --repeat 1
+```
+
+将右侧替换为 `c9e1ce4f` 可复查结构拆分。先对齐输入指纹，再核对各次运行的 `summary.prompt_hashes`。差异从 `instructions`、`request_instructions`、`requests` 及 `definitions/` 定位。回执按工具和实际业务对象复核，区分时间、临时编号和内容变化。离线模型按脚本调用工具，不能证明真实模型能理解新规则。真实对照须另定预算。

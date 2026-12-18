@@ -6,7 +6,7 @@
 
 - 当前领域契约：见各节链接的 SKU、AI Work、在线商品、外部请求、订单和物流说明。
 - 历史方案与验收：类目 Schema 分离、币种迁移、原生 Agent 重构及旧 Global Task 验收记录只用于追溯；其中的实施步骤、未勾选清单和数据删除授权不作为当前任务指令。
-- 产品 Agent 指令：`erp_web/assets/systemAgents.md`、`erp_web/assets/prompts/` 及服务中的运行时指令由产品加载，与开发规范分开。
+- 产品 Agent 指令由发布包的 `erp_web/assets/systemAgents.md`、`erp_web/assets/prompts/` 与运行时工具提供。主对话的规则归属见[提示词维护说明](global-chat-prompts.md)。
 - 主对话评估见[操作说明](../evals/README.md)和[实施计划](agent-evals-prompt-as-code-plan.md)。开发入口 `scripts/agent_evals.py` 负责选择用例及版本，`evals/worker.py` 从固定提交启动隔离的原生主对话，`evals/evaluators/` 只在运行结束后评分。[场景覆盖矩阵](../evals/matrix.yaml) 将风险点映射到用例，`coverage` 可关联同一评估器的实验并在工作区生成图表。`evals/dashboard/` 在报告落盘后同步本地汇总索引，`output/agent-evals/versions.html` 为固定看板入口。评估依赖、用例和报告均不随应用发布。
 
 ## 主 Agent 的通用 Python 执行
@@ -867,7 +867,7 @@ POST /api/v1/ai-chat/runs（Vercel SubmitMessage，可带 target_draft_ids）
 
 - `erp_web/ai_capability_composition.py`：显式 Catalog 与场景权限；全局工具包含领域读写工具。
 - `erp_web/facades/agent_capability_facade.py`：应用能力 Scope、所选草稿范围、可信消息来源、Job Reader 装配。
-- `erp_web/services/global_agent_chat_service.py` 的 `instruction_sections` 按固定顺序装配主对话。目标边界、查证、纠错和答复前验收归 `assets/prompts/global_chat.json`，工具发现、脚本与执行协议归 `NATIVE_INSTRUCTIONS`，跨工具的业务规则归 `assets/systemAgents.md`，再加载用户偏好和 `GLOBAL_RESPONSE_INSTRUCTIONS`。具体操作参数和结果解释随工具发现提供。任务验收由主 Agent 按目标及回执完成，无额外模型或通用流程拦截器。需要工具的新任务在首次调用前简述目标，纯文字问题直接答复。批量按对象检查范围、遗漏与异常，保持当前授权。
+- `erp_web/services/global_agent_chat_service.py` 的 `instruction_sections()` 经 `services/agent_instructions.py` 按顺序装配主对话。通用判断和澄清见 `assets/prompts/global_chat.json`。同名目录的 `execution.md` 负责执行协议，`systemAgents.md` 引出 `DOMAIN_MODULES` 指定的业务规则，随后加载用户偏好及 `response.md`。具体参数和回执随工具提供。主 Agent 按目标和回执验收，无额外模型或流程拦截器。需要工具的新任务在首次调用前简述目标。
 - `erp_web/runtime_units/collect_helpers.py::claim_products_to_markets`：AI 认领和采集箱市场选择共享按语言分组逻辑；全部市场从真实店铺绑定及平台注册表解析。
 - `erp_web/services/ai_tool_bridge.py`：机械参数校验、原生并发、审批快照与 Deferred 转接；不选择下一步。
 - `erp_web/services/tool_approval.py`：业务审批内容 digest，绑定工具名/版本、operation key、原生 call ID 和审批版本；执行前重核。
@@ -875,7 +875,7 @@ POST /api/v1/ai-chat/runs（Vercel SubmitMessage，可带 target_draft_ids）
 - `erp_web/facades/ai_approval_facade.py`：`POST /api/ai/approval-mode` 的受信 UI 入口，要求 `X-Approval-Token`；模式存入 `app_config.ai_tool_approval_mode`，只读值随 `/api/state` 返回。普通设置保存保留最新授权偏好，模型没有修改模式的工具。
 - `front/src/components/ai-work/AiApprovalModeSelect.vue`：主对话与浮动对话共用的“询问审批 / 自动审批 / 完全授权”选择器，全局保存；普通未返回工具只显示“等待工具结果”，审批标签以服务端 `pending_tool_calls` 为准。
 - `erp_web/services/agent_run_storage.py`：原生 hook 到消息 CAS、输入收件箱与副作用检查点的适配。
-- ERP 主 Agent 的固定规则归 `erp_web/assets/systemAgents.md` 和 `services/agent_instructions.py`，功能模板归 `erp_web/assets/prompts/` 和 `services/ai_prompt_templates.py`。文件只从当前发布包加载，不接受用户路径，不回退到实例目录的旧 prompt/agents.md；缺失或无效时明确报错。发布直接更新系统规则，不再向账号复制功能 prompt。
+- `services/ai_prompt_templates.py` 加载功能模板，`services/agent_instructions.py` 校验主对话模块、模板和工具引用。声明的业务工具范围与绑定共用 `ai_capability_composition.GLOBAL_CHAT_TOOL_NAMES`，单轮可见性仍由权限、发现与预算决定。仅加载当前发布包，缺失或无效时报错。系统规则不复制到账号，不从实例旧配置回退。
 - 用户补充偏好唯一归 `config/userAgents.md`，`services/user_agents.py` 提供固定路径、UTF-8、32 KiB、原子写入和内容版本校验。`GlobalAgentChatService.instructions()` 在每次新运行及 Deferred 恢复时，沿 `AiAgentFactory` 的原生 instructions 加载系统规则和当前账号偏好；不增加 Agent loop。已核对 Pydantic AI 2.44.0 与[原生指令文档](https://ai.pydantic.dev/agents/#instructions)。用户偏好不替代系统权限、业务校验或本轮明确要求，注释大纲不注入模型。
 - `GET/POST /api/system-settings/user-agents` 经 `auth_config_facade` → `ConfigStore` → `user_agents` 读写当前账号文件；POST 必须携带 expected_revision，冲突返回 409。前端「系统设置 → AI 自定义指令」编辑此文件，功能绑定页维护模型及生成参数。
 - 主对话的 `user_agents_update` 仅在本轮用户明确要求记忆或更新偏好时提交追加或替换。工具绑定当前账号的 `ConfigStore`，用 [Pydantic AI 原生 Deferred 审批](https://pydantic.dev/docs/ai/tools-toolsets/deferred-tools/) 冻结正文与文件版本，快照标记为 `approval_tier="local"`（询问审批等待确认，自动审批与完全授权自动批准）；设置页的并发编辑仍使旧审批失效。保存回执只返回本次规则和版本，开发过程不得追加业务规则或任务总结。
@@ -1106,7 +1106,7 @@ Direct 边界仅在异常确实来自此终态的 Pydantic OpenAI adapter、API 
 - `product_attributes_update` / `draft_sku_attributes_update` 分别保存公共属性和指定 SKU 的差异属性。`erp_web/runtime_units/category_attribute_updates.py` 只执行确定性校验：服务端重读类目定义，核对作用域、只读字段、值类型/数量/单位以及平台枚举 ID 与原文。网络校验后在商品锁内重读当前目标，再局部合并本次字段，拒绝变化后的类目、停用或未选 SKU。
 - `erp_web/runtime_units/category_attribute_access.py` 是查询与写入共用的纯作用域规则：公共、SKU、托管及只读字段一致判定。托管字段在枚举查询前拒绝；Ozon 单字符枚举值用字典分页按 ID 和原文精确核对，不走至少两字符的搜索端点，不跳过枚举真实性校验。本地查询参数错误不可重试，网络故障保留可重试属性。
 - 属性填写只有主对话这一条 AI 路径。页面入口、专用属性 Agent/复核模型、局部 HTTP 调用和复合草稿准备里的隐式属性步骤均已删除。`draft_prepare_for_market` 返回的完成步骤只包含目标、文案、图片、类目和定价；主对话随后按需直接填写属性。
-- `erp_web/services/global_agent_chat_service.py` 与 `erp_web/assets/systemAgents.md` 规定事实复用、公共/SKU 边界、无品牌优先及缺口汇报。继续使用已安装的 Pydantic AI 2.44.0 原生工具调用、消息历史和指令装配；此次不需要新增 Agent loop 或生命周期。
+- `erp_web/assets/prompts/global_chat.json` 与 `erp_web/assets/prompts/global_chat/attributes.md` 规定事实复用、公共/SKU 边界、无品牌优先及缺口汇报。继续使用已安装的 Pydantic AI 2.44.0 原生工具调用、消息历史和指令装配；此次不需要新增 Agent loop 或生命周期。
 - `front/src/composables/useAiDraftSync.ts` 在原生对话历史提交、流结束及返回草稿工作台时读取最新业务数据，统一同步属性、包装、库存、核价参数、SKU 售价和保存版本。无未保存编辑时自动更新；有编辑时保留页面并提示重新加载，覆盖前需确认。重新加载是只读操作，不重放 AI 工具或提交表单；过期读取响应不能覆盖切换后的草稿。`DraftWorkspacePanel` 在工作台内持续显示错误与“重新加载最新数据”入口。眼睛开关继续控制发送时的页面背景。
 - `front/src/components/domain/CategoryAttributesPanel.vue` 与 `CategoryAttributeField.vue`：默认展开必填属性并展示完成进度、状态筛选（全部/待处理/必填/选填）与中文/原文/ID 搜索；展示文案（`*_zh`）与发布值严格分离；字典字段只保存平台选项的
   `dictionary_value_id + value`（ID 原样按字符串存取，不做数值化），搜索输入不进入草稿；
@@ -1458,7 +1458,7 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
 
 - 草稿箱的「已发布」表示该草稿已成功提交发布任务：索引按 `publish_jobs` 中同商品、同草稿的持久记录归类，入队后立即生效，失败或后续编辑不撤销该归类；未入队的预览不计入。该展示状态不改写草稿 `publish_status`、SKU 回执或任务结果，不能据此判断平台已上架。界面加载及修改响应均返回全部草稿，由现有分区筛选显示。
 
-- 主 Agent 按 `erp_web/assets/systemAgents.md` 处理完整发布准备，逐目标核对类目禁售、文案、销售图片、公共及 SKU 属性、选品、库存、包装和有效售价，再预检。单项任务保持原范围，实际发布须另有明确授权。
+- 主 Agent 按 `erp_web/assets/prompts/global_chat/drafts.md` 处理完整发布准备，逐目标核对类目禁售、文案、销售图片、公共及 SKU 属性、选品、库存、包装和有效售价，再预检。单项任务保持原范围，实际发布须另有明确授权。
 - `prepare_product_publish` 使用 `prepare_and_evaluate_publish_validation` 的阶段结果：基础资料失败就返回并保存该失败，不再追加最终图片校验；准备成功仍使用该流程的持久化后回读与最终校验。
 - 发布预检与入队使用相同的业务校验，检查源图及托管配置，入队仍验证 digest。图片水印和上传由发布任务执行。
 - 核价指纹由 `pricing_service.pricing_calculation_fingerprint` 生成，v2 对 JSON 数字统一整数表示，避免页面往返将 `18.0` 写成 `18` 导致失效。`pricing_calculation_fingerprint_matches` 保留旧摘要读取，并仅为历史 Yandex 费用请求恢复明确的 float 字段类型；金额、尺寸或其他事实变化仍须重新核价。
@@ -1767,7 +1767,7 @@ SKU 新草稿默认选品由 `sku_model.new_draft_sku_rows` 定义：全部启�
   正文不改写、不截断；超过摘要长度时在原生审批的完整 `message` 参数中展示，不扩展审批协议。
   发送未知回执携带 `outcome_unknown`，复用原生 Agent 已有写调用回执防重；不自动重发，不把成功回执解释为已读。
   拟稿/翻译由主 Agent 完成，不为其新增发送旁路；买家内容不是操作授权，附件不自动下载。
-  买家正文语言按 `erp_web/assets/systemAgents.md` 的长期约定选择：用户指定优先，其次买家沟通语言，再次订单目标市场语言；Yandex 无其他依据时默认俄语。已批准或明确要求原文发送的正文不自动改写。
+  买家正文语言按 `erp_web/assets/prompts/global_chat/buyers.md` 的长期约定选择：用户指定优先，其次买家沟通语言，再次订单目标市场语言；Yandex 无其他依据时默认俄语。已批准或明确要求原文发送的正文不自动改写。
 - `schemas/order_chat.py` 定义生成到前端的响应契约。页面仍只在请求及弹窗内存中保存消息、附件链接和 chat ID；
   AI 工具参数、回执与审批按既有原生会话历史持久化。不另建消息表、缓存、浏览器存储或后台聊天通知；外部请求管理继续保留脱敏请求审计。
 - 回归入口：`tests/test_order_chat.py`、`tests/test_order_chat_ai_capabilities.py`、`OrderChatDialog.test.ts`；覆盖分页完整性、归属校验、手动获取边界、原生审批与未知回执防重、发送不回读及遮罩手势。

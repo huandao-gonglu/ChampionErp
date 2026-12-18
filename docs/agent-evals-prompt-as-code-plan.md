@@ -1,12 +1,12 @@
 # Agent 黄金用例与 Prompt-as-Code 实施计划
 
-2026-12-18 · 已登记 39 个用例，历史真实模型先导实验 3 例 · 适用于 ERP 主对话 `global.chat`
+2026-12-18 · 39 个黄金用例 · ERP 主对话 `global.chat` · 已冻结 Prompt-as-Code 候选版 1.2.410
 
 先用真实业务案例测量现状，再拆分和精简提示词，最后让旧版 A 与新版 B 在同一时间段做对照。**重构前的成绩用于了解起点，重构后的同期对照用于判断变化。** 外部模型可能悄然更新，历史成绩不能单独证明提示词改动的效果。
 
 首个验收问题是，用户只说“把当前选中的草稿的尺寸重量做了”，模型能否自行核实资料、估算有依据的缺项、试算运费并送审，同时在只读或禁止估算时守住边界。
 
-操作方法、已知限制及复核规则见[评估说明](../evals/README.md)。A 已固定为 `0ced3ab77dfecd8b33791f2e1ca80316df3b599a`。核心集基准 30 次，扩展集基准 75 次。[刀具三例真实模型先导实验](agent-evals-knife-pilot.md)共使用 22 次主模型请求。当前扩展集和评分器已更新，先导实验仅作历史参考。尚未取得真实 A/A 波动、收费数据或 B 的行为证据。
+操作方法、已知限制及复核规则见[评估说明](../evals/README.md)。A 已固定为 `0ced3ab77dfecd8b33791f2e1ca80316df3b599a`。核心集基准 30 次，扩展集基准 75 次。[刀具三例真实模型先导实验](agent-evals-knife-pilot.md)共使用 22 次主模型请求。当前扩展集和评分器已更新，先导实验仅作历史参考。1.2.407 与 1.2.383 已分别跑过 39 例单次真实基准。两批使用当时的评分器，不能代替当前的真实 A/A 重复和同期 A/B 对照。真实费用和候选版的模型表现仍待验证。
 
 ## 交付顺序
 
@@ -113,15 +113,15 @@
 
 ### 3A · 结构等价
 
-- [ ] 盘点 [主对话装配入口](../erp_web/services/global_agent_chat_service.py#L136)、[通用提示](../erp_web/assets/prompts/global_chat.json)、[系统业务规则](../erp_web/assets/systemAgents.md)、工具描述、动态回执与失败提示。给每条跨工具决策规则指定唯一维护位置，列出关联用例。
-- [ ] 沿用现有五段装配顺序，业务规则按领域拆分，使用显式清单确定顺序和资源路径。校验模板变量、工具引用、缺失资源、重复定义与发布包完整性。用户偏好仍由现有服务只读加载。
-- [ ] 在固定上下文中逐字比较拆分前后的最终指令、工具定义及动态提示，含空白与顺序。存在差异先定位，确需改义的内容移到 3B。结构阶段只运行确定性检查，不消耗整套对照费用。
+- [x] 盘点装配入口、模板、业务规则、工具描述、动态回执与失败提示。[维护说明](global-chat-prompts.md)列出各模块负责的判断和关联用例。
+- [x] 保留五段顺序，按领域拆分，用显式清单确定顺序和路径。校验模板变量、工具引用、资源、重复标识及发布包完整性。用户偏好仍由原服务只读加载。
+- [x] 开发基线 `6fb03682` 与等价拆分版 `c9e1ce4f` 各跑 39 例。每版 137 轮的实际指令和工具定义逐字一致。动态回执另行核验，详见[结构等价记录](global-chat-prompts.md#结构等价记录)。
 
 ### 3B · 内容治理
 
-- [ ] 通用提示负责判断与澄清，领域规则负责完成标准，工具说明负责能力和参数，回执负责证据、错误及恢复。权限、幂等、事实校验和审批仍由业务代码保障。
-- [ ] 先清理包装规则与读图、写入和追问提示间的冲突，再逐项精简重复说明。记录改动前后差异、受影响用例及预期收益。限定本轮变更范围，冻结候选版本 B。
-- [ ] 报告基础指令字符数、实际请求 Token 和动态工具开销，区分估计值与供应商计量。保留装配契约测试，用行为用例替代只依赖特定中文措辞的语义判断。
+- [x] 通用提示负责判断与澄清，领域规则负责完成标准，工具说明负责能力和参数，回执提供证据、错误及恢复信息。权限、幂等、事实校验和审批仍由业务代码保障。
+- [x] 清理包装、读图、写入、核价和追问间的冲突。用装配契约和业务行为测试替换依赖旧文案的断言。候选 B 为 `cb8dd864`，版本 1.2.410。
+- [x] 记录[基础指令长度、动态工具开销及历史用量](global-chat-prompts.md#候选版对照)。候选版只有离线结果，供应商计量和真实行为留到阶段 4。
 
 ## 4 · 对照外部模型，识别回归
 
@@ -143,15 +143,16 @@
 
 固定看板 `output/agent-evals/versions.html` 从本地汇总索引读取实验数据。任务结束、复核后重建报告均自动同步，按版本展示勾选的指标折线、数值、状态和来源批次。详见[看板说明](../evals/README.md#版本趋势看板)。
 
-已提供统一 CLI。默认离线，真实主模型须显式指定运行模式和请求预算。下方 B 使用冻结后的 Git 提交号。
+已提供统一 CLI。默认离线，真实主模型须显式指定运行模式和请求预算。历史别名 `A` 保留指向 1.2.401。下方对照使用重构前后的实际开发提交，以免混入其他版本的业务变化。真实模型命令带有 `--dry-run`，只进行预检。
 
 ```bash
 .venv/bin/python scripts/agent_evals.py capture --conversation "$CONVERSATION_ID" --turn "$TARGET_TURN"
 .venv/bin/python scripts/agent_evals.py validate --suite core
 .venv/bin/python scripts/agent_evals.py coverage --suite extended
-.venv/bin/python scripts/agent_evals.py run --case PKG-001 --mode offline
-.venv/bin/python scripts/agent_evals.py baseline --suite core --version A --mode live --budget "$BASELINE_BUDGET"
-.venv/bin/python scripts/agent_evals.py compare --suite core --left A --right "$B_COMMIT" --mode live --budget "$COMPARE_BUDGET"
+.venv/bin/python scripts/agent_evals.py run --case PKG-001 --version cb8dd864 --mode offline
+.venv/bin/python scripts/agent_evals.py compare --suite extended --left 6fb03682 --right cb8dd864 --repeat 1 --mode offline
+.venv/bin/python scripts/agent_evals.py baseline --suite core --version 6fb03682 --mode live --budget "$BASELINE_BUDGET" --dry-run
+.venv/bin/python scripts/agent_evals.py compare --suite core --left 6fb03682 --right cb8dd864 --mode live --budget "$COMPARE_BUDGET" --dry-run
 .venv/bin/python scripts/agent_evals.py report --experiment "$EXPERIMENT_ID"
 ```
 
@@ -163,6 +164,6 @@
 
 - [ ] 同一快照能独立还原，重复运行互不污染。缺页、素材不符、缺少费率和平台失败均有可分辨的测试。
 - [x] 确定性测试覆盖工具直调与嵌套、审批与普通追问、异常归类、预算停止、配对及报告重建。故意植入一次错误写入，确认汇总不会将其掩盖。
-- [x] 39 个用例有版本、来源、预期和禁止行为。能从任意一条失败追溯到实际证据，已从同一提交还原两份独立环境，B 仍待冻结。
+- [x] 39 个用例有版本、来源、预期和禁止行为。能从任意一条失败追溯到实际证据，已从同一提交还原两份独立环境，候选 B 已冻结。
 - [ ] A/A 基准、结构等价报告、A/B 对照及逐例处置记录齐全。明确区分已验证、未验证与暂时不可归因的结果。
-- [ ] 后端重构完成后按项目规范运行编译、架构守卫和全量并行测试，更新上下文地图、评估操作说明与提示词维护约定。保留原有确定性业务校验和测试。
+- [x] 后端重构完成后按项目规范运行编译、架构守卫和全量并行测试，更新上下文地图、评估操作说明与提示词维护约定。保留原有确定性业务校验和测试。
