@@ -68,6 +68,22 @@ def test_color_option_is_not_an_unconditional_dimension_group():
     assert dimension_group_key({"bundle_components": [{"sku_id": "sku-0", "quantity": 2}]}) is None
 
 
+def test_measurement_from_bound_photo_preserves_variant_identity():
+    """同款近似色名不改变实际 SKU，写入的只有原图可证实的尺寸。"""
+    app, _, product = _setup()
+    before = product["sku_items"][1]
+    change = _change(1, {"length_cm": 16})
+    change["product_dimension_basis"] = "红色树纹碗原图标注 16 cm"
+    app.products.update_product_sku_facts(
+        _payload(product, change), image_readings={"img_1": {"length_cm": {Decimal("16")}}},
+    )
+    rows = app.db.load_product_model(product["product_id"])["sku_items"]
+    assert float(rows[1]["product_dimensions"]["length_cm"]) == 16
+    for key in ("name", "options", "image_asset_id"):
+        assert rows[1][key] == before[key]
+    assert rows[0]["product_dimensions"] == product["sku_items"][0]["product_dimensions"]
+
+
 def test_direct_and_grouped_evidence_roundtrip_and_partial_edit():
     app, _, product = _setup()
     dims = {"length_cm": 16, "height_cm": 7.5}

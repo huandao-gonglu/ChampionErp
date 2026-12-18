@@ -324,13 +324,10 @@ def _tile_tag(
 @ai_tool(
     name="product_image_read", permission="product.read", recovery_policy="retry_safe",
     description=(
-        "识图、读取图片文字、尺寸规格或商品外观。多 SKU 取尺寸重量首选 mode='measure'，传本页绑定原图 asset_ids（至多24），"
-        "按内容去重并行精读，measurements[asset_id].body 是可提交的本体字段，note 保留配置与原始标注，failed_asset_ids 只补查失败图。"
-        "传 product_id（可选 draft_id）列出原图，SKU 及组合子件原图会自动排在最前；"
-        "续答优先复用已读结果，仅补读缺失或已变更的原图。已知目标直接按 asset_id 精读。单规格或纯颜色变体也可精读未绑定的详情规格图，SKU_BODY 只含明确本体标注。"
-        "多规格详情图返回 SKU_MATCHES 时按款用 reference 保存对应本体边长，无需确认。"
-        "本款单件包装三边见 SKU_PACKAGE，保存时用 package_image_asset_id 引用。"
-        "仅在需要从多图中定位目标时用 mode='locate' 快筛，快筛不能作为精读依据。商品事实使用 source_only=true 的来源原图。"
+        "识图、读取图片文字、尺寸规格或商品外观。传 product_id（可选 draft_id）列原图，SKU 及组合子件优先。"
+        "商品事实取 source_only=true 的原图。mode='locate' 快筛定位，不提供精读证据。按 asset_id 精读单图。"
+        "mode='measure' 对至多 24 张绑定原图 asset_ids 去重并行精读，按图号返回 measurements 的本体字段 body 和标注 note，失败见 failed_asset_ids。"
+        "单规格或纯颜色变体详情图的 SKU_BODY 仅含明确本体标注。多规格详情图 SKU_MATCHES 给出逐款匹配的本体边长。SKU_PACKAGE 是单件包装三边标注。"
     ),
 )
 def product_image_read(
@@ -445,16 +442,12 @@ def product_image_read(
             )
             if matches:
                 text += (
-                    f"\n详情图本体标注已与逐款原始申报唯一对应。直接用 kind=reference 批量保存下列 sku_id 对应边长，"
-                    f"product_dimension_basis 写明图号 {item['id']} 及本款标注。无需确认，不补其他边或重量。"
+                    f"\n详情图 {item['id']} 的本体标注与逐款原始申报唯一对应，仅支持以下 sku_id 的匹配边长。"
                     f"\nSKU_MATCHES={json.dumps(matches, ensure_ascii=False)}"
                 )
             else:
                 text += (
-                    "\n\n该图未绑定具体款式，已精读，无需再用 measure。不能作为各款的 image 依据。"
-                    "仅当表中逐款明确对应时用 reference 保存对应字段，注明图号与完整型号。"
-                    "归属未明的标注不写成事实。补齐包装且用户未限制估算时，可结合型号、结构和装箱方式判断适用范围，"
-                    "作为包装估算参考，先估算有依据的缺失项。"
+                    "\n\n该详情图已精读，未绑定具体款式，也未取得逐款唯一匹配。不能用作各款的 image 依据。"
                 )
         evidence_key = ""
         if sku_original or spec_original:
@@ -514,7 +507,7 @@ def product_image_read(
             failed = [aid for aid in requested_ids if aid not in measured]
             return ProductImageReadResult(
                 product_id=request.product_id, images=[_to_choice(item) for item in locate_pool],
-                content=f"已核对 {len(measured)} 张绑定原图。按图号读取 measurements 中的 body 和 note，仅补查失败项。",
+                content=f"已核对 {len(measured)} 张绑定原图。逐图标注见 measurements，失败图见 failed_asset_ids。",
                 measurements=measured, scanned_asset_ids=list(measured), failed_asset_ids=failed,
             )
     else:

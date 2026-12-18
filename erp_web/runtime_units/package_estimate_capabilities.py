@@ -463,14 +463,10 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
     side_effect="none",
     version="1",
     description=(
-        "生成包装尺寸（cm）或毛重（kg）估算及纠正提议，不写入商品，返回 proposal_id 供 "
-        "draft_package_estimates_confirm 审批保存。用于包装缺口、拆装或折叠发货、纠正已有包装。即使已有本体尺寸也可估算。"
-        "先用 product_sku_facts_update 保存本体及适用的装箱策略，核对派生结果。独立估算按部件摆放和包装标注计算。"
-        "可直接提交单款或多款，同一估算适用的规格可合并到 groups。校验范围、版本、区间、按本次字段类型的缺失覆盖及本款已确认的刚性容量和适用的子件下限。"
-        "先复用可靠且适用的资料；证据不足或冲突时按需读图，数值模糊时精读，不要求读完所有关联图片。"
-        "basis 写明来源、原值单位、对应规格与包装假设。毛重下限须计入包材增量并大于已知净重。"
-        "不同规格仅在同一估算确实适用时分组；组合须说明数量、套叠/并排方式，组合毛重对原子子 SKU 估算由系统自动求和派生。"
-        "纠正已有值须 allow_overwrite=true，多字段时逐项填写 overwrite_reasons，毛重单独举证。核对 package_warnings 再送审。"
+        "生成包装尺寸（cm）或毛重（kg）的估算或纠正提议，返回短期 proposal_id，不写入商品。"
+        "支持单款或多款，同一区间和依据适用的规格可合并到 groups。校验范围、版本、区间、缺失覆盖、刚性容量和子件下限。"
+        "require_full_coverage=false 允许部分覆盖。basis 写明来源、原值单位、规格与包装假设，组合注明数量和排列。"
+        "组合毛重由原子子 SKU 派生。纠正已有值须 allow_overwrite=true，多字段逐项填写 overwrite_reasons。疑点见 package_warnings。"
     ),
 )
 def draft_package_estimates_propose(
@@ -545,9 +541,8 @@ def draft_package_estimates_propose(
     recovery_policy="manual",
     version="2",
     description=(
-        "提交由 draft_package_estimates_propose 生成的包装估算提议（只传 proposal_id）等待审批并写入商品资料。"
-        "审批框按组展示各规格尺寸/毛重区间、依据及已有值对比；审批通过后（询问审批需用户确认，自动审批或完全授权自动批准）服务端逐 SKU 保存"
-        "建议值、区间与依据；拒绝后按用户要求重新生成提议。不要用普通商品写工具保存推断。"
+        "只传 draft_package_estimates_propose 返回的 proposal_id，提交包装估算审批。"
+        "按组展示尺寸或毛重区间、依据和已有值。审批通过且商品版本一致时，服务端逐款保存建议值、区间与依据。"
     ),
 )
 def draft_package_estimates_confirm(

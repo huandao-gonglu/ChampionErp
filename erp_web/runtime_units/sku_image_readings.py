@@ -153,7 +153,6 @@ class SkuImageReadings:
                        for detail in cited for label in labels):
                 raise ValueError(
                     "未绑定详情图不能改用 reference 跨规格套填。规格表须逐款列明对应型号，依据中注明图号与完整型号。"
-                    "仅保存本款已核实的事实，有依据的包装估算另行提议。"
                 )
 
     def record(

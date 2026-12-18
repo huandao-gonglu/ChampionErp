@@ -660,7 +660,6 @@ def test_server_package_can_assemble_global_chat_instructions(tmp_path, monkeypa
     kwargs = dict(user="", tool_names=GLOBAL_CHAT_TOOL_NAMES)
     original = agent_instructions.load_instruction_sections(**kwargs)
     shipped = tmp_path / "erp_web/assets"
-    monkeypatch.setattr(agent_instructions, "_ASSETS", shipped)
     monkeypatch.setattr(ai_prompt_templates, "SYSTEM_PROMPT_DIR", shipped / "prompts")
     assert agent_instructions.load_instruction_sections(**kwargs) == original
 

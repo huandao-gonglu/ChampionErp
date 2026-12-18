@@ -83,9 +83,11 @@ def test_image_list_keeps_catalog_stable_and_shares_direct_description(tmp_path,
     assert [r.tool_name for r in receipts] == ["product_image_read"]
     assert receipts[0].content["product_id"] == product_id
     image = found["product_image_read"]
-    assert "多 SKU 取尺寸重量首选" in image.description
-    assert image.parameters_json_schema["properties"]["asset_ids"]["maxItems"] == 24
-    assert "多 SKU 取尺寸重量首选" not in catalog
+    params = image.parameters_json_schema["properties"]
+    assert {"list", "locate", "read", "measure"} <= set(params["mode"]["enum"])
+    assert params["asset_ids"]["maxItems"] == 24
+    assert "measurements" in image.description and "failed_asset_ids" in image.description
+    assert image.description.splitlines()[0] not in catalog
     assert "async def product_image_read(" in catalog and "ProductImageReadResult" in catalog
 
 

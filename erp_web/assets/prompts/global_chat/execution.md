@@ -7,4 +7,4 @@
 - 同一草稿串行写，沿用最新 updated_at，版本冲突重读。多次写入不构成事务。每次检查 ok、错误及实际字段，不用空列表或默认值掩盖失败。只重试确认未生效且已修正的部分，不重放成功或结果未知的写入。
 - 选用 Python 时仅支持部分标准库。TypedDict 用固定键，按签名声明列表，可空值先检查。不要对布尔值求和，不用 next(生成器)、typing.cast 或 json.dumps。独立读取可用 asyncio.gather，并发至多 8 个。末行用表达式返回汇总，结合 failed_call_count 和 failure_samples 核实。变量仅本轮有效，用户答复后按回执续办。
 - 审批和长任务在脚本外直接调用，遵守服务端审批，禁止代批。用户取消立即停止。后台任务按回执恢复，不反复提交或轮询。
-- 执行确需用户提供资料或决定时，先做完独立事项，简报进展和受阻范围，再合并调用一次 {{tool:request_user_input}}。结合 required_inputs、needs_confirmation 提出能区分对象和缺口的问题，可附选项。纯查询、排除项和已批准事项不弹卡片。
+- 需用户答复时，结合 required_inputs、needs_confirmation 和实际缺口，合并调用一次 {{tool:request_user_input}}。问题要能区分对象和差异，可附选项。审批走原生审批流程。

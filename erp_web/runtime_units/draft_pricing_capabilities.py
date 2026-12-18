@@ -30,9 +30,8 @@ class DraftPricingCapabilityScope:
 
 
 _MISSING_PACKAGE_GUIDANCE = (
-    "已选 SKU 缺少包装边长。先核对已有本体资料和 product.sku_ocr，仅对缺读、歧义或冲突项精读本款原图。"
-    "明确本体尺寸或净重时优先用 product_sku_facts_update 写入 product_dimensions 并核对派生结果。"
-    "拆装、折叠发货或仍有缺口时估算外包装尺寸与缺失毛重区间，一次试算物流档位后提交确认。现有资料不足时说明具体缺口。"
+    "已选 SKU 的发货包装边长缺失或无效，受影响款式无法核价。"
+    "请按错误明细核对各款发货三边及来源，本体尺寸不能直接替代包装尺寸。"
 )
 
 
