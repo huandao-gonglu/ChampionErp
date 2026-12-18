@@ -12,6 +12,7 @@ const { runtimeExecutable, startRuntime } = require('./runtime.cjs')
 const { normalizeBackendUrl, createAccountConnection } = require('./connection.cjs')
 const { registerLocalConfig } = require('./local-config.cjs')
 const { registerLicenseDirectory } = require('./licenses.cjs')
+const { LocalApi } = require('./local-api.cjs')
 const { SavedLogin, registerSavedLogin } = require('./saved-login.cjs')
 const { AccountSession, proxyBackendRequest } = require('./account-session.cjs')
 const { registerAlibabaAuthorization } = require('./alibaba-authorization.cjs')
@@ -252,7 +253,18 @@ function serveFrontend(req, res, requestUrl, frontendRoot) {
 
 async function connectAccount(backendBaseUrl) {
   const previous = desktopConnection
+  let localApi
+  if (accountSession.email) {
+    try {
+      localApi = new LocalApi(app.getPath('userData'), backendBaseUrl, accountSession.email, safeStorage,
+        (url, options) => electronSession.fromPartition('model-api').fetch(url, options))
+    } catch {
+      // 本机存储不可用时，仍保留其他桌面能力。
+      console.warn('无法初始化本机 API 设备信息。')
+    }
+  }
   const link = createAccountConnection(backendBaseUrl, runtime, {
+    connectOptions: { localApi },
     session: accountSession, client: desktopClient, onChange: notifyConnectionChanged,
     onUpdateAvailable: (info) => { updates?.notifyAvailable?.(info) },
   })
@@ -444,7 +456,10 @@ async function createWindow() {
     callback({ requestHeaders: details.requestHeaders })
   })
   registerSavedLogin({ ipcMain, win, url, vault, session: accountSession, defaultAuto: !app.isPackaged })
-  registerLocalConfig({ ipcMain, win, frontendUrl: url, runtime })
+  registerLocalConfig({ ipcMain, win, frontendUrl: url, runtime, configureApi: config => {
+    if (!desktopConnection || !accountSession.cookie) throw new Error('请先登录 ERP 桌面端。')
+    return desktopConnection.configureApi(config)
+  } })
   registerDesktopHandoff({ ipcMain, win, frontendUrl: url, pending: () => pendingHandoff,
     finish: id => { if (pendingHandoff === id) pendingHandoff = '' } })
   registerAlibabaAuthorization({ ipcMain, win, frontendUrl: url, app, shell })

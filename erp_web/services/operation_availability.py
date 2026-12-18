@@ -31,6 +31,13 @@ def model_platform_reason(config, use_case, *, desktop_reason=None, require_mode
             return str(exc)
         return ''
     if ai_model_config.model_connection_type(model) == ai_model_config.CONNECTION_TYPE_API:
+        if model.get("api_location") == "desktop":
+            from erp_web.context import get_context
+            from .desktop_connection_service import DesktopUnavailable
+            try:
+                get_context().desktop_connections.api_connection(model["api_device_id"])
+            except DesktopUnavailable as exc:
+                return str(exc)
         return ''
     spec = ai_model_config.AI_USE_CASES[use_case]
     label = spec['label']

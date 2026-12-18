@@ -18,6 +18,7 @@ interface ImportMeta {
 
 interface Window {
   championDesktop?: { localOperations?: boolean;
+    configureApi?: (config: { provider: string; base: string; key: string; persist: boolean }) => Promise<{ api_device_id: string; api_connection_id: string }>;
     pendingHandoff?: () => Promise<string>;
     finishHandoff?: (id: string) => Promise<void>;
     onHandoff?: (callback: (id: string) => void) => () => void;

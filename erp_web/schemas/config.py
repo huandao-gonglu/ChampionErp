@@ -29,6 +29,10 @@ class AiModelConfig(TypedDict, total=False):
     id: str
     name: str
     connection_type: str
+    api_location: str
+    api_device_id: str
+    api_device_current: bool
+    api_connection_id: str
     provider_id: str
     provider: str
     api_style: str

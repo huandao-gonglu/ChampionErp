@@ -1,0 +1,11 @@
+{
+  "version": "synthetic-yandex-1",
+  "content": {
+    "platform": "yandex",
+    "policies": {"extra_small": {"max_edge_cm":"40","max_sum_cm":"90","max_g":"500"}},
+    "rules": [
+      {"id":"xs","name":"轻小件","group":"Extra Small","step_g":"1","fixed":"5","per_g":"0.1"},
+      {"id":"other","name":"普通件","group":"Other","step_g":"1","fixed":"60","per_g":"0.1"}
+    ]
+  }
+}

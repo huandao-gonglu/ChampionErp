@@ -450,7 +450,7 @@ def test_api_model(
 ) -> dict[str, Any]:
     raw = raw_model if isinstance(raw_model, dict) else {}
     api_key = ai_model_config.model_api_key(model)
-    if not api_key:
+    if not api_key and model.get("api_location") != "desktop":
         raise RuntimeError("请先填写 API Key。")
     base_url = ai_model_config.model_base_url(model)
     if not base_url:
@@ -483,7 +483,8 @@ def test_api_model(
         )
     else:
         available_models = list_remote_models(
-            str(model.get("provider_id") or ""), base_url, api_key, timeout
+            str(model.get("provider_id") or ""), base_url, api_key, timeout,
+            **({"desktop_model": model} if model.get("api_location") == "desktop" else {}),
         )
         connection_ok = True
         connection_message = f"已获取模型列表，共 {len(available_models)} 个模型。"

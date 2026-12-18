@@ -23,6 +23,7 @@ from erp_web.schemas.ai_tools import AiToolCommand, AiToolExecutionError
 from erp_web.services.ai_tool_runtime import AiToolRuntime
 from erp_web.services.agent_job_service import AgentJobService
 from erp_web.services.capability_errors import BusinessCapabilityError
+from erp_web.services.global_agent_chat_service import GLOBAL_CHAT_PROFILE
 from erp_web.services.online_product_service import OnlineProductService
 from tests.test_online_products import RemoteFixture, listing
 from tests.approval_support import _approved_execution, _execution
@@ -95,7 +96,8 @@ def test_repeated_invalid_online_fields_stop_at_native_retry_limit(online, tmp_p
     ui = service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
     chunks = []
     asyncio.run(ui.prepare_run(body("读取类目")).stream(chunks.append))
-    assert len(calls) == 3  # 主对话原生 retries=2，第三次错误终止。
+    retries = GLOBAL_CHAT_PROFILE.python_retries if entry == "python" else GLOBAL_CHAT_PROFILE.retries
+    assert len(calls) == 1 + retries
     assert '"type":"error"' in b"".join(chunks).decode()
     assert ui.chat_service.trusted_history(CONVERSATION)[-1].state == "interrupted"
 

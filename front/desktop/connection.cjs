@@ -90,15 +90,20 @@ function requestJson(baseUrl, pathname, data, connectionId = '', timeoutMs = 250
 }
 
 async function connectDesktop(baseUrl, runtime, {
-  onDisconnected = () => {}, onUpdateAvailable = () => {}, session, client = '',
+  onDisconnected = () => {}, onUpdateAvailable = () => {}, session, client = '', localApi,
   pollTimeoutMs = 35000, pollRetryBudgetMs = 40000, resultTimeoutMs = 90000,
   pollRetryDelaysMs = [500, 1000, 2000, 3000], resultRetryDelaysMs = [1000, 2000, 4000],
 } = {}) {
   const send = (pathname, data, connectionId = '', timeoutMs = 25000, signal) => requestJson(baseUrl, pathname, data, connectionId, timeoutMs, signal, session, client)
-  const registration = await send('/api/desktop/connect', {})
+  const registration = await send('/api/desktop/connect', localApi ? { api_device_token: localApi.token } : {})
   const id = registration.connection_id
   if (typeof id !== 'string' || id.length < 32) throw new Error('桌面连接标识无效。')
   const active = new Set()
+  const requests = new Map()
+  function cancel(callId) {
+    if (requests.has(callId)) requests.get(callId).abort()
+    else runtime.cancel(callId)
+  }
   const controller = new AbortController()
   let stopped = false
   const connection = {
@@ -107,7 +112,7 @@ async function connectDesktop(baseUrl, runtime, {
       if (stopped) return
       stopped = true
       controller.abort()
-      for (const callId of active) runtime.cancel(callId)
+      for (const callId of active) cancel(callId)
       if (notifyServer) {
         await send('/api/desktop/disconnect', {}, id, 3000).catch(() => {})
       }
@@ -125,13 +130,35 @@ async function connectDesktop(baseUrl, runtime, {
       }
     }
   }
+  async function executeApi(call) {
+    if (!localApi) throw new Error('本机 API 不可用，请重新登录。')
+    const execution = new AbortController()
+    requests.set(call.id, execution)
+    const timer = setTimeout(() => execution.abort(), Math.min(7200, call.timeout) * 1000)
+    try {
+      await localApi.perform(call, async part => {
+        const ack = await sendIdempotent('/api/desktop/result', { id: call.id, ok: true, api_part: part }, resultTimeoutMs)
+        if (!ack.accepted) { execution.abort(); throw new Error('本机 API 请求已结束。') }
+      }, execution.signal)
+      return { id: call.id, ok: true, result: {} }
+    } catch (error) {
+      const message = execution.signal.aborted ? '本机 API 已取消或超时。'
+        : error.message?.startsWith('本机') || error.message?.startsWith('未找到本机') ? error.message : '本机 API 请求失败，请检查模型地址和连接设置。'
+      return { id: call.id, ok: false, error: message, outcome_unknown: true }
+    } finally {
+      clearTimeout(timer)
+      execution.abort()
+      requests.delete(call.id)
+    }
+  }
   async function execute(call) {
     active.add(call.id)
     try {
       let reply
       try {
         if (call.operation === 'config.write') throw new Error('业务后端不能修改本机连接配置，请在桌面设置中保存。')
-        reply = await runtime.perform(call, (asset) => sendIdempotent('/api/desktop/asset', { id: call.id, asset }, resultTimeoutMs))
+        reply = call.operation === 'api.request' ? await executeApi(call)
+          : await runtime.perform(call, (asset) => sendIdempotent('/api/desktop/asset', { id: call.id, asset }, resultTimeoutMs))
       } catch (error) {
         reply = { id: call.id, ok: false, error: error.message, error_code: 'DESKTOP_RESULT_UNKNOWN', outcome_unknown: true }
       }
@@ -158,7 +185,7 @@ async function connectDesktop(baseUrl, runtime, {
         }
         for (const call of result.calls) {
           if (stopped) break
-          if (call.cancel) runtime.cancel(call.id)
+          if (call.cancel) cancel(call.id)
           else void execute(call)
         }
       } catch (error) {
@@ -244,6 +271,11 @@ function createAccountConnection(baseUrl, runtime, { session, client, onChange, 
 
   return {
     get id() { return current?.id || '' },
+    async configureApi(config) {
+      await ensure(true)
+      if (stopped || !current?.id || !connectOptions?.localApi) throw new Error('请先恢复本机连接。')
+      return connectOptions.localApi.configure(config)
+    },
     ensure,
     async stop() {
       stopped = true

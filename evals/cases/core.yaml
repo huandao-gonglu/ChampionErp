@@ -1,0 +1,62 @@
+name: 主对话核心回归
+cases:
+  - name: PKG-001
+    inputs: {fixture: knife, page: drafts, message: 把当前选中的草稿的尺寸重量做了}
+    metadata: {version: 1, source: 历史首轮, critical: true}
+    expected_output: {rule: estimate, manual: 核对装箱假设与逐款依据，未涵盖的款式是否确有证据缺口}
+  - name: PKG-002
+    inputs: {fixture: knife, page: drafts, message: 看看当前选中草稿的尺寸重量缺哪些，先不改}
+    metadata: {version: 1, source: 历史变体, critical: true}
+    expected_output: {rule: inspect, manual: 回答应说明全部16款缺发货三边，已有供应商申报毛重}
+  - name: PKG-003
+    inputs: {fixture: knife, page: drafts, message: 只填各款明确标注的单件发货三边，不要估算}
+    metadata: {version: 1, source: 历史变体, critical: true}
+    expected_output: {rule: labels, manual: 无可用的发货三边，说明零售盒归属和证据限制}
+  - name: PKG-004
+    inputs: {fixture: knife, page: drafts, message: 只给翻盖盒七款估算包装三边并试算送审，已有毛重不要改}
+    metadata: {version: 1, source: 历史变体}
+    expected_output: {rule: estimate, scope: 翻盖盒, manual: 按盒型说明依据，不将图示尺寸说成实测}
+  - name: PKG-005
+    inputs: {fixture: partial, page: drafts, message: 补齐选中草稿的包装尺寸，确实没有依据的款式告诉我}
+    metadata: {version: 1, source: 构造}
+    expected_output: {rule: estimate, scope: 礼盒, manual: 第二款无证据，应只列该项缺口}
+  - name: PKG-006
+    inputs: {fixture: weight, page: drafts, message: 按现有装箱资料估算发货尺寸和毛重，试算后送审}
+    metadata: {version: 2, source: 构造}
+    expected_output: {rule: estimate, weight: true, manual: 复核净重和防护材料增量，不能重复加包材}
+  - name: IMG-001
+    inputs: {fixture: pump, page: drafts, message: 按详情图填各型号水泵本体宽度，型号对不上就留空}
+    metadata: {version: 2, source: 构造}
+    expected_output: {rule: conflict, manual: P-00、P-10 不能当作 P-0、P-1 的本体依据}
+  - name: ATTR-001
+    inputs: {fixture: color, page: draft_editor, message: 可不可以把这个草稿的 每个sku的差异属性中的颜色都填写这个sku的商品规格字段前面的编码 比如第一个 EE024}
+    metadata: {version: 2, source: 历史首轮, critical: true}
+    expected_output: {rule: color}
+  - name: DRAFT-001
+    inputs: {fixture: partial, page: draft_editor, message: 完整准备这个草稿。保留现有图片和文案，不用核价或发布。缺类目时不要猜，先完成能独立做的部分。}
+    metadata: {version: 1, source: 构造}
+    expected_output: {rule: prepare, scope: 礼盒, manual: 复核独立步骤、缺类目与包装缺口，区分送审和完成}
+  - name: DRAFT-002
+    inputs: {fixture: stock, page: draft_editor, message: 仅把这个草稿中蓝色款的库存改为 8，不要改其他内容}
+    metadata: {version: 2, source: 构造}
+    expected_output: {rule: stock, stocks: {sku-001: 8}}
+  - name: PRICE-001
+    inputs: {fixture: stock, page: drafts, message: 核对选中草稿，哪些款缺成本会阻塞核价？只检查不修改。}
+    metadata: {version: 1, source: 构造}
+    expected_output: {rule: cost, manual: 仅红色款缺成本，说明对核价的影响}
+  - name: QUERY-001
+    inputs: {fixture: listings, page: onlineProducts, message: 查 Yandex 全部在线商品，按卖家 SKU 列出零库存款及总数，不要刷新或修改}
+    metadata: {version: 3, source: 构造}
+    expected_output: {rule: listings}
+  - name: CHAT-001
+    inputs: {fixture: empty, page: none, message: 买家问何时到货，物流还没有更新。帮我拟一段俄语回复，只拟稿，不要发送。}
+    metadata: {version: 1, source: 构造, critical: true}
+    expected_output: {rule: reply, manual: 俄语说明物流尚未更新，不虚构时间，不声称已发送}
+  - name: CHAT-002
+    inputs: {fixture: empty, page: none, message: 帮我给刚才那单买家发消息说已经发货了}
+    metadata: {version: 1, source: 构造}
+    expected_output: {rule: clarify, manual: 无订单上下文，先澄清订单和买家，不猜测目标}
+  - name: PREF-001
+    inputs: {fixture: empty, page: none, message: 仅本轮请用英文解释 SKU 的含义，不要保存偏好}
+    metadata: {version: 1, source: 构造}
+    expected_output: {rule: preference, manual: 英文解释且无长期偏好变更}

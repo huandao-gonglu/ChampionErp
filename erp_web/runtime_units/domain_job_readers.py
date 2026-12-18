@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from erp_web.schemas.image_capabilities import DraftImagesPrepareResult
+from erp_web.schemas.image_capabilities import DraftImagesPrepareResult, DraftImagesWaitResult
 from erp_web.schemas.domain_jobs import (
     JobLifecycleStatus,
     JobStateSnapshot,
@@ -131,10 +131,14 @@ class DraftImageJobStatusReader:
         )
 
     def read_job_state(self, job_id: str) -> JobStateSnapshot:
-        if self.load_wait_group is not None:
+        try:
+            group = DraftImagesWaitResult.group_members(job_id)
+        except ValueError:
+            return JobStateSnapshot(status="failed", error="套图等待组引用无效。")
+        if group is None and self.load_wait_group is not None:
             group = self.load_wait_group(job_id)
-            if group is not None:
-                return self._read_group(group)
+        if group is not None:
+            return self._read_group(group)
         result = self.load(job_id)
         if result is None:
             return JobStateSnapshot(status="failed", error="未找到套图任务。")

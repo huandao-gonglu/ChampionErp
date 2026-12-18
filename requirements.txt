@@ -1,5 +1,7 @@
 openai>=3.8.0
 httpx2==2.9.1
+# 当前 Pydantic AI 仍以构造器调用 BetaMessageParam，升级到原生兼容 Anthropic 2.x 后移除固定。
+anthropic==1.17.0
 pydantic-ai-slim[openai,anthropic,google]==2.44.0
 pydantic-ai-harness[codemode]==0.34.0
 pydantic-monty==0.0.23

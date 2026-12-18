@@ -219,7 +219,8 @@ def public_ai_config(app_dir: Path | str, app_config: dict[str, Any] | None = No
     public = ai_model_config.public_ai_config(cfg)
     from .desktop_model_config_service import local_models_view
     from .gemini_canvas_runtime import canvas_accounts_status
-    if any(row.get("connection_type") in {"browser", "cli"} for row in public["ai_models"]):
+    if any(row.get("connection_type") in {"browser", "cli"} or row.get("api_location") == "desktop"
+           for row in public["ai_models"]):
         public['ai_models'] = local_models_view(public['ai_models'])
     public["canvas_status"] = canvas_accounts_status()
     # 1688 应用与买家授权通过独立入口管理，不进入通用配置视图。
@@ -237,7 +238,7 @@ def merge_ai_config(app_dir: Path | str, current: dict[str, Any], incoming: dict
                                      status_code=403, error_code="SYSTEM_PROMPT_READ_ONLY")
     merged = {key: value for key, value in (current or {}).items() if key != "ai_use_case_prompts"}
     if isinstance(incoming.get("ai_models"), list):
-        from .desktop_model_config_service import prepare_local_model
+        from .desktop_model_config_service import prepare_local_model, validate_api_binding
         current_models = ai_model_config.normalize_ai_models(current.get("ai_models") if isinstance(current, dict) else None)
         current_by_id = {str(model.get("id") or ""): model for model in current_models if str(model.get("id") or "")}
         incoming_models = incoming["ai_models"]
@@ -259,6 +260,9 @@ def merge_ai_config(app_dir: Path | str, current: dict[str, Any], incoming: dict
                 raise RequestValidationError('本机模型需要在桌面端管理。请刷新后重试。', status_code=409, error_code='OPERATION_UNAVAILABLE')
             next_models = [saved_local.get(row['id'], row) for row in next_models]
         for model in next_models:
+            if model.get("api_location") == "desktop":
+                validate_api_binding(model, current_by_id.get(model["id"], {}))
+                continue
             if ai_model_config.model_connection_type(model) in {ai_model_config.CONNECTION_TYPE_CLI, ai_model_config.CONNECTION_TYPE_BROWSER}:
                 model["api_key"] = ""
                 continue

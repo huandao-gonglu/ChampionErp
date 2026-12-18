@@ -55,7 +55,7 @@ export async function fetchCanvasAccountsStatus(): Promise<BackendCanvasAccountS
 
 export async function saveAiConfig(config: UnknownRecord): Promise<AiPublicConfig> {
   const prepared = { ...config }
-  if (Array.isArray(config.ai_models)) prepared.ai_models = await Promise.all(config.ai_models.map(model => prepareLocalModel(asRecord(model))))
+  if (Array.isArray(config.ai_models)) prepared.ai_models = await Promise.all(config.ai_models.map(model => prepareLocalModel(asRecord(model), true)))
   const response = await apiClient.post('/api/ai-config/save', { config: prepared })
   const data = asRecord(response.data)
   ensureOk(data, '保存 AI 配置失败')

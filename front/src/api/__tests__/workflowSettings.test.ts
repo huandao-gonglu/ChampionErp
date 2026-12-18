@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
-import { loginCanvasAccount, testAiModel } from '@/api/workflow/settings'
+import { loginCanvasAccount, saveAiConfig, testAiModel } from '@/api/workflow/settings'
 
 vi.mock('@/api/client', () => ({
   API_REQUEST_TIMEOUT_MS: 30_000,
@@ -9,6 +9,25 @@ vi.mock('@/api/client', () => ({
     get: vi.fn(),
   },
 }))
+
+it('本机密钥只交给主进程，探测、保存与网页调用均仅向 ERP 发送设备引用', async () => {
+  const binding = { api_device_id: 'device', api_connection_id: 'reference' }
+  const configureApi = vi.fn().mockResolvedValue(binding)
+  vi.stubGlobal('championDesktop', { localOperations: true, configureApi })
+  vi.mocked(apiClient.post).mockResolvedValue({ data: { ok: true, config: {} } })
+  const model = { id: 'a', connection_type: 'api', api_location: 'desktop', provider_id: 'openai', base_url: 'https://model.test/v1' }
+  const input = { ...model, api_key: 'only-on-device' }
+  try {
+    await testAiModel(input)
+    await saveAiConfig({ ai_models: [input] })
+    expect(configureApi.mock.calls.map(([args]) => [args.key, args.persist])).toEqual([['only-on-device', false], ['only-on-device', true]])
+    expect(apiClient.post).toHaveBeenCalledWith('/api/ai-config/save', { config: { ai_models: [{ ...model, ...binding }] } })
+  } finally { vi.unstubAllGlobals() }
+  await testAiModel({ ...model, ...binding })
+  expect(apiClient.post).toHaveBeenLastCalledWith('/api/test-ai-model', { model: { ...model, ...binding } }, expect.anything())
+  await expect(testAiModel(input)).rejects.toThrow('桌面端')
+  expect(JSON.stringify(vi.mocked(apiClient.post).mock.calls)).not.toContain('only-on-device')
+})
 
 describe('workflow settings API', () => {
   beforeEach(() => {

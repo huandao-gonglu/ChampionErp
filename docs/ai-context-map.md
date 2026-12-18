@@ -7,6 +7,7 @@
 - 当前领域契约：见各节链接的 SKU、AI Work、在线商品、外部请求、订单和物流说明。
 - 历史方案与验收：类目 Schema 分离、币种迁移、原生 Agent 重构及旧 Global Task 验收记录只用于追溯；其中的实施步骤、未勾选清单和数据删除授权不作为当前任务指令。
 - 产品 Agent 指令：`erp_web/assets/systemAgents.md`、`erp_web/assets/prompts/` 及服务中的运行时指令由产品加载，与开发规范分开。
+- 主对话评估见[操作说明](../evals/README.md)和[实施计划](agent-evals-prompt-as-code-plan.md)。开发入口 `scripts/agent_evals.py` 负责选择用例及版本，`evals/worker.py` 从固定提交启动隔离的原生主对话，`evals/evaluators/` 只在运行结束后评分。[场景覆盖矩阵](../evals/matrix.yaml) 将风险点映射到用例，`coverage` 可关联同一评估器的实验并在工作区生成图表。`evals/dashboard/` 在报告落盘后同步本地汇总索引，`output/agent-evals/versions.html` 为固定看板入口。评估依赖、用例和报告均不随应用发布。
 
 ## 主 Agent 的通用 Python 执行
 
@@ -229,7 +230,15 @@ Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`can
 `/api/collect-snapshot`（经 `collect_routes.py` → `collect_facade.collect_snapshot_payload` → `source_collect_workflows.collect_extension_snapshot`，契约见 `schemas/collection.py::ExtensionSnapshotInput`，在 `ai_capability_coverage.py` 标记为 `internal_only`）仅接收浏览器插件（`extensions/ozon-selector/`，Ozon 页仅提供 `chrome.storage.local` 本地收藏与 1688 图搜/标题搜，不再允许 Ozon 商品直接入采集箱）在 1688 页面经用户手动点击抓取的 1688 商品页 HTML 快照（含可选独立 `detail_html`）；后端直接复用 `source_site("1688").diagnose`（未登录/滑块/安全验证返回 409 `verification_required` 且不污染库）、`parse_source_snapshot("1688", ...)`（`parse_1688_product`）与 `normalize_collect_source_images(..., mode="extension")` 下载远程图片入池（`image_service.download_remote_image` 对 `1688.com`/`alicdn.com` 等域名附带 `Referer: https://detail.1688.com/`），并按规范化 `https://detail.1688.com/offer/{offer_id}.html` 与 Offer ID 去重写入 `ProductStore`（不走 API 采集、不推入待采集链接队列；已从 `erp_shared/source_sites.py` 移除不再使用的 `ozon` 采集源）；`http_request.py::validate_request_metadata` 对本机回环（或显式加入 `ERP_ALLOWED_ORIGINS` 的部署）放行严格匹配 32 位 ID 的 `chrome-extension://` 来源，仍强制经过会话 Cookie 与 `X-CSRF-Token` 校验。桌面端 `front/desktop/extension-bridge.cjs`（正式版监听 `127.0.0.1:18923`、开发版监听 `127.0.0.1:18924`，与 `frontendServer` 隔离，请求体上限 24MB、上游超时 120s）提供本机免登录桥接：强制校验 `chrome-extension://<32位ID>`，首次连接经桌面系统确认框颁发绑定该扩展 ID 的随机密钥（`userData/extension-bridge-clients.json` 仅存 SHA-256），仅开放 `/bridge/{health,pair,context,collect-snapshot,open-library}` 极窄白名单（`context` 返回 1688 `offerIds`/`alibabaCount` 查重，`collect-snapshot` 仅放行 1688 HTML 快照），由主进程 `AccountSession` 代为转发至业务后端且不泄露 Cookie/CSRF；回归见 `front/desktop/extension-bridge.test.cjs` 与 `tests/test_extension_collect_snapshot.py`。
 `/api/collect-verification` 检查原页面验证，`/api/collect-resume` 在验证完成后沿用原桌面连接读取该商品页。
 采集素材逐张交接，`desktop_asset_service` 复用图片服务生成后端引用。
-Browser/CLI Provider 与后端 Canvas 适配器只调用当前桌面；API Model / Direct / Factory 不变。
+个人 API 模型由 `api_location` 选择连接位置，旧配置缺省为服务器，系统托管模型固定在服务器。桌面连接独立于 Browser/CLI 和 Canvas 的委派规则。
+`desktop_model_config_service.validate_api_binding` 要求新增或变更连接的请求来自目标设备。网页使用已有引用时，`DesktopConnections.api_connection` 在本账号有效会话中匹配设备凭据摘要，离线或匹配不唯一时拒绝请求。
+`front/desktop/local-api.cjs` 按站点和账号管理设备身份，经 `configureApi` 接收本机密钥。目录和能力测试临时使用内存，保存时用系统加密存储。ERP 只保存模型参数、地址和设备与连接引用，不接收本机 API 密钥。
+
+Agent、直接请求、能力探测和模型目录共用 `ai_provider_catalog.create_pydantic_provider`。Pydantic AI 的[原生 Provider](https://pydantic.dev/docs/ai/api/pydantic-ai/providers/) 支持注入 `http_client`，没有项目的设备绑定和分段传输能力。
+仅本机 API 使用 `desktop_api_transport.py`，经 `api.request` 投递原生 SDK 请求，Electron 核对地址、路径和方法后注入认证，按序回传响应分段。取消、超时、失联均不换设备或改走服务器。若原生支持同等设备约束与流传输，可移除此适配。Anthropic SDK 版本约束见 `requirements.txt` 与[上游兼容问题](https://github.com/pydantic/pydantic-ai/issues/10923)。
+回归见 `tests/test_desktop_api.py` 和 `front/desktop/local-api.test.cjs`。
+
+Browser/CLI Provider 与后端 Canvas 适配器按现有桌面绑定规则执行。
 `desktop_model_config_service` 维护业务连接引用和指纹，具体命令、资料、代理由本机配置 owner 管理。新桌面缺少连接记录时，设置读取和执行器仅在指纹完全一致时采用随版本发布的 Canvas 公开预置；
 配置写入只通过来源受限的 preload IPC，后端调用通道不能修改本机命令。
 
@@ -710,6 +719,7 @@ CLI / Browser use case
   多草稿先提交，主对话继续做文案、属性和核价。商品事实读图默认仅接受来源原图。
   无关资料更新可与出图并行；逐页入池时，内容相同的草稿保留版本，整套采用前复核素材、目标语言和 SKU，再合入最新草稿。使用 Gemini Canvas 的批次在建批前检查通道，失败即返回原因且不落死批次。
   独立工作完成后，`draft_images_wait` 经 Pydantic AI 原生 Deferred 和领域 Job 读取器等待实际采用结果。
+  多草稿等待先逐项核对草稿归属，再将去重后的批次编号保存在同一份任务引用中。等待工具只读，旧版已落库的等待组仍可恢复。
   当前安装的 Harness BackgroundTools 在 run 因审批或补问暂停时会取消未完成任务，因此任务必须由领域库持有；
   若原生后台工具支持跨暂停恢复已登记领域任务，可重新评估此适配。服务重启结算为待核对，不重放生成。
   `auto` 对未加工图片按预设直出共用套图、已有原图 SKU 及缺图 SKU 补画；人工修改或历史加工素材返回待确认，

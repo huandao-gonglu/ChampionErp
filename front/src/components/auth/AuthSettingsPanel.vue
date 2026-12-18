@@ -153,6 +153,7 @@ const fallbackProviders = [
 ]
 const modelListDependencyFields = new Set(['provider_id', 'base_url'])
 const capabilityProbeDependencyFields = new Set([
+  'api_location',
   'provider_id',
   'api_style',
   'base_url',
@@ -432,6 +433,13 @@ function normalizeAiModelRow(value: unknown, index: number): UnknownRecord {
     local_config_fingerprint: firstText(record.local_config_fingerprint),
     name: firstText(record.name, record.id, `AI 模型 ${index + 1}`),
     connection_type: connectionType,
+    ...(connectionType === API_CONNECTION_TYPE && !record.system_managed ? {
+      api_location: record.api_location === 'desktop' ? 'desktop' : 'server',
+      ...(record.api_location === 'desktop' && record.api_connection_id ? {
+        api_connection_id: record.api_connection_id, api_device_id: record.api_device_id,
+        api_device_current: record.api_device_current === true,
+      } : {}),
+    } : {}),
     provider: connectionType === CLI_CONNECTION_TYPE
       ? firstText(record.provider, cliToolLabel(cliTool))
       : connectionType === BROWSER_CONNECTION_TYPE
@@ -736,8 +744,8 @@ function aiModelProviderLabel(model: UnknownRecord): string {
   }
   if (connectionType === BROWSER_CONNECTION_TYPE) return '浏览器 AI'
   const providerId = normalizeProviderId(model.provider_id)
-  return providerOptions.value.find((item) => item.id === providerId)?.label
-    || providerLabel(providerId)
+  const label = providerOptions.value.find((item) => item.id === providerId)?.label || providerLabel(providerId)
+  return model.api_location === 'desktop' ? '电脑 · ' + label : label
 }
 const DEFAULT_GENERAL_USE_CASE_ID = 'global.chat'
 const IMAGE_TRANSLATE_USE_CASE_ID = 'image.translate'
@@ -844,7 +852,7 @@ const capabilityLabelByValue = Object.fromEntries(capabilityOptions.map((item) =
 const selectedAiModelConnectionType = computed(() => normalizeConnectionType(modelField('connection_type', API_CONNECTION_TYPE)))
 const selectedSystemModel = computed(() => selectedAiModel.value?.system_managed === true)
 const systemConnectionFields = new Set([
-  'id', 'connection_type', 'provider_id', 'api_style', 'base_url',
+  'id', 'connection_type', 'provider_id', 'api_style', 'base_url', 'api_location', 'api_device_id', 'api_connection_id',
   'api_key',
 ])
 
@@ -874,10 +882,16 @@ function modelForServer(row: UnknownRecord): UnknownRecord {
 }
 
 const selectedAiModelIsApi = computed(() => selectedAiModelConnectionType.value === API_CONNECTION_TYPE)
+const desktopApi = computed(() => selectedAiModelIsApi.value && modelField('api_location') === 'desktop')
+const apiOnOtherDevice = computed(() => desktopApi.value && Boolean(modelField('api_connection_id')) && !selectedAiModel.value?.api_device_current)
+const apiAddressLocked = computed(() => desktopApi.value && (!desktopShell || apiOnOtherDevice.value))
+function handoffModel() {
+  return { ...selectedAiModel.value, api_key: '' }
+}
 const localModelBlocked = computed(() => desktopShell && !selectedAiModelIsApi.value && Boolean(desktopReason.value))
 useDesktopHandoffContext(() => authRoute?.path === '/' && authRoute.query.tab === 'auth' && activeAuthSettingsTab.value === 'ai_models' ? {
   target: '/?tab=auth&auth_section=ai_models',
-  state: { modelSettings: { selectedModelId: modelField('id'), model: selectedAiModel.value } },
+  state: { modelSettings: { selectedModelId: modelField('id'), model: handoffModel() } },
 } : null)
 
 const selectedCanvas = computed(() => selectedAiModelConnectionType.value === 'browser' &&
@@ -926,7 +940,7 @@ const selectedModelListReady = computed(() => Boolean(
     selectedSystemModel.value
     || (
       firstText(selectedAiModel.value.base_url)
-      && (firstText(selectedAiModel.value.api_key) || selectedAiModel.value.api_key_configured)
+      && (firstText(selectedAiModel.value.api_key) || selectedAiModel.value.api_key_configured || (desktopApi.value && desktopShell))
     )
   ),
 ))
@@ -1204,6 +1218,11 @@ function saveAiSettings(section: 'models' | 'bindings') {
     return
   }
   const savedModel = lastIncomingAiModels.find(model => model.id === selectedAiModel.value?.id)
+  if (!desktopShell && aiModels.value.some(row => row.api_location === 'desktop' && !row.api_connection_id)) {
+    selectedAiModelIndex.value = aiModels.value.findIndex(row => row.api_location === 'desktop' && !row.api_connection_id)
+    void launchDesktop()
+    return
+  }
   if (!desktopShell && !selectedAiModelIsApi.value && JSON.stringify(selectedAiModel.value) !== JSON.stringify(savedModel)) {
     void launchDesktop()
     return
@@ -1227,6 +1246,7 @@ function modelField(field: string, fallback = ''): string {
 }
 
 function apiKeyPlaceholder(): string {
+  if (desktopApi.value) return modelField('api_connection_id') ? '已在电脑上配置，留空保持原值' : '无需密钥的服务可留空'
   const masked = modelField('api_key_masked')
   return masked ? `已配置 ${masked}，留空保持原值` : 'API Key'
 }
@@ -1240,11 +1260,31 @@ function setModelThinking(value: boolean | null) {
   clearCapabilityProofs(model)
 }
 
+const explicitLocation = new WeakSet<UnknownRecord>()
+
+function clearApiCredentials(model: UnknownRecord) {
+  delete model.api_connection_id
+  delete model.api_device_id
+  delete model.api_device_current
+  delete model.copy_source_id
+  model.api_key = ''
+  model.api_key_masked = ''
+  model.api_key_configured = false
+}
+
+function useCurrentComputer() {
+  const model = selectedAiModel.value
+  if (!desktopShell || !apiOnOtherDevice.value || !model || aiControlsLocked.value) return
+  explicitLocation.add(model)
+  clearApiCredentials(model)
+  clearCapabilityProofs(model)
+}
+
 function setSelectedModelField(field: string, value: string | boolean) {
   if (!selectedAiModel.value) return
   if (aiControlsLocked.value || (selectedSystemModel.value && systemConnectionFields.has(field))) return
   if (!desktopShell && field === 'connection_type' && value !== API_CONNECTION_TYPE) {
-    void launchDesktop({ target: '/?tab=auth&auth_section=ai_models', state: { modelSettings: { selectedModelId: modelField('id'), model: selectedAiModel.value, connectionType: value } } })
+    void launchDesktop({ target: '/?tab=auth&auth_section=ai_models', state: { modelSettings: { selectedModelId: modelField('id'), model: handoffModel(), connectionType: value } } })
     return
   }
   const nextValue = field === 'connection_type' && typeof value === 'string'
@@ -1272,7 +1312,18 @@ function setSelectedModelField(field: string, value: string | boolean) {
   const previousInferredApiStyle = inferredApiStyleForModel(previousProviderId, previousBaseUrl, previousModelName)
   const previousCliTool = String(selectedAiModel.value.cli_tool || 'codex')
   const previousCliDefaultCommand = cliToolDefaultCommand(previousCliTool)
-  selectedAiModel.value[field] = nextValue
+  const model = selectedAiModel.value
+  const wasDesktop = desktopApi.value
+  model[field] = nextValue
+  if (field === 'provider_id' && !lastIncomingAiModels.some(row => row.id === model.id) && !explicitLocation.has(model)) {
+    model.api_location = nextValue === PROVIDER_ID_OMLX ? 'desktop' : 'server'
+  }
+  if (field === 'api_location') explicitLocation.add(model)
+  if (field === 'connection_type') model.api_location = 'server'
+  if (wasDesktop !== desktopApi.value || (wasDesktop && (field === 'base_url' || field === 'provider_id'))) {
+    clearApiCredentials(model)
+  }
+  if (field === 'api_key' && desktopApi.value) clearCapabilityProofs(model)
   if (field === 'id' && typeof previous === 'string' && typeof nextValue === 'string') {
     const previousId = firstText(previous)
     const nextId = firstText(nextValue)
@@ -1780,6 +1831,7 @@ async function loadSelectedModelOptions() {
 
 function confirmCapabilityProbe() {
   if (!selectedAiModel.value || aiControlsLocked.value || capabilityProbeDialog.pending) return
+  if (!desktopShell && desktopApi.value && !modelField('api_connection_id')) { void launchDesktop(); return }
   if (!localOperations.value && !selectedAiModelIsApi.value) { aiSettingsError.value = desktopReason.value; return }
   if (!ensureBrowserProviderSelected(selectedAiModel.value)) return
   const capability = capabilityProbeDialog.capability
@@ -1863,6 +1915,7 @@ watch([() => modelField('id'), () => modelField('model')], clearBatch)
 
 function openBatch(mode: 'full' | 'retry') {
   if (!selectedAiModel.value || aiControlsLocked.value || !commitCustomRequestBody() || !ensureBrowserProviderSelected(selectedAiModel.value)) return
+  if (!desktopShell && desktopApi.value && !modelField('api_connection_id')) { void launchDesktop(); return }
   if (selectedAiModelIsApi.value && !modelField('model').trim()) {
     aiSettingsError.value = '请先选择模型。'
     return
@@ -2235,6 +2288,9 @@ watch([receivedDesktopHandoff, () => props.modelsReading, () => aiModels.value.l
     let index = aiModels.value.findIndex(model => model.id === state.selectedModelId)
     if (state.model) {
       const model = normalizeAiModelRow(state.model, index >= 0 ? index : aiModels.value.length)
+      if (model.api_device_id && model.api_device_id === aiModels.value[index]?.api_device_id) {
+        model.api_device_current = aiModels.value[index]?.api_device_current
+      }
       if (index >= 0) aiModels.value[index] = model
       else { aiModels.value.push(model); index = aiModels.value.length - 1 }
     }
@@ -2563,7 +2619,7 @@ function switchSection(next: AuthSettingsTab) {
                 </label>
                 <label v-if="selectedAiModelIsApi" class="block">
                   <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">服务商</span>
-                  <select data-testid="ai-provider-id" class="input" :value="modelField('provider_id')" :disabled="selectedSystemModel || aiControlsLocked" @change="setSelectedModelField('provider_id', eventText($event))">
+                  <select data-testid="ai-provider-id" class="input" :value="modelField('provider_id')" :disabled="selectedSystemModel || aiControlsLocked || apiAddressLocked" @change="setSelectedModelField('provider_id', eventText($event))">
                     <option value="" disabled>请选择服务商</option>
                     <option v-if="modelField('provider_id') && !selectedProviderIsListed" :value="modelField('provider_id')" disabled>{{ providerLabel(modelField('provider_id')) }}（已保存配置）</option>
                     <option v-for="option in providerOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
@@ -2584,17 +2640,35 @@ function switchSection(next: AuthSettingsTab) {
                   </select>
                 </label>
                 <template v-if="selectedAiModelIsApi">
+                  <label class="block">
+                    <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">连接位置</span>
+                    <select data-testid="ai-api-location" class="input" :value="modelField('api_location', 'server')" :disabled="selectedSystemModel || aiControlsLocked" @change="setSelectedModelField('api_location', eventText($event))">
+                      <option value="server">ERP 服务器</option>
+                      <option v-if="!selectedSystemModel" value="desktop">我的电脑</option>
+                    </select>
+                  </label>
+                  <div class="self-end text-xs leading-relaxed text-accent-500 dark:text-accent-400">
+                    <template v-if="desktopApi">
+                      <p v-if="!desktopShell && !modelField('api_connection_id')">请在要使用的电脑上配置地址和密钥。</p>
+                      <p v-else>{{ apiOnOtherDevice ? '由保存此连接的电脑发送请求。' : '由这台电脑发送请求，密钥仅在本机保存。' }}使用时请保持桌面端在线。</p>
+                      <p v-if="desktopShell && !modelField('api_connection_id')">如需密钥，请在这台电脑上填写。</p>
+                      <button v-if="!desktopShell" class="btn btn-outline mt-1 text-xs" type="button" @click="launchDesktop()">在桌面端配置</button>
+                      <button v-else-if="apiOnOtherDevice" class="btn btn-outline mt-1 text-xs" type="button" :disabled="aiControlsLocked" @click="useCurrentComputer">改用这台电脑</button>
+                    </template>
+                    <p v-else-if="selectedSystemModel">系统模型由 ERP 服务器连接。</p>
+                    <p v-else>由服务器发送请求，关闭桌面端后仍可使用。127.0.0.1 指向服务器自身。</p>
+                  </div>
                   <label class="block md:col-span-2">
                     <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">Base URL</span>
-                    <input class="input" :value="modelField('base_url')" :disabled="selectedSystemModel || aiControlsLocked || !selectedProviderBaseUrlEditable" :placeholder="selectedSystemModel ? '由 New API 管理' : 'https://api.example.com/v1'" @input="setSelectedModelField('base_url', eventText($event))" />
+                    <input class="input" :value="modelField('base_url')" :disabled="selectedSystemModel || aiControlsLocked || !selectedProviderBaseUrlEditable || apiAddressLocked" :placeholder="selectedSystemModel ? '由 New API 管理' : 'https://api.example.com/v1'" @input="setSelectedModelField('base_url', eventText($event))" />
                     <span v-if="!selectedProviderBaseUrlEditable" class="mt-1 block text-xs text-accent-500 dark:text-accent-400">该服务商使用固定官方地址。</span>
                   </label>
                   <label class="block md:col-span-2">
                     <span class="mb-1 block text-xs font-semibold text-accent-600 dark:text-accent-300">API Key</span>
-                    <input type="password" class="input" :value="modelField('api_key')" :disabled="selectedSystemModel || aiControlsLocked" :placeholder="selectedSystemModel ? '当前账号托管密钥' : apiKeyPlaceholder()" autocomplete="off" spellcheck="false" @input="setSelectedModelField('api_key', eventText($event))" />
+                    <input type="password" class="input" :value="modelField('api_key')" :disabled="selectedSystemModel || aiControlsLocked || apiAddressLocked" :placeholder="selectedSystemModel ? '当前账号托管密钥' : apiKeyPlaceholder()" autocomplete="off" spellcheck="false" @input="setSelectedModelField('api_key', eventText($event))" />
                   </label>
                   <ApiModelPicker
-                    :key="modelField('id')" class="md:col-span-2" :value="modelField('model')"
+                    :key="modelField('id') + ':' + modelField('api_location')" class="md:col-span-2" :value="modelField('model')"
                     :disabled="aiControlsLocked" :can-load="selectedModelListReady"
                     :load-options="loadSelectedModelOptions" @change="setSelectedModelField('model', $event)"
                   />

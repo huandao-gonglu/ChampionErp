@@ -151,7 +151,7 @@ def _build_pydantic_model_binding(
     if not base_url:
         raise AiModelFactoryError(f"AI 模型 {model_id or 'unknown'} 未配置 Base URL。")
     api_key = ai_model_config.model_api_key(model)
-    if not api_key:
+    if not api_key and model.get("api_location") != "desktop":
         raise AiModelFactoryError(f"AI 模型 {model_id or 'unknown'} 未配置 API Key。")
 
     api_style = ai_model_config.normalize_api_style(model.get("api_style"))
@@ -187,6 +187,7 @@ def _build_pydantic_model_binding(
             provider_id,
             base_url=base_url,
             api_key=api_key,
+            **({"desktop_model": model} if model.get("api_location") == "desktop" else {}),
         )
         image_capabilities = {
             ai_model_config.CAP_IMAGE_GENERATE,

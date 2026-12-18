@@ -58,6 +58,39 @@ CREATE INDEX IF NOT EXISTS master_sku_sources_code ON master_sku_sources(master_
 """
 
 
+# 单独解析统一货号和批量查货源共用同一条规则，限当前平台和店铺，取最新有效映射。
+_LINKED_MASTERS_SQL = """
+SELECT sku.value AS seller_sku, (
+    SELECT master_sku
+    FROM sku_master_links
+    WHERE platform=:platform AND store_identity IN (SELECT value FROM json_each(:stores))
+      AND seller_sku=sku.value AND master_sku <> ''
+    ORDER BY updated_at DESC, store_identity LIMIT 1
+) AS master_sku
+FROM json_each(:skus) AS sku
+"""
+
+# 每批一次读出店铺绑定和统一货号来源。没有显式映射时使用销售 SKU 本身。
+_BINDINGS_SQL = f"""
+SELECT id, seller_sku, binding_json, NULL AS master_sku
+FROM sales_sku_bindings
+WHERE platform=:platform AND store_identity IN (SELECT value FROM json_each(:stores))
+  AND seller_sku IN (SELECT value FROM json_each(:skus))
+UNION ALL
+SELECT source.id, link.seller_sku, source.binding_json, source.master_sku
+FROM ({_LINKED_MASTERS_SQL}) AS link
+JOIN master_sku_sources AS source ON source.master_sku=COALESCE(link.master_sku, link.seller_sku)
+""".strip()
+
+
+def _binding_params(platform: str, scope_ids: list[str], seller_skus: list[str]) -> dict[str, str]:
+    return {
+        "platform": platform,
+        "stores": json.dumps(scope_ids, ensure_ascii=False),
+        "skus": json.dumps(seller_skus, ensure_ascii=False),
+    }
+
+
 def _identity_list(store_identity) -> list[str]:
     if not store_identity:
         return []
@@ -340,18 +373,8 @@ class OrderProcurementStore:
     def _linked_masters_in_conn(self, conn, platform: str, scope_ids: list[str], seller_skus: list[str]) -> dict[str, str]:
         if not scope_ids or not seller_skus:
             return {}
-        marks = ",".join("?" for _ in scope_ids)
-        rows = conn.execute(
-            f"SELECT seller_sku,master_sku,updated_at FROM sku_master_links "
-            f"WHERE platform=? AND store_identity IN ({marks}) AND seller_sku IN (SELECT value FROM json_each(?)) "
-            f"ORDER BY updated_at DESC",
-            (platform, *scope_ids, json.dumps(seller_skus, ensure_ascii=False)),
-        ).fetchall()
-        links: dict[str, str] = {}
-        for row in rows:
-            if row["seller_sku"] not in links and row["master_sku"]:
-                links[row["seller_sku"]] = row["master_sku"]
-        return links
+        rows = conn.execute(_LINKED_MASTERS_SQL, _binding_params(platform, scope_ids, seller_skus))
+        return {row["seller_sku"]: row["master_sku"] for row in rows if row["master_sku"]}
 
     def _query_bindings_in_conn(
         self,
@@ -363,42 +386,19 @@ class OrderProcurementStore:
         unique_skus = [sku for sku in dict.fromkeys(seller_skus) if sku]
         if not scope_ids or not unique_skus:
             return {}
-        marks = ",".join("?" for _ in scope_ids)
-        skus_json = json.dumps(unique_skus, ensure_ascii=False)
-        rows = conn.execute(
-            f"SELECT id,seller_sku,binding_json FROM sales_sku_bindings "
-            f"WHERE platform=? AND store_identity IN ({marks}) AND seller_sku IN (SELECT value FROM json_each(?))",
-            (platform, *scope_ids, skus_json),
-        ).fetchall()
+        rows = conn.execute(_BINDINGS_SQL, _binding_params(platform, scope_ids, unique_skus))
         grouped: dict[str, list[SalesSkuBinding]] = {}
         for row in rows:
-            binding = SalesSkuBinding.model_validate_json(row["binding_json"]).model_copy(
-                update={"id": row["id"], "scope": "store"}
-            )
+            if row["master_sku"] is None:
+                binding = SalesSkuBinding.model_validate_json(row["binding_json"]).model_copy(
+                    update={"id": row["id"], "scope": "store"}
+                )
+            else:
+                binding = self._project_master_row(
+                    row["id"], row["master_sku"], row["binding_json"],
+                    platform=platform, store_identity=scope_ids[0], seller_sku=row["seller_sku"],
+                )
             grouped.setdefault(row["seller_sku"], []).append(binding)
-        links = self._linked_masters_in_conn(conn, platform, scope_ids, unique_skus)
-        master_by_sku = {sku: links.get(sku) or sku for sku in unique_skus}
-        unique_masters = list(dict.fromkeys(master_by_sku.values()))
-        if unique_masters:
-            master_rows = conn.execute(
-                "SELECT id,master_sku,binding_json FROM master_sku_sources WHERE master_sku IN (SELECT value FROM json_each(?))",
-                (json.dumps(unique_masters, ensure_ascii=False),),
-            ).fetchall()
-            master_grouped: dict[str, list[tuple[str, str]]] = {}
-            for row in master_rows:
-                master_grouped.setdefault(row["master_sku"], []).append((row["id"], row["binding_json"]))
-            primary_identity = scope_ids[0]
-            for seller_sku, master_sku in master_by_sku.items():
-                for row_id, raw_json in master_grouped.get(master_sku, []):
-                    projected = self._project_master_row(
-                        row_id,
-                        master_sku,
-                        raw_json,
-                        platform=platform,
-                        store_identity=primary_identity,
-                        seller_sku=seller_sku,
-                    )
-                    grouped.setdefault(seller_sku, []).append(projected)
         for items in grouped.values():
             items.sort(key=_binding_sort_key, reverse=True)
         return grouped

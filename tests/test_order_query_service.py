@@ -163,11 +163,27 @@ def test_pagination_searches_beyond_first_batch_and_has_bounded_sql(query_domain
     first = query(service, article_numbers=["EE010"], limit=1)
     assert first["pagination"]["total"] == 2 and first["coverage"]["has_more"]
     assert first["coverage"]["scanned_orders"] == 206
-    assert len([sql for sql in statements if sql.startswith("SELECT")]) == 10
+    # 订单游标查一次，三个批次各读一次确认来源、采购记录、合并后的绑定货源。
+    reads = [sql for sql in statements if sql.lstrip().upper().startswith(("SELECT", "WITH"))]
+    assert len(reads) == 1 + 3 * 3
     second = query(service, article_numbers=["EE010"], limit=1, offset=1)
     assert not second["coverage"]["has_more"]
     assert first["items"][0]["id"] != second["items"][0]["id"]
     assert query(service, state="shipped")["items"] == []
+
+
+def test_search_combines_store_and_master_sources_with_scoped_links(query_domain):
+    service, _, _ = query_domain
+    store = service.procurement.store
+    binding = bind(service.procurement, "LOCAL")
+    for sku in ("SALE-1", "SHARED", "OTHER"):
+        store.upsert_master_source(sku, binding.source.model_copy(update={"specification": sku + "-CODE"}))
+    store.set_master_sku_link("yandex", "another-shop", "SALE-1", "OTHER")
+    store.set_master_sku_link("ozon", "shop-a", "SALE-1", "OTHER")
+    terms = ["LOCAL", "SALE-1-CODE", "SHARED-CODE", "OTHER-CODE"]
+    assert {hit["term"] for hit in hits(query(service, article_numbers=terms))} == {"LOCAL", "SALE-1-CODE"}
+    store.set_master_sku_link("yandex", "shop-a", "SALE-1", "SHARED")
+    assert {hit["term"] for hit in hits(query(service, article_numbers=terms))} == {"LOCAL", "SHARED-CODE"}
 
 
 def test_notifications_are_opt_in_platform_scoped_and_freshness_is_explicit(query_domain, monkeypatch):

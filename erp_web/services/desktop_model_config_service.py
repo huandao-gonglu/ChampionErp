@@ -4,6 +4,20 @@ from erp_shared.desktop import LOCAL_MODEL_FIELDS, local_configuration_fingerpri
 from .desktop_connection_service import call_desktop, current_desktop_connection, DesktopUnavailable
 
 
+def validate_api_binding(model, saved):
+    """网页可以使用已有连接，新增或改变目标必须从配置所在的桌面发起。"""
+    fields = ("api_device_id", "api_connection_id", "provider_id", "base_url")
+    if all(model.get(field) == saved.get(field) for field in fields):
+        return
+    from erp_web.context import get_context
+    from erp_web.schemas.requests import RequestValidationError
+
+    key = current_desktop_connection()
+    if not key or not get_context().desktop_connections.matches_api_device(key, model["api_device_id"]):
+        raise RequestValidationError("请在保存此连接的电脑上配置本机 API。", status_code=409,
+                                     error_code="OPERATION_UNAVAILABLE")
+
+
 def prepare_local_model(model):
     if model.get('connection_type') not in {'browser', 'cli'}:
         return model
@@ -30,9 +44,19 @@ def prepare_local_model(model):
 def local_models_view(models):
     if not current_desktop_connection():
         return models
-    local = call_desktop('config.read', timeout=15)['models']
+    local = {}
+    if any(model.get('connection_type') in {'browser', 'cli'} for model in models):
+        local = call_desktop('config.read', timeout=15)['models']
     result = []
     for model in models:
+        if model.get("api_location") == "desktop":
+            from erp_web.context import get_context
+
+            current = get_context().desktop_connections.matches_api_device(
+                current_desktop_connection(), model["api_device_id"]
+            )
+            result.append({**model, "api_device_current": current})
+            continue
         if model.get('connection_type') not in {'browser', 'cli'}:
             result.append(model)
             continue

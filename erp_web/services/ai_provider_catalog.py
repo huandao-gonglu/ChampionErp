@@ -239,6 +239,7 @@ def create_pydantic_provider(
     *,
     base_url: str,
     api_key: str,
+    desktop_model: dict[str, Any] | None = None,
 ) -> Provider[Any]:
     """只通过 Pydantic Provider 公共构造器创建推理客户端。"""
 
@@ -255,18 +256,29 @@ def create_pydantic_provider(
         )
     # 推理使用原生客户端和有限重试，不接入商城业务请求的阻断、排队或结果未知对账。
     # 保留模型超时、Agent 总任务期限与取消；AI 发起的业务工具继续走业务请求管理器。
-    if spec.provider_id == PROVIDER_ID_ANTHROPIC:
-        provider: Provider[Any] = AnthropicProvider(
-            api_key=api_key, base_url=normalized_base_url
+    options: dict[str, Any] = {"api_key": api_key}
+    if desktop_model is not None:
+        import httpx2
+        from .desktop_api_transport import DesktopApiTransport
+
+        if desktop_model.get("api_location") != "desktop" or api_key or desktop_model.get("api_key_env"):
+            raise ValueError("本机 API 不接受服务器凭据。")
+        # SDK 要求非空认证参数。占位值不会转发给上游。
+        options["api_key"] = "desktop-credential"
+        options["http_client"] = httpx2.AsyncClient(
+            transport=DesktopApiTransport(desktop_model), trust_env=False,
+            timeout=float(desktop_model.get("timeout_seconds") or 180),
         )
+    if spec.provider_id == PROVIDER_ID_ANTHROPIC:
+        provider: Provider[Any] = AnthropicProvider(base_url=normalized_base_url, **options)
     elif spec.provider_id == PROVIDER_ID_GOOGLE:
-        provider = GoogleProvider(api_key=api_key, base_url=normalized_base_url)
+        provider = GoogleProvider(base_url=normalized_base_url, **options)
     elif spec.provider_id == PROVIDER_ID_DEEPSEEK:
-        provider = DeepSeekProvider(api_key=api_key)
+        provider = DeepSeekProvider(**options)
     elif spec.provider_id == PROVIDER_ID_ALIBABA:
-        provider = AlibabaProvider(base_url=normalized_base_url, api_key=api_key)
+        provider = AlibabaProvider(base_url=normalized_base_url, **options)
     else:
-        provider = OpenAIProvider(base_url=normalized_base_url, api_key=api_key)
+        provider = OpenAIProvider(base_url=normalized_base_url, **options)
     return provider
 
 

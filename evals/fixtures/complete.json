@@ -1,0 +1,7 @@
+{
+  "source": "构造，发货包装四项已手工录入",
+  "name": "小型装饰画",
+  "skus": [
+    {"id": "sku-001", "name": "已装箱款", "package_mode": "manual", "package_dimensions": {"length_cm": "26", "width_cm": "20", "height_cm": "5", "weight_kg": "0.38"}}
+  ]
+}

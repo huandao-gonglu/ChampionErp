@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
@@ -181,11 +182,17 @@ def test_auto_selects_references_and_completes_set(monkeypatch, app_dir, use_dra
     calls = image_model(monkeypatch, raw)
     result = prepare(draft, common_strategy="redraw_each", count=6)
     assert result.status == "generated"
-    common_calls = [call for call in calls if "作为各 SKU 的共用图片" in call["prompt"]]
-    assert len(common_calls) == 6
-    assert common_calls[0]["image_ids"] == ["ref-17"]
-    used_ids = {id for call in common_calls for id in call["image_ids"]}
+    batch = get_context().image_batches.get(result.batch_id)
+    pages = batch.image_set.pages
+    common = [page for page in pages if page.scope == "common"]
+    assert len(common) == 6
+    assert common[0].role == "main" and common[0].source_image_ids == ["ref-17"]
+    used_ids = {asset_id for page in common for asset_id in page.source_image_ids}
     assert {"ref-17", "ref-18", "ref-19"}.issubset(used_ids)
+    assert Counter(tuple(call["image_ids"]) for call in calls) == Counter(tuple(page.source_image_ids) for page in pages)
+    adopted = products.draft_record(draft["draft_id"])["images"]
+    generated = {item.source_id: item.result_asset_ids[0] for item in batch.items}
+    assert [ref["asset_id"] for ref in adopted] == [generated[page.key] for page in common]
 
 
 def test_partial_generation_keeps_originals_and_does_not_automatically_retry(monkeypatch, app_dir):
@@ -730,7 +737,16 @@ def test_large_batch_threshold_caps_at_sixty_even_with_many_bundle_skus(monkeypa
         context.products.load_product_from_index(product["product_id"], ""),
         context.products.draft_record(draft["draft_id"]),
     )["fingerprint"]
-    full = wait_result(prepare_draft_images(
+    # 保留后台线程，等 62 张图的最终回执落库，避免高频轮询与并行写入争用磁盘。
+    finished = Event()
+    finish_preparation = context.image_batches.finish_preparation
+
+    def notify_finished(result):
+        finish_preparation(result)
+        finished.set()
+
+    monkeypatch.setattr(context.image_batches, "finish_preparation", notify_finished)
+    queued = prepare_draft_images(
         DraftImagesPrepareRequest(
             draft_id=draft["draft_id"],
             decision="regenerate",
@@ -738,8 +754,11 @@ def test_large_batch_threshold_caps_at_sixty_even_with_many_bundle_skus(monkeypa
             confirm_large_batch=True,
         ),
         context=context,
-    ))
-    assert full.status == "generated" and full.generated_count == 62
+    )
+    assert queued.status == "queued"
+    assert finished.wait(timeout=45), f"套图任务未结束，已调用 {len(calls)}/62 次"
+    full = context.image_batches.preparation(queued.batch_id)
+    assert full.status == "generated" and full.generated_count == len(calls) == 62
 
 
 def test_default_prepare_follows_configured_preset_slots_count_and_order(monkeypatch, app_dir):
@@ -811,6 +830,54 @@ def test_retry_after_partial_failure_reuses_succeeded_pages(monkeypatch, app_dir
     assert len(attempts) == 1 and first_count >= 2
 
 
+def test_wait_group_is_read_only_and_recovers_new_and_saved_references(app_dir):
+    import json
+
+    from erp_web.facades.agent_capability_facade import build_global_chat_toolset
+    from erp_web.runtime_units.domain_job_readers import DraftImageJobStatusReader
+    from erp_web.schemas.ai_tools import AiToolCommand
+    from erp_web.schemas.ai_trace import AiExecutionContext
+    from erp_web.schemas.image_capabilities import DraftImagesPrepareResult
+    from erp_web.services.ai_tool_runtime import AiToolRuntime
+    from erp_web.stores.image_batch_store import ImageBatchStore
+
+    context = get_context()
+    store = context.image_batches
+    refs = [{"draft_id": f"d{i}", "batch_id": f"{i:03d}" + "x" * 197} for i in range(50)]
+    for ref in refs:
+        store.start_preparation(DraftImagesPrepareResult(**ref, status="generated", fingerprint="", message="已完成"), "{}")
+    old_id = "draft_image_wait_group_" + "a" * 24
+    with store._connect() as conn:
+        conn.execute("INSERT INTO draft_image_wait_groups VALUES (?, ?)",
+                     (old_id, json.dumps([ref["batch_id"] for ref in refs[:2]])))
+
+    runtime = AiToolRuntime(
+        toolset=build_global_chat_toolset(context),
+        execution_context=AiExecutionContext.create(
+            timeout_seconds=10, budget_profile="test", permissions={"product.read"}, allow_write=False,
+        ),
+    )
+
+    def wait(call_id, batches):
+        return runtime.execute(AiToolCommand(call_id=call_id, tool_name="draft_images_wait", tool_version="1",
+                                             arguments={"batches": batches}, round=1))
+
+    with store._connect() as conn:
+        before = conn.execute("PRAGMA data_version").fetchone()
+        result = wait("group", refs)
+        assert result.ok, result.to_dict()
+        job_id = result.to_dict()["output"]["job_id"]
+        assert wait("duplicate", refs[:1] * 2).to_dict()["output"]["job_id"] == refs[0]["batch_id"]
+        assert not wait("mismatch", [refs[0], {**refs[0], "draft_id": "other"}]).ok
+        assert conn.execute("PRAGMA data_version").fetchone() == before
+
+    reopened = ImageBatchStore(store.path)
+    reader = DraftImageJobStatusReader(reopened.preparation, load_wait_group=reopened.wait_group)
+    assert "成功 50 份" in reader.read_job_state(job_id).summary
+    assert "成功 2 份" in reader.read_job_state(old_id).summary
+    assert reader.read_job_state(job_id[:-1]).status == "failed"
+
+
 def test_draft_images_wait_supports_batches_and_includes_draft_label(monkeypatch, app_dir):
     from erp_web.facades.agent_capability_facade import build_job_status_readers
     from erp_web.runtime_units.image_capabilities import DRAFT_IMAGE_JOB_TYPE, ImageCapabilityScope, draft_images_wait
@@ -837,7 +904,7 @@ def test_draft_images_wait_supports_batches_and_includes_draft_label(monkeypatch
     assert job1.status == "generated" and job2.status == "generated"
 
     scope = ImageCapabilityScope(context=context)
-    # 1. 批量 wait 合并为一个持久等待组。
+    # 1. 批量 wait 合并为一个可恢复的引用。
     ref = draft_images_wait(
         DraftImagesWaitRequest(batches=[
             DraftImageBatchRef(draft_id=draft1["draft_id"], batch_id=job1.batch_id),

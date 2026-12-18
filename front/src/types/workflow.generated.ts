@@ -732,6 +732,10 @@ export interface BackendAiModelConfig {
   id?: string
   name?: string
   connection_type?: string
+  api_location?: string
+  api_device_id?: string
+  api_device_current?: boolean
+  api_connection_id?: string
   provider_id?: string
   provider?: string
   api_style?: string

@@ -10,6 +10,7 @@ def connect(body):
     session = current_session()
     return get_context().desktop_connections.connect(
         session_hash=session.token_hash if session else '',
+        api_device_token=body.get("api_device_token", ""),
         client=current_desktop_client(),
     )
 

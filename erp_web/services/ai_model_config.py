@@ -320,6 +320,8 @@ def system_template(row: dict, templates: list[dict] | None) -> dict | None:
 
 def system_model_input(raw: dict, system: dict) -> dict:
     """浏览器只拿到公开字段；实际地址与凭据来源始终以服务端为准，允许切换模型 ID。"""
+    if raw.get("api_location", "server") != "server" or raw.get("api_device_id") or raw.get("api_connection_id"):
+        raise SystemModelError("系统模型只能由 ERP 服务器连接。")
     if raw.get("copy_source_id"):
         raise SystemModelError("系统模型不能复制个人连接。")
     for field in SYSTEM_CONNECTION_FIELDS:
@@ -534,6 +536,20 @@ def normalize_ai_model(value: Any, index: int = 0) -> dict[str, Any]:
         normalized["capabilities"] = [cap for cap in capabilities if cap not in disabled]
     if connection_type == CONNECTION_TYPE_API:
         normalized["provider_id"] = provider_id
+        location = raw.get("api_location", "server")
+        if location not in ("server", "desktop"):
+            raise ValueError("请选择有效的 API 连接位置。")
+        if location == "desktop":
+            if is_managed_system or raw.get("system_managed"):
+                raise SystemModelError("系统模型只能由 ERP 服务器连接。")
+            if api_key:
+                raise ValueError("本机 API 密钥只能在桌面端保存。")
+            normalized["api_location"] = location
+            for field in ("api_device_id", "api_connection_id"):
+                value = str(raw.get(field) or "")
+                if not re.fullmatch("[a-f0-9]{64}", value):
+                    raise ValueError("请在对应电脑的桌面端配置本机 API。")
+                normalized[field] = value
         thinking_enabled = raw.get("thinking_enabled")
         if thinking_enabled is not None:
             if not isinstance(thinking_enabled, bool):
@@ -746,6 +762,8 @@ def model_configuration_fingerprint(
         payload.update({key: model.get(key, '') for key in ('local_connection_id', 'local_config_fingerprint', 'cli_tool', 'browser_provider')})
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if connection_type == CONNECTION_TYPE_API:
+        if model.get("api_location") == "desktop":
+            payload.update({key: model[key] for key in ("api_location", "api_device_id", "api_connection_id")})
         if isinstance(model.get("thinking_enabled"), bool):
             payload["thinking_enabled"] = model["thinking_enabled"]
         raw_extra = model.get("extra") if isinstance(model.get("extra"), dict) else {}
@@ -1007,7 +1025,7 @@ def public_ai_config(app_config: dict[str, Any] | None) -> dict[str, Any]:
         public["generation_capabilities"] = ai_generation_settings.generation_capabilities(model)
         managed = model.get("api_key_env") == MANAGED_KEY_SOURCE
         key = "" if managed else model_api_key(model)
-        public["api_key_configured"] = managed or bool(key)
+        public["api_key_configured"] = managed or bool(key) or model.get("api_location") == "desktop"
         public["api_key_masked"] = mask_secret(key)
         if managed:
             public["system_managed"] = True

@@ -632,8 +632,8 @@ def test_ozon_64_keywords_share_one_failure(monkeypatch):
     monkeypatch.setattr(api, "_ozon_credentials", lambda: ("isolated-client", "key"))
     calls = []
 
-    def send(*a, **k):
-        calls.append(1)
+    def send(method, url, client_id, api_key, payload, **options):
+        calls.append((method, url, payload["language"]))
         raise PublishAdapterError("OZON_AUTH_FAILED", "访问被拒绝", details={"http_status": 403})
 
     monkeypatch.setattr(api, "request_ozon_json", send)
@@ -642,8 +642,11 @@ def test_ozon_64_keywords_share_one_failure(monkeypatch):
         ledger=CategoryCandidateLedger(),
         search_language="ru",
     )
-    result = batch.execute({"keywords": [f"вентилятор {i}" for i in range(64)]}, AiExecutionContext.create(timeout_seconds=5, budget_profile="test"))
-    assert len(calls) == 1 and len(result["errors"]) == 64
+    keywords = [f"вентилятор {i}" for i in range(64)]
+    result = batch.execute({"keywords": keywords}, AiExecutionContext.create(timeout_seconds=5, budget_profile="test"))
+    # 整批共用一次双语类目树刷新，两种语言各请求一次，失败后不逐词重试。
+    assert sorted(calls) == [("POST", api.OZON_CATEGORY_TREE_URL, lang) for lang in ("DEFAULT", "ZH_HANS")]
+    assert [error["keyword"] for error in result["errors"]] == keywords
     assert all(not error["retryable"] for error in result["errors"])
 
 

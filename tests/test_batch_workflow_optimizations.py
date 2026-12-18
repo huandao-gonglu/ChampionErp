@@ -490,15 +490,17 @@ await asyncio.gather(*[wr(i) for i in range(8)])
     asyncio.run(ui.prepare_run(body()).stream(lambda _: None))
 
     assert executed[:6] == ["pre-0", "pre-1", "pre-2", "pre-3", "pre-4", "pre-5"]
-    assert sorted(executed[6:]) == ["0", "1"]
+    # gather 不保证哪两项先拿到额度，成功与拒绝的回执必须逐项匹配实际执行记录。
+    written = executed[6:]
+    assert len(written) == len(set(written)) == 2
+    rejected = {str(i) for i in range(8)} - set(written)
+    assert len(rejected) == 6
     assert not any("asyncio scheduler stalled" in msg for msg in retries)
-    assert any(
-        isinstance(item, dict)
-        and item.get("W") == [0, 1]
-        and all(code == "TOOL_BUDGET_EXHAUSTED" for code in (item.get("F") or {}).values())
-        and len(item.get("F") or {}) == 6
-        for item in returned
-    )
+    result = returned[-1]
+    assert isinstance(result, dict)
+    assert result["W"] == sorted(map(int, written))
+    assert result["F"] == {key: "TOOL_BUDGET_EXHAUSTED" for key in rejected}
+    assert result["failed_call_count"] == 6
 
 
 def test_draft_attributes_read_batch_returns_product_weight_and_isolates_errors(monkeypatch):

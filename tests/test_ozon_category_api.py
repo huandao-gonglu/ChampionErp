@@ -551,6 +551,18 @@ def test_ozon_known_leaf_attributes_skip_blocking_tree_refresh(
     _seed_aged_taxonomy(isolated_ozon_category_cache, age=timedelta(days=2))
     tree_started = threading.Event()
     tree_release = threading.Event()
+    tree_timed_out = threading.Event()
+    refresh_done = threading.Event()
+    schedule = isolated_ozon_category_cache._schedule_background_refresh
+
+    def track_refresh(key, task):
+        def tracked():
+            try:
+                task()
+            finally:
+                refresh_done.set()
+
+        return schedule(key, tracked)
 
     def request(
         method: str,
@@ -563,22 +575,28 @@ def test_ozon_known_leaf_attributes_skip_blocking_tree_refresh(
         del method, client_id, api_key, kwargs
         if url == ozon_category_api.OZON_CATEGORY_TREE_URL:
             tree_started.set()
-            tree_release.wait(timeout=5.0)
+            if not tree_release.wait(timeout=5.0):
+                tree_timed_out.set()
             return OZON_TREE_ZH if (payload or {}).get("language") == "ZH_HANS" else OZON_TREE
         if url == ozon_category_api.OZON_CATEGORY_ATTRIBUTES_URL:
             return {"result": [{"id": 85, "name": "Бренд", "is_required": True, "type": "String"}]}
         raise AssertionError(url)
 
-    try:
-        with (
-            patch.object(ozon_category_api, "_load_store_config", _store_config),
-            patch.object(ozon_category_api, "request_ozon_json", side_effect=request),
-        ):
+    # 在后台双语刷新完成前保留模拟请求，避免线程调度较晚时访问真实接口。
+    with (
+        patch.object(ozon_category_api, "_load_store_config", _store_config),
+        patch.object(ozon_category_api, "request_ozon_json", side_effect=request),
+        patch.object(isolated_ozon_category_cache, "_schedule_background_refresh", side_effect=track_refresh),
+    ):
+        try:
             record = ozon_category_api.fetch_ozon_category_record("94765", include_attributes=True)
-        assert record["type_id"] == "94765"
-        assert record["description_category_id"] == "17027949"
-        assert len(record["attributes"]["required"]) == 1
-        assert tree_started.wait(timeout=2.0)
-    finally:
-        tree_release.set()
-        isolated_ozon_category_cache.close()
+            assert record["type_id"] == "94765"
+            assert record["description_category_id"] == "17027949"
+            assert len(record["attributes"]["required"]) == 1
+            assert tree_started.wait(timeout=2.0)
+            assert not tree_timed_out.is_set(), "读取已知类目属性不应阻塞等待类目树"
+        finally:
+            tree_release.set()
+            refreshed = refresh_done.wait(timeout=5.0)
+            isolated_ozon_category_cache.close()
+        assert refreshed, "后台类目树刷新未结束"

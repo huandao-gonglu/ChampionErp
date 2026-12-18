@@ -1,6 +1,9 @@
 """当前桌面连接的进程内调用关联；不持久化任务、不重放已发送操作。"""
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import re
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -8,7 +11,7 @@ from dataclasses import dataclass, field
 import secrets
 from threading import Condition, Event, Thread
 import time
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from erp_shared.desktop import validate_action
@@ -118,10 +121,15 @@ class _Call:
     done: Event = field(default_factory=Event)
     reply: dict[str, Any] | None = None
     assets: dict[str, dict] = field(default_factory=dict)
+    parts: deque = field(default_factory=deque)
+    next_part: int = 0
+    size: int = 0
+    wake: Callable[[], None] | None = None
 
 
 @dataclass
 class _Connection:
+    api_device_id: str = ''
     session_hash: str = ''
     client: str = ''
     notified_update_key: tuple[str, str] | None = None
@@ -157,14 +165,17 @@ class DesktopConnections:
         except Exception:
             return None
 
-    def connect(self, *, session_hash='', client=''):
+    def connect(self, *, session_hash='', client='', api_device_token=''):
+        if api_device_token and not re.fullmatch(r'[0-9a-f]{64}', api_device_token):
+            raise ValueError('桌面设备凭据无效。')
+        device_id = hashlib.sha256(api_device_token.encode()).hexdigest() if api_device_token else ''
         with self.condition:
             if self.stopped.is_set():
                 raise DesktopUnavailable()
             if self.session_validator is not None and not self.session_validator(session_hash):
                 raise DesktopUnavailable('登录会话已失效，请重新登录。')
             key = secrets.token_urlsafe(32)
-            self.connections[key] = _Connection(session_hash=session_hash, client=str(client or ''))
+            self.connections[key] = _Connection(session_hash=session_hash, client=str(client or ''), api_device_id=device_id)
             self.condition.notify_all()
             return {'ok': True, 'connection_id': key}
 
@@ -193,6 +204,61 @@ class DesktopConnections:
             except DesktopUnavailable:
                 return False
             return True
+
+    def matches_api_device(self, key, device_id):
+        with self.condition:
+            return bool(device_id and self._live(key) and self.connections[key].api_device_id == device_id)
+
+    def api_connection(self, device_id):
+        """只匹配本账号持有对应设备凭据的桌面，不借用其他在线设备。"""
+        with self.condition:
+            live = [k for k in list(self.connections) if self.matches_api_device(k, device_id)]
+            if len(live) != 1:
+                raise DesktopUnavailable('请在配置本机 API 的电脑上打开 ERP 桌面端并登录当前账号。')
+            return live[0]
+
+    async def api_parts(self, device_id, params, timeout):
+        """一次 SDK 请求对应一次投递。回执按序唤醒读取方，提前结束时取消桌面请求。"""
+        from .ai_run_cancellation import check_cancellation
+
+        # 桌面轮询响应上限为 96 MiB，给 JSON 元数据和更新通知留出空间。
+        if len(params.get('data', '')) > 92 * 1024 * 1024:
+            raise DesktopUnavailable('本机 API 请求内容过大，请减少图片数量或缩小图片后重试。')
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+        deadline = loop.time() + timeout
+        message = {'id': uuid4().hex, 'operation': 'api.request', 'params': params, 'timeout': timeout}
+        call = _Call(message, wake=lambda: loop.call_soon_threadsafe(ready.set))
+        with self.condition:
+            key = self.api_connection(device_id)
+            connection = self._get(key)
+            connection.calls[message['id']] = call
+            connection.queue.append(message)
+            self.condition.notify_all()
+        try:
+            while True:
+                check_cancellation()
+                left = deadline - loop.time()
+                if left <= 0:
+                    raise DesktopUnavailable('等待本机 API 响应超时。', outcome_unknown=call.sent)
+                with self.condition:
+                    ready.clear()
+                    parts = list(call.parts)
+                    call.parts.clear()
+                    done = call.done.is_set()
+                for part in parts:
+                    yield part
+                if done:
+                    reply = call.reply or {}
+                    if not reply.get('ok'):
+                        raise DesktopUnavailable(reply.get('error') or '本机 API 请求失败。', outcome_unknown=call.sent)
+                    return
+                try:
+                    await asyncio.wait_for(ready.wait(), min(left, 0.25))
+                except TimeoutError:
+                    pass
+        finally:
+            self._release_call(connection, key, call)
 
     def delegate_connection(self):
         with self.condition:
@@ -223,6 +289,8 @@ class DesktopConnections:
                                   'error_code': 'DESKTOP_RESULT_UNKNOWN' if call.sent else 'DESKTOP_UNAVAILABLE',
                                   'outcome_unknown': call.sent}
                     call.done.set()
+                    if call.wake:
+                        call.wake()
             self.condition.notify_all()
 
     def poll(self, key, *, wait_seconds=15, client=''):
@@ -259,6 +327,9 @@ class DesktopConnections:
                 connection.touched = time.monotonic()
                 messages = []
                 while connection.queue:
+                    # 图片模型的请求可能很大，单独投递。其余调用留给下一次轮询，尚未发送。
+                    if messages and connection.queue[0].get('operation') == 'api.request':
+                        break
                     message = connection.queue.popleft()
                     call = connection.calls.get(message['id'])
                     if message.get('cancel'):
@@ -266,6 +337,8 @@ class DesktopConnections:
                     elif call and not call.done.is_set():
                         call.sent = True
                         messages.append(message)
+                        if message.get('operation') == 'api.request':
+                            break
                 effective_client = connection.client
             final_update = initial_update if has_unnotified_update else self._check_update(effective_client)
             final_key = (final_update['version'], final_update['minimum']) if final_update else None
@@ -289,8 +362,34 @@ class DesktopConnections:
             if call is None or not call.sent or call.done.is_set():
                 # 取消、过期和重复回执不改变任何领域结果。
                 return {'ok': True, 'accepted': False}
+            if 'api_part' in reply:
+                if not call.wake or reply.get('ok') is not True or not isinstance(reply['api_part'], dict):
+                    raise ValueError('当前调用不支持 API 分段回执。')
+                part = reply['api_part']
+                seq = part.get('seq')
+                if type(seq) is not int or seq < 0 or seq > call.next_part:
+                    raise ValueError('本机 API 分段序号无效。')
+                if seq < call.next_part:
+                    return {'ok': True, 'accepted': True}
+                if seq == 0:
+                    if (set(part) != {'seq', 'status', 'content_type'} or type(part['status']) is not int
+                            or not isinstance(part['content_type'], str) or len(part['content_type']) > 512
+                            or not part['content_type'].isprintable() or not part['content_type'].isascii()):
+                        raise ValueError('本机 API 响应头无效。')
+                elif set(part) != {'seq', 'data'} or not part['data'] or seq > 100000:
+                    raise ValueError('本机 API 分段数据无效。')
+                data = part.get('data', '')
+                if not isinstance(data, str) or len(data) > 2 * 1024 * 1024 or call.size + len(data) > 128 * 1024 * 1024:
+                    raise ValueError('本机 API 响应超过大小上限。')
+                call.size += len(data)
+                call.next_part += 1
+                call.parts.append(part)
+                call.wake()
+                return {'ok': True, 'accepted': True}
             call.reply = reply
             call.done.set()
+            if call.wake:
+                call.wake()
             self.condition.notify_all()
             return {'ok': True, 'accepted': True}
 
@@ -406,14 +505,16 @@ class DesktopConnections:
                 raise DesktopUnavailable('本机执行器返回了无效结果。', outcome_unknown=call.sent)
             return {**result, 'uploaded_assets': dict(call.assets)} if operation == 'collect.read' else result
         finally:
-            with self.condition:
-                connection.calls.pop(call.message['id'], None)
-                if not call.done.is_set() and call.sent and active_key in self.connections:
-                    connection.queue.append({'id': call.message['id'], 'cancel': True})
-                    self.condition.notify_all()
-                # 未投递的取消项及时移除，不积累传输队列。
-                if not call.sent:
-                    connection.queue = deque(m for m in connection.queue if m['id'] != call.message['id'])
+            self._release_call(connection, active_key, call)
+
+    def _release_call(self, connection, active_key, call):
+        with self.condition:
+            connection.calls.pop(call.message['id'], None)
+            if not call.done.is_set() and call.sent and active_key in self.connections:
+                connection.queue.append({'id': call.message['id'], 'cancel': True})
+                self.condition.notify_all()
+            if not call.sent:
+                connection.queue = deque(m for m in connection.queue if m['id'] != call.message['id'])
 
     def _expire(self):
         while not self.stopped.wait(2):

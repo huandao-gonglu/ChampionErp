@@ -1,0 +1,3 @@
+-r requirements-dev.txt
+pydantic-evals==2.44.0
+PyYAML==6.0.3

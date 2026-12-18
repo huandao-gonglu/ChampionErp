@@ -91,6 +91,8 @@ def _merge_saved_ai_model_config(model_config: dict[str, Any]) -> dict[str, Any]
           or any(incoming.get("copy_source_id") == m["id"] for m in templates or ())):
         raise ai_model_config.SystemModelError("个人模型不能使用系统模型凭据。")
     if not model_id:
+        if incoming.get("api_location") == "desktop":
+            raise ValueError("本机 API 需要模型 ID。")
         return incoming
     source_model_id = str(incoming.get("copy_source_id") or "").strip()
     stored_models = ai_model_config.normalize_ai_models(
@@ -102,15 +104,22 @@ def _merge_saved_ai_model_config(model_config: dict[str, Any]) -> dict[str, Any]
         stored and bool(template) != (stored.get("api_key_env") == ai_model_config.MANAGED_KEY_SOURCE)
     ):
         raise ai_model_config.SystemModelError("不能更换模型的托管类型或复制系统连接。")
-    if not stored and not source:
-        return incoming
     merged = dict(stored or source)
+    # 切换位置时不继承旧位置的认证信息或设备引用。
+    if incoming.get("api_location") == "desktop":
+        merged.pop("api_key", None)
+    elif incoming.get("api_location") == "server":
+        merged.pop("api_connection_id", None)
+        merged.pop("api_device_id", None)
     for key, value in incoming.items():
         if key == "api_key" and not str(value or "").strip():
             continue
         if key in {"model_options", "available_models", "api_key_configured", "api_key_masked", "copy_source_id"}:
             continue
         merged[key] = value
+    if merged.get("api_location") == "desktop":
+        from erp_web.services.desktop_model_config_service import validate_api_binding
+        validate_api_binding(ai_model_config.normalize_ai_model(merged), stored)
     return merged
 
 

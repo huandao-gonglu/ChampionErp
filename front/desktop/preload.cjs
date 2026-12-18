@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('championDesktop', {
   },
   openAlibabaAuthorization: url => ipcRenderer.invoke('desktop:open-alibaba-authorization', url),
   openNewAPI: (target) => ipcRenderer.invoke('account:open-newapi', target),
+  configureApi: config => ipcRenderer.invoke('desktop:configure-api', config),
   configureModels: (models) => ipcRenderer.invoke('desktop:configure-models', models),
   openLicenses: () => ipcRenderer.invoke('licenses:open'),
 })

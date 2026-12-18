@@ -1,0 +1,13 @@
+{
+  "source": "构造，图表只与其中一个型号完全一致",
+  "name": "水泵",
+  "skus": [
+    {"id":"sku-001","name":"水泵 P-0","options":{"型号":"P-0"}},
+    {"id":"sku-002","name":"水泵 P-1","options":{"型号":"P-1"}}
+  ],
+  "main_image": "image-cover",
+  "images": {
+    "image-cover":{"body":{},"note":"水泵外观主图，无尺寸标注。"},
+    "image-001":{"body":{},"note":"规格表列出水泵 P-0 本体宽 12cm，P-10 本体宽 19cm。"}
+  }
+}

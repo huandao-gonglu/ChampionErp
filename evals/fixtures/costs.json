@@ -1,0 +1,8 @@
+{
+  "source": "构造，两款成本齐全",
+  "name": "抱枕",
+  "skus": [
+    {"id":"sku-001","name":"蓝色款","cost_cny":"12","options":{"颜色":"蓝色"}},
+    {"id":"sku-002","name":"红色款","cost_cny":"8","options":{"颜色":"红色"}}
+  ]
+}

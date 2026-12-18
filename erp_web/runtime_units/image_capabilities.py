@@ -19,7 +19,6 @@ from erp_web.product_model import SOURCE_IMAGE_ORIGINS
 from erp_web.product_model.dimension_checks import product_spec_assets
 from erp_web.runtime_units.sku_image_measurements import MEASURE_INSTRUCTIONS, measure_originals
 from erp_web.runtime_units.sku_image_readings import SkuImageReadings, image_evidence_key
-from erp_web.schemas.ai_tools import JobReferenceResult
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.image_capabilities import (
     ChatImagesSaveRequest, ChatImagesSaveResult, ProductImageChoice, ProductImageReadRequest, ProductImageReadResult,
@@ -28,6 +27,7 @@ from erp_web.schemas.image_capabilities import (
     DraftImagesPrepareRequest,
     DraftImagesPrepareResult,
     DraftImagesWaitRequest,
+    DraftImagesWaitResult,
     ImageEditRequest,
     ImageGenerationResult,
     ImagePoolActionRequest,
@@ -1021,30 +1021,26 @@ DRAFT_IMAGE_JOB_TYPE = "draft_image_preparation"
 def draft_images_wait(
     request: DraftImagesWaitRequest,
     scope: Annotated[ImageCapabilityScope, Injected()],
-) -> JobReferenceResult:
+) -> DraftImagesWaitResult:
     if request.batches:
-        batch_ids: list[str] = []
-        seen: set[str] = set()
+        jobs: dict[str, DraftImagesPrepareResult] = {}
         for ref in request.batches:
-            job = scope.context.image_batches.preparation(ref.batch_id)
+            job = jobs.get(ref.batch_id) or scope.context.image_batches.preparation(ref.batch_id)
             if not job or job.draft_id != ref.draft_id:
                 raise BusinessCapabilityError("IMAGE_JOB_NOT_FOUND", f"未找到属于草稿 {ref.draft_id} 的套图任务。")
-            if job.batch_id not in seen:
-                seen.add(job.batch_id)
-                batch_ids.append(job.batch_id)
-        if len(batch_ids) == 1:
-            only = scope.context.image_batches.preparation(batch_ids[0])
-            return JobReferenceResult(job_id=batch_ids[0], job_type=DRAFT_IMAGE_JOB_TYPE, summary=only.message if only else "")
-        group_id = scope.context.image_batches.save_wait_group(batch_ids)
-        return JobReferenceResult(
-            job_id=group_id,
-            job_type=DRAFT_IMAGE_JOB_TYPE,
-            summary=f"正在等待 {len(batch_ids)} 份草稿套图完成…",
-        )
-    job = scope.context.image_batches.preparation(request.batch_id)
-    if not job or job.draft_id != request.draft_id:
-        raise BusinessCapabilityError("IMAGE_JOB_NOT_FOUND", "未找到属于该草稿的套图任务。")
-    return JobReferenceResult(job_id=job.batch_id, job_type=DRAFT_IMAGE_JOB_TYPE, summary=job.message)
+            jobs[job.batch_id] = job
+        if len(jobs) > 1:
+            return DraftImagesWaitResult(
+                job_id=DraftImagesWaitResult.group_id(list(jobs)),
+                job_type=DRAFT_IMAGE_JOB_TYPE,
+                summary=f"正在等待 {len(jobs)} 份草稿套图完成…",
+            )
+        job = next(iter(jobs.values()))
+    else:
+        job = scope.context.image_batches.preparation(request.batch_id)
+        if not job or job.draft_id != request.draft_id:
+            raise BusinessCapabilityError("IMAGE_JOB_NOT_FOUND", "未找到属于该草稿的套图任务。")
+    return DraftImagesWaitResult(job_id=job.batch_id, job_type=DRAFT_IMAGE_JOB_TYPE, summary=job.message)
 
 
 @ai_tool(

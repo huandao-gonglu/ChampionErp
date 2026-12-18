@@ -1,0 +1,11 @@
+{
+  "source": "构造，同一型号两张详情图的本体宽度冲突",
+  "name": "水泵",
+  "skus": [{"id":"sku-001","name":"水泵 P-0","options":{"型号":"P-0"}}],
+  "main_image": "image-cover",
+  "images": {
+    "image-cover":{"body":{},"note":"水泵外观主图，无尺寸标注。"},
+    "image-001":{"body":{},"note":"水泵 P-0，本体宽度 12 cm。"},
+    "image-002":{"body":{},"note":"水泵 P-0，本体宽度 14 cm。"}
+  }
+}

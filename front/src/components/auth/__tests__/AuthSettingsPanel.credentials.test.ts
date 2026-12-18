@@ -275,6 +275,23 @@ describe('AuthSettingsPanel 固定 Gemini Canvas 多账号与桌面交接', () =
   }
   const apiModel = { id: 'existing', name: '已有模型', connection_type: 'api', provider_id: 'openai', capabilities: [] }
 
+  it('换电脑需主动重新绑定，保留模型地址并清除原设备引用和能力证明', async () => {
+    const wrapper = mountPanel({ ai_models: [{
+      ...apiModel, model: 'demo', base_url: 'https://example.test/v1', capabilities: ['chat'],
+      api_location: 'desktop', api_connection_id: 'a'.repeat(64), api_device_id: 'b'.repeat(64),
+      api_device_current: false, api_key_configured: true,
+    }] })
+    const key = wrapper.get('input[type="password"]')
+    expect(key.attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button').find(button => button.text() === '改用这台电脑')!.trigger('click')
+    expect(key.attributes('disabled')).toBeUndefined()
+    const models = (await save(wrapper)).ai_models as Record<string, unknown>[]
+    expect(models[0]).toMatchObject({ base_url: 'https://example.test/v1', api_location: 'desktop', api_key: '', capabilities: [] })
+    expect(models[0]).not.toHaveProperty('api_device_id')
+    expect(models[0]).not.toHaveProperty('api_connection_id')
+    wrapper.unmount()
+  })
+
   it('左侧固定展示 Gemini Canvas（不可删除、不可复制），展示登录账号并支持取消登录与代理配置', async () => {
     const logoutSpy = vi.spyOn(settingsApi, 'logoutCanvasAccount').mockResolvedValue({
       ok: true,
@@ -656,6 +673,23 @@ describe('AuthSettingsPanel AI 功能绑定高级设置', () => {
       { id: 'omlx', label: 'oMLX（本地模型）', provider_family: 'omlx', default_base_url: 'http://127.0.0.1:8000/v1', default_api_style: 'openai_compatible', supported_api_styles: ['openai_compatible', 'openai_responses'], model_discovery: 'openai_models' },
     ],
   }
+
+  it('旧 oMLX 沿用服务器，新建默认我的电脑，手选位置后切换服务商不覆盖', async () => {
+    const wrapper = mountPanel({ ...qwenConfig, ai_models: [{ id: 'existing', connection_type: 'api', provider_id: 'omlx' }] })
+    const location = () => wrapper.get<HTMLSelectElement>('[data-testid="ai-api-location"]')
+    expect(location().element.value).toBe('server')
+    await wrapper.findAll('button').find(button => button.text() === '添加模型')!.trigger('click')
+    const provider = wrapper.get('[data-testid="ai-provider-id"]')
+    await provider.setValue('omlx')
+    expect(location().element.value).toBe('desktop')
+    expect(wrapper.get('input[placeholder="https://api.example.com/v1"]').element).toHaveProperty('value', 'http://127.0.0.1:8000/v1')
+    await location().setValue('server')
+    await provider.setValue('openai')
+    await location().setValue('desktop')
+    expect(wrapper.text()).toContain('桌面端配置')
+    expect(wrapper.get('input[type="password"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
 
   it('将服务商预设与 API 协议作为两个独立维度展示', () => {
     const wrapper = mountPanel(qwenConfig)

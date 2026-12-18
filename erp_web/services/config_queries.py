@@ -11,7 +11,7 @@ def select(value, fields):
 
 PUBLIC_MODEL_SUMMARY_FIELDS = (
     'id', 'name', 'enabled', 'provider', 'provider_id', 'model', 'connection_type',
-    'capabilities', 'api_style', 'thinking_enabled', 'canvas_managed',
+    'capabilities', 'api_style', 'api_location', 'thinking_enabled', 'canvas_managed',
 )
 
 

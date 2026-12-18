@@ -26,6 +26,7 @@ async def _list_remote_models(
     base_url: str,
     api_key: str,
     timeout: int | float,
+    desktop_model: dict | None = None,
 ) -> list[ModelCatalogEntry]:
     spec = ai_provider_catalog.provider_spec(provider_id)
     if spec.discovery_strategy not in {
@@ -40,6 +41,7 @@ async def _list_remote_models(
         provider_id,
         base_url=base_url,
         api_key=api_key,
+        **({"desktop_model": desktop_model} if desktop_model is not None else {}),
     )
     options: list[ModelCatalogEntry] = []
     seen: set[str] = set()
@@ -97,12 +99,13 @@ def list_remote_models(
     base_url: str,
     api_key: str,
     timeout: int | float = 60,
+    *, desktop_model: dict | None = None,
 ) -> list[ModelCatalogEntry]:
     """通过集中 Provider 客户端读取可选模型，不执行 AI 推理。"""
 
     try:
         return asyncio.run(
-            _list_remote_models(provider_id, base_url, api_key, timeout)
+            _list_remote_models(provider_id, base_url, api_key, timeout, desktop_model)
         )
     except AiModelDiscoveryError:
         raise
@@ -110,6 +113,8 @@ def list_remote_models(
         raise AiModelDiscoveryError(str(exc)) from None
     except Exception as exc:
         status_code = getattr(exc, "status_code", None)
+        if status_code == 424 and desktop_model:
+            raise AiModelDiscoveryError("请确认配置此 API 的电脑已登录 ERP，且该电脑能访问模型服务。") from None
         if isinstance(status_code, int):
             raise AiModelDiscoveryError(
                 f"远端模型目录查询失败：HTTP {status_code}。"

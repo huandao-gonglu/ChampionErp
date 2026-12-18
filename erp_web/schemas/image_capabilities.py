@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, TypeAdapter, model_validator
 
+from .ai_tools import JobReferenceResult
 from .image_sets import (
     CustomImageSetPageSpec,
     ImageSetCommonStrategy,
@@ -214,10 +215,16 @@ class DraftImageSetApplyResult(BaseModel):
     message: str = ""
 
 
+_WAIT_BATCH_LIMIT = 50
+_WAIT_GROUP_PREFIX = "draft_image_wait_group_v2_"
+_WaitBatchId = Annotated[TrimmedText, StringConstraints(min_length=1, max_length=200)]
+_WAIT_GROUP_IDS = TypeAdapter(Annotated[list[_WaitBatchId], Field(min_length=2, max_length=_WAIT_BATCH_LIMIT)])
+
+
 class DraftImageBatchRef(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     draft_id: TrimmedText = Field(min_length=1, max_length=160)
-    batch_id: TrimmedText = Field(min_length=1, max_length=200)
+    batch_id: _WaitBatchId
 
 
 class DraftImagesWaitRequest(BaseModel):
@@ -226,7 +233,7 @@ class DraftImagesWaitRequest(BaseModel):
     batch_id: TrimmedText = Field(default="", max_length=200, description="单草稿等待时传入提交套图返回的批次编号；多草稿请改传 batches。")
     batches: list[DraftImageBatchRef] = Field(
         default_factory=list,
-        max_length=50,
+        max_length=_WAIT_BATCH_LIMIT,
         description="多草稿批量等待时一次传入全部 (draft_id, batch_id)，无需拆分多次调用。",
     )
 
@@ -241,6 +248,26 @@ class DraftImagesWaitRequest(BaseModel):
         if not self.draft_id or not self.batch_id:
             raise ValueError("请提供 draft_id 与 batch_id，或传入 batches 列表。")
         return self
+
+
+class DraftImagesWaitResult(JobReferenceResult):
+    """多批次引用随原生工具回执保存，不为只读等待另建持久任务。"""
+
+    # 仅放宽套图等待引用，容纳 50 个最长 200 字符的批次号及 JSON 转义。
+    job_id: str = Field(min_length=1, max_length=64 * 1024)
+
+    @staticmethod
+    def group_id(batch_ids: list[str]) -> str:
+        return _WAIT_GROUP_PREFIX + _WAIT_GROUP_IDS.dump_json(batch_ids).decode()
+
+    @staticmethod
+    def group_members(job_id: str) -> list[str] | None:
+        if not job_id.startswith(_WAIT_GROUP_PREFIX):
+            return None
+        members = _WAIT_GROUP_IDS.validate_json(job_id[len(_WAIT_GROUP_PREFIX):])
+        if len(set(members)) != len(members):
+            raise ValueError("套图等待组包含重复批次。")
+        return members
 
 
 class ImagePoolUploadRequest(BaseModel):

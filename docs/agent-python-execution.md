@@ -77,15 +77,11 @@ Pydantic AI 原生 CodeMode 负责脚本、工具调用与回执，不能自动�
 
 此次恢复直接入口后的后端全量验证为 1836 项与 60 个子测试通过；相关模块编译、`pip check` 和 `git diff --check` 通过。隔离验收目录已清理，运行中的后端需重启加载新代码。
 
-`scripts/eval_agent_python.py` 对颜色编码案例做真实模型验收：只读取得指定历史对话的完整初始 SKU 快照和平台定义，在临时数据库副本中走生产模型工厂、主 Agent、CodeMode 与 UI 入口。模型自行生成脚本，验收器仅在结束后评分，不把正确脚本交给模型。当前评分规则对应该案例，不能拿来评价任意用户任务；其他规则需增加对应评分器。
+颜色编码案例已迁入[主对话评估套件](../evals/README.md)的 `ATTR-001`。旧脚本曾混入当前商品状态与个人偏好，现按首次写入前的历史回执恢复 198 款，逐款检查颜色编码及其他字段。仅离线自测使用预定步骤。真实主模型自行决定直调或使用 `run_code`。
 
 ```bash
-.venv/bin/python scripts/eval_agent_python.py \
-  --conversation conversation_global_chat_122f90c6ebb34fd58d89156602e7c901 \
-  --output /tmp/erp-python-evaluation.json
+.venv/bin/python scripts/agent_evals.py run --case ATTR-001
 ```
-
-模型 API 使用当前 `global.chat` 配置，会产生正常模型费用；平台类目 API 使用历史定义替身，所有业务写入只发生在临时数据库，结束自动清理。报告记录脚本、调用数、时间、token、错误行及其他 SKU 字段是否被意外修改；未通过时返回非零退出码。报告可能包含案例业务文本，应放在临时目录，用完删除。验收耗时不包含真实平台 API，不能保证线上相同速度。
 
 ### 2026-09-24 真实模型验收
 

@@ -1,0 +1,550 @@
+{
+  "name": "238A厨房刀具不锈钢黑不粘刀波浪纹6件套礼品套刀厨房切菜水果刀",
+  "skus": [
+    {
+      "name": "小手柄0.8厚黑波浪纹6件套-大拖拉盒塑料托",
+      "options": {
+        "规格": "小手柄0.8厚黑波浪纹6件套-大拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.365"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.365,
+          "suggested": 0.365,
+          "high": 0.42,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.365 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.365"
+      },
+      "id": "sku-001",
+      "image_asset_id": "image-001"
+    },
+    {
+      "name": "品质1.2厚翻盖盒绒托黑波浪6件套",
+      "options": {
+        "规格": "品质1.2厚翻盖盒绒托黑波浪6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.763"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.763,
+          "suggested": 0.763,
+          "high": 0.877,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.763 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.763"
+      },
+      "id": "sku-002",
+      "image_asset_id": "image-002"
+    },
+    {
+      "name": "1.2厚拖拉盒绒托黑波浪纹6件套",
+      "options": {
+        "规格": "1.2厚拖拉盒绒托黑波浪纹6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.515"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.515,
+          "suggested": 0.515,
+          "high": 0.592,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.515 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.515"
+      },
+      "id": "sku-003",
+      "image_asset_id": "image-003"
+    },
+    {
+      "name": "品质1.5厚翻盖盒绒托黑波浪6件套",
+      "options": {
+        "规格": "品质1.5厚翻盖盒绒托黑波浪6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.803"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.803,
+          "suggested": 0.803,
+          "high": 0.923,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.803 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.803"
+      },
+      "id": "sku-004",
+      "image_asset_id": "image-004"
+    },
+    {
+      "name": "品质1.5厚翻盖盒EVA托黑波浪6件套",
+      "options": {
+        "规格": "品质1.5厚翻盖盒EVA托黑波浪6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.866"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.866,
+          "suggested": 0.866,
+          "high": 0.996,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.866 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.866"
+      },
+      "id": "sku-005",
+      "image_asset_id": "image-005"
+    },
+    {
+      "name": "1.2厚翻盖盒绒托黑波浪纹6件套",
+      "options": {
+        "规格": "1.2厚翻盖盒绒托黑波浪纹6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.715"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.715,
+          "suggested": 0.715,
+          "high": 0.822,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.715 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.715"
+      },
+      "id": "sku-006",
+      "image_asset_id": "image-006"
+    },
+    {
+      "name": "0.8厚黑波浪纹6件套-迷你拖拉盒塑料托",
+      "options": {
+        "规格": "0.8厚黑波浪纹6件套-迷你拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.377"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.377,
+          "suggested": 0.377,
+          "high": 0.434,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.377 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.377"
+      },
+      "id": "sku-007",
+      "image_asset_id": "image-007"
+    },
+    {
+      "name": "喷漆盖-黑波浪纹6件套-迷你拖拉盒塑料托",
+      "options": {
+        "规格": "喷漆盖-黑波浪纹6件套-迷你拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.325"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.325,
+          "suggested": 0.325,
+          "high": 0.374,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.325 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.325"
+      },
+      "id": "sku-008",
+      "image_asset_id": "image-008"
+    },
+    {
+      "name": "0.8厚黑波浪纹6件套-中拖拉盒塑料托",
+      "options": {
+        "规格": "0.8厚黑波浪纹6件套-中拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.409"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.409,
+          "suggested": 0.409,
+          "high": 0.47,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.409 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.409"
+      },
+      "id": "sku-009",
+      "image_asset_id": "image-009"
+    },
+    {
+      "name": "0.8厚黑波浪纹6件套-大拖拉盒绒托",
+      "options": {
+        "规格": "0.8厚黑波浪纹6件套-大拖拉盒绒托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.437"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.437,
+          "suggested": 0.437,
+          "high": 0.503,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.437 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.437"
+      },
+      "id": "sku-010",
+      "image_asset_id": "image-010"
+    },
+    {
+      "name": "0.8厚翻盖盒绒托黑波浪纹6件套",
+      "options": {
+        "规格": "0.8厚翻盖盒绒托黑波浪纹6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.615"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.615,
+          "suggested": 0.615,
+          "high": 0.707,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.615 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.615"
+      },
+      "id": "sku-011",
+      "image_asset_id": "image-011"
+    },
+    {
+      "name": "1.2厚翻盖盒EVA托黑波浪纹6件套",
+      "options": {
+        "规格": "1.2厚翻盖盒EVA托黑波浪纹6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.73"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.73,
+          "suggested": 0.73,
+          "high": 0.84,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.73 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.73"
+      },
+      "id": "sku-012",
+      "image_asset_id": "image-012"
+    },
+    {
+      "name": "小手柄0.8厚黑波浪纹6件套-小拖拉盒塑料托",
+      "options": {
+        "规格": "小手柄0.8厚黑波浪纹6件套-小拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.321"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.321,
+          "suggested": 0.321,
+          "high": 0.369,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.321 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.321"
+      },
+      "id": "sku-013",
+      "image_asset_id": "image-013"
+    },
+    {
+      "name": "小手柄0.8厚黑波浪纹6件套-中拖拉盒塑料托",
+      "options": {
+        "规格": "小手柄0.8厚黑波浪纹6件套-中拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.34"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.34,
+          "suggested": 0.34,
+          "high": 0.391,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.34 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.34"
+      },
+      "id": "sku-014",
+      "image_asset_id": "image-014"
+    },
+    {
+      "name": "品质1.2厚翻盖盒EVA托黑波浪6件套",
+      "options": {
+        "规格": "品质1.2厚翻盖盒EVA托黑波浪6件套"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.777"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.777,
+          "suggested": 0.777,
+          "high": 0.894,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.777 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.777"
+      },
+      "id": "sku-015",
+      "image_asset_id": "image-015"
+    },
+    {
+      "name": "黑色盖-黑波浪纹6件套-迷你拖拉盒塑料托",
+      "options": {
+        "规格": "黑色盖-黑波浪纹6件套-迷你拖拉盒塑料托"
+      },
+      "package_dimensions": {
+        "length_cm": "",
+        "width_cm": "",
+        "height_cm": "",
+        "weight_kg": "0.323"
+      },
+      "package_estimates": {
+        "weight_kg": {
+          "low": 0.323,
+          "suggested": 0.323,
+          "high": 0.371,
+          "basis": "1688 件重尺毛重申报（未核实，原值 0.323 kg，上端点 ×1.15 保守兜底）",
+          "origin": "supplier"
+        }
+      },
+      "source_package_dimensions": {
+        "length_cm": "0.0",
+        "width_cm": "0.0",
+        "height_cm": "0.0",
+        "weight_kg": "0.323"
+      },
+      "id": "sku-016",
+      "image_asset_id": "image-016"
+    }
+  ],
+  "images": {
+    "image-001": {
+      "note": "ER-0238A，盒侧标注‘6PCS KNIFE SET’。柑橘图案侧开口纸盒，黑色成型内托。部件原标注：Chef knife 8″ / 20cm；Carving knife 8″ / 20cm；Small cleaver 8″ / 20cm；Paring knife 3.5″ / 9cm；Ceramic Peeler 3.5″ / 9cm；Scissor 无尺寸值。本图未明示六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸或毛重。",
+      "body": {}
+    },
+    "image-002": {
+      "note": "盒盖标注‘EVRYEALTH’；洋葱图案翻盖式礼盒，灰色成型内托。图示配置为三把大刀、一把小刀、一把剪刀和一把削皮器。盒盖部件小字不够清晰，无法可靠逐字转录；不作为整套规格。本图未明示六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸或毛重。",
+      "body": {}
+    },
+    "image-003": {
+      "note": "原标注‘不锈钢波浪纹6件套【拖拉盒】’；柑橘图案外套，灰色内托抽出展示。部件原标注：Chef knife 8″ / 20cm；Carving knife 8″ / 20cm；Small cleaver 8″ / 20cm；Paring knife 3.5″ / 9cm；Ceramic Peeler 3.5″ / 9cm；Scissor 无尺寸值。本图未明示六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸或毛重。",
+      "body": {}
+    },
+    "image-004": {
+      "note": "本批 2 张绑定原图内容相同（首图 image-004），已核对一次。黄色手形标志、洋葱图案翻盖式礼盒，灰色成型内托；图示配置为三把大刀、一把小刀、一把剪刀和一把削皮器。盒盖部件小字不够清晰，无法可靠逐字转录；不作为整套规格。本图未明示六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸或毛重。",
+      "body": {}
+    },
+    "image-005": {
+      "note": "本批 2 张绑定原图内容相同（首图 image-005），已核对一次。盒面标注「EVRYEALTH」「6 PCS」；翻盖展示礼盒，白色成型内托，配置为四把刀、剪刀、削皮器。刀具旁小字为部件标注，未见整套尺寸线或明示数值。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-006": {
+      "note": "本批 2 张绑定原图内容相同（首图 image-004），已核对一次。黄色手形标志、洋葱图案翻盖式礼盒，灰色成型内托；图示配置为三把大刀、一把小刀、一把剪刀和一把削皮器。盒盖部件小字不够清晰，无法可靠逐字转录；不作为整套规格。本图未明示六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸或毛重。",
+      "body": {}
+    },
+    "image-007": {
+      "note": "盒面标注「EVDRTVERH」「ER-0238A」「DAILY USE SHARP KNIVES」；窄长端开式纸盒，深灰色成型内托。盒面图示为四把刀、剪刀、削皮器，实物在内托中有叠放。刀具旁的英寸及 cm 标注仅对应部件，未见整套尺寸线。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-008": {
+      "note": "盒面标注「ER-0238A」「DAILY USE SHARP KNIVES」，盒侧标注「6PCS KNIFE SET」；窄长柑橘图案纸盒与黑色成型内托分开展示。盒面图示为四把刀、剪刀、削皮器，实物叠放，部分配件不可见。部件旁小字不够清晰，未见整套尺寸线。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-009": {
+      "note": "盒面标注「EVDRTVERH」「6 PCS」「DAILY USE SHARP KNIVES」「ER-0238A」；柑橘图案端开式纸盒，深灰色成型内托。部件原标注：「Chef knife 8″ / Chef knife 20cm」「Carving knife 8″ / Carving knife 20cm」「Small cleaver 8″ / Small cleaver 20cm」「Paring knife 3.5″ / Paring knife 9cm」「Ceramic Peeler 3.5″ / Ceramic Peeler 9cm」「Scissor」（无尺寸）。这些数值仅对应各部件；未见整套尺寸线。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-010": {
+      "note": "柑橘图案侧开彩盒，灰色成型内托；可见四把刀、剪刀、削皮器。盒面可读：Chef knife 8\" / 20cm，Carving knife 8\" / 20cm，Small cleaver 8\"（厘米行读数不清），Paring knife 3.5\"（厘米行被内托部分遮挡）。这些是部件标注，无尺寸线端点。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-011": {
+      "note": "洋葱图案翻盖展示礼盒，灰色成型内托；可见四把刀、剪刀、削皮器。盒盖有六件标识及部件示意，旁注小字无法可靠转录，无可辨认的尺寸线端点。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-012": {
+      "note": "上方为洋葱图案翻盖展示礼盒，白色内托中可见四把刀、剪刀、削皮器；下方另示柑橘图案闭合零售盒，印有 6 PCS、DAILY USE SHARP KNIVES。两种盒型分别记录，不互套规格；部件旁注过小，无法可靠转录，无可辨认的尺寸线端点。六件套整体尺寸、净重、两种零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-013": {
+      "note": "ER-0238A；柑橘图案长条侧开彩盒，黑色成型内托；盒侧印 6PCS KNIFE SET。盒面部件标注：Chef knife 8\" / 20cm，Carving knife 8\" / 20cm，Small cleaver 8\" / 20cm，Paring knife 3.5\" / 9cm，Ceramic Peeler 3.5\" / 9cm，Scissor（未标尺寸）。上述数值仅对应各部件，无尺寸线端点。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-014": {
+      "note": "ER-0238A，盒面标注“6 PCS”。图示配置为四把刀、剪刀和陶瓷削皮器。盒面部件标注：Chef knife 8\" / 20cm；Carving knife 8\" / 20cm；Small cleaver 8\" / 20cm；Paring knife 3.5\" / 9cm；Ceramic Peeler 3.5\" / 9cm；Scissor（无尺寸）。这些数值仅对应部件，无尺寸线指明测量端点。可见端开式零售彩盒和黑色成型内托；未明示六件套整体尺寸、净重、零售礼盒外尺寸或单套发货包装的盒型、尺寸及毛重。",
+      "body": {}
+    },
+    "image-015": {
+      "note": "本批 2 张绑定原图内容相同（首图 image-005），已核对一次。盒面标注「EVRYEALTH」「6 PCS」；翻盖展示礼盒，白色成型内托，配置为四把刀、剪刀、削皮器。刀具旁小字为部件标注，未见整套尺寸线或明示数值。六件套整体尺寸、净重、零售礼盒外尺寸、单套发货包装尺寸及毛重均未明示。",
+      "body": {}
+    },
+    "image-016": {
+      "note": "ER-0238A。盒面图示为四把刀、剪刀和削皮器；内托照片中清楚可见两把刀及剪刀，其余部件不能仅凭内托画面独立确认。盒面部件小字无法可靠转录，不沿用图1数值。可见长方形零售彩盒和黑色成型内托；未明示六件套整体尺寸、净重、零售礼盒外尺寸或单套发货包装的盒型、尺寸及毛重。",
+      "body": {}
+    },
+    "image-017": {
+      "note": "彩盒三边标注为 **32.5cm × 19.9cm × 2.9cm**，重量原文为“彩盒包装:472g（含产品）”。472g 是彩盒连同产品的重量，不是空盒重，也未标为发货重量。图下注明“注：手工测量，可能会有±5mm误差，具体以实物为准”。\n\n**能匹配到图示套装的零售彩盒，但不能确认是单套发货包装。** 三边尺寸线直接标在同一彩盒图上，盒面印有“ER-0238A”，盒侧印有“6PCS KNIFE SET”，因此可将这组尺寸及含产品重量对应到图示 ER-0238A 六件套彩盒。图中未另列 SKU 对照表，不能据此匹配其他 SKU。\n\n图中标了彩盒大小，但未标具体盒型或托型，也未展示开盒后的内托摆放或拆分、折叠、套叠方式。没有外发货箱的图示或尺寸、重量标注，不能把这组数据当作单套发货箱规格。",
+      "body": {}
+    },
+    "image-018": {
+      "note": "- **盒体三边原文：**「36.5cm」（正面横边）、「21.5cm」（侧面进深）、「3cm」（盒身厚度）。尺寸线画在开盖展示图的底盒外沿，未把竖起的盒盖算入高度；应读作礼盒合盖时的外廓规格，而非开盖总高。图中未另示合盖实测。\n- **包装性质：**原文为「礼盒包装」「精美礼盒，送礼、自用，满足多种使用场景」，指零售礼盒，不是发货包装。图中没有可核实的发货外箱尺寸。\n- **盒面与内托：**合盖小图为黑底，印有柑橘切片和刀具、剪刀等图样；开盖主图的盖内印有套装器具示意和洋葱等食材图样。细小印字无法可靠辨认。内托为灰色、带贴合器具轮廓的凹槽，外观像泡棉，但没有材质标注，不能确认是 EVA 或其他材料。\n- **对应范围：**三边标注对应图中展示的这款六件套翻盖礼盒。图中没有已选 SKU 或型号标识，也没有其他翻盖盒规格的对照，不能确认它对应具体已选 SKU，或认定整个翻盖盒组都用这一尺寸。",
+      "body": {}
+    }
+  },
+  "target": {
+    "platform": "yandex",
+    "site": "global"
+  },
+  "definitions": [],
+  "version": "2026-12-17T09:16:09.381350Z",
+  "source": "历史首轮完整 SKU 回执节选，缺失的成本、库存和外部服务由构造值隔离。"
+}

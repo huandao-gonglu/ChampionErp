@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -144,18 +143,8 @@ class ImageBatchStore:
                             WHERE batch_id=? AND json_extract(result, '$.status')='queued'""",
                          (result.model_dump_json(), result.batch_id))
 
-    def save_wait_group(self, batch_ids: list[str]) -> str:
-        unique_ids = list(dict.fromkeys(str(bid).strip() for bid in batch_ids if str(bid).strip()))
-        digest = hashlib.sha256(json.dumps(unique_ids, ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
-        group_id = f"draft_image_wait_group_{digest}"
-        with self.lock, self._connect() as conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO draft_image_wait_groups VALUES (?, ?)",
-                (group_id, json.dumps(unique_ids, ensure_ascii=False)),
-            )
-        return group_id
-
     def wait_group(self, group_id: str) -> list[str] | None:
+        """仅用于恢复已持久化的旧版等待组。"""
         if not str(group_id or "").startswith("draft_image_wait_group_"):
             return None
         with self._connect() as conn:

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>主对话评估 · 版本趋势</title>
+<style>{{style.css}}</style>
+</head>
+<body>
+<main>
+<header>
+  <h1><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#1f3d42"/><path d="M6 23 13 15 19 19 27 10" fill="none" stroke="#55dbc1" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="27" cy="10" r="2.7" fill="#55dbc1"/></svg>主对话评估 <span>版本趋势</span></h1>
+  <div class="sync"><button id="latest" hidden>最新批次</button><a id="coverage" href="coverage.html">场景覆盖</a><span id="sync" role="status">正在读取实验</span><button id="reload">刷新</button></div>
+</header>
+<section class="filters">
+  <div id="modes" class="tabs"><button data-mode="live">真实 API</button><button data-mode="offline">离线测试</button></div>
+  <label>实验组<select id="group"></select></label>
+  <label>批次<select id="batch"></select></label>
+  <label>场景<select id="scenario"></select></label>
+  <label class="check"><input type="checkbox" id="exclude" checked>同步剔除环境异常</label>
+</section>
+<div id="notice" role="status"></div>
+<section class="panel workspace">
+  <aside>
+    <div class="title"><h2>数据维度</h2><button class="link" id="reset">恢复默认</button></div>
+    <div id="metrics"></div>
+  </aside>
+  <article>
+    <div class="title"><div><h2 id="trend">版本趋势</h2><p id="scope"></p></div>
+      <div class="options">
+        <select id="aggregate" aria-label="汇总口径"><option value="mean">每例均值</option><option value="sum">实测合计</option></select>
+        <select id="scale" aria-label="纵轴刻度"><option value="change">相对首版改善率</option><option value="peak">按峰值换算</option><option value="raw">原始数值</option></select>
+      </div>
+    </div>
+    <div id="direction" hidden><span class="better">↑ 改善</span><span class="worse">↓ 变差</span></div>
+    <div id="plot"><div id="graph"></div><div id="tip" hidden></div></div>
+    <div id="annotation"></div>
+  </article>
+</section>
+<section class="panel detail">
+  <div class="title"><h2>横向对比</h2><span id="summary"></span></div>
+  <div class="scroller"><table id="compare"></table></div>
+  <details><summary>用例结果与来源批次</summary><div class="scroller"><table id="cases"></table></div></details>
+</section>
+<footer>各版本仅对比输入一致的共同用例。同一版本同一用例取最新批次。待复核与环境异常不计入有效通过率。</footer>
+</main>
+<script>{{app.js}}</script>
+</body></html>

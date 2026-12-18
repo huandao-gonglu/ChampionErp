@@ -38,7 +38,24 @@ const cliLocalFields = new Set(['command', 'profile', 'sandbox'])
 const localFields = new Set([...browserLocalFields, ...cliLocalFields])
 
 /** 先通过受限桌面 IPC 保存本机字段，业务 HTTP 只提交连接引用；按连接类型严格隔离字段避免指纹漂移。 */
-export async function prepareLocalModel(model: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function prepareLocalModel(model: Record<string, unknown>, persist = false): Promise<Record<string, unknown>> {
+  if (model.api_location === 'desktop') {
+    if (model.system_managed || model.connection_type !== 'api') throw new Error('只有个人 API 模型可以通过电脑连接。')
+    const prepared = { ...model }
+    const key = String(model.api_key || '').trim()
+    delete prepared.api_key
+    delete prepared.api_key_masked
+    delete prepared.api_key_configured
+    delete prepared.copy_source_id
+    delete prepared.api_device_current
+    if (!key && model.api_connection_id && model.api_device_id) return prepared
+    const configure = window.championDesktop?.configureApi
+    if (!configure) throw new Error('请在最新版 ERP 桌面端设置本机 API。')
+    const binding = await configure({
+      provider: String(model.provider_id || ''), base: String(model.base_url || '').trim(), key, persist,
+    })
+    return { ...prepared, api_device_id: binding.api_device_id, api_connection_id: binding.api_connection_id }
+  }
   const connectionType = String(model.connection_type || '')
   if (!['browser', 'cli'].includes(connectionType)) return model
   const allowedFields = connectionType === 'browser' ? browserLocalFields : cliLocalFields

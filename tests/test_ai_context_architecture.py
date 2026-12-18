@@ -1082,7 +1082,11 @@ def test_external_api_sends_have_one_managed_boundary():
     assert not violations, "外部发送必须经过统一管理："+"\n".join(violations)
     factory = (ROOT / "erp_web/services/ai_provider_catalog.py").read_text()
     assert "external_request" not in factory and "max_retries" not in factory
-    assert "http_client=" not in factory
+    # 本机连接仅在统一 Provider 构造器中注入桌面传输，传输层自身不得打开网络连接。
+    assert "transport=DesktopApiTransport(desktop_model)" in factory
+    transport = (ROOT / "erp_web/services/desktop_api_transport.py").read_text()
+    assert "AsyncBaseTransport" in transport and "desktop_connections.api_parts" in transport
+    assert "AsyncHTTPTransport" not in transport and "AsyncClient(" not in transport
     assert not (ROOT / "erp_web/services/external_httpx_transport.py").exists()
     assert not (ROOT / "erp_web/services/external_request_diagnostics.py").exists()
     bus = (ROOT / "erp_web/runtime_units/publishing_bus_core.py").read_text()

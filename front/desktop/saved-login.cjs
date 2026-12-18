@@ -2,6 +2,11 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 
+function secureStorageAvailable(storage) {
+  return storage.isEncryptionAvailable() && (process.platform !== 'linux' ||
+    ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(storage.getSelectedStorageBackend()))
+}
+
 // 每个后端独立保存。系统钥匙串不可用时仍允许普通登录。
 class SavedLogin {
   constructor(directory, origin, storage) {
@@ -11,8 +16,7 @@ class SavedLogin {
   }
 
   available() {
-    return this.storage.isEncryptionAvailable() && (process.platform !== 'linux' ||
-      ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(this.storage.getSelectedStorageBackend()))
+    return secureStorageAvailable(this.storage)
   }
 
   read() {
@@ -73,4 +77,4 @@ function registerSavedLogin({ ipcMain, win, url, vault, session, defaultAuto = f
   })
 }
 
-module.exports = { SavedLogin, registerSavedLogin }
+module.exports = { SavedLogin, registerSavedLogin, secureStorageAvailable }

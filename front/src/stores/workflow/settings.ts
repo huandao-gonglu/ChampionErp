@@ -62,6 +62,8 @@ function mergeAiConfigWithSubmitted(publicConfig: UnknownRecord, submittedConfig
         const modelId = String(model.id || '')
         const publicModel = publicById.get(modelId) || {}
         const rawSubmittedModel = rawSubmittedById.get(modelId) || rawSubmittedModels[index] || {}
+        // 本机连接引用由桌面主进程生成，保存后以服务端回读为准。
+        if (publicModel.api_location === 'desktop') return publicModel
         const mergedModel = { ...publicModel, ...model }
         if (publicModel.api_key_configured !== undefined) {
           mergedModel.api_key_configured = Boolean(publicModel.api_key_configured)

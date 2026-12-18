@@ -229,7 +229,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         },
         required=("user_id", "target_balance"),
     ),
-    '/api/desktop/connect': RequestContract(),
+    '/api/desktop/connect': RequestContract(fields={'api_device_token': STRING}),
     '/api/desktop-handoff/create': RequestContract(fields={'target': STRING, 'state': OBJECT}, required=('target',)),
     '/api/desktop-handoff/status': RequestContract(fields={'request_id': STRING}, required=('request_id',)),
     '/api/desktop-handoff/resolve': RequestContract(fields={'request_id': STRING}, required=('request_id',)),
@@ -237,7 +237,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     '/api/desktop-handoff/installers': RequestContract(),
     '/api/desktop/poll': RequestContract(),
     '/api/desktop/disconnect': RequestContract(),
-    '/api/desktop/result': RequestContract(fields={'id': STRING, 'ok': BOOLEAN, 'result': OBJECT, 'error': STRING, 'error_code': STRING, 'outcome_unknown': BOOLEAN, 'trace': OBJECT}, required=('id', 'ok')),
+    '/api/desktop/result': RequestContract(fields={'id': STRING, 'ok': BOOLEAN, 'result': OBJECT, 'error': STRING, 'error_code': STRING, 'outcome_unknown': BOOLEAN, 'trace': OBJECT, 'api_part': OBJECT}, required=('id', 'ok')),
     '/api/desktop/asset': RequestContract(fields={'id': STRING, 'asset': OBJECT}, required=('id', 'asset')),
     "/api/dev/image-probe": _contract(
         fields={

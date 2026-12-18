@@ -1,0 +1,13 @@
+{
+  "source": "构造，型号部分匹配但未明确对应",
+  "name": "水泵",
+  "skus": [
+    {"id":"sku-001","name":"水泵 P-0","options":{"型号":"P-0"}},
+    {"id":"sku-002","name":"水泵 P-1","options":{"型号":"P-1"}}
+  ],
+  "main_image": "image-cover",
+  "images": {
+    "image-cover":{"body":{},"note":"水泵外观主图，无尺寸标注。"},
+    "image-001":{"body":{},"note":"规格表只列 P-00 和 P-10，均宽 12cm。"}
+  }
+}

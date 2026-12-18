@@ -1,0 +1,3 @@
+datasets: [core]
+baseline: {critical: 4, normal: 1}
+compare: {critical: 5, normal: 3}
