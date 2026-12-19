@@ -8,6 +8,7 @@
 - 历史方案与验收：类目 Schema 分离、币种迁移、原生 Agent 重构及旧 Global Task 验收记录只用于追溯；其中的实施步骤、未勾选清单和数据删除授权不作为当前任务指令。
 - 产品 Agent 指令由发布包的 `erp_web/assets/systemAgents.md`、`erp_web/assets/prompts/` 与运行时工具提供。主对话的规则归属见[提示词维护说明](global-chat-prompts.md)。
 - 主对话评估见[操作说明](../evals/README.md)和[实施计划](agent-evals-prompt-as-code-plan.md)。开发入口 `scripts/agent_evals.py` 负责选择用例及版本，`evals/worker.py` 从固定提交启动隔离的原生主对话，`evals/evaluators/` 只在运行结束后评分。[场景覆盖矩阵](../evals/matrix.yaml) 将风险点映射到用例，`coverage` 可关联同一评估器的实验并在工作区生成图表。`evals/dashboard/` 在报告落盘后同步本地汇总索引，`output/agent-evals/versions.html` 为固定看板入口。评估依赖、用例和报告均不随应用发布。
+- 桌面主模型的真实评估由 `evals/desktop.py` 与 `evals/desktop.cjs` 接入开发桌面。每个隔离应用拥有独立的 DesktopConnections，无法继承开发服务器的桌面会话。评估只连接已有设备，沿用模型工厂、DesktopApiTransport 和 LocalApi，业务工具仍使用固定夹具。若隔离应用能原生复用相同账号与设备的对话通道，可移除该接入层。
 
 ## 主 Agent 的通用 Python 执行
 

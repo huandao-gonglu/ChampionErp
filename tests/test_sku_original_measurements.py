@@ -212,6 +212,10 @@ def test_unbound_detail_cannot_be_relabelled_as_a_shared_reference(monkeypatch):
     result = product_image_read(ProductImageReadRequest(product_id=pid, asset_id="specs"), images, run)
     assert result.scanned_asset_ids == ["specs"] and not result.evidence_key
     assert "P-00 和 P-10，宽 12cm" in result.content and "SKU_MATCHES=" not in result.content
+    assert "无需重复读取或再用 measure" in result.content
+    assert "不能用作各款的 image 依据" in result.content
+    assert "仅当原文明确对应具体型号时可用 reference" in result.content
+    assert "任务允许估算包装时" in result.content and "不可冒充实测发货值" in result.content
     assert app.products.load_product_from_index(pid)["updated_at"] == product["updated_at"]
 
     def submit(basis):

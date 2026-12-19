@@ -36,6 +36,7 @@ from erp_web.services.ai_model_factory import (
     PydanticModelBinding,
     create_pydantic_model_binding_for_use_case,
 )
+from evals.desktop import DesktopError, connect_desktop, desktop_target
 from evals.sandbox import Dependencies, page_context, seed, snapshot
 from tests.runtime_test_utils import temp_app_context
 from tests.test_native_agent_integration import CONVERSATION, body, service
@@ -69,6 +70,8 @@ def live_config(root):
     use = raw["ai_use_case_bindings"]["global.chat"]
     model = next(m for m in raw["ai_models"] if m["id"] == use["model_id"])
     config = {"ai_models": [model], "ai_use_case_bindings": {"global.chat": use}}
+    if model.get("api_location") == "desktop":
+        return normalize_app_config(config)
     key = json.dumps(["ai_models", {"$field": "id", "$value": model["id"]}, "api_key"], separators=(",", ":"))
     with closing(sqlite3.connect((root / "erp.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
         row = db.execute(
@@ -163,11 +166,21 @@ def evaluate(spec):
         root = Path(directory)
         isolate_connections(stack, spec["mode"] == "live", deps.gaps)
         app = stack.enter_context(temp_app_context(root))
+        if spec.get("desktop") and not hasattr(getattr(app, "desktop_connections", None), "api_parts"):
+            raise DesktopError("被测版本不支持桌面 API。请指定支持该连接的提交，例如 --version HEAD。")
         seed(app, spec["fixture"])
         before = snapshot(app, spec["fixture"])
         binding = make_binding(spec, root)
         if spec["mode"] == "live" and binding.model_name != spec["model"]:
             raise ValueError("预检后模型配置发生变化")
+        if spec["mode"] == "live":
+            target = desktop_target(binding.model_config)
+            if target != spec.get("desktop"):
+                raise DesktopError("桌面绑定与预检结果不一致，请检查当前配置与被测版本的本机 API 支持。")
+            if target:
+                stack.enter_context(
+                    connect_desktop(Path(spec["config_root"]), target, spec["limit"], app.desktop_connections)
+                )
         observed = ObservedModel(binding.model)
         settings = {
             k: v
@@ -341,6 +354,8 @@ if __name__ == "__main__":
     try:
         result = evaluate(spec)
         print(json.dumps(to_jsonable_python(result), ensure_ascii=False))
+    except DesktopError as exc:
+        print(json.dumps({"worker_error": str(exc), "desktop_unavailable": True}))
     except Exception as exc:
         if spec["mode"] == "offline":
             raise

@@ -238,7 +238,13 @@ def checkout(rev, target):
 
 
 def engine_hash():
-    sources = [*HERE.rglob("*.py"), ROOT / "scripts/agent_evals.py", ROOT / "requirements-evals.txt"]
+    sources = [
+        *HERE.rglob("*.py"),
+        HERE / "desktop.cjs",
+        ROOT / "front/desktop/local-api.cjs",
+        ROOT / "scripts/agent_evals.py",
+        ROOT / "requirements-evals.txt",
+    ]
     return fingerprint({str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in sources})
 
 

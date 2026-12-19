@@ -17,13 +17,15 @@ function baseAddress(value) {
 
 // 站点和账号各自持有设备凭据。服务器只保存其摘要，模型引用不能用来注册另一台设备。
 class LocalApi {
-  constructor(directory, origin, email, storage, fetchApi) {
+  constructor(directory, origin, email, storage, fetchApi, { create = true } = {}) {
     this.storage = storage
     this.fetchApi = fetchApi
     this.directory = path.join(directory, 'model-api', digest(JSON.stringify([origin, email])))
-    fs.mkdirSync(this.directory, { mode: 0o700, recursive: true })
     const identity = path.join(this.directory, 'identity')
-    if (!fs.existsSync(identity)) fs.writeFileSync(identity, randomBytes(32), { flag: 'wx', mode: 0o600 })
+    if (create) {
+      fs.mkdirSync(this.directory, { mode: 0o700, recursive: true })
+      if (!fs.existsSync(identity)) fs.writeFileSync(identity, randomBytes(32), { flag: 'wx', mode: 0o600 })
+    }
     this.secret = fs.readFileSync(identity)
     if (this.secret.length !== 32) throw new Error('本机 API 设备信息损坏。')
     this.token = digest(this.secret)

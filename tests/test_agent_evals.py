@@ -503,6 +503,101 @@ def test_rate_limit_waits_once_without_replaying_or_overspending(tmp_path, monke
     assert runner.RateLimit().should_stop({"status": 429, "retry_after": 301})
     assert runner.RateLimit().should_stop({"status": 429, "quota_exhausted": True})
     assert runner.RateLimit().should_stop({"status": 401})
+    assert runner.RateLimit().should_stop({"status": 424})
+
+
+def test_live_desktop_preflight_checks_binding_without_model_request(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from evals.desktop import DesktopError
+
+    config = {
+        "ai_use_case_bindings": {"global.chat": {"model_id": "current"}},
+        "ai_models": [
+            {"id": "other", "model": "other"},
+            {"id": "current", "model": "selected", "api_location": "desktop",
+             "api_device_id": "d" * 64, "api_connection_id": "a" * 64, "provider_id": "openai",
+             "base_url": "https://example.invalid/v1", "api_key": "不应传出"},
+        ],
+    }
+    options = SimpleNamespace(
+        action="run", suite="core", case=["PKG-001"], category=None, repeat=1, seed=42,
+        version="HEAD", mode="live", budget=12, request_limit=12, token_limit=400000, dry_run=True,
+    )
+    monkeypatch.setattr(runner, "TRIALS", tmp_path / "trials")
+    monkeypatch.setattr(runner, "revision", lambda ref: ref)
+    monkeypatch.setattr(runner, "read", lambda path: config if path.name == "app_config.json" else read(path))
+    monkeypatch.setattr(runner, "run_child", lambda *args: pytest.fail("预检不得发起对话"))
+    check = Mock()
+    monkeypatch.setattr(runner, "preflight", check)
+    assert runner.run(options) == 0
+    target = check.call_args.args[1]
+    assert target["model"] == "selected" and "api_key" not in target
+    check.side_effect = DesktopError("未匹配桌面")
+    options.dry_run = False
+    with pytest.raises(DesktopError, match="未匹配桌面"):
+        runner.run(options)
+    assert not runner.TRIALS.exists()
+    options.dry_run = True
+    config["ai_models"][1]["api_location"] = "server"
+    assert runner.run(options) == 0
+    options.mode = "offline"
+    assert runner.run(options) == 0
+    assert check.call_count == 2
+
+
+def test_eval_desktop_relay_preserves_stream_and_disconnects(monkeypatch):
+    import asyncio
+    import base64
+    from contextlib import contextmanager
+    from queue import Queue
+
+    from erp_web.services.desktop_connection_service import DesktopConnections, DesktopUnavailable
+    from evals import desktop
+    from tests.test_desktop_api import desktop_model
+
+    model = desktop.desktop_target(desktop_model())
+    responses = Queue()
+    channel = DesktopConnections()
+
+    @contextmanager
+    def fake_process(root, target, limit):
+        assert target == model and limit == 1
+        try:
+            yield None, {"api_device_token": "a" * 64}
+        finally:
+            responses.put(None)
+
+    def send(proc, call):
+        assert call["operation"] == "api.request"
+        for part in [
+            {"seq": 0, "status": 200, "content_type": "text/event-stream"},
+            {"seq": 1, "data": base64.b64encode(b"data: ok").decode()},
+        ]:
+            responses.put({"id": call["id"], "ok": True, "api_part": part})
+        responses.put({"id": call["id"], "ok": True, "result": {}})
+
+    def receive(proc):
+        reply = responses.get(timeout=5)
+        if reply is None:
+            raise EOFError
+        return reply
+
+    async def run():
+        with pytest.raises(DesktopUnavailable):
+            channel.api_connection("c" * 64)
+        return [part async for part in channel.api_parts(model["api_device_id"], {}, 3)]
+
+    monkeypatch.setattr(desktop, "_process", fake_process)
+    monkeypatch.setattr(desktop, "_send", send)
+    monkeypatch.setattr(desktop, "_receive", receive)
+    try:
+        with desktop.connect_desktop(HERE, model, 1, channel):
+            head, body = asyncio.run(run())
+            assert head["status"] == 200 and base64.b64decode(body["data"]) == b"data: ok"
+        assert not channel.connections
+    finally:
+        channel.close()
 
 
 @pytest.fixture(scope="module")

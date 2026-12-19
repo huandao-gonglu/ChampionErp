@@ -17,6 +17,7 @@ from uuid import uuid4
 from pydantic_evals import Dataset
 from pydantic_evals.evaluators import Evaluator
 
+from .desktop import desktop_target, preflight
 from .evaluators import differences, grade
 from .experiments import (
     HERE,
@@ -172,7 +173,7 @@ class RateLimit:
 
     def should_stop(self, error):
         if error.get("status") != 429:
-            return error.get("status") in (401, 402, 403)
+            return error.get("status") in (401, 402, 403, 424)
         delay = error.get("retry_after", 60)
         if self.waited or error.get("quota_exhausted") or delay > 300:
             return True
@@ -212,10 +213,16 @@ def run(options):
     limit = options.request_limit
     budget = options.budget if options.budget is not None else limit * requested
     model = "离线可控模型"
+    desktop = None
     if live:
         raw = read(ROOT / "config/app_config.json")
         mid = raw["ai_use_case_bindings"]["global.chat"]["model_id"]
-        model = next(m["model"] for m in raw["ai_models"] if m["id"] == mid)
+        selected = next(m for m in raw["ai_models"] if m["id"] == mid)
+        model = selected["model"]
+        desktop = desktop_target(selected)
+        if desktop:
+            preflight(ROOT, desktop)
+            print("已核对本机开发桌面的设备和模型连接，尚未请求模型服务。")
     print(
         f"计划 {requested} 次，模型 {model}，串行，每次至多 {limit} 次请求，"
         f"单次 Token 停止阈值 {options.token_limit}，总请求上限 {budget}，费用{'未知' if live else '0'}"
@@ -282,7 +289,7 @@ def run(options):
                     "tokens": options.token_limit,
                 }
                 if live:
-                    spec.update(config_root=str(ROOT), model=model)
+                    spec.update(config_root=str(ROOT), model=model, desktop=desktop)
                 result = {}
                 for arm in job["order"]:
                     rate_limit.before_next()
@@ -290,7 +297,10 @@ def run(options):
                     raw["mode"] = options.mode
                     row = score(directory, case, raw, job, arm, fingerprint(dataset[key]))
                     result[arm] = row["status"]
-                    manifest["remaining"] -= limit if "worker_error" in raw else row["requests"]
+                    if raw.get("desktop_unavailable"):
+                        print(raw["worker_error"], flush=True)
+                    else:
+                        manifest["remaining"] -= limit if "worker_error" in raw else row["requests"]
                     print(
                         row["id"],
                         row["status"],

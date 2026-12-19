@@ -326,8 +326,8 @@ def _tile_tag(
     description=(
         "识图、读取图片文字、尺寸规格或商品外观。传 product_id（可选 draft_id）列原图，SKU 及组合子件优先。"
         "商品事实取 source_only=true 的原图。mode='locate' 快筛定位，不提供精读证据。按 asset_id 精读单图。"
-        "mode='measure' 对至多 24 张绑定原图 asset_ids 去重并行精读，按图号返回 measurements 的本体字段 body 和标注 note，失败见 failed_asset_ids。"
-        "单规格或纯颜色变体详情图的 SKU_BODY 仅含明确本体标注。多规格详情图 SKU_MATCHES 给出逐款匹配的本体边长。SKU_PACKAGE 是单件包装三边标注。"
+        "mode='measure' 为多 SKU 取尺寸重量首选，对至多 24 张绑定原图 asset_ids 去重并行精读，按图号返回 measurements 的本体字段 body 和标注 note，失败见 failed_asset_ids。"
+        "单规格或纯颜色变体详情图的 SKU_BODY 仅含明确本体标注。多规格详情图 SKU_MATCHES 给出逐款匹配的本体边长（用 reference 保存）。SKU_PACKAGE 是单件包装三边标注（用 package_image_asset_id 引用）。"
     ),
 )
 def product_image_read(
@@ -442,12 +442,14 @@ def product_image_read(
             )
             if matches:
                 text += (
-                    f"\n详情图 {item['id']} 的本体标注与逐款原始申报唯一对应，仅支持以下 sku_id 的匹配边长。"
+                    f"\n详情图 {item['id']} 的本体标注与逐款原始申报唯一对应。获准写入时，以下匹配边长可用 kind=reference 并注明图号 {item['id']}。"
                     f"\nSKU_MATCHES={json.dumps(matches, ensure_ascii=False)}"
                 )
             else:
                 text += (
-                    "\n\n该详情图已精读，未绑定具体款式，也未取得逐款唯一匹配。不能用作各款的 image 依据。"
+                    "\n\n该详情图已精读，无需重复读取或再用 measure。未绑定具体款式，不能用作各款的 image 依据。"
+                    "仅当原文明确对应具体型号时可用 reference 引用该款标注。"
+                    "任务允许估算包装时，可判断相关标注能否作为估算参考，不可冒充实测发货值。"
                 )
         evidence_key = ""
         if sku_original or spec_original:
@@ -507,7 +509,7 @@ def product_image_read(
             failed = [aid for aid in requested_ids if aid not in measured]
             return ProductImageReadResult(
                 product_id=request.product_id, images=[_to_choice(item) for item in locate_pool],
-                content=f"已核对 {len(measured)} 张绑定原图。逐图标注见 measurements，失败图见 failed_asset_ids。",
+                content=f"已核对 {len(measured)} 张绑定原图。逐图标注见 measurements，失败图见 failed_asset_ids，仅补查失败项。",
                 measurements=measured, scanned_asset_ids=list(measured), failed_asset_ids=failed,
             )
     else:

@@ -465,7 +465,7 @@ def _prepare_review(request: PackageEstimatesConfirmRequest, scope: PackageEstim
     description=(
         "生成包装尺寸（cm）或毛重（kg）的估算或纠正提议，返回短期 proposal_id，不写入商品。"
         "支持单款或多款，同一区间和依据适用的规格可合并到 groups。校验范围、版本、区间、缺失覆盖、刚性容量和子件下限。"
-        "require_full_coverage=false 允许部分覆盖。basis 写明来源、原值单位、规格与包装假设，组合注明数量和排列。"
+        "仅部分规格或字段确无合理区间时传 require_full_coverage=false。basis 写明来源、原值单位、规格与包装假设，组合注明数量和排列。毛重下限须计入包材并大于已知净重。"
         "组合毛重由原子子 SKU 派生。纠正已有值须 allow_overwrite=true，多字段逐项填写 overwrite_reasons。疑点见 package_warnings。"
     ),
 )
@@ -542,7 +542,7 @@ def draft_package_estimates_propose(
     version="2",
     description=(
         "只传 draft_package_estimates_propose 返回的 proposal_id，提交包装估算审批。"
-        "按组展示尺寸或毛重区间、依据和已有值。审批通过且商品版本一致时，服务端逐款保存建议值、区间与依据。"
+        "按组展示尺寸或毛重区间、依据和已有值。审批通过且商品版本一致时，服务端逐款保存建议值、区间与依据；拒绝后按用户要求重新生成提议。不要用普通商品写工具保存推断。"
     ),
 )
 def draft_package_estimates_confirm(
