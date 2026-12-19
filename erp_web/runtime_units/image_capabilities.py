@@ -448,8 +448,6 @@ def product_image_read(
             else:
                 text += (
                     "\n\n该详情图已精读，未绑定具体款式，也未取得逐款唯一匹配。不能用作各款的 image 依据。"
-                    "仅在任务允许估算包装时，可结合型号、结构和装箱方式判断图中标注能否作为估算参考。"
-                    "不得将零售盒尺寸当作发货外箱实测值。"
                 )
         evidence_key = ""
         if sku_original or spec_original:

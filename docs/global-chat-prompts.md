@@ -29,7 +29,7 @@
 
 | 以前可能出现的冲突 | 现行规则与预期 |
 |---|---|
-| 读图成功后回执提示直接保存，未匹配时又提示先估算 | [读图](../erp_web/runtime_units/image_capabilities.py)报告标注、匹配和失败范围。自 1.2.412 起，未匹配的详情图回执说明估算参考的适用条件，零售盒尺寸不能当作发货外箱实测值。[事实写入](../erp_web/runtime_units/product_write_capabilities.py)说明可接受的来源。只读任务不更新，禁止估算时不补推断值。近似色名不改变同规格证据，也不改名、颜色或图片绑定 |
+| 读图成功后回执提示直接保存，未匹配时又提示先估算 | [读图](../erp_web/runtime_units/image_capabilities.py)仅报告标注、匹配和失败范围。[事实写入](../erp_web/runtime_units/product_write_capabilities.py)说明可接受的来源。只读任务不更新，禁止估算时不补推断值。近似色名不改变同规格证据，也不改名、颜色或图片绑定 |
 | 部分款式缺资料时容易提前追问 | 先处理可独立完成的部分。可估算的款式或字段按同一区间试算和提议，部分覆盖用 `require_full_coverage=false`。只有剩余决定交给[问题卡片](../erp_web/services/chat_user_input.py) |
 | 缺包装的核价报错引导直接写入和送审 | [核价错误](../erp_web/runtime_units/draft_pricing_capabilities.py)说明受阻字段和核查方向。估算、试算、送审和正式核价分别遵守任务范围。缺费率要披露，不能绕过用户的停止条件 |
 | 生成提议、进入审批和最终保存可能混淆 | [包装工具](../erp_web/runtime_units/package_estimate_capabilities.py)说明参数、校验与写入条件。拒绝或审批期间资料变化后停止，报告已送审但未生效，避免重复提交 |
