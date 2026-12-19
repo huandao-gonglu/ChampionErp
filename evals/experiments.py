@@ -173,7 +173,8 @@ def load_cases(suite="core", ids=(), category=None):
         selected[case.name] = (case, fixture)
     if not selected:
         raise ValueError("没有匹配用例")
-    return spec, selected
+    # 保留筛选前的套件编号，局部运行也能记录当时的完整范围。
+    return {**spec, "case_ids": names}, selected
 
 
 def dataset_snapshot(cases):

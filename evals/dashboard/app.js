@@ -85,81 +85,170 @@
     node.replaceChildren(...items.map(([value, label]) => new Option(label, value)))
     if (!reset && items.some(([v]) => v === old)) node.value = old
   }
-  function setFilters(reset = false) {
+  let tuning = false
+  const hiddenVersions = new Set()
+  const hiddenBatches = new Set()
+  const versionOrder = (a, b) => a.localeCompare(b, 'en', { numeric: true })
+  const batchType = (b) => (!b.complete ? '未完成' : b.full ? '全量' : '局部')
+  const baseline = () => (tuning ? '首批' : '首版')
+  function splitBatch(batch) {
+    // 一次双版本实验可产生两列。每列保留该提交在本批的所有重复记录。
+    const byCommit = new Map()
+    for (const row of batch.rows) {
+      const sha = row.sha
+      if (!byCommit.has(sha))
+        byCommit.set(sha, { batch, sha, release: batch.versions[sha], cases: new Map() })
+      const cases = byCommit.get(sha).cases
+      if (!cases.has(row.case)) cases.set(row.case, { input: row.input, rows: [] })
+      cases.get(row.case).rows.push(row)
+    }
+    // 同版本的双提交对照以 B 为候选，调优视图仍可同时查看 A 和 B。
+    return Object.keys(batch.versions)
+      .reverse()
+      .map((sha) => byCommit.get(sha))
+      .filter(Boolean)
+  }
+  function representatives(pool) {
+    // 索引按时间倒序。先固定各版的整批记录，再筛选条件和用例，避免局部复测覆盖全量。
+    const latest = new Map()
+    for (const col of pool) {
+      if (col.batch.full && !latest.has(col.release)) latest.set(col.release, col)
+    }
+    return [...latest.values()].sort((a, b) => versionOrder(a.release, b.release))
+  }
+  const choiceKey = (v) => (tuning ? v.batch.id + '/' + v.sha : v.release)
+  const hiddenChoices = () => (tuning ? hiddenBatches : hiddenVersions)
+  function columnChoices(columns) {
+    const list = $('versions')
+    const hidden = hiddenChoices()
+    list.replaceChildren()
+    $('choiceLabel').textContent = tuning ? '对比批次' : '对比版本'
+    for (const col of columns) {
+      const key = choiceKey(col)
+      const label = element('label', tuning ? col.label + ' · ' + batchType(col.batch) : col.release)
+      label.title = date(col.batch.id) + ' · ' + col.sha.slice(0, 8) + ' · ' + col.cases.size + ' 例'
+      const box = element('input')
+      box.type = 'checkbox'
+      box.value = key
+      box.checked = !hidden.has(key)
+      box.onchange = () => {
+        if (box.checked) hidden.delete(key)
+        else hidden.add(key)
+        filterCases()
+      }
+      label.prepend(box)
+      list.append(label)
+    }
+    $('releases').hidden = !columns.length || (columns.length === 1 && !hidden.has(choiceKey(columns[0])))
+  }
+  function batchChoices(pool, reset, target) {
+    const versions = [...new Set(pool.map((v) => v.release))].sort(versionOrder).reverse()
+    options(
+      'version',
+      versions.map((name) => [name, name]),
+      reset,
+    )
+    if (target && versions.includes(target.release)) $('version').value = target.release
+    const runs = pool.filter((v) => v.release === $('version').value)
+    const choices = [
+      ['all', '全部已完成批次'],
+      ['full', '仅全量测试'],
+      ['partial', '仅局部测试'],
+    ]
+    const batches = new Map(runs.map((v) => [v.batch.id, v]))
+    for (const [id, v] of batches) {
+      choices.push([id, date(id) + ' · ' + batchType(v.batch) + ' · ' + v.cases.size + ' 例'])
+    }
+    options('batch', choices, reset)
+    if (target?.id) $('batch').value = target.id
+    return runs
+      .filter(({ batch }) => {
+        const pick = $('batch').value
+        if (pick === 'all') return batch.complete
+        if (pick === 'full') return batch.full
+        if (pick === 'partial') return batch.complete && !batch.full
+        return batch.id === pick
+      })
+      .reverse()
+  }
+  function setFilters(reset = false, target = null) {
     if (!store) return
     const newest = store.batches[0]
     $('latest').hidden = !newest
     if (newest)
       $('latest').textContent =
         '最新批次 · ' + (newest.mode === 'live' ? '真实 API ' : '离线 ') + date(newest.id)
-    const pool = store.batches.filter((b) => b.mode === mode)
     for (const b of $('modes').children) b.setAttribute('aria-pressed', b.dataset.mode === mode)
+    $('trendView').setAttribute('aria-pressed', !tuning)
+    $('tuningView').setAttribute('aria-pressed', tuning)
+    $('versionFilter').hidden = $('batchFilter').hidden = !tuning
+    $('scale').querySelector('[value=change]').textContent = '相对' + baseline() + '改善率'
+    const pool = store.batches.filter((b) => b.mode === mode).flatMap(splitBatch)
+    const candidates = tuning ? batchChoices(pool, reset, target) : representatives(pool)
     const groups = new Map()
-    for (const b of pool) if (!groups.has(b.group)) groups.set(b.group, b)
-    options(
-      'group',
-      [
-        ['latest', '最新 · ' + (pool[0]?.model || '暂无实验')],
-        ...Array.from(groups, ([key, b]) => [key, b.model + ' · ' + date(b.id) + ' · ' + key.slice(0, 6)]),
-      ],
-      reset,
-    )
-    const group = $('group').value === 'latest' ? pool[0]?.group : $('group').value
-    const batches = pool.filter((b) => b.group === group)
-    options(
-      'batch',
-      [
-        ['all', '全部同条件批次'],
-        ...batches.map((b) => [b.id, date(b.id) + ' · ' + Object.values(b.versions).join(' / ')]),
-      ],
-      reset,
-    )
-    const active = batches.filter((b) => $('batch').value === 'all' || b.id === $('batch').value)
-    const versions = new Map()
-    // 索引按实验时间倒序。每个提交的每例只取最近一批，保留该批次全部重复任务。
-    for (const b of active) {
-      for (const row of b.rows) {
-        if (!versions.has(row.sha))
-          versions.set(row.sha, { sha: row.sha, name: b.versions[row.sha], cases: new Map() })
-        const cases = versions.get(row.sha).cases
-        if (!cases.has(row.case)) cases.set(row.case, { id: b.id, input: row.input, rows: [] })
-        if (cases.get(row.case).id === b.id) cases.get(row.case).rows.push(row)
+    for (const col of candidates) {
+      const b = col.batch
+      col.label = tuning ? date(b.id) : col.release
+      if (tuning && candidates.some((v) => v !== col && date(v.batch.id) === col.label)) {
+        const sameBatch = candidates.some((v) => v !== col && v.batch === b)
+        col.label += ' · ' + (sameBatch ? col.sha.slice(0, 6) : b.id.slice(-6))
       }
+      if (!groups.has(b.group)) groups.set(b.group, { model: b.model, labels: [] })
+      groups.get(b.group).labels.push(col.label)
     }
-    const columns = [...versions.values()].sort(
-      (a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }) || a.sha.localeCompare(b.sha),
-    )
-    const all = [...new Set(columns.flatMap((v) => [...v.cases.keys()]))].sort()
-    const common = all.filter((k) =>
+    const filters = [...groups].map(([key, group]) => [
+      key,
+      group.labels.join(' / ') + ' · ' + group.model + ' · ' + key.slice(0, 6),
+    ])
+    options('group', [['all', '全部条件'], ...filters], reset)
+    $('conditionFilter').hidden = groups.size < 2
+    view = { candidates, hasData: pool.length > 0 }
+    $('coverage').textContent = '场景覆盖 ' + store.covered + ' / ' + store.targets
+    filterConditions(reset)
+  }
+  function filterConditions(reset = false) {
+    const group = $('group').value
+    view.eligible = view.candidates.filter((v) => group === 'all' || v.batch.group === group)
+    columnChoices(view.eligible)
+    filterCases(reset)
+  }
+  const caseKeys = (columns) => [...new Set(columns.flatMap((v) => [...v.cases.keys()]))].sort()
+  const commonKeys = (columns, keys) =>
+    keys.filter((k) =>
       columns.every((v) => v.cases.has(k) && v.cases.get(k).input === columns[0].cases.get(k).input),
     )
-    for (const c of columns)
-      c.label =
-        columns.filter((v) => v.name === c.name).length > 1 ? c.name + ' · ' + c.sha.slice(0, 6) : c.name
-    const cats = [...new Set(common.map((k) => k.split('-')[0]))]
+  function filterCases(reset = false) {
+    const runs = view.eligible.filter((v) => !hiddenChoices().has(choiceKey(v)))
+    view.runs = runs
+    $('selectAll').disabled = runs.length === view.eligible.length
+    const all = caseKeys(runs)
+    const common = commonKeys(runs, all)
+    // 调优可从任一批次挑选单例，未测该例的批次不参加这次比较。
+    const choices = tuning ? all : common
+    const cats = [...new Set(choices.map((k) => k.split('-')[0]))]
     options(
       'scenario',
       [
-        ['all', '全部共同用例（' + common.length + '）'],
+        ['all', tuning ? '全部共同用例' : '全部共同用例（' + common.length + '）'],
         ...(cats.length > 1 ? cats.map((k) => [k, (names[k] || k) + ' · 全部']) : []),
-        ...common.map((k) => [k, caseName(k)]),
+        ...choices.map((k) => [k, caseName(k)]),
       ],
       reset,
     )
-    view = { columns, common, all, active }
-    $('coverage').textContent = '场景覆盖 ' + store.covered + ' / ' + store.targets
     render()
   }
-  function notices(sourceCount) {
-    const { common, all, active } = view
+  function notices(columns, mismatched, skipped) {
+    const batches = columns.map((v) => v.batch)
+    const distinct = (key) => new Set(batches.map((b) => b[key])).size
     const info = []
     if (store.skipped) info.push('有 ' + store.skipped + ' 个实验损坏，已略过')
-    if (!active.length) info.push('当前模式暂无实验记录')
-    if (active[0] && active[0].engine !== store.current) info.push('历史评估器 · 仅查看当时结果')
-    if (active.some((b) => b.drift)) info.push('批次内模型标识有变化，不能直接归因')
-    if (sourceCount > 1) info.push('包含独立批次，非同期对照')
-    if (all.length > common.length)
-      info.push(all.length - common.length + ' 个用例未在各版本运行或输入不同，可切换单批次查看')
+    if (!view.hasData) info.push('当前模式暂无实验记录')
+    if (distinct('engine') > 1) info.push('跨 ' + distinct('engine') + ' 个评估器版本，判定沿用各批次原结果')
+    if (distinct('conditions') > 1) info.push('模型或运行条件不同')
+    if (batches.some((b) => b.drift)) info.push('批次内模型标识有变化')
+    if (distinct('id') > 1) info.push('独立批次，仅供趋势参考')
+    if (mismatched) info.push(mismatched + ' 例未共同运行或输入不同')
+    if (skipped) info.push(skipped + ' 批仅有环境异常')
     $('notice').textContent = info.join('　·　')
   }
   function summarize(column, keys) {
@@ -225,8 +314,18 @@
     const head = t.createTHead().insertRow()
     head.append(element('th', title))
     for (const v of series) {
-      const h = element('th', v.name)
-      h.append(element('small', v.sha.slice(0, 8) + ' · ' + v.rows.length + '/' + v.planned.length + ' 次'))
+      const h = element('th')
+      if (!tuning && id === 'compare') {
+        const drill = element('button', v.release + ' ↗', 'link drill')
+        drill.title = '查看 ' + v.release + ' 的版本内调优'
+        drill.onclick = () => switchView(true, { release: v.release })
+        h.append(drill)
+      } else h.textContent = v.label
+      h.title = v.batch.id + ' · ' + v.sha
+      h.append(
+        element('small', (tuning ? batchType(v.batch) : date(v.batch.id)) + ' · ' + v.sha.slice(0, 8)),
+        element('small', v.batch.model + ' · ' + v.rows.length + '/' + v.planned.length + ' 次'),
+      )
       head.append(h)
     }
     return t.createTBody()
@@ -259,7 +358,7 @@
         badges(td, entry.rows)
         if (entry.rows.some((r) => r.submitted != null))
           td.append(element('small', '送审款数 ' + entry.rows.map((r) => fmt(r.submitted)).join(' / ')))
-        td.append(element('small', entry.id))
+        td.append(element('small', v.batch.id))
       }
     }
   }
@@ -284,12 +383,12 @@
         ? '原始数值越小越好，纵轴从上到下递增'
         : '原始数值越大越好'
       : relative
-        ? '首版为 0%。命中率和通过率按增幅绘制，其余指标按降幅绘制'
+        ? baseline() + '为 0%。命中率和通过率按增幅绘制，其余指标按降幅绘制'
         : '按各指标峰值换算。消耗类取 100% 减去峰值占比，命中率和通过率取峰值占比，全零指标位于 0%'
     const fallback = scale.value === 'change' && baseZero && series.length > 1
     $('direction').hidden = !available.length
     $('annotation').textContent =
-      (fallback ? '部分首版数据为零或缺失，已切换刻度。' : '') +
+      (fallback ? baseline() + '部分数据为零或缺失，已切换刻度。' : '') +
       note +
       '。悬停查看原值。' +
       (metrics.some((m) => m.key === 'cache')
@@ -299,20 +398,23 @@
         : '') +
       (metrics.some((m) => m.key === 'stable') ? ' 全过率要求同一用例全部计划次数通过。' : '')
     if (!metrics.length || !series.length || !series[0].planned.length) {
-      host.append(
-        element(
-          'div',
-          !metrics.length ? '从左侧选择数据维度' : '当前筛选无共同数据，请调整批次或筛选条件',
-          'empty',
-        ),
-      )
+      let message = '当前筛选无共同数据，请调整批次或筛选条件'
+      if (!metrics.length) message = '从左侧选择数据维度'
+      else if (!view.hasData) message = '当前模式暂无实验记录'
+      else if (!tuning && !view.candidates.length)
+        message = '尚无完整全量测试，可在「版本内调优」查看已有记录'
+      else if (tuning && !view.candidates.length) message = '没有符合条件的批次，可在「批次」中选择单次记录'
+      else if (!view.runs.length) message = '请至少勾选一个' + (tuning ? '批次' : '版本')
+      else if (tuning && !series.length && $('exclude').checked)
+        message = '仅有环境异常，取消剔除可查看原始结果'
+      host.append(element('div', message, 'empty'))
       $('annotation').textContent = ''
       return
     }
-    const width = Math.max(host.clientWidth || 700, series.length * 124 + 60)
+    const width = Math.max(host.clientWidth || 700, series.length * (tuning ? 150 : 124) + 60)
     const height = Math.max(246, host.clientHeight || 332)
     const left = 74,
-      right = 64,
+      right = tuning ? 90 : 64,
       top = 24,
       bottom = height - 50
     const x = (i) =>
@@ -344,7 +446,7 @@
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('width', width)
     svg.setAttribute('height', height)
-    svg.setAttribute('aria-label', '版本折线图，向上改善，向下变差。' + note)
+    svg.setAttribute('aria-label', (tuning ? '批次' : '版本') + '折线图，向上改善，向下变差。' + note)
     svg.setAttribute('role', 'img')
     host.append(svg)
     function add(tag, attrs, text) {
@@ -442,7 +544,10 @@
         cursor.setAttribute('visibility', 'visible')
         cursor.setAttribute('x1', x(i))
         cursor.setAttribute('x2', x(i))
-        tip.replaceChildren(element('strong', s.label))
+        tip.replaceChildren(
+          element('strong', s.label),
+          element('p', (tuning ? batchType(s.batch) : date(s.batch.id)) + ' · ' + s.batch.model),
+        )
         for (const m of metrics) {
           const row = element('div')
           row.append(swatch(m), m.label, element('b', valueText(m, s.values[m.key])))
@@ -471,40 +576,69 @@
   }
   function render() {
     if (!view) return
-    const { columns, common } = view
     const pick = $('scenario').value
-    const filtered = common.filter((k) => pick === 'all' || k === pick || k.startsWith(pick + '-'))
-    const keys = filtered.filter(
-      (k) =>
-        !$('exclude').checked ||
-        !columns.some((v) => v.cases.get(k).rows.some((r) => r.status === '环境异常')),
+    const matches = (k) => pick === 'all' || k === pick || k.startsWith(pick + '-')
+    const exclude = $('exclude').checked
+    const matching = view.runs.filter((v) => !tuning || [...v.cases.keys()].some(matches))
+    // 调优时保留有效单例的轨迹，纯环境故障批次仍可单独打开。
+    const columns = matching.filter(
+      (v) =>
+        !tuning ||
+        !exclude ||
+        [...v.cases].some(([k, entry]) => matches(k) && entry.rows.some((r) => r.status !== '环境异常')),
+    )
+    const all = caseKeys(columns).filter(matches)
+    const common = commonKeys(columns, all)
+    const keys = common.filter(
+      (k) => !exclude || !columns.some((v) => v.cases.get(k).rows.some((r) => r.status === '环境异常')),
     )
     const series = columns.map((v) => summarize(v, keys))
     const metrics = selected()
-    const sources = new Set(columns.flatMap((v) => keys.map((k) => v.cases.get(k).id)))
-    notices(sources.size)
-    $('trend').textContent = columns.length + ' 个版本 · ' + keys.length + ' 个共同用例'
+    notices(columns, all.length - common.length, matching.length - columns.length)
+    $('trend').textContent =
+      (tuning ? $('version').value + ' · ' + columns.length + ' 个批次' : columns.length + ' 个版本') +
+      ' · ' +
+      keys.length +
+      ' 个共同用例'
     $('scope').textContent =
-      sources.size +
-      ' 批实验' +
-      (filtered.length > keys.length ? ' · 已同步排除 ' + (filtered.length - keys.length) + ' 例' : '') +
-      (columns.length === 1 ? ' · 尚无第二个版本' : '')
+      (tuning ? '按批次时间排列' : '各版最近一次完整全量测试') +
+      (common.length > keys.length ? ' · 已同步排除 ' + (common.length - keys.length) + ' 例环境异常' : '') +
+      (columns.length === 1 ? ' · 尚无第二个' + (tuning ? '批次' : '版本') : '')
     $('summary').textContent =
       ($('aggregate').value === 'mean' ? '各例先取均值再等权汇总' : '所有实测任务合计') +
-      ' · 改善幅度相对首版'
+      (columns.length > 1 ? ' · 改善幅度相对' + baseline() : '')
     chart(series, metrics)
     drawTables(series, metrics, keys)
   }
+  function switchView(next, target = null) {
+    tuning = next
+    hiddenBatches.clear()
+    $('exclude').checked = !target?.id
+    setFilters(true, target)
+  }
+  $('trendView').onclick = () => switchView(false)
+  $('tuningView').onclick = () => switchView(true)
   for (const b of $('modes').children)
     b.onclick = () => {
       mode = b.dataset.mode
-      setFilters(true)
+      hiddenVersions.clear()
+      switchView(tuning)
     }
-  $('group').onchange = () => {
-    $('batch').value = 'all'
+  $('selectAll').onclick = () => {
+    hiddenChoices().clear()
+    filterConditions()
+  }
+  $('version').onchange = () => switchView(true, { release: $('version').value })
+  $('batch').onchange = () => {
+    hiddenBatches.clear()
+    $('group').value = 'all'
+    $('exclude').checked = ['all', 'full', 'partial'].includes($('batch').value)
     setFilters()
   }
-  $('batch').onchange = () => setFilters()
+  $('group').onchange = () => {
+    hiddenChoices().clear()
+    filterConditions()
+  }
   for (const id of ['scenario', 'scale', 'aggregate', 'exclude']) $(id).onchange = render
   $('reset').onclick = () => {
     defs.forEach((m) => ($('m-' + m.key).checked = defaults.has(m.key)))
@@ -544,10 +678,7 @@
     const batch = store?.batches[0]
     if (!batch) return
     mode = batch.mode
-    setFilters(true)
-    $('batch').value = batch.id
-    $('exclude').checked = false
-    setFilters()
+    switchView(true, { release: Object.values(batch.versions)[0], id: batch.id })
   }
   $('reload').onclick = reload
   document.addEventListener('visibilitychange', () => {

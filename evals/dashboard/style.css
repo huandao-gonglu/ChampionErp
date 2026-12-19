@@ -11,6 +11,9 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 body {
   margin: 0;
   background: var(--canvas);
@@ -29,6 +32,8 @@ main {
   padding: 26px clamp(15px, 3vw, 48px);
 }
 header,
+.heading,
+#versions,
 .title,
 .sync,
 .filters,
@@ -48,7 +53,15 @@ header,
   flex-wrap: wrap;
 }
 header {
-  margin-bottom: 24px;
+  margin-bottom: 20px;
+}
+.heading,
+.sync,
+#versions {
+  flex-wrap: wrap;
+}
+.heading {
+  gap: 18px;
 }
 h1,
 h2,
@@ -59,10 +72,6 @@ h1 {
   font-size: 25px;
   line-height: 1.4;
   letter-spacing: 0.02em;
-}
-h1 span {
-  font-weight: 400;
-  color: var(--muted);
 }
 h2 {
   font-size: 17px;
@@ -144,6 +153,9 @@ header a {
   color: #102331;
   background: #e2edf7;
 }
+#views [aria-pressed='true'] {
+  background: var(--accent);
+}
 .filters {
   flex-wrap: wrap;
   gap: 12px 18px;
@@ -157,6 +169,36 @@ header a {
 }
 .filters select {
   max-width: 232px;
+}
+#batch {
+  max-width: 300px;
+}
+#releases {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 13px;
+  gap: 12px;
+}
+#versions {
+  gap: 8px;
+}
+#versions label {
+  padding: 5px 10px;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#versions label:has(:checked) {
+  color: var(--text);
+  border-color: #30605f;
+  background: #142b2f;
+}
+#versions input {
+  width: 14px;
+  height: 14px;
+}
+#selectAll {
+  color: var(--accent);
 }
 .check,
 .metric {
@@ -354,6 +396,14 @@ th:not(:first-child) {
   font-size: 17px;
   min-width: 180px;
 }
+.drill {
+  color: var(--accent);
+  font-size: inherit;
+  font-weight: 650;
+}
+.drill:hover {
+  text-decoration: underline;
+}
 td {
   font-weight: 550;
 }
@@ -467,16 +517,15 @@ footer {
   .filters {
     gap: 8px;
   }
-  .filters label:not(.check) {
+  .filters > label:not(.check) {
     width: 100%;
+    justify-content: space-between;
   }
-  .filters select {
+  .filters select,
+  #batch {
     width: 0;
     flex: 1;
     max-width: none;
-  }
-  .filters label:not(.check) {
-    justify-content: space-between;
   }
   .detail .title {
     padding: 12px;

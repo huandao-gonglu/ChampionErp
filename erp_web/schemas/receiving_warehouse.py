@@ -17,7 +17,7 @@ def delivery_carrier(order):
                     for s in handover.shipments if s.shipment_type == 'IMPORT' and s.status != 'ERROR'})
     carriers = set()
     for name in names:
-        match = re.match(r'^(CEL|UNI|GUOO(?:\s*\(GTA\))?|GBS(?:\s*\(GUOO\))?|URAL|ATC)(?=$|[\s\-–—])', name, re.I)
+        match = re.match(r'^(CEL|UNI|GUOO(?:\s*\(GTA\))?|GBS(?:\s*\((?:GUOO|URAL)\))?|URAL|ATC)(?=$|[\s\-–—])', name, re.I)
         carriers.add(re.sub(r'\s+', '', match[1]).upper() if match else '')
     # 多个交货点必须全部可识别且一致；不从卖家仓库、地址或备注猜测。
     carrier = next(iter(carriers)) if len(carriers) == 1 else ''

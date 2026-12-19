@@ -24,9 +24,10 @@ const platformName = (platform: string) => platform === 'ozon' ? 'Ozon OGL' : 'Y
 const fieldLabels: Record<string, string> = {
   fixed: '固定费（原币）', per_g: '每克费用（原币）', step_g: '重量步长（克）',
   carrier: '物流商', service: '服务', group: '包裹类别', transport: '运输方式', name: '渠道名称',
-  battery: '电池准入', liquid: '液体准入', min_g: '最低重量（克）', max_g: '最高重量（克）',
-  price_min_cny: '最低货值（元）', price_max_cny: '最高货值（元）',
-  max_edge_cm: '最长边（厘米）', max_sum_cm: '边长和（厘米）', volume_divisor_g: '体积重除数',
+  battery: '电池准入', battery_note: '电池限制说明', liquid: '液体准入', min_g: '最低重量（克）', max_g: '最高重量（克）',
+  price_min_cny: '最低货值（元）', price_max_cny: '最高货值（元）', price_max_rub: '最高货值（卢布）',
+  max_edge_cm: '最长边（厘米）', max_sum_cm: '边长和（厘米）', max_dims_cm: '长宽高上限（厘米）',
+  volume_divisor_g: '体积重除数', min_monthly_orders: '月单量门槛',
 }
 const displayValue = (value: unknown) => typeof value === 'boolean' ? (value ? '允许' : '禁止') : String(value ?? '空')
 
@@ -139,7 +140,7 @@ onMounted(load)
   <WorkspaceDialog :open="!!importing" :title="`${scope === 'shared' ? '发布默认' : '导入个人'}运费表`" width="640px" :modal="false" :close-disabled="busy" @close="importing = null">
     <div v-if="importing" class="space-y-4 py-5">
       <p class="text-sm">{{ platformName(importing.platform) }} · FBS</p>
-      <p class="muted text-sm">{{ importing.platform === 'ozon' ? '请上传包含 CHINA OGL 工作表的完整官方格式 XLSX，并填写核实后的生效日期。自定义费率也须遵循该格式。' : '请上传包含大陆渠道、计费单位、包裹类别及轻小件限额说明的完整中文格式 XLSX。' }}文件最大 8 MiB。</p>
+      <p class="muted text-sm">{{ importing.platform === 'ozon' ? '请上传包含 CHINA OGL 工作表的完整官方格式 XLSX，并填写核实后的生效日期。自定义费率也须遵循该格式。' : '请上传 Yandex 官方跨境 3PL 费率附件 XLSX（俄文 final_oferta_RU_China.xlsx 或英文 final_oferta_EN_China.xlsx）。' }}文件最大 8 MiB。</p>
       <label class="block text-sm">运费表文件<input type="file" accept=".xlsx" :disabled="busy" class="mt-2 block w-full" @change="chooseFile" /></label>
       <label class="block text-sm">生效日期{{ importing.platform === 'ozon' ? '（必填）' : '（可选）' }}<input v-model="effectiveDate" type="date" :disabled="busy" class="input mt-2 w-full" @change="changed" /></label>
       <p v-if="dialogError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ dialogError }}</p>

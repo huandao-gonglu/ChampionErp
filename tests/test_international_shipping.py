@@ -13,7 +13,7 @@ from erp_web.services.pricing_service import pricing_result
 from erp_web.services import pricing_service
 from tests.pricing_test_utils import official_commission
 from erp_web.services.pricing_shipping import PricingShipping as ShippingResolver
-from test_tariff_store import NOTE, YA, xlsx
+from test_tariff_store import FIXTURES, YA, xlsx, ya_row
 
 
 COMMON = {'cost_cny': 35, 'weight_kg': '.367', 'length_cm': 20, 'width_cm': 10, 'height_cm': 5,
@@ -95,15 +95,17 @@ def test_yandex_liquid_and_price_limit_are_checked(rules):
 
 
 
-@pytest.mark.parametrize('currency,expected', [('CNY', 15.28), ('USD', 2.18)])
+@pytest.mark.parametrize('currency,expected', [('CNY', 17.11), ('USD', 2.44)])
 def test_rub_is_converted_to_existing_shipping_currency(rules, currency, expected):
     result = calculate(rules, selected=target('yandex', shipping_currency=currency))
     assert result['ok'] and result['shipping_amount'] == expected
     assert result['shipping_currency'] == currency
     evidence = result['calculation_basis']['shipping_evidence']
     assert evidence['original_currency'] == 'RUB'
-    assert evidence['original_amount'] == '183.33'
-    assert result['shipping_cost_cny'] == 15.28
+    assert evidence['original_amount'] == '205.30'
+    assert evidence['carrier_shipping_rub'] == '193.10'
+    assert evidence['agency_fee_rub'] == '12.20'
+    assert result['shipping_cost_cny'] == 17.11
 
 
 def test_missing_fx_fails_without_demo_rate(rules):
@@ -123,7 +125,7 @@ def test_all_candidates_are_returned_and_erp_selects_cheapest(rules):
 
 def test_yandex_normal_routes_only_query_commission_for_final_price(rules):
     source = rules.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other', 'carrier': f'Carrier {i}', 'fixed': 100 - i} for i in range(30)])
+    xlsx(source, 'yandex', rows=[ya_row(category='All', carrier=f'Carrier {i}', fixed=100 - i) for i in range(30)])
     import_template(source, 'yandex', rules)
     calls = []
     def commission(common, selected, price):
@@ -143,7 +145,8 @@ def test_yandex_normal_routes_only_query_commission_for_final_price(rules):
 def test_yandex_small_route_price_limit_still_rejects_and_normal_route_needs_no_price(rules):
     snapshot = load_active(rules, 'yandex')
     small = snapshot['content']['rules'][0]
-    snapshot['content']['rules'] = [small, {**small, 'id': 'normal', 'group': 'Other'}]
+    normal = {**small, 'id': 'normal', 'group': 'Other', 'max_g': '30000', 'price_max_rub': None}
+    snapshot['content']['rules'] = [small, normal]
     calls = []
     def expensive(*args):
         calls.append(args)
@@ -173,7 +176,7 @@ def test_policy_update_reaches_channel_selection_and_weight_step(rules):
     original = calculate(rules, {'weight_kg': '.601'}, target('yandex'))
     assert not original['ok']
     source = rules.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'step_g': 100}], note=NOTE.replace('500 克', '700 克').replace('1500 卢布', '2000 卢布'))
+    xlsx(source, 'yandex', rows=[{**YA, 'step_g': 100, 'max_weight_kg': '0.7', 'max_price_rub': '2000'}])
     import_template(source, 'yandex', rules)
     updated = calculate(rules, {'weight_kg': '.601'}, target('yandex'))
     assert updated['ok'] and updated['billable_weight_kg'] == .7
@@ -248,18 +251,56 @@ def test_platform_client_blocks_unrelated_side_effects():
 
 
 
-@pytest.mark.parametrize('fixed,rate,step,weight,expected_fee,expected_g', [
-    # 官方 Logistics calculator 费率列；不使用有单位错误或缓存失效的 AA 示例总价。
-    ('198', '.506', '100', '367', '400.40', '400'),
-    ('198', '.506', '100', '400', '400.40', '400'),
-    ('198', '.506', '100', '400.01', '451.00', '500'),
-    ('161', '.715', '100', '367', '447.00', '400'),
-    ('78', '.287', '1', '367', '183.33', '367'),
-    ('78', '.287', '1', '367.01', '183.62', '368'),
+@pytest.mark.parametrize('fixed,rate,step,divisor,agency,dims,weight,expected_fee,expected_g', [
+    # 官方 2026-12-15 3PL 费率附件样本（含 12.20 RUB 妥投代理费）
+    ('198', '.352', '1', None, '12.20', (20, 10, 5), '1000', '562.20', '1000'),
+    ('193', '.569', '1', None, '12.20', (20, 10, 5), '1000', '774.20', '1000'),
+    ('193', '.895', '1', None, '12.20', (20, 10, 5), '1000', '1100.20', '1000'),
+    ('171', '.556', '100', None, '12.20', (20, 10, 5), '367', '405.60', '400'),
+    ('171', '.556', '100', None, '12.20', (20, 10, 5), '400.01', '461.20', '500'),
+    ('83', '.3', '1', None, '12.20', (20, 10, 5), '367', '205.30', '367'),
+    ('83', '.3', '1', None, '12.20', (20, 10, 5), '367.01', '205.60', '368'),
+    ('185', '.734', '100', '6', '12.20', (40, 30, 20), '1000', '3133.20', '4000'),
+    ('185', '.734', '100', '6', '12.20', (10, 10, 6.01), '100', '344.00', '200'),
 ])
-def test_official_yandex_rate_and_step_samples(fixed, rate, step, weight, expected_fee, expected_g):
-    route = {'fixed': fixed, 'per_g': rate, 'step_g': step}
-    assert yandex_shipping(Package(weight, 20, 10, 5), route) == (Decimal(expected_fee), Decimal(expected_g))
+def test_official_yandex_rate_and_step_samples(fixed, rate, step, divisor, agency, dims, weight, expected_fee, expected_g):
+    route = {'fixed': fixed, 'per_g': rate, 'step_g': step, 'volume_divisor_g': divisor}
+    assert yandex_shipping(Package(weight, *dims), route, agency_fee_rub=Decimal(agency)) == (Decimal(expected_fee), Decimal(expected_g))
+
+
+def test_official_20261215_yandex_screening_and_volumetric_rules(tmp_path):
+    rules_dir = tmp_path / 'tariffs'
+    import_template(FIXTURES / 'yandex_china_20261215.xlsx', 'yandex', rules_dir, effective_date='2026-12-15')
+    snapshot = load_active(rules_dir, 'yandex')
+    cheap = lambda *_: Decimal('10')
+    # 液体：允许渠道（如 GUOO Super Economy / ATC Express / UNI Super Economy）通过，禁止渠道排除
+    liquid_quote = quote_table(snapshot, Package('1000', '20', '10', '5', liquid=True), cheap, cny_per_rub=Decimal('.1'))
+    liquid_names = {c.route for c in liquid_quote.candidates}
+    assert 'China Land (Super Economy Other) GUOO (GTA)' in liquid_names
+    assert 'China Land+Air (Express Other) ATC' in liquid_names
+    assert 'China Land+Air (Express Other) GUOO (GTA)' not in liquid_names
+    assert liquid_quote.rejected['渠道不允许液体'] > 0
+    # 长宽高 150×80×80 校验：100×100×20 单边 ≤150 且三边和 220≤310，但第二边超 80，应排除 150×80×80 渠道
+    box_quote = quote_table(snapshot, Package('1000', '100', '100', '20'), cheap, cny_per_rub=Decimal('.1'))
+    box_names = {c.route for c in box_quote.candidates}
+    assert 'China Land (Super Economy Other) GUOO (GTA)' not in box_names
+    assert 'China Land (Super Economy (General) Other) GBS (Ural)' in box_names
+    # 重量 26kg：ATC（上限 25kg）被排除，UNI/GUOO/CEL（上限 30kg）保留
+    heavy_quote = quote_table(snapshot, Package('26000', '30', '20', '10'), cheap, cny_per_rub=Decimal('.1'))
+    heavy_names = {c.route for c in heavy_quote.candidates}
+    assert 'China Land+Air (Express Other) ATC' not in heavy_names
+    assert 'China Land (Super Economy Other) GUOO (GTA)' in heavy_names
+    # 体积重：40×30×20 = 24000 cm³ ÷ 6 = 4000g，对 GBS Super Express (Special) 按 4000g 计费并含 12.20 代理费
+    vol_quote = quote_table(snapshot, Package('1000', '40', '30', '20'), cheap, cny_per_rub=Decimal('.1'))
+    gbs = next(c for c in vol_quote.candidates if c.route == 'China Air (Super Express (Special) Other) GBS')
+    assert gbs.billable_g == Decimal('4000')
+    assert gbs.amount == Decimal('3133.20')
+    assert gbs.evidence['volume_weight_g'] == '4000'
+    assert gbs.evidence['agency_fee_rub'] == '12.20'
+    # UNI Extra Small 仍按 60/90 cm 从严校验
+    uni_es_id = next(r['id'] for r in snapshot['content']['rules'] if r['name'] == 'China Land+Air (Express Extra Small) UNI')
+    uni_es_quote = quote_table(snapshot, Package('300', '61', '10', '5'), cheap, cny_per_rub=Decimal('.1'), route_ids={uni_es_id})
+    assert not uni_es_quote.candidates and uni_es_quote.rejected['不符合轻小件重量或尺寸'] == 1
 
 
 

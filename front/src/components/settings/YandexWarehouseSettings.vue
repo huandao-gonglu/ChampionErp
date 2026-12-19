@@ -85,7 +85,7 @@ onBeforeUnmount(() => { disposed = true })
 <template>
   <section class="space-y-4" aria-label="Yandex 核价与发布仓库">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div><h3 class="text-lg font-semibold">设置仓库运输模式</h3><p class="mt-1 text-sm text-accent-500">选择与 Yandex 后台一致的物流商和运输模式，例如 GUOO → Economy（陆运）。</p></div>
+      <div><h3 class="text-lg font-semibold">设置仓库运输模式</h3><p class="mt-1 text-sm text-accent-500">选择与 Yandex 后台一致的物流商和运输模式，例如 GUOO → Super Economy（陆运）。</p></div>
       <div class="flex flex-wrap items-center gap-2">
         <button v-if="editing" type="button" class="btn btn-outline" :disabled="busy" @click="load()">取消修改</button>
         <button type="button" class="btn btn-secondary" :disabled="busy || editing" @click="load(true)">同步 Yandex 仓库</button>

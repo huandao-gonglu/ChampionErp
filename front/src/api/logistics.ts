@@ -2,7 +2,7 @@ import { apiClient } from './client'
 import type { PurchaseAddressFields } from './alibabaSelfPurchase'
 import type { BackendAlibabaParsedPurchaseAddress } from '@/types/workflow.generated'
 
-export type Carrier = 'CEL' | 'UNI' | 'GBS_GUOO' | 'GUOO_GTA' | 'URAL' | 'ATC'
+export type Carrier = 'CEL' | 'UNI' | 'GBS' | 'GBS_URAL' | 'GBS_GUOO' | 'GUOO_GTA' | 'URAL' | 'ATC'
 export interface LogisticsRule { platform: 'yandex'; carrier: Carrier }
 export interface LogisticsAddressInput {
   id: string; revision: number; warehouse_id: number; name: string; address: PurchaseAddressFields

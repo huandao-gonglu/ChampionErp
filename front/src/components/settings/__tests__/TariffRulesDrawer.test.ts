@@ -61,6 +61,38 @@ it('OGL 按 CNY 展示货值及费用，并显示体积重计算方法', async (
   expect(fetchTariffRules).toHaveBeenCalledWith('ozon', 'shared')
 })
 
+it('展示 Yandex 2026-12-15 固定代理费、长宽高上限、电池功率限制及月单量门槛', async () => {
+  vi.mocked(fetchTariffRules).mockResolvedValue({
+    ...saved,
+    agency_fee_rub: '12.20',
+    rules: [{
+      ...rule,
+      name: 'China Air (Super Express Other) UNI',
+      carrier: 'UNI',
+      service: 'Super Express',
+      group: 'Other',
+      transport: '空运',
+      fixed: '193',
+      per_g: '0.895',
+      max_g: '30000',
+      price_max: '',
+      max_edge_cm: '150',
+      max_sum_cm: '',
+      max_dims_cm: '150 × 80 × 80',
+      battery: true,
+      battery_note: '≤ 100 Wh',
+      liquid: false,
+      min_monthly_orders: 200,
+    }],
+  })
+  const wrapper = open(); await flushPromises()
+  expect(wrapper.text()).toContain('+12.20 RUB')
+  expect(wrapper.text()).toContain('长宽高 ≤ 150 × 80 × 80 cm')
+  expect(wrapper.text()).toContain('≤ 100 Wh')
+  expect(wrapper.text()).toContain('液体 · 禁止')
+  expect(wrapper.text()).toContain('月单量门槛 ≥ 200 单')
+})
+
 it('读取失败可重新读取', async () => {
   vi.mocked(fetchTariffRules).mockRejectedValueOnce(new Error('读取失败'))
   const wrapper = open(); await flushPromises()

@@ -19,13 +19,16 @@ from zipfile import BadZipFile, ZipFile
 
 SCHEMA = 1
 PARSER = 'cn-fbs-2-ogl'
+YANDEX_PARSER = 'cn-fbs-3-3pl'
 NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
 IGNORED_DIFF_FIELDS = {'source_cell', 'source_row', 'id'}
 GROUPS = {'Extra Small', 'Budget', 'Small', 'Big', 'Premium Small', 'Premium Big'}
+YANDEX_FBS_AGENCY_FEE_RUB = '12.20'
+YANDEX_FBS_AGENCY_FEE_NET_RUB = '10.00'
 
 
 def norm(value):
-    return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(value or ''))).casefold()
+    return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(value or ''))).replace('’', "'").casefold()
 
 
 def dec(value, label, positive=False):
@@ -123,14 +126,35 @@ class Workbook:
 
 
 YA_HEADERS = {
-    'country': ['国家'], 'transport': ['配送方式'], 'service': ['配送时效'], 'group': ['包裹类别'],
-    'carrier': ['物流商'], 'battery': ['是否允许带电池'],
-    'rate': ['重量费/公斤，卢布 (Extra Small 包裹重量费/每克)', '重量费/每克，卢布'],
-    'fixed': ['每个包裹处理费，卢布'], 'weight_type': ['计费重量'], 'step_g': ['计费重量单位，克'],
+    'title': ['Название', 'Tariff name'],
+    'carrier': ['Служба доставки', 'Carrier'],
+    'channel': ['Канал', 'Channel'],
+    'category': ['Категория', 'Category'],
+    'country': ['Страна', 'Country'],
+    'transport': ['Способ доставки', 'Transport mode'],
+    'dispatch_city': ['Город отправки', 'Dispatch city'],
+    'rate': ['За кг, ₽', 'Per kg, RUB'],
+    'fixed': ['За единицу, ₽', 'Per order, RUB'],
+    'max_weight_kg': ['Макс. вес, кг', 'Max. weight, kg'],
+    'max_price_rub': ['Макс. стоимость, ₽', 'Max. value, RUB'],
+    'dimensions': ['Ограничения по габаритам', 'Dimension limits'],
+    'battery': ['Провоз батареек внутри устройств', 'Batteries inside devices allowed'],
+    'liquid': ['Провоз жидкости', 'Liquids allowed'],
+    'step_g': ['Шаг, г', 'Billing increment, g'],
+    'weight_type': ['Вес в тарифе', 'Weight basis'],
+    'formula': ['Формула тарификации', 'Pricing formula'],
 }
+YA_IGNORED_HEADERS = [
+    'Срок до склада перевозчика последней мили в Москве и области',
+    "Transit time to the last-mile carrier's warehouse in Moscow or the Moscow Region",
+    'Максимальный срок доставки до клиента',
+    'Maximum delivery time to the customer',
+    'Контакты',
+    'Contacts',
+]
 
 
-def find_table(book, headers):
+def find_table(book, headers, *, ignored=()):
     aliases = {norm(alias): key for key, names in headers.items() for alias in names}
     matches, closest = [], (0, '')
     for sheet in book.sheets:
@@ -147,7 +171,6 @@ def find_table(book, headers):
     if len(matches) != 1:
         raise ValueError('无法唯一识别完整费率表。' + closest[1] + '；表头或单位变化时需调整导入规则。')
     sheet, row_number, columns = matches[0]
-    ignored = ['总运费，卢布', 'Merged']
     allowed = set(aliases) | {norm(x) for x in ignored}
     to_index = lambda col: sum((ord(c) - 64) * 26 ** i for i, c in enumerate(reversed(col)))
     start = min(to_index(c) for c in columns.values())
@@ -164,12 +187,6 @@ def value(row, columns, key):
         raise ValueError(f'{cell["address"]} 使用了不支持的公式：请提供明确费率值')
     if str(cell['value']).startswith('#'): raise ValueError(f'{cell["address"]} 含 Excel 错误')
     return str(cell['value']).strip()
-
-
-def yes_no(text, label):
-    if text in ('允许', '是'): return True
-    if text in ('禁止', '否'): return False
-    raise ValueError(f'{label}无法识别是否允许：{text}')
 
 
 def parse_ozon(book):
@@ -230,39 +247,247 @@ def parse_ozon(book):
     return sheet['name'], list(methods['Pick-up'].values()), {'scheme': 'OGL'}, []
 
 
-def parse_yandex(book):
-    sheet, header, cols = find_table(book, YA_HEADERS)
-    # 价格/重量阈值在原表的提示文字中；厘米限制来自此前核对的官方规则，单独标明来源。
-    notes = book.strings + [str(c['value']) for s in book.sheets for row in s['rows'].values() for c in row.values() if not c['formula']]
-    limits = set()
-    for note in notes:
-        if 'Extra Small' not in note: continue
-        found = re.search(r'价格超过\s*([\d.]+)\s*卢布.*重量超过\s*([\d.]+)\s*(克|公斤)', note)
+def _is_dash(text):
+    return norm(text) in {'', '-', '—', '–', '−'}
+
+
+def _parse_yandex_battery(text, row_number):
+    cleaned = norm(text)
+    if cleaned in {'да', 'yes', '允许', '是'}:
+        return True, ''
+    if cleaned in {'нет', 'no', '禁止', '否'}:
+        return False, ''
+    if cleaned.startswith(('да,', 'yes,')):
+        found = re.search(r'(\d+(?:[.,]\d+)?)\s*(?:вт|wh|w)\b', text, re.I)
         if found:
-            limits.add((numeric(dec(found[1], '轻小件价格上限', True)), numeric(dec(found[2], '轻小件重量上限', True) * (1000 if found[3] == '公斤' else 1))))
-    if len(limits) != 1: raise ValueError('无法唯一识别 Yandex 轻小件重量和货值提示，不能沿用旧阈值')
-    price_max, weight_max = next(iter(limits))
-    policy = {'extra_small': {'max_g': weight_max, 'price_max_rub': price_max, 'max_edge_cm': '60', 'max_sum_cm': '90', 'weight_price_source': '模板 Extra Small 提示文字', 'dimensions_source': '此前核对的官方规则；模板不含厘米限制，未从本次新表更新'}}
-    mixed_unit = norm(sheet['rows'][header][cols['rate']]['value']) == norm(YA_HEADERS['rate'][0])
+            limit = numeric(dec(found[1].replace(',', '.'), f'第 {row_number} 行电池功率上限', positive=True))
+            return True, f'≤ {limit} Wh'
+    raise ValueError(f'第 {row_number} 行电池准入规则无法识别：{text}')
+
+
+def _parse_yandex_liquid(text, row_number):
+    cleaned = norm(text)
+    if cleaned in {'да', 'yes', '允许', '是'}:
+        return True
+    if cleaned in {'нет', 'no', '禁止', '否'}:
+        return False
+    raise ValueError(f'第 {row_number} 行液体准入规则无法识别：{text}')
+
+
+def _parse_yandex_dimensions(text, row_number):
+    if _is_dash(text):
+        raise ValueError(f'第 {row_number} 行缺少尺寸限制')
+    max_edge_cm = None
+    max_sum_cm = None
+    max_dims_cm = None
+    box = re.search(r'(\d+(?:[.,]\d+)?)\s*[×xX*]\s*(\d+(?:[.,]\d+)?)\s*[×xX*]\s*(\d+(?:[.,]\d+)?)\s*(?:см|cm)', text, re.I)
+    if box:
+        dims = sorted((dec(box[i].replace(',', '.'), f'第 {row_number} 行尺寸上限', positive=True) for i in (1, 2, 3)), reverse=True)
+        max_dims_cm = [numeric(d) for d in dims]
+        max_edge_cm = max_dims_cm[0]
+    edge = re.search(r'(?:самая\s+длинная\s+сторона|одна\s+сторона|longest\s+side|max(?:imum)?\s+side)[^0-9]*?(?:≤|<=|не\s*больше|до|up\s*to)\s*(\d+(?:[.,]\d+)?)\s*(?:см|cm)', text, re.I)
+    if edge:
+        max_edge_cm = numeric(dec(edge[1].replace(',', '.'), f'第 {row_number} 行单边上限', positive=True))
+    total = re.search(r'(?:сумма\s+(?:длин\s+трех\s+)?сторон|sum\s+of\s+(?:three\s+)?dimensions?)[^0-9]*?(?:≤|<=|не\s*больше|до|up\s*to)\s*(\d+(?:[.,]\d+)?)\s*(?:см|cm)', text, re.I)
+    if total:
+        max_sum_cm = numeric(dec(total[1].replace(',', '.'), f'第 {row_number} 行三边和上限', positive=True))
+    if not any((max_dims_cm, max_edge_cm, max_sum_cm)):
+        raise ValueError(f'第 {row_number} 行尺寸限制无法识别：{text}')
+    return max_edge_cm, max_sum_cm, max_dims_cm
+
+
+def _parse_yandex_weight_divisor_g(weight_type, formula, row_number):
+    kind = norm(weight_type)
+    if kind in {'физический', 'physicalweight', 'physical', '实际重量'}:
+        return None
+    if kind in {'платный', 'chargeableweight', 'volumetric', 'physical/volumetric'}:
+        found = re.search(r'[×x*]\s*[^/\n÷]+[/÷]\s*([\d\s\u00a0]+)', formula)
+        if not found:
+            raise ValueError(f'第 {row_number} 行无法识别计费体积重公式：{formula}')
+        divisor_kg = dec(found[1], f'第 {row_number} 行体积重除数', positive=True)
+        if divisor_kg < Decimal(100):
+            raise ValueError(f'第 {row_number} 行体积重除数单位异常（预期 cm³/kg）：{formula}')
+        return numeric(divisor_kg / Decimal(1000))
+    raise ValueError(f'第 {row_number} 行出现未支持的计费重量类型：{weight_type}')
+
+
+def _parse_yandex_monthly_orders(title):
+    for pattern in (r'оборота\s*([\d\s\u00a0]+)\s*заказ', r'reaches\s*([\d,\s]+)\s*orders'):
+        found = re.search(pattern, title, re.I)
+        if found:
+            digits = re.sub(r'[\s,\u00a0]+', '', found[1])
+            if digits.isdigit() and int(digits) > 0:
+                return int(digits)
+    return None
+
+
+def parse_yandex(book):
+    """解析 Yandex 官方跨境 3PL 费率附件（final_oferta_RU/EN_China.xlsx），只导入中国大陆 FBS 渠道。"""
+    sheet, header, cols = find_table(book, YA_HEADERS, ignored=YA_IGNORED_HEADERS)
     rules = []
-    for n, row in sheet['rows'].items():
+    skipped_fbp = []
+    channel_names = {'superexpress': 'Super Express', 'express': 'Express', 'supereconomy': 'Super Economy', 'economy': 'Economy'}
+    transport_map = {
+        'авиа': ('空运', 'Air'), 'avia': ('空运', 'Air'), 'air': ('空运', 'Air'),
+        'комби': ('陆空联运', 'Land+Air'), 'combined': ('陆空联运', 'Land+Air'), 'land+air': ('陆空联运', 'Land+Air'),
+        'авто': ('陆运', 'Land'), 'auto': ('陆运', 'Land'), 'land': ('陆运', 'Land'),
+    }
+    fbp_cities = {'урумчи', 'urumqi', 'хэйхе', 'heihe'}
+    general_fbs_cities = {'всескладыпартнера', 'всескладыпартнера,кромедунин', 'allpartnerwarehouses', 'allpartnerwarehousesexceptdongning'}
+    dongning_cities = {'дунин', 'dongning'}
+    for n, row in sorted(sheet['rows'].items()):
         if n <= header: continue
+        if not any(str(cell.get('value', '')).strip() for cell in row.values()):
+            continue
         get = lambda key: value(row, cols, key)
         country = get('country')
-        if country not in ('中国大陆', '中国', 'China'): continue
-        group = get('group'); carrier = get('carrier'); service = get('service'); transport = get('transport')
-        if group not in ('Extra Small', 'Other') or not carrier or not service or not transport:
-            raise ValueError(f'第 {n} 行大陆渠道资料缺失或使用未知包裹类别')
-        if get('weight_type') != '实际重量': raise ValueError(f'第 {n} 行大陆渠道出现未支持的体积重规则')
-        step = dec(get('step_g'), '重量步长', True)
-        per_g = dec(get('rate'), '重量单价') / (1000 if mixed_unit and group == 'Other' else 1)
-        fixed = dec(get('fixed'), '每包处理费')
-        transport_en = {'陆运': 'Land', '陆空联运': 'Land+Air', '空运': 'Air'}.get(transport, transport)
-        rules.append({'name': f'China {transport_en} ({service} {group}) {carrier}', 'carrier': carrier,
-            'group': group, 'service': service, 'transport': transport, 'fixed': numeric(fixed), 'per_g': numeric(per_g),
-            'battery': yes_no(get('battery'), '电池'), 'step_g': numeric(step),
-            'source_cell': f'{sheet["name"]}!{cols["rate"]}{n}:{cols["fixed"]}{n}', 'source_row': n})
-    warnings = ['Yandex 只导入大陆渠道；不执行总运费公式。', '原表可见/隐藏费率可能不一致，本次以明确表头所在的可见费率表为准。', '60/90 cm 限制不在模板内，仍需单独核实官方政策变化。']
+        if norm(country) not in {'китай', 'china', '中国', '中国大陆'}:
+            continue
+        title = get('title')
+        raw_carrier = get('carrier')
+        raw_channel = get('channel')
+        raw_category = get('category')
+        raw_transport = get('transport')
+        dispatch_city = get('dispatch_city')
+        if not raw_carrier or not raw_channel or not raw_category or not raw_transport:
+            raise ValueError(f'第 {n} 行大陆渠道资料缺失')
+        city_key = norm(dispatch_city)
+        if city_key in fbp_cities:
+            skipped_fbp.append(title or f'{raw_carrier} {raw_channel} ({dispatch_city})')
+            continue
+        if city_key in general_fbs_cities:
+            hub_suffix = ''
+        elif city_key in dongning_cities:
+            hub_suffix = ' (Dongning)'
+        else:
+            raise ValueError(f'第 {n} 行出现未识别的发运仓/城市：{dispatch_city}；请确认属于 FBS 还是 FBP 后再导入')
+
+        category_key = norm(raw_category)
+        if category_key == 'all':
+            group = 'Other'
+        elif category_key == 'extrasmall':
+            group = 'Extra Small'
+        else:
+            raise ValueError(f'第 {n} 行大陆渠道使用未知包裹类别：{raw_category}')
+
+        transport_pair = transport_map.get(norm(raw_transport))
+        if not transport_pair:
+            raise ValueError(f'第 {n} 行大陆渠道使用未知配送方式：{raw_transport}')
+        transport, transport_en = transport_pair
+
+        carrier_key = norm(raw_carrier)
+        title_cf = title.casefold()
+        if carrier_key == 'gbs' and 'ural' in title_cf:
+            carrier = 'GBS (Ural)'
+        elif carrier_key == 'gbs':
+            carrier = 'GBS'
+        elif carrier_key in {'guoo(gta)', 'guoogta'}:
+            carrier = 'GUOO (GTA)'
+        elif carrier_key in {'uni', 'unitrade'}:
+            carrier = 'UNI'
+        elif carrier_key == 'cel':
+            carrier = 'CEL'
+        elif carrier_key == 'atc':
+            carrier = 'ATC'
+        else:
+            carrier = raw_carrier
+
+        service = channel_names.get(norm(raw_channel), raw_channel)
+        if hub_suffix:
+            service += hub_suffix
+        elif carrier == 'GBS (Ural)':
+            if 'dangerous' in title_cf:
+                service += ' (Dangerous)'
+            elif service == 'Super Economy':
+                service += ' (General)'
+            elif service == 'Super Express' and 'special' in title_cf:
+                service += ' (Special)'
+        elif carrier == 'GBS' and 'special' in title_cf:
+            service += ' (Special)'
+
+        step = dec(get('step_g'), f'第 {n} 行重量步长', positive=True)
+        per_g = dec(get('rate'), f'第 {n} 行每公斤重量费') / Decimal(1000)
+        fixed = dec(get('fixed'), f'第 {n} 行每单处理费')
+        max_weight_text = get('max_weight_kg')
+        max_g = None if _is_dash(max_weight_text) else numeric(dec(max_weight_text.replace(',', '.'), f'第 {n} 行最大重量', positive=True) * Decimal(1000))
+        max_price_text = get('max_price_rub')
+        price_max_rub = None if _is_dash(max_price_text) else numeric(dec(max_price_text.replace(',', '.'), f'第 {n} 行最高货值', positive=True))
+        max_edge_cm, max_sum_cm, max_dims_cm = _parse_yandex_dimensions(get('dimensions'), n)
+        battery, battery_note = _parse_yandex_battery(get('battery'), n)
+        liquid = _parse_yandex_liquid(get('liquid'), n)
+        volume_divisor_g = _parse_yandex_weight_divisor_g(get('weight_type'), get('formula'), n)
+        min_monthly_orders = _parse_yandex_monthly_orders(title)
+
+        rule = {
+            'name': f'China {transport_en} ({service} {group}) {carrier}',
+            'carrier': carrier,
+            'group': group,
+            'service': service,
+            'transport': transport,
+            'fixed': numeric(fixed),
+            'per_g': numeric(per_g),
+            'battery': battery,
+            'liquid': liquid,
+            'step_g': numeric(step),
+            'max_g': max_g,
+            'price_max_rub': price_max_rub,
+            'max_edge_cm': max_edge_cm,
+            'max_sum_cm': max_sum_cm,
+            'max_dims_cm': max_dims_cm,
+            'volume_divisor_g': volume_divisor_g,
+            'source_cell': f'{sheet["name"]}!{cols["rate"]}{n}:{cols["fixed"]}{n}',
+            'source_row': n,
+        }
+        if battery_note:
+            rule['battery_note'] = battery_note
+        if min_monthly_orders is not None:
+            rule['min_monthly_orders'] = min_monthly_orders
+        rules.append(rule)
+
+    extra_small_rules = [r for r in rules if r['group'] == 'Extra Small']
+    es_weight_price = set()
+    es_dims = set()
+    looser_es_dims = []
+    for r in extra_small_rules:
+        if not r['max_g'] or not r['price_max_rub']:
+            raise ValueError(f'第 {r["source_row"]} 行 Extra Small 缺少最大重量或最高货值')
+        es_weight_price.add((r['max_g'], r['price_max_rub']))
+        if r['max_edge_cm'] and r['max_sum_cm']:
+            es_dims.add((r['max_edge_cm'], r['max_sum_cm']))
+    if len(es_weight_price) > 1:
+        raise ValueError('Yandex 轻小件重量或货值上限在表内不一致，请核对官方附件')
+    if len(es_dims) > 1:
+        raise ValueError('Yandex 轻小件尺寸上限在表内不一致，请核对官方附件')
+    weight_max, price_max = next(iter(es_weight_price)) if es_weight_price else ('500', '1500')
+    edge_max, sum_max = next(iter(es_dims)) if es_dims else ('60', '90')
+    for r in extra_small_rules:
+        if (r['max_edge_cm'] and Decimal(r['max_edge_cm']) > Decimal(edge_max)) or not r['max_sum_cm']:
+            looser_es_dims.append(r['name'])
+
+    policy = {
+        'extra_small': {
+            'max_g': weight_max,
+            'price_max_rub': price_max,
+            'max_edge_cm': edge_max,
+            'max_sum_cm': sum_max,
+            'weight_price_source': '官方 3PL 费率附件 Extra Small 栏目' if es_weight_price else '官方 FBS 轻小件规则默认值',
+            'dimensions_source': '官方 3PL 费率附件与 FBS 物流说明（统一按 60/90 cm 校验）' if es_dims else '官方 FBS 物流说明（60/90 cm）',
+        },
+        'fbs_agency_fee': {
+            'amount_rub': YANDEX_FBS_AGENCY_FEE_RUB,
+            'net_amount_rub': YANDEX_FBS_AGENCY_FEE_NET_RUB,
+            'vat_included': True,
+            'source': 'Yandex 跨境服务条款附件 3 第 2.1 条（2026-12-15 生效，每妥投订单固定收取 12.20 ₽ 含税）',
+        },
+    }
+    warnings = [
+        f'Yandex 只导入中国大陆 FBS 渠道（已跳过 {len(skipped_fbp)} 条 FBP 专仓渠道）；不执行表内公式。' if skipped_fbp
+        else 'Yandex 只导入中国大陆 FBS 渠道；不执行表内公式。',
+        '依据 2026-12-15 生效的 Yandex 跨境服务条款附件 3 第 2.1 条，每笔妥投 FBS 订单另收固定代理服务费 12.20 ₽（含 22% 增值税），已自动计入运费计算。',
+        '带月单量门槛的 Special 渠道仅在 Yandex 发布仓库设置中显式绑定后才会参与核价。',
+    ]
+    if looser_es_dims:
+        warnings.append(f'以下轻小件渠道在官方附件中尺寸栏宽于 60/90 cm，核价仍按官方 FBS 轻小件 60/90 cm 规则从严校验：{"、".join(looser_es_dims)}。')
     return sheet['name'], rules, policy, warnings
 
 
@@ -281,7 +506,7 @@ def parse_template(path, platform, effective_date=None):
         if rule['id'] in ids: raise ValueError(f'渠道重复，无法唯一计价：{rule["name"]}')
         ids.add(rule['id'])
     rules.sort(key=lambda r: r['id'])
-    content = {'schema_version': SCHEMA, 'parser_version': PARSER, 'platform': platform,
+    content = {'schema_version': SCHEMA, 'parser_version': YANDEX_PARSER if platform == 'yandex' else PARSER, 'platform': platform,
         'source_sha256': book.sha, 'sheet': sheet, 'effective_date': effective_date,
         'policies': policy, 'rules': rules, 'warnings': warnings}
     version = platform + '-' + digest(content)[:20]
@@ -345,7 +570,7 @@ def diff_markdown(diff, pack, status):
             lines.append(f'| {clean(entry["name"])} | {key} | {clean(change["before"])} | {clean(change["after"])} | {direction} |')
     for kind, label in [('added', '新增'), ('removed', '删除')]:
         if diff[kind]: lines += ['', label + '渠道：'] + ['- ' + r['name'] for r in diff[kind]]
-    if diff['policy_change']: lines += ['', '轻小件政策变化：', '```json', json.dumps(diff['policy_change'], ensure_ascii=False, indent=2), '```']
+    if diff['policy_change']: lines += ['', '政策变化：', '```json', json.dumps(diff['policy_change'], ensure_ascii=False, indent=2), '```']
     lines += ['', '说明：固定费和每克单价分别比较；费率方向不保证每个重量的总价同方向。格式/来源变化可产生新版本，但不会误报为费率变化。']
     lines += ['- ' + warning for warning in pack['content']['warnings']]
     return '\n'.join(lines) + '\n'

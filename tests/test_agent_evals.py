@@ -344,6 +344,8 @@ def test_budget_and_offline_report(tmp_path, monkeypatch, cases):
     options.budget = 23
     assert runner.run(options) == 2
     directory = next(tmp_path.glob("*/manifest.json")).parent
+    manifest = read(directory / "manifest.json")
+    assert manifest["extended_cases"] == [] and manifest["finished"] >= manifest["started"]
     assert report(directory)["pair_counts"] == {"缺失配对": 1}
     case = cases["CHAT-001"][0]
     row = offline(cases, case.name)
@@ -842,6 +844,54 @@ def test_native_error_after_partial_reply_must_not_pass(extended):
     assert grade(case.expected_output, {**row, "mode": "offline"})["status"] == "失败"
 
 
+def test_board_recognizes_full_batches_by_catalog_and_all_planned_tasks(tmp_path, monkeypatch):
+    from evals import dashboard as board
+    from evals.experiments import fingerprint, save
+
+    monkeypatch.setattr(board, "release", lambda sha: sha)
+    names = ["PKG-001", "PKG-002"]
+    dataset = {name: {"case": name} for name in names}
+    m = {
+        "id": tmp_path.name,
+        "versions": {"A": "old", "B": "new"},
+        "mode": "live",
+        "status": "已运行",
+        "requested_model": "model",
+        "token_limit": 400000,
+        "request_limit": 12,
+        "evaluator": "engine",
+        "tariff": "fixture",
+        "extended_cases": names,
+        "dataset": dataset,
+        "plan": [{"case": name, "number": 1, "order": "BA"} for name in names],
+    }
+    runs = [
+        {"case": name, "number": 1, "arm": arm, "status": "失败", "input_hash": fingerprint(dataset[name])}
+        for name in names
+        for arm in "BA"
+    ]
+    runs[0]["status"] = "环境异常"
+    runs[1]["status"] = "待复核"
+
+    def batch(rows=runs, **changes):
+        save(tmp_path / "manifest.json", {**m, **changes})
+        save(tmp_path / "summary.json", {"runs": rows})
+        return board.compact(tmp_path)
+
+    assert batch()["full"]
+    assert not batch(extended_cases=["PKG-001", "IMG-002"])["full"]
+    assert not batch(extended_cases=[])["full"]
+    assert not batch(pilot=True)["full"]
+    assert not batch(status="已中断")["complete"]
+    assert not batch(runs[:-1])["complete"]
+    assert not batch(runs[:-1], plan=[m["plan"][0], {**m["plan"][1], "order": "B"}])["full"]
+    assert not batch(plan=[*m["plan"], {**m["plan"][0], "number": 2}])["full"]
+    del m["extended_cases"]
+    assert not batch()["full"]
+    monkeypatch.setattr(board, "ORIGINAL_EXTENDED", set(names))
+    assert batch()["full"]
+
+
 def test_board_refreshes_on_report_without_exposing_evidence(tmp_path, monkeypatch, cases):
     from evals import dashboard as board
     from evals import experiments
@@ -857,7 +907,8 @@ def test_board_refreshes_on_report_without_exposing_evidence(tmp_path, monkeypat
     for part in ("runs", "definitions"):
         (directory / part).mkdir(parents=True)
     key = "PREF-002"
-    cohort = load_cases("extended", ids=[key])[1]
+    suite, cohort = load_cases("extended", ids=[key])
+    assert len(suite["case_ids"]) == 39 and list(cohort) == [key]
     case = cohort[key][0]
     job = {"case": key, "number": 1, "order": "X"}
     dataset = experiments.dataset_snapshot(cohort)

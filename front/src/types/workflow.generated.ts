@@ -190,9 +190,12 @@ export interface BackendTariffRule {
   price_currency: string
   max_edge_cm: string
   max_sum_cm: string
+  max_dims_cm?: string
   volume_divisor_g: string
   battery: boolean | null
+  battery_note?: string
   liquid: boolean | null
+  min_monthly_orders?: number | null
   source_cell: string
 }
 
@@ -205,6 +208,7 @@ export interface BackendTariffRulesResponse {
   sheet: string
   imported_at: string
   effective_date: string
+  agency_fee_rub?: string
   warnings: Array<string>
   calculation_notes: Array<string>
   rules: Array<BackendTariffRule>

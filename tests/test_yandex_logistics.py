@@ -10,7 +10,7 @@ from erp_web.services.pricing_shipping import PricingShipping
 from erp_web.international_shipping.tariff_store import import_template
 from erp_web.http_route_units import pricing_workspace_routes
 from erp_web.schemas.requests import validate_request_payload
-from tests.test_tariff_store import YA, xlsx
+from tests.test_tariff_store import FIXTURES, YA, xlsx, ya_row
 from tests.test_international_shipping import COMMON, target
 from tests.pricing_test_utils import official_commission
 from tests.test_order_procurement import domain  # noqa: F401
@@ -31,15 +31,15 @@ def routing(tmp_path, monkeypatch):
         return deepcopy(rows)
     monkeypatch.setattr('erp_web.services.yandex_logistics_service.fetch_yandex_partner_warehouses', fetch)
     source = tmp_path / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other', 'fixed': 200},
-                               {**YA, 'group': 'Other', 'carrier': 'GUOO(GTA)', 'fixed': 100}])
+    xlsx(source, 'yandex', rows=[ya_row(category='All', fixed=200),
+                               ya_row(category='All', carrier='GUOO (GTA)', fixed=100)])
     root = tmp_path / 'tariffs'
     import_template(source, 'yandex', root)
     service = YandexLogisticsService(store, root)
     monkeypatch.setattr(get_context(), '_yandex_logistics', service)
     options = service.detail(refresh=True)
     body = {'revision': 0, 'business_id': '222', 'campaign_id': '111',
-            'bindings': [{'warehouse_id': 31, 'carrier': 'CEL', 'shipping_mode': 'Economy', 'enabled': True}]}
+            'bindings': [{'warehouse_id': 31, 'carrier': 'CEL', 'shipping_mode': 'Super Economy', 'enabled': True}]}
     return service, body, config, rows, calls
 
 
@@ -58,7 +58,7 @@ def test_only_confirmed_remote_warehouse_routes_can_quote(routing):
     assert quote['evidence']['carrier'] == 'CEL'
     plan = quote['evidence']['fulfillment_plan']
     assert plan['publish_warehouse_id'] == 31
-    assert plan['shipping_mode'] == 'Economy'
+    assert plan['shipping_mode'] == 'Super Economy'
     assert 'address_id' not in plan and 'receiving_warehouse_id' not in plan
     assert get_context()._fulfillment is None
     before = len(calls)
@@ -69,7 +69,7 @@ def test_only_confirmed_remote_warehouse_routes_can_quote(routing):
 
 def test_explicit_shipping_option_uses_requested_warehouse_even_when_more_expensive(routing):
     service, body, config, _, calls = routing
-    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Economy', 'enabled': True})
+    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Super Economy', 'enabled': True})
     service.save(body)
     before = len(calls)
     options = service.detail()['pricing_options']
@@ -254,18 +254,18 @@ def test_account_change_during_sync_cannot_save_mapping(routing, monkeypatch):
 
 def test_cheapest_supported_route_carries_its_own_remote_warehouse(routing):
     service, body, config, _, _ = routing
-    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Economy', 'enabled': True})
+    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Super Economy', 'enabled': True})
     service.save(body)
     quote = shipping(service, config)({**COMMON, 'weight_kg': '1.8', 'length_cm': 33, 'width_cm': 30.5, 'height_cm': 7}, target('yandex'))
     assert len(quote['candidates']) == 2 and quote['billable_g'] == '1800'
     assert quote['evidence']['fulfillment_plan']['publish_warehouse_id'] == 32
-    assert quote['evidence']['carrier'] == 'GUOO(GTA)'
+    assert quote['evidence']['carrier'] == 'GUOO (GTA)'
 
 
 def test_warehouse_has_one_mode_and_mode_change_invalidates_quote(routing):
     service, body, _, _, _ = routing
     source = service.rules_dir.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other'}, {**YA, 'group': 'Other', 'transport': '陆空联运', 'service': 'Express'}])
+    xlsx(source, 'yandex', rows=[ya_row(category='All'), ya_row(category='All', transport='Combined', channel='EXPRESS')])
     import_template(source, 'yandex', service.rules_dir)
     service.save(body)
     old = service.plans()[0]
@@ -276,7 +276,7 @@ def test_warehouse_has_one_mode_and_mode_change_invalidates_quote(routing):
     assert service.plans()[0]['shipping_mode'] == 'Express'
     with pytest.raises(ValueError, match='已变化'):
         service.validate(old)
-    body['bindings'].append({**body['bindings'][0], 'shipping_mode': 'Economy'})
+    body['bindings'].append({**body['bindings'][0], 'shipping_mode': 'Super Economy'})
     with pytest.raises(ValueError, match='同一发布仓库'):
         service.save(body)
 
@@ -284,10 +284,10 @@ def test_warehouse_has_one_mode_and_mode_change_invalidates_quote(routing):
 def test_unlinked_cheaper_service_of_same_carrier_cannot_quote(routing):
     service, body, config, _, _ = routing
     source = service.rules_dir.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other', 'fixed': 200},
-                               {**YA, 'group': 'Other', 'transport': '陆空联运', 'service': 'Express', 'fixed': 1}])
+    xlsx(source, 'yandex', rows=[ya_row(category='All', fixed=200),
+                               ya_row(category='All', transport='Combined', channel='EXPRESS', fixed=1)])
     import_template(source, 'yandex', service.rules_dir)
-    land = next(r for r in service.routes() if r['service'] == 'Economy')
+    land = next(r for r in service.routes() if r['service'] == 'Super Economy')
     service.save(body)
     quote = shipping(service, config)(COMMON, target('yandex'))
     assert 'error' not in quote and len(quote['candidates']) == 1
@@ -298,14 +298,14 @@ def test_unlinked_cheaper_service_of_same_carrier_cannot_quote(routing):
 def test_extra_small_is_separate_mode_not_cheaper_fallback(routing):
     service, body, config, _, _ = routing
     source = service.rules_dir.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other', 'fixed': 200},
-                               {**YA, 'group': 'Extra Small', 'fixed': 1}])
+    xlsx(source, 'yandex', rows=[ya_row(category='All', fixed=200),
+                               ya_row(category='Extra Small', fixed=1)])
     import_template(source, 'yandex', service.rules_dir)
     result = service.save(body)
-    assert {m['value'] for m in result['modes']} == {'Economy', 'Economy Extra Small'}
+    assert {m['value'] for m in result['modes']} == {'Super Economy', 'Super Economy Extra Small'}
     quote = shipping(service, config)({**COMMON, 'weight_kg': '.2'}, target('yandex'))
     assert len(quote['candidates']) == 1
-    assert quote['evidence']['fulfillment_plan']['shipping_mode'] == 'Economy'
+    assert quote['evidence']['fulfillment_plan']['shipping_mode'] == 'Super Economy'
     assert quote['evidence']['fulfillment_plan']['route_id'] == next(r['id'] for r in service.routes() if r['group'] == 'Other')
 
 
@@ -313,10 +313,10 @@ def test_extra_small_is_separate_mode_not_cheaper_fallback(routing):
 def test_stored_route_configuration_is_read_without_guessing_mode(routing, selection):
     service, body, _, _, _ = routing
     source = service.rules_dir.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other'},
-                               {**YA, 'group': 'Other', 'service': 'Express', 'transport': '陆空联运'}])
+    xlsx(source, 'yandex', rows=[ya_row(category='All'),
+                               ya_row(category='All', channel='EXPRESS', transport='Combined')])
     import_template(source, 'yandex', service.rules_dir)
-    ids = [r['id'] for r in service.routes() if selection == 'mixed' or r['service'] == 'Economy']
+    ids = [r['id'] for r in service.routes() if selection == 'mixed' or r['service'] == 'Super Economy']
     if selection == 'missing':
         ids.append('removed-route')
     stored = {'warehouse_id': 31, 'carrier': 'CEL', 'route_ids': ids, 'enabled': True}
@@ -327,7 +327,7 @@ def test_stored_route_configuration_is_read_without_guessing_mode(routing, selec
     assert service.configuration()['bindings'] == [stored]
     assert result['revision'] == 7
     if selection == 'single':
-        assert result['bindings'][0]['shipping_mode'] == 'Economy'
+        assert result['bindings'][0]['shipping_mode'] == 'Super Economy'
         assert len(service.plans()) == 1
         service.save({**body, 'revision': 7, 'bindings': result['bindings']})
         assert 'route_ids' not in service.configuration()['bindings'][0]
@@ -381,7 +381,7 @@ def test_warehouse_http_endpoints_are_registered(backend_server):
 def test_warehouse_plan_uses_model_campaign_instead_of_authorization_campaign(routing):
     service, body, _, rows, _ = routing
     rows[1]['models'][0]['campaignId'] = 333
-    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Economy', 'enabled': True})
+    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Super Economy', 'enabled': True})
     service.save(body)
     plans = {plan['publish_warehouse_id']: plan for plan in service.plans()}
     assert plans[31]['campaign_id'] == '111'
@@ -396,10 +396,10 @@ def test_all_selected_skus_use_lowest_total_common_warehouse(routing, monkeypatc
     from tests.runtime_test_utils import seed_store_currency
     service, body, config, _, calls = routing
     source = service.rules_dir.parent / 'yandex.xlsx'
-    xlsx(source, 'yandex', rows=[{**YA, 'group': 'Other', 'rate': '10', 'fixed': 20},
-                               {**YA, 'group': 'Other', 'carrier': 'GUOO(GTA)', 'rate': '100', 'fixed': 0}])
+    xlsx(source, 'yandex', rows=[ya_row(category='All', rate='10', fixed=20),
+                               ya_row(category='All', carrier='GUOO (GTA)', rate='100', fixed=0)])
     import_template(source, 'yandex', service.rules_dir)
-    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Economy', 'enabled': True})
+    body['bindings'].append({'warehouse_id': 32, 'carrier': 'GUOO_GTA', 'shipping_mode': 'Super Economy', 'enabled': True})
     service.save(body)
     currency_fingerprint = seed_store_currency('yandex', 'RUB', identity={'business_id': '222', 'campaign_id': '111'})
     config['yandex'].update(listing_currency='RUB', allowed_currencies=['RUB'], currency_mode='locked',
@@ -434,3 +434,17 @@ def test_all_selected_skus_use_lowest_total_common_warehouse(routing, monkeypatc
     assert failed['metrics']['failed_sku_count'] == 2
     assert all(row['result']['error_code'] == 'YANDEX_NO_COMMON_WAREHOUSE' for row in failed['items'])
     assert {row['sku_id'] for row in failed['items']} == {'light', 'heavy'}
+
+
+def test_official_20261215_tariff_routes_expose_all_carriers_and_modes(routing):
+    service, _, _, _, _ = routing
+    import_template(FIXTURES / 'yandex_china_20261215.xlsx', 'yandex', service.rules_dir, effective_date='2026-12-15')
+    routes = service.routes()
+    assert len(routes) == 21
+    assert {r['carrier'] for r in routes} == {'ATC', 'CEL', 'GBS', 'GBS_URAL', 'GUOO_GTA', 'UNI'}
+    modes = {(m['carrier'], m['value']) for m in service.modes(routes)}
+    assert ('GUOO_GTA', 'Super Economy') in modes
+    assert ('GUOO_GTA', 'Express') in modes
+    assert ('UNI', 'Super Express') in modes
+    assert ('GBS', 'Super Express (Special)') in modes
+    assert ('GBS_URAL', 'Super Economy (Dangerous)') in modes

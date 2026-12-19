@@ -5,8 +5,17 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from erp_web.schemas.alibaba_self_purchase import PurchaseAddress
 
 # ERP 内部枚举，不是 Yandex API 运单字段；目录参考官方交货中心及运输方式文档。
-Carrier = Literal['CEL', 'UNI', 'GBS_GUOO', 'GUOO_GTA', 'URAL', 'ATC']
-CARRIERS = {'CEL': 'CEL', 'UNI': 'UNI', 'GBS_GUOO': 'GBS(GUOO)', 'GUOO_GTA': 'GUOO(GTA)', 'URAL': 'Ural', 'ATC': 'ATC'}
+Carrier = Literal['CEL', 'UNI', 'GBS', 'GBS_URAL', 'GBS_GUOO', 'GUOO_GTA', 'URAL', 'ATC']
+CARRIERS = {
+    'CEL': 'CEL',
+    'UNI': 'UNI',
+    'GBS': 'GBS',
+    'GBS_URAL': 'GBS(Ural)',
+    'GUOO_GTA': 'GUOO(GTA)',
+    'ATC': 'ATC',
+    'GBS_GUOO': 'GBS(GUOO)',
+    'URAL': 'Ural',
+}
 
 
 class LogisticsInput(BaseModel):

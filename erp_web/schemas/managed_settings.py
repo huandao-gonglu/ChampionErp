@@ -1,6 +1,6 @@
 """企业共享配置及国际物流导入的请求契约。"""
 from datetime import date
-from typing import Any, Literal, TypedDict, get_args
+from typing import Any, Literal, NotRequired, TypedDict, get_args
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -84,9 +84,12 @@ class TariffRule(TypedDict):
     price_currency: str
     max_edge_cm: str
     max_sum_cm: str
+    max_dims_cm: NotRequired[str]
     volume_divisor_g: str
     battery: bool | None
+    battery_note: NotRequired[str]
     liquid: bool | None
+    min_monthly_orders: NotRequired[int | None]
     source_cell: str
 
 
@@ -99,6 +102,7 @@ class TariffRulesResponse(TypedDict):
     sheet: str
     imported_at: str
     effective_date: str
+    agency_fee_rub: NotRequired[str]
     warnings: list[str]
     calculation_notes: list[str]
     rules: list[TariffRule]

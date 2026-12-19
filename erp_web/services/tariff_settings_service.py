@@ -39,6 +39,7 @@ class TariffSettingsService:
         pack = load_active(directory, query.platform)
         content = pack['content']
         rules = []
+        agency_fee_rub = str(((content.get('policies') or {}).get('fbs_agency_fee') or {}).get('amount_rub') or '')
         for row in content['rules']:
             rule = {key: str(row.get(key) or '') for key in (
                 'id', 'name', 'carrier', 'service', 'transport', 'group', 'fixed', 'per_g',
@@ -46,26 +47,43 @@ class TariffSettingsService:
             )}
             currency = 'CNY' if query.platform == 'ozon' else 'RUB'
             rule.update(currency=currency, price_currency=currency, price_min=str(row.get('price_min_cny') or ''),
-                        price_max=str(row.get('price_max_cny') or ''), battery=row.get('battery'), liquid=row.get('liquid'))
+                        price_max=str(row.get('price_max_cny') or row.get('price_max_rub') or ''),
+                        battery=row.get('battery'), liquid=row.get('liquid'))
+            if row.get('battery_note'):
+                rule['battery_note'] = str(row['battery_note'])
+            if row.get('min_monthly_orders') is not None:
+                rule['min_monthly_orders'] = int(row['min_monthly_orders'])
             if query.platform == 'ozon':
                 rule['step_g'] = '1'
             elif row['group'] == 'Extra Small':
                 policy = content['policies']['extra_small']
-                rule.update(max_g=str(policy['max_g']), price_max=str(policy['price_max_rub']),
+                rule.update(max_g=str(policy['max_g']), price_max=str(row.get('price_max_rub') or policy['price_max_rub']),
                             max_edge_cm=str(policy['max_edge_cm']), max_sum_cm=str(policy['max_sum_cm']))
+            elif row.get('max_dims_cm'):
+                rule['max_dims_cm'] = ' × '.join(str(x) for x in row['max_dims_cm'])
             rules.append(rule)
         warnings = list(content.get('warnings', []))
-        if query.platform == 'yandex' and any(row['group'] == 'Other' for row in rules):
+        if query.platform == 'yandex' and any(row['group'] == 'Other' and row['liquid'] is None for row in rules):
             warnings.append('普通件模板缺少完整准入限制，其运费结果用于试算。')
-        return {'ok': True, 'platform': query.platform, 'source': 'personal' if directory == self.personal_dir else 'shared',
-                'version': pack['version'], 'filename': Path(str(pack.get('source_path') or '').replace('\\', '/')).name,
-                'sheet': str(content.get('sheet') or ''), 'imported_at': pack.get('imported_at', ''),
-                'effective_date': content.get('effective_date') or '', 'warnings': warnings, 'rules': rules,
-                'calculation_notes': ['fixed 为每个包裹固定处理费，不是首重费；per_g 为每克费率，step_g 为重量向上进位步长。',
-                    'max_g、max_edge_cm、max_sum_cm、price_max 为空表示表内未注明上限，不表示无限制。',
-                    'volume_divisor_g 为空时按实际重量计费；非空时按本渠道实重与体积重取大。',
-                    'battery/liquid 为 null 表示准入未知，不能解释为允许。',
-                    'Yandex Extra Small 的 price_max 用核价最终舍入后的买家售价（RUB）校验，不是采购成本或自行申报金额。']}
+        calculation_notes = [
+            'fixed 为每个包裹固定处理费，不是首重费；per_g 为每克费率，step_g 为重量向上进位步长。',
+            'max_g、max_edge_cm、max_sum_cm、price_max 为空表示表内未注明上限，不表示无限制。',
+            'volume_divisor_g 为空时按实际重量计费；非空时按本渠道实重与体积重取大。',
+            'battery/liquid 为 null 表示准入未知，不能解释为允许。',
+            'Yandex Extra Small 的 price_max 用核价最终舍入后的买家售价（RUB）校验，不是采购成本或自行申报金额。',
+        ]
+        if query.platform == 'yandex' and agency_fee_rub:
+            calculation_notes.append(f'Yandex FBS 每笔妥投订单另加收平台代理服务费 {agency_fee_rub} RUB（含税），已计入运费计算结果。')
+        response: TariffRulesResponse = {
+            'ok': True, 'platform': query.platform, 'source': 'personal' if directory == self.personal_dir else 'shared',
+            'version': pack['version'], 'filename': Path(str(pack.get('source_path') or '').replace('\\', '/')).name,
+            'sheet': str(content.get('sheet') or ''), 'imported_at': pack.get('imported_at', ''),
+            'effective_date': content.get('effective_date') or '', 'warnings': warnings, 'rules': rules,
+            'calculation_notes': calculation_notes,
+        }
+        if agency_fee_rub:
+            response['agency_fee_rub'] = agency_fee_rub
+        return response
 
 
     @staticmethod

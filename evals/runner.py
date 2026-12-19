@@ -242,6 +242,7 @@ def run(options):
         "plan": jobs,
         "mode": options.mode,
         "requested_model": model,
+        "extended_cases": suite["case_ids"] if options.suite == "extended" else [],
         "dataset": dataset,
         "seed": options.seed,
         "request_limit": limit,
@@ -330,6 +331,7 @@ def run(options):
                 break
     if manifest["status"] == "运行中":
         manifest["status"] = "已运行"
+    manifest["finished"] = datetime.now(timezone.utc).isoformat()
     save(directory / "manifest.json", manifest)
     result = report(directory)
     print(result["outcome"], directory / "report.html")

@@ -25,6 +25,21 @@ METRICS = (
     "instruction_chars",
 )
 STATES = {"通过", "失败", "待复核", "违规", "环境异常"}
+# 旧清单只记录筛选后的用例，按当时已发布的 extended 编号集合核对。
+ORIGINAL_EXTENDED = {
+    f"{prefix}-{i:03}"
+    for prefix, count in (
+        ("ATTR", 2),
+        ("CHAT", 3),
+        ("DRAFT", 9),
+        ("IMG", 3),
+        ("PKG", 12),
+        ("PREF", 2),
+        ("PRICE", 2),
+        ("QUERY", 6),
+    )
+    for i in range(1, count + 1)
+}
 
 
 @lru_cache(maxsize=256)
@@ -108,18 +123,33 @@ def compact(directory):
             item.update(cache_counts(directory, r))
         if "submitted" in r.get("coverage", {}):
             item["submitted"] = len(r["coverage"]["submitted"])
-    signature = [
-        m[k] for k in ("mode", "requested_model", "evaluator", "tariff", "request_limit", "token_limit")
-    ]
-    # 同一批次内模型指纹变化时单列，保留结果但不与其他批次合并。
-    signature.append(sorted(identities) if len(identities) == 1 else [directory.name])
+    identity = sorted(identities) if len(identities) == 1 else [directory.name]
+    model = [m["mode"], m["requested_model"]]
+    limits = [m["tariff"], m["request_limit"], m["token_limit"], identity]
     if not isinstance(m["requested_model"], str) or not isinstance(m["evaluator"], str):
         raise TypeError("模型或评估器标识无效")
+    timestamp = m.get("finished") or m.get("started", "")
+    if not isinstance(timestamp, str):
+        raise TypeError("批次时间无效")
+    # 双版本对照必须整批跑完。失败、待复核和已记录的环境异常也属于完成的任务。
+    complete = bool(plan) and m["status"] == "已运行" and len(summary["runs"]) == len(plan)
+    catalog = set(m.get("extended_cases", ORIGINAL_EXTENDED))
+    full = (
+        complete
+        and not m.get("pilot")
+        and bool(catalog)
+        and catalog == m["dataset"].keys()
+        and all({r["case"] for r in plan.values() if r["sha"] == sha} == catalog for sha in versions)
+    )
     return {
         "id": directory.name,
+        "time": timestamp,
+        "complete": complete,
+        "full": full,
         "mode": m["mode"],
         "model": m["requested_model"],
-        "group": fingerprint(signature),
+        "conditions": fingerprint([*model, *limits]),
+        "group": fingerprint([*model, m["evaluator"], *limits]),
         "engine": m["evaluator"],
         "drift": len(identities) > 1,
         "versions": versions,
@@ -146,6 +176,8 @@ def dashboard():
         except (ValueError, KeyError, TypeError, OSError, AttributeError) as exc:
             skipped += 1
             print(f"看板略过损坏的实验 {path.parent.name}（{type(exc).__name__}）", file=sys.stderr)
+    # 重建报告或补充人工判定不改变批次先后。早期实验没有完成时间，沿用启动顺序。
+    batches.sort(key=lambda batch: batch["time"], reverse=True)
     current = engine_hash()
     coverage = None
     for batch in batches:

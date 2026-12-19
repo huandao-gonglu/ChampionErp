@@ -49,7 +49,7 @@ def tariff_items(client, url):
     return {item['platform']: item for item in response.json()['items']}
 
 
-def import_body(client, url, tmp_path, *, scope='shared', fixed=78, preview=False):
+def import_body(client, url, tmp_path, *, scope='shared', fixed=83, preview=False):
     source = tmp_path / 'rates.xlsx'
     xlsx(source, rows=[{**YA, 'fixed': fixed}])
     item = tariff_items(client, url)['yandex']
@@ -78,17 +78,18 @@ def test_imported_rules_are_visible_with_personal_isolation_and_explicit_units(a
     import_rates(admin, url, import_body(admin, url, tmp_path))
     default = tariff_rules(user, url)
     assert default['source'] == 'shared' and default['filename'] == 'rates.xlsx'
+    assert default['agency_fee_rub'] == '12.20'
     rule = default['rules'][0]
     assert rule['currency'] == rule['price_currency'] == 'RUB'
     assert rule['max_g'] == '500' and rule['price_max'] == '1500'
     assert rule['max_edge_cm'] == '60' and rule['max_sum_cm'] == '90'
-    assert rule['liquid'] is None
+    assert rule['liquid'] is False
     assert '/tmp/' not in json.dumps(default) and '/var/' not in json.dumps(default)
     import_rates(user, url, import_body(user, url, tmp_path, scope='personal', fixed=101))
     assert tariff_rules(user, url)['rules'][0]['fixed'] == '101'
     assert tariff_rules(user, url)['source'] == 'personal'
-    assert tariff_rules(user, url, scope='shared')['rules'][0]['fixed'] == '78'
-    assert tariff_rules(admin, url)['rules'][0]['fixed'] == '78'
+    assert tariff_rules(user, url, scope='shared')['rules'][0]['fixed'] == '83'
+    assert tariff_rules(admin, url)['rules'][0]['fixed'] == '83'
     ogl = tariff_rules(user, url, platform='ozon')
     assert len(ogl['rules']) == 6
     big = next(row for row in ogl['rules'] if row['group'] == 'Big')
