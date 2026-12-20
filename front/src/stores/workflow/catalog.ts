@@ -5,6 +5,7 @@ import type { DraftDetail, DraftIndexItem, DraftProductContext, Product, Product
 
 export const useWorkflowCatalogStore = defineStore('workflow-catalog', () => {
   const product = ref<Product>(createEmptyProduct())
+  const publishedSkuIds = ref<string[]>([])
   const productsIndex = ref<ProductIndexItem[]>([])
   const draftsIndex = ref<DraftIndexItem[]>([])
   const currentDraft = ref<DraftDetail>(createEmptyDraftDetail())
@@ -14,6 +15,7 @@ export const useWorkflowCatalogStore = defineStore('workflow-catalog', () => {
 
   return {
     product,
+    publishedSkuIds,
     productsIndex,
     draftsIndex,
     currentDraft,

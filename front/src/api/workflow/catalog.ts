@@ -80,11 +80,14 @@ export async function confirmSkuPackageMeasured(
   return normalizeProductMutation(response.data)
 }
 
-export async function loadProduct(productId: string, productFilePath = ''): Promise<Pick<ProductMutationResponse, 'product'>> {
+export async function loadProduct(productId: string, productFilePath = ''): Promise<Pick<ProductMutationResponse, 'product' | 'publishedSkuIds'>> {
   const response = await apiClient.post('/api/load-product', { product_id: productId, product_file_path: productFilePath, editor_only: true })
   const data = asRecord(response.data)
   ensureOk(data, '读取商品失败')
-  return { product: normalizeBackendProduct(data.product, data.imagePool) }
+  const publishedSkuIds = Array.isArray(data.publishedSkuIds)
+    ? data.publishedSkuIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : []
+  return { product: normalizeBackendProduct(data.product, data.imagePool), publishedSkuIds }
 }
 
 export async function loadDraft(draftId: string): Promise<DraftMutationResponse> {

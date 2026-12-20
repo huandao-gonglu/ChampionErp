@@ -1040,12 +1040,39 @@ class ProductStore:
             if "sku_items" in product_data:
                 existing_rows = {row["id"]: row for row in existing.get("sku_items", []) if isinstance(row, dict) and row.get("id")}
                 incoming_ids = {row.get("id") for row in product_data["sku_items"] if isinstance(row, dict)}
-                if any(
-                    row_id not in incoming_ids
-                    for row_id in existing_rows
-                ):
-                    raise ValueError("已有 SKU 请使用停用，不能删除其身份与历史关联")
+                removed_ids = [row_id for row_id in existing_rows if row_id not in incoming_ids]
                 published_ids: set[str] | None = None
+                if removed_ids:
+                    published_ids = self._db.published_sku_ids_for_product(product_id)
+                    blocked_published = [row_id for row_id in removed_ids if row_id in published_ids]
+                    if blocked_published:
+                        names = [
+                            str(existing_rows[row_id].get("name") or row_id).strip()
+                            for row_id in blocked_published
+                        ]
+                        raise ValueError(
+                            "以下 SKU 已有平台发布或待确认记录，不能删除，请改为停用："
+                            + "、".join(names)
+                        )
+                    removed_set = set(removed_ids)
+                    for raw_row in product_data["sku_items"]:
+                        if not isinstance(raw_row, dict):
+                            continue
+                        bundle_comps = normalize_bundle_components(raw_row.get("bundle_components"))
+                        if not bundle_comps:
+                            continue
+                        missing_children = [
+                            comp["sku_id"] for comp in bundle_comps if comp["sku_id"] in removed_set
+                        ]
+                        if missing_children:
+                            bundle_name = str(raw_row.get("name") or raw_row.get("id") or "组合 SKU").strip()
+                            child_names = [
+                                str(existing_rows[cid].get("name") or cid).strip()
+                                for cid in missing_children
+                            ]
+                            raise ValueError(
+                                f"SKU「{'、'.join(child_names)}」正被组合 SKU「{bundle_name}」引用，请先修改或同时删除对应组合 SKU。"
+                            )
                 updated_rows: list[dict[str, Any]] = []
                 for raw_row in product_data["sku_items"]:
                     row = dict(raw_row) if isinstance(raw_row, dict) else raw_row
@@ -1101,6 +1128,10 @@ class ProductStore:
                 product_data.get("name") or source.get("title") or ""
             ).strip()
         return self.save_product(product_data, include_drafts=include_drafts)
+
+    def published_sku_ids(self, product_id: str) -> list[str]:
+        """返回该商品在任意平台草稿中已有发布或待确认记录的 SKU ID 列表。"""
+        return sorted(self._db.published_sku_ids_for_product(product_id))
 
     # -- index views -------------------------------------------------------------
 

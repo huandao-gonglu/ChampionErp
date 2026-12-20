@@ -144,6 +144,7 @@ export function createWorkflowRuntime() {
   const activityStore = useWorkflowActivityStore()
   const {
     product,
+    publishedSkuIds,
     productsIndex,
     draftsIndex,
     currentDraft,
@@ -1229,7 +1230,7 @@ export function createWorkflowRuntime() {
 
 
   return {
-    product, productsIndex, draftsIndex, currentDraft, currentDraftProductContext,
+    product, publishedSkuIds, productsIndex, draftsIndex, currentDraft, currentDraftProductContext,
     imagePrompt, collectForm, collectDiagnostics, fillFormFromState,
     pricingInput, pricingResult, category, categoryQuery, categoryResults, categoryRecommendations,
     categoryAutoMatching, categoryAutoMatchMessage, categoryAutoMatchCurrent, categoryAutoMatchTotal, categoryAutoMatchProductName,

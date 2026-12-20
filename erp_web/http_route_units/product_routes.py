@@ -49,11 +49,10 @@ def handle_import_upcs(handler: JsonRequestHandler) -> None:
 
 
 def handle_save_product(handler: JsonRequestHandler) -> None:
-    handler.send_json(
-        product_facade.save_product_payload(
-            validate_request_payload(handler.read_body(), endpoint=handler.path)
-        )
+    result, status = product_facade.save_product_payload(
+        validate_request_payload(handler.read_body(), endpoint=handler.path)
     )
+    handler.send_json(result, status)
 
 
 def handle_prepare_ocr_originals(handler: JsonRequestHandler) -> None:

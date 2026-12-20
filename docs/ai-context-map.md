@@ -1267,8 +1267,8 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   电子服务费单独展示，纳入总成本、加价基数和指纹，不混入销售佣金、支付费或国际运输费。
   旧模板与 SKU 手填运费不参与 OGL；新模板保存自动模式。旧报价保留展示，但前端应用及发布校验
   要求 OGL 与服务费依据，须重新核价。公共 `ozon_discovery_ms` 响应字段保留为 0 供既有读取方使用。
-  官方页面未能读取，运输费以官方 Excel 验证；电子服务费及结算汇率细则按任务参考规则暂行，
-  不声称已核实最新公告或实际结算。货值按 CNY 栏及本轮汇率预估，见 [OGL 核价说明](ozon-ogl-pricing.md)。
+  2026-12-19 已核实官方 OGL 费用与包装页（`updated: 2026-11-24`）：2026-08-24 Excel 哈希一致、电子服务费 2%（15–200 RUB）与常规包装限值（`200 × 80 × 80 cm`、`≤ 500 升`）均已落实；
+  非 CNY 合同栏及结算日汇率/退款细则仍以实际结算为准，货值按 CNY 栏及本轮汇率预估，见 [OGL 核价说明](ozon-ogl-pricing.md)。
 - Yandex 自动运费仅使用远端发布仓指定物流商与运输模式对应的运费标准。`AppContext.yandex_logistics`
   装配 `services/yandex_logistics_service.py`；`schemas/yandex_warehouses.py` 定义独立契约，
   `ConfigStore` 在 `app_config.yandex_warehouses` 中按 Business/Campaign 保存仓库 ID、物流商、

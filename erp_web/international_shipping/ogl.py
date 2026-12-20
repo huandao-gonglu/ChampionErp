@@ -3,6 +3,10 @@ from decimal import Decimal, ROUND_CEILING
 
 from .models import Candidate, Package, QuoteResult, number, money
 
+# Ozon 官方 OGL 入库包装规范（2026-11-24 更新）：普通商品包装 ≤ 200 × 80 × 80 cm、体积 ≤ 500 升。
+OGL_MAX_SIDE_CM = (Decimal(200), Decimal(80), Decimal(80))
+OGL_MAX_VOLUME_CM3 = Decimal(500000)
+
 
 def electronic_fee(value_cny, rub_per_cny):
     """先按卢布计算每货件 2%，限额 15–200 RUB，再折回人民币。"""
@@ -29,6 +33,13 @@ def ogl_package_rates(content: dict, package: Package, result: QuoteResult):
             continue
         if max(package.edges) > Decimal(route['max_edge_cm']):
             result.reject('超过 OGL 最长边限制')
+            continue
+        ordered = sorted(package.edges, reverse=True)
+        if ordered[1] > OGL_MAX_SIDE_CM[1] or ordered[2] > OGL_MAX_SIDE_CM[2]:
+            result.reject('超过 OGL 包装尺寸限制（200 × 80 × 80 cm）')
+            continue
+        if package.length_cm * package.width_cm * package.height_cm > OGL_MAX_VOLUME_CM3:
+            result.reject('超过 OGL 包装体积限制（500 升）')
             continue
         if (package.battery and not route['battery']) or (package.liquid and not route['liquid']):
             result.reject('OGL 分组不支持当前运输属性')

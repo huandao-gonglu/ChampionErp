@@ -212,3 +212,101 @@ describe('产品本体尺寸与发货包装语义及确认实测', () => {
     ])
   })
 })
+
+describe('商品 SKU 删除与保护提示', () => {
+  it('支持单行删除未发布 SKU，确认后同步清理展开与勾选，且遮罩手势遵守按下与松开约束', async () => {
+    const rows = reactive<ProductSku[]>([
+      {
+        id: 'sku-source', source_sku_id: '1688-1', name: '红色 S', options: {}, cost_cny: '10',
+        supplier_stock: '20', image_asset_id: '', barcode: '', package_dimensions: {},
+        battery: false, liquid: false, active: true, source_snapshot: {},
+      },
+      {
+        id: 'sku-pub', source_sku_id: '1688-2', name: '蓝色 M', options: {}, cost_cny: '12',
+        supplier_stock: '15', image_asset_id: '', barcode: '', package_dimensions: {},
+        battery: false, liquid: false, active: true, source_snapshot: {},
+      },
+    ])
+    const wrapper = mount(ProductSkuEditor, {
+      props: { modelValue: rows, publishedSkuIds: ['sku-pub'], focusSkuId: 'sku-source' },
+      global: { stubs: { Teleport: true } },
+    })
+
+    // 已发布 SKU 的单行删除按钮禁用
+    expect(wrapper.get('[data-testid="delete-sku-sku-pub"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="delete-sku-sku-source"]').attributes('disabled')).toBeUndefined()
+
+    // 打开删除确认弹窗，测试内部按下、遮罩外部松开不关闭，正常遮罩点击关闭
+    await wrapper.get('[data-testid="delete-sku-sku-source"]').trigger('click')
+    await flushPromises()
+    const deleteDialog = wrapper.get('[data-testid="sku-delete-dialog"]')
+    expect((deleteDialog.element as HTMLDialogElement).open).toBe(true)
+    expect(deleteDialog.text()).toContain('红色 S')
+
+    const pointer = { button: 0, pointerId: 1, isPrimary: true }
+    await deleteDialog.get('[data-workspace-dialog-body]').trigger('pointerdown', pointer)
+    await deleteDialog.trigger('pointerup', pointer)
+    expect((deleteDialog.element as HTMLDialogElement).open).toBe(true)
+
+    await deleteDialog.trigger('pointerdown', pointer)
+    await deleteDialog.trigger('pointerup', pointer)
+    await flushPromises()
+    await nextTick()
+    const deleteDialogCmp = wrapper.findAllComponents({ name: 'WorkspaceDialog' }).find(c => c.props('title') === '确认删除 SKU')!
+    expect(deleteDialogCmp.emitted('close')).toHaveLength(1)
+    expect(deleteDialogCmp.props('open')).toBe(false)
+    expect((wrapper.get('[data-testid="sku-delete-dialog"]').element as HTMLDialogElement).open).toBe(false)
+    expect(rows).toHaveLength(2)
+
+    // 重新打开并确认删除
+    await wrapper.get('[data-testid="delete-sku-sku-source"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-delete-skus"]').trigger('click')
+    await flushPromises()
+    expect(rows.map(item => item.id)).toEqual(['sku-pub'])
+  })
+
+  it('批量删除跳过已发布 SKU，并能拦截及一键连带删除引用中的组合 SKU', async () => {
+    const rows = reactive<ProductSku[]>([
+      {
+        id: 'child-1', source_sku_id: '1688-1', name: '基础款 A', options: {}, cost_cny: '10',
+        supplier_stock: '20', image_asset_id: '', barcode: '', package_dimensions: {},
+        battery: false, liquid: false, active: true, source_snapshot: {},
+      },
+      {
+        id: 'bundle-1', source_sku_id: '', name: '基础款 A 两件装', options: {}, cost_cny: '20',
+        supplier_stock: '10', image_asset_id: '', barcode: '', package_dimensions: {},
+        battery: false, liquid: false, active: true, source_snapshot: {},
+        bundle_components: [{ sku_id: 'child-1', quantity: 2 }],
+      },
+      {
+        id: 'pub-1', source_sku_id: '1688-3', name: '已发布款', options: {}, cost_cny: '15',
+        supplier_stock: '5', image_asset_id: '', barcode: '', package_dimensions: {},
+        battery: false, liquid: false, active: true, source_snapshot: {},
+      },
+    ])
+    const wrapper = mount(ProductSkuEditor, {
+      props: { modelValue: rows, publishedSkuIds: ['pub-1'] },
+      global: { stubs: { Teleport: true } },
+    })
+
+    // 勾选子 SKU + 已发布 SKU 点击批量删除
+    await wrapper.get('input[aria-label="批量选择 基础款 A"]').setValue(true)
+    await wrapper.get('input[aria-label="批量选择 已发布款"]').setValue(true)
+    await wrapper.get('[data-testid="batch-delete-skus"]').trigger('click')
+    await flushPromises()
+
+    // 弹窗提示跳过已发布款，同时因组合引用阻断确认删除
+    expect(wrapper.text()).toContain('以下 1 个 SKU 已有平台发布或待确认记录')
+    expect(wrapper.text()).toContain('基础款 A 两件装')
+    expect(wrapper.get('[data-testid="confirm-delete-skus"]').attributes('disabled')).toBeDefined()
+
+    // 点击「一并删除对应组合 SKU」后解除阻断并确认删除
+    await wrapper.get('[data-testid="include-blocking-bundles"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="confirm-delete-skus"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="confirm-delete-skus"]').trigger('click')
+    await flushPromises()
+    expect(rows.map(item => item.id)).toEqual(['pub-1'])
+  })
+})

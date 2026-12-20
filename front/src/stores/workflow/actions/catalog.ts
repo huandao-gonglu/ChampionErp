@@ -54,6 +54,7 @@ import {
 type WorkflowCatalogActionsPort = Pick<
   WorkflowRuntime,
   | 'product'
+  | 'publishedSkuIds'
   | 'productsIndex'
   | 'draftsIndex'
   | 'currentDraft'
@@ -97,7 +98,7 @@ type DraftTargetSelectionSource = DraftIndexItem | DraftDetail
 
 export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort) {
   const {
-    product, productsIndex, draftsIndex, currentDraft,
+    product, publishedSkuIds, productsIndex, draftsIndex, currentDraft,
     currentDraftProductContext, imagePrompt, fillFormFromState, pricingResult, draftForSave,
     categoryResults, categoryRecommendations, categoryAutoMatchProductName, categoryPrecheck, precheck, precheckResults,
     payloadPreview, copyGenerating, activeMarketplace, appConfig, storeConfig, loading,
@@ -122,6 +123,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
         throw new Error('返回的商品与所选商品不一致，请刷新采集箱后重试。')
       }
       product.value = result.product
+      publishedSkuIds.value = result.publishedSkuIds || []
       restoreCategoryFromProduct()
       restorePrecheckFromProduct()
       fillFormFromState(appConfig.value)
@@ -758,6 +760,7 @@ export function createWorkflowCatalogActions(runtime: WorkflowCatalogActionsPort
     try {
       const result = await saveProductApi(product.value)
       product.value = result.product
+      if (result.publishedSkuIds !== undefined) publishedSkuIds.value = result.publishedSkuIds
       applyMutationIndexes(result)
       syncPricingInputFromProduct()
       addLog('商品资料已保存。')

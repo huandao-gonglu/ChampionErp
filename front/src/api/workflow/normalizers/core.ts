@@ -49,6 +49,7 @@ export function isCategoryDictionaryAttribute(dictionaryId: unknown, explicit = 
 export interface ProductMutationResponse {
   ok: boolean
   product: Product
+  publishedSkuIds?: string[]
   draft?: DraftDetail
   productContext?: DraftProductContext
   imagePool: ImageAsset[]

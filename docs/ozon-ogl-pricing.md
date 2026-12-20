@@ -9,16 +9,17 @@ SHA-256 为 `60b6cefab89b8ab6d72969810aacb8635898f371043d84d530324da2efd255b8`�
 英文页 `CHINA OGL` 的 E6:R17 与中文页数值一致；Pick-up、Self-Drop 六档规则相同。
 正式回归夹具为 `tests/fixtures/ogl_20260824.xlsx`，内置 JSON 由现有只读解析器生成并核验内容哈希。
 
-[官方 OGL 费用说明](https://global-help.ozon.com/zh/commissions/ozon-fees/ogl-rates?region=CHN)和
-[配送设置说明](https://global-help.ozon.com/zh/fulfillment/ogl/logistic-settings-ogl/delivery-methods-ogl?region=CHN)
-及费用说明的官方内容接口本次均未成功读取，因此**不能确认是否已有更新生效版本**。
-电子服务费暂按用户确认任务中的 2%、15–200 RUB 参考规则实现，
-[辅助计算器](https://ebucr.com/topics/ogl-shipping-calculator/)可交叉核对，但不替代官方确认。
+2026-12-19 通过 Ozon Global Help 官方内容接口（`https://global-help.ozon.com/document-manager-api/global-help/api/v3/document/public/by-path`）实测核验了
+[官方 OGL 费用说明](https://global-help.ozon.com/zh/commissions/ozon-fees/ogl-rates?region=CHN)（`updated: 2026-11-24`）与
+[OGL 包装和标签规范](https://global-help.ozon.com/zh/fulfillment/ogl/shipping-from-your-warehouse/label-and-packaging?region=CHN)（`updated: 2026-11-24`）：
+- 当前官方下载链接仍指向 2026-08-24 费率表，实测重新下载后的 SHA-256 与内置版本完全一致；
+- 官方页面明确写明电子平台接入服务费为每件货件货值的 **2%**，最低 **15 RUB**、最高 **200 RUB**，与 `ogl.py::electronic_fee` 一致；官方试算示例（80g Extra Small 与 2,200g `100×60×6 cm` Big）与代码口径吻合；
+- 官方常规商品包装限制为重量 **≤ 35 kg**、三边 **≤ 200 × 80 × 80 cm**（最长边 ≤ 200 cm）、体积 **≤ 500 升**（`500,000 cm³`），已在 `ogl.py::ogl_package_rates` 中校验并在运费规则展示中说明。
 
 官方 Excel 还列出 RUB、USD、EUR 货值栏。当前按任务明确给出的 CNY 栏分组，将店铺售价按本轮汇率折为 CNY；
-不把其他币种栏推定为实时汇率。**非人民币合同最终使用哪个货值栏、平台结算日汇率来源、电子服务费精度和退款规则尚未从官方页面确认**。
+不把其他币种栏推定为实时汇率。**非人民币合同最终使用哪个货值栏、平台结算日汇率来源及退款时电子服务费是否退还仍以实际结算为准**。
 当前结果是上架前预估，不能视为实际账单或所有合同币种的结算保证；证据明确记录 `price_basis_currency=CNY`。
-后续取得官方规则时应更新此口径、费率版本和回归，不能静默替换历史依据。
+后续取得官方规则变更时应更新此口径、费率版本和回归，不能静默替换历史依据。
 
 ## 运价与精度
 
@@ -31,7 +32,7 @@ SHA-256 为 `60b6cefab89b8ab6d72969810aacb8635898f371043d84d530324da2efd255b8`�
 | Premium Small | >635 且 ≤22525 | ≤5000 | 21.28 | 0.0242 |
 | Premium Big | >635 且 ≤22525 | >5000 | 59.97 | 0.0222 |
 
-所有分组实重不得超过 35,000g，最长边不得超过 200cm。重量使用包装后的实重，向上进整克；缺少任何包装尺寸或重量均报错。
+所有分组实重不得超过 35,000g，常规商品包装三边不得超过 200 × 80 × 80 cm（最长边 ≤ 200cm）、体积不得超过 500 升（500,000 cm³）。重量使用包装后的实重，向上进整克；缺少任何包装尺寸或重量均报错。
 Big、Premium Big 的体积重为长×宽×高（cm）÷12，结果单位是克，向上进整克后与实重取大；其他分组不计体积重。
 运输费按固定费＋每克费×计费重计算，沿用项目的保守预估向上进到人民币分（80g 为 4.88 元）。
 服务费先计算 `min(200, max(15, 货值CNY × RUB/CNY × 0.02))` RUB，再折回 CNY；

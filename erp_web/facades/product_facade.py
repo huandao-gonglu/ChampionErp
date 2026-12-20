@@ -13,6 +13,7 @@ from erp_web.schemas.upc_capabilities import UpcAssignRequest
 from erp_web.schemas.api import ApiResponse
 from erp_web.schemas.sku_ocr import OcrReceipts, PrepareOcrOriginals
 from erp_web.schemas.product import Product
+from erp_web.stores.product_store import RetiredCategorySchemaFieldError
 from erp_web.services import (
     draft_transfer_service,
     export_archive_store,
@@ -34,18 +35,26 @@ def assign_upc(body: dict[str, Any]) -> ResponseWithStatus:
             "upcPool": context.db.upc_pool_stats(), "message": f"已为 {len(assignments)} 个 SKU 分配 UPC"}, 200
 
 
-def save_product_payload(body: dict[str, Any]) -> ApiResponse:
+def save_product_payload(body: dict[str, Any]) -> ResponseWithStatus:
     products = get_context().products
-    product: Product = products.save_product_profile(
-        body.get("product", {})
-    )
+    try:
+        product: Product = products.save_product_profile(
+            body.get("product", {})
+        )
+    except RetiredCategorySchemaFieldError as exc:
+        return {"ok": False, "error": str(exc), "error_code": exc.code}, 400
+    except ValueError as exc:
+        message = str(exc)
+        status = 409 if "已更新" in message else 400
+        return {"ok": False, "error": message, "error_code": "PRODUCT_SAVE_FAILED"}, status
     return {
         "ok": True,
         "product": product,
+        "publishedSkuIds": products.published_sku_ids(str(product.get("product_id") or "")),
         "productsIndex": products.load_products_index(),
         "draftsIndex": products.load_draft_list_rows(scope="all"),
         "imagePool": current_image_pool(product),
-    }
+    }, 200
 
 
 def prepare_ocr_originals(body: dict[str, Any]) -> ResponseWithStatus:
@@ -109,11 +118,18 @@ def load_product_payload(body: dict[str, Any]) -> ResponseWithStatus:
     )
     if not product:
         return {"ok": False, "error": "商品不存在，请刷新采集箱后重试。"}, 404
+    published_sku_ids = products.published_sku_ids(str(product.get("product_id") or ""))
     if body.get("editor_only") is True:
-        return {"ok": True, "product": product, "imagePool": current_image_pool(product)}, 200
+        return {
+            "ok": True,
+            "product": product,
+            "publishedSkuIds": published_sku_ids,
+            "imagePool": current_image_pool(product),
+        }, 200
     return {
         "ok": True,
         "product": product,
+        "publishedSkuIds": published_sku_ids,
         "productsIndex": products.load_products_index(),
         "draftsIndex": products.load_draft_list_rows(scope="all"),
         "imagePool": current_image_pool(product),

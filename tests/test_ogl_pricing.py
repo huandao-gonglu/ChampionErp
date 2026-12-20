@@ -68,6 +68,10 @@ def test_electronic_fee_clamp(price,fee):
 
 
 @pytest.mark.parametrize('common,price', [({'weight_kg':'35.001'},100),({'length_cm':201},100),
+    ({'length_cm':120,'width_cm':90,'height_cm':90},100),
+    ({'length_cm':120,'width_cm':81,'height_cm':10},100),
+    ({'length_cm':200,'width_cm':80,'height_cm':80},100),
+    ({'length_cm':100,'width_cm':80,'height_cm':'62.6'},100),
     ({'height_cm':0},100),({'weight_kg':'NaN'},100),({'weight_kg':'Infinity'},100),
     ({'weight_kg':-1},100),({'rub_cny_rate':''},100),({'rub_cny_rate':0},100),
     ({'rub_cny_rate':'bad'},100),({'cost_cny':'NaN'},100),({},0),({},22525.01),({},'bad100')])
@@ -75,6 +79,20 @@ def test_invalid_inputs_never_produce_applicable_quote(tmp_path,common,price):
     result=calculate(tmp_path,common=common,price=price)
     assert not result['ok']
     assert result['errors']
+
+
+@pytest.mark.parametrize('dims', [('100','80','62.5'), ('150','80','40'), ('200','50','50')])
+def test_ogl_accepts_packages_within_200x80x80_and_500l(tmp_path, dims):
+    result = calculate(tmp_path, common={'weight_kg': '3', 'length_cm': dims[0], 'width_cm': dims[1], 'height_cm': dims[2]}, price=300)
+    assert result['ok'], result['errors']
+    assert result['calculation_basis']['shipping_evidence']['group'] == 'Big'
+
+
+def test_ogl_dimension_and_volume_rejection_reasons(tmp_path):
+    side_err = calculate(tmp_path, common={'length_cm': '120', 'width_cm': '81', 'height_cm': '10'}, price=100)
+    assert not side_err['ok'] and '200 × 80 × 80' in side_err['errors'][0]['message']
+    vol_err = calculate(tmp_path, common={'length_cm': '100', 'width_cm': '80', 'height_cm': '62.6'}, price=100)
+    assert not vol_err['ok'] and '500 升' in vol_err['errors'][0]['message']
 
 
 @pytest.mark.parametrize('cost,weight', [(1,'.08'),(35,'.3'),(60,'.3'),(100,'.3'),(280,'2.2'),(350,'5.001'),(800,'6')])

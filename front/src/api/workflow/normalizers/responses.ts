@@ -376,9 +376,13 @@ export function normalizeProductMutation(data: unknown): ProductMutationResponse
   const record = asRecord(data)
   ensureOk(record, '请求失败')
   const product = normalizeBackendProduct(record.product, record.imagePool)
+  const publishedSkuIds = Array.isArray(record.publishedSkuIds)
+    ? record.publishedSkuIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : undefined
   return {
     ok: record.ok !== false,
     product,
+    ...(publishedSkuIds !== undefined ? { publishedSkuIds } : {}),
     draft: isRecord(record.draft) ? normalizeDraftDetail(record.draft) : undefined,
     productContext: isRecord(record.productContext) ? normalizeDraftProductContext(record.productContext) : undefined,
     imagePool: product.source.imagePool,

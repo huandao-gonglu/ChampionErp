@@ -7,6 +7,7 @@ import {
   PhImage,
   PhPlus,
   PhProhibit,
+  PhTrash,
   PhWarningCircle,
 } from '@phosphor-icons/vue'
 import BundleSkuDialog, { type BundleSkuFormResult } from './BundleSkuDialog.vue'
@@ -21,6 +22,7 @@ const rows = defineModel<ProductSku[]>({ required: true })
 const props = defineProps<{
   disabled?: boolean
   images?: ImageAsset[]
+  publishedSkuIds?: string[]
   ocrRows?: Map<string, BackendSkuOcrRow>
   focusSkuId?: string
   showAssignUpc?: boolean
@@ -40,6 +42,74 @@ const editingBundleId = ref('')
 const editingBundleSku = computed(() =>
   editingBundleId.value ? rows.value.find(r => r.id === editingBundleId.value) || null : null,
 )
+const publishedSkuIdSet = computed(() => new Set(props.publishedSkuIds || []))
+const pendingDeleteIds = ref<string[]>([])
+
+function isPublishedSku(row: ProductSku) {
+  return publishedSkuIdSet.value.has(row.id)
+}
+
+function skuDisplayName(row: ProductSku) {
+  return String(row.name || '').trim() || row.source_sku_id || row.id
+}
+
+const deletePlan = computed(() => {
+  const requestedSet = new Set(pendingDeleteIds.value)
+  const requestedRows = rows.value.filter(row => requestedSet.has(row.id))
+  const publishedBlocked = requestedRows.filter(row => isPublishedSku(row))
+  const deletableRows = requestedRows.filter(row => !isPublishedSku(row))
+  const deletableIds = new Set(deletableRows.map(row => row.id))
+  const byId = new Map(rows.value.map(row => [row.id, row]))
+  const bundleBlockers = rows.value
+    .filter(row => isBundleRow(row) && !deletableIds.has(row.id))
+    .map(bundle => {
+      const children = (bundle.bundle_components || [])
+        .filter(comp => deletableIds.has(comp.sku_id))
+        .map(comp => byId.get(comp.sku_id))
+        .filter((item): item is ProductSku => Boolean(item))
+      return { bundle, children, published: isPublishedSku(bundle) }
+    })
+    .filter(item => item.children.length > 0)
+  return {
+    requestedRows,
+    publishedBlocked,
+    deletableRows,
+    bundleBlockers,
+    canIncludeBundles: bundleBlockers.length > 0 && bundleBlockers.every(item => !item.published),
+    canConfirm: deletableRows.length > 0 && bundleBlockers.length === 0,
+  }
+})
+
+function requestDeleteSkus(ids: string[]) {
+  if (props.disabled) return
+  const existingIds = new Set(rows.value.map(row => row.id))
+  const unique = Array.from(new Set(ids)).filter(id => existingIds.has(id))
+  if (!unique.length) return
+  pendingDeleteIds.value = unique
+}
+
+function includeBlockingBundles() {
+  const extraIds = deletePlan.value.bundleBlockers
+    .filter(item => !item.published)
+    .map(item => item.bundle.id)
+  if (!extraIds.length) return
+  pendingDeleteIds.value = Array.from(new Set([...pendingDeleteIds.value, ...extraIds]))
+}
+
+function confirmDeleteSkus() {
+  if (props.disabled || !deletePlan.value.canConfirm) return
+  const removeSet = new Set(deletePlan.value.deletableRows.map(row => row.id))
+  for (let i = rows.value.length - 1; i >= 0; i--) {
+    if (removeSet.has(rows.value[i].id)) rows.value.splice(i, 1)
+  }
+  selected.value = selected.value.filter(id => !removeSet.has(id))
+  if (expanded.value && removeSet.has(expanded.value)) expanded.value = ''
+  if (editingBundleId.value && removeSet.has(editingBundleId.value)) {
+    editingBundleId.value = ''
+    bundleDialogOpen.value = false
+  }
+  pendingDeleteIds.value = []
+}
 
 function isBundleRow(row: ProductSku) {
   return Boolean(row.bundle_components && row.bundle_components.length > 0)
@@ -327,6 +397,7 @@ watch(visibleRows, visible => {
 
 const selectedVisibleCount = computed(() => visibleRows.value.filter(row => selected.value.includes(row.id)).length)
 const allVisibleSelected = computed(() => visibleRows.value.length > 0 && selectedVisibleCount.value === visibleRows.value.length)
+const selectedDeletableCount = computed(() => selected.value.filter(id => !publishedSkuIdSet.value.has(id)).length)
 
 function toggleSelectAll(checked: boolean) {
   const visibleIds = visibleRows.value.map(row => row.id)
@@ -515,6 +586,16 @@ function add() {
         @click="applyBatch"
       >
         应用到选中 {{ selected.length }} 个 SKU
+      </button>
+      <button
+        type="button"
+        class="btn btn-outline !min-h-8 !rounded-lg !px-2.5 !py-1 text-xs !border-rose-200 !text-rose-700 hover:!bg-rose-50 dark:!border-rose-500/30 dark:!text-rose-300 dark:hover:!bg-rose-500/10"
+        data-testid="batch-delete-skus"
+        :disabled="!selectedDeletableCount"
+        :title="selected.length && !selectedDeletableCount ? '所选 SKU 均已有平台发布记录，不能删除，请改为停用' : '删除选中的 SKU'"
+        @click="requestDeleteSkus(selected)"
+      >
+        <PhTrash :size="13" aria-hidden="true" />删除选中<span v-if="selectedDeletableCount" class="tabular-nums"> {{ selectedDeletableCount }}</span>
       </button>
       <span class="ml-auto text-caption text-accent-500 dark:text-accent-400">修改后点击顶部「保存商品」生效</span>
     </fieldset>
@@ -745,6 +826,17 @@ function add() {
                     <PhProhibit v-if="row.active" :size="14" aria-hidden="true" />
                     <PhArrowCounterClockwise v-else :size="14" aria-hidden="true" />
                   </button>
+                  <button
+                    type="button"
+                    class="grid size-7 place-items-center rounded-lg border border-accent-200 bg-white text-rose-600 transition hover:border-rose-300 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-dark-600 dark:bg-dark-800 dark:text-rose-400 dark:hover:bg-rose-500/10"
+                    :data-testid="`delete-sku-${row.id}`"
+                    :aria-label="`删除 SKU ${skuDisplayName(row)}`"
+                    :title="isPublishedSku(row) ? '已有平台发布或待确认记录，不能删除，请改为停用' : '删除 SKU'"
+                    :disabled="disabled || isPublishedSku(row)"
+                    @click="requestDeleteSkus([row.id])"
+                  >
+                    <PhTrash :size="14" aria-hidden="true" />
+                  </button>
                 </div>
               </td>
             </tr>
@@ -811,6 +903,75 @@ function add() {
 
   <WorkspaceDialog :open="Boolean(preview)" title="SKU 图片预览" @close="preview = null">
     <img v-if="preview" :src="preview.url" referrerpolicy="no-referrer" :alt="`${preview.name} 的图片完整预览`" class="mx-auto max-h-[70dvh] max-w-full object-contain" />
+  </WorkspaceDialog>
+
+  <WorkspaceDialog
+    :open="pendingDeleteIds.length > 0"
+    title="确认删除 SKU"
+    width="480px"
+    data-testid="sku-delete-dialog"
+    @close="pendingDeleteIds = []"
+  >
+    <div class="space-y-3 text-sm text-accent-700 dark:text-accent-200">
+      <p v-if="deletePlan.deletableRows.length">
+        确定删除以下 <strong>{{ deletePlan.deletableRows.length }}</strong> 个 SKU 吗？
+      </p>
+      <ul v-if="deletePlan.deletableRows.length" class="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-accent-200/80 bg-accent-50/70 px-3 py-2 text-xs dark:border-dark-700 dark:bg-dark-900/60">
+        <li v-for="item in deletePlan.deletableRows.slice(0, 8)" :key="item.id" class="flex items-center justify-between gap-2">
+          <span class="truncate font-medium text-accent-900 dark:text-white">{{ skuDisplayName(item) }}</span>
+          <span v-if="isBundleRow(item)" class="shrink-0 rounded bg-primary-100 px-1.5 py-0.5 text-caption text-primary-700 dark:bg-primary-500/20 dark:text-primary-300">组合</span>
+        </li>
+        <li v-if="deletePlan.deletableRows.length > 8" class="text-caption text-accent-500 dark:text-accent-400">
+          等共 {{ deletePlan.deletableRows.length }} 个 SKU
+        </li>
+      </ul>
+      <div
+        v-if="deletePlan.publishedBlocked.length"
+        class="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+      >
+        以下 {{ deletePlan.publishedBlocked.length }} 个 SKU 已有平台发布或待确认记录，将保留不被删除（可改为停用）：
+        {{ deletePlan.publishedBlocked.map(skuDisplayName).join('、') }}
+      </div>
+      <div
+        v-if="deletePlan.bundleBlockers.length"
+        role="alert"
+        class="space-y-2 rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+      >
+        <p class="font-semibold">存在正在引用待删 SKU 的组合 SKU，无法单独删除：</p>
+        <ul class="list-disc space-y-1 pl-4">
+          <li v-for="blocker in deletePlan.bundleBlockers" :key="blocker.bundle.id">
+            组合「{{ skuDisplayName(blocker.bundle) }}」引用了 {{ blocker.children.map(skuDisplayName).join('、') }}
+            <span v-if="blocker.published">（该组合已有发布记录，不能删除）</span>
+          </li>
+        </ul>
+        <button
+          v-if="deletePlan.canIncludeBundles"
+          type="button"
+          class="btn btn-outline !min-h-7 !rounded-lg !px-2.5 !py-1 text-xs !border-rose-300 !text-rose-700 hover:!bg-rose-100 dark:!border-rose-500/40 dark:!text-rose-200"
+          data-testid="include-blocking-bundles"
+          @click="includeBlockingBundles"
+        >
+          一并删除以上 {{ deletePlan.bundleBlockers.length }} 个组合 SKU
+        </button>
+      </div>
+      <p class="text-xs text-accent-500 dark:text-accent-400">
+        删除后将同步从尚未发布该规格的草稿中移除；点击顶部「保存商品」后生效（保存前刷新可恢复）。
+      </p>
+    </div>
+    <template #footer>
+      <div class="flex justify-end gap-2">
+        <button type="button" class="btn btn-outline" @click="pendingDeleteIds = []">取消</button>
+        <button
+          type="button"
+          class="btn !border-rose-600 !bg-rose-600 !text-white hover:!bg-rose-700 disabled:opacity-40"
+          data-testid="confirm-delete-skus"
+          :disabled="!deletePlan.canConfirm"
+          @click="confirmDeleteSkus"
+        >
+          确认删除
+        </button>
+      </div>
+    </template>
   </WorkspaceDialog>
 
   <BundleSkuDialog

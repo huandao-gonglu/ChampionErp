@@ -55,6 +55,8 @@ class TariffSettingsService:
                 rule['min_monthly_orders'] = int(row['min_monthly_orders'])
             if query.platform == 'ozon':
                 rule['step_g'] = '1'
+                if rule['max_edge_cm']:
+                    rule['max_dims_cm'] = f"{rule['max_edge_cm']} × 80 × 80"
             elif row['group'] == 'Extra Small':
                 policy = content['policies']['extra_small']
                 rule.update(max_g=str(policy['max_g']), price_max=str(row.get('price_max_rub') or policy['price_max_rub']),
@@ -72,6 +74,8 @@ class TariffSettingsService:
             'battery/liquid 为 null 表示准入未知，不能解释为允许。',
             'Yandex Extra Small 的 price_max 用核价最终舍入后的买家售价（RUB）校验，不是采购成本或自行申报金额。',
         ]
+        if query.platform == 'ozon':
+            calculation_notes.append('Ozon OGL 普通商品包装须满足长宽高 ≤ 200 × 80 × 80 cm 且体积 ≤ 500 升；电子平台接入服务费另按货件价值 2% 收取（15–200 RUB）。')
         if query.platform == 'yandex' and agency_fee_rub:
             calculation_notes.append(f'Yandex FBS 每笔妥投订单另加收平台代理服务费 {agency_fee_rub} RUB（含税），已计入运费计算结果。')
         response: TariffRulesResponse = {

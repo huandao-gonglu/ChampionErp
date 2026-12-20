@@ -83,6 +83,7 @@ const settingsStore = useWorkflowSettingsStore()
 
 const {
   product,
+  publishedSkuIds,
   productsIndex,
   draftsIndex,
   currentDraft,
@@ -571,6 +572,7 @@ async function editDraftProduct(skuId: string) {
     activityStore.clearError()
     listScrollBeforeEditor = window.scrollY
     product.value = result.product
+    publishedSkuIds.value = result.publishedSkuIds || []
     focusProductSku.value = skuId
     productEditorTab.value = 'skus'
     productEditorNotice.value = ''
@@ -1151,6 +1153,7 @@ watch(activeNav, key => {
                 embedded
                 :active-section="productEditorTab"
                 :product="product"
+                :published-sku-ids="publishedSkuIds"
                 :loading="loading"
                 :focus-sku-id="focusProductSku"
                 :ocr="skuOcr.progress.get(product.productId)"

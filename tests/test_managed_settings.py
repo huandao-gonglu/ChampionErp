@@ -95,6 +95,8 @@ def test_imported_rules_are_visible_with_personal_isolation_and_explicit_units(a
     big = next(row for row in ogl['rules'] if row['group'] == 'Big')
     assert big['currency'] == big['price_currency'] == 'CNY'
     assert big['volume_divisor_g'] == '12' and big['step_g'] == '1'
+    assert big['max_dims_cm'] == '200 × 80 × 80'
+    assert any('200 × 80 × 80 cm' in note and '500 升' in note for note in ogl['calculation_notes'])
     for query in ({'platform': 'mercadolibre'}, {'platform': 'yandex', 'scope': 'personal'},
                   {'platform': 'yandex', 'owner': 'other'}, {'platform': 'yandex', 'scope': '../private'}):
         assert user.get(url + '/api/shipping/tariffs/rules', params=query).status_code == 400

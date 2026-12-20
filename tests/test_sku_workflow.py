@@ -395,3 +395,124 @@ def test_old_confirmation_keeps_newer_draft_receipt(tmp_path):
         app.products.save_sku_publication(*key, newer)
         app.products.save_sku_publication(*key, {**pending, "status": "published"}, expected=pending)
         assert app.products.sku_publication(*key) == newer
+
+
+def test_delete_unpublished_sku_syncs_all_drafts_and_invalidates_selected_precheck(tmp_path):
+    with temp_app_context(tmp_path) as app:
+        product = product_fixture()
+        product["drafts"]["ozon"]["last_precheck"] = {"ok": True}
+        saved = app.products.save_product(product)
+
+        # 复制第二份草稿，并在第二份草稿中取消勾选 fact-1
+        dup_result, dup_err, dup_status = app.products.duplicate_draft_from_index("sku-draft")
+        assert dup_status == 200 and dup_err is None
+        other_draft_id = dup_result["draft"]["draft_id"]
+        other_draft = app.db.load_draft_model(other_draft_id)
+        for row in other_draft["sku_items"]:
+            if row["sku_id"] == "fact-1":
+                row["selected"] = False
+        other_draft["last_precheck"] = {"ok": True}
+        app.db.upsert_draft_model(saved["product_id"], "ozon", other_draft)
+
+        # 删除未发布的 fact-1
+        profile = app.products.find_indexed_product(saved["product_id"], include_drafts=False)
+        profile["sku_items"] = [row for row in profile["sku_items"] if row["id"] != "fact-1"]
+        updated = app.products.save_product_profile(profile)
+        assert [row["id"] for row in updated["sku_items"]] == ["fact-0"]
+
+        # 两份草稿均同步清理了 fact-1；勾选过的草稿预检失效，未勾选草稿预检保留
+        first_draft = app.db.load_draft_model("sku-draft")
+        second_draft = app.db.load_draft_model(other_draft_id)
+        assert [row["sku_id"] for row in first_draft["sku_items"]] == ["fact-0"]
+        assert first_draft["last_precheck"] == {}
+        assert first_draft["sku_items"][0]["pricing"]["applied"] is True
+        assert [row["sku_id"] for row in second_draft["sku_items"]] == ["fact-0"]
+        assert second_draft["last_precheck"] == {"ok": True}
+
+        # 清理后草稿仍可正常加载和保存，不会触发悬空 SKU 报错
+        loaded, err, status = app.products.load_draft_content("sku-draft")
+        assert status == 200 and err is None
+        assert [row["sku_id"] for row in loaded["draft"]["sku_items"]] == ["fact-0"]
+        saved_draft, err, status = app.products.save_draft_content(first_draft)
+        assert status == 200 and err is None and saved_draft["draft"]["draft_id"] == "sku-draft"
+
+        # 允许删除最后一个未发布 SKU，草稿同步清空
+        profile2 = app.products.find_indexed_product(saved["product_id"], include_drafts=False)
+        profile2["sku_items"] = []
+        cleared = app.products.save_product_profile(profile2)
+        assert cleared["sku_items"] == []
+        assert app.db.load_draft_model("sku-draft")["sku_items"] == []
+
+
+def test_delete_published_sku_is_blocked_at_profile_facade_and_db_layers(tmp_path):
+    from erp_web.facades import product_facade
+
+    with temp_app_context(tmp_path) as app:
+        saved = app.products.save_product(product_fixture())
+        app.products.save_sku_publication(
+            "sku-draft",
+            "fact-0",
+            "ozon:global",
+            {"status": "published", "result": {"offer_id": "SELL-0"}},
+        )
+
+        # load_product_payload 返回已发布 SKU ID 列表
+        loaded_resp, load_status = product_facade.load_product_payload(
+            {"product_id": saved["product_id"], "editor_only": True}
+        )
+        assert load_status == 200
+        assert loaded_resp["publishedSkuIds"] == ["fact-0"]
+
+        # 通过 save_product_profile 与 facade 删除已发布 SKU 均被拒绝且返回 400
+        profile = app.products.find_indexed_product(saved["product_id"], include_drafts=False)
+        removed_published = deepcopy(profile)
+        removed_published["sku_items"] = [row for row in profile["sku_items"] if row["id"] != "fact-0"]
+        with pytest.raises(ValueError, match="已有平台发布或待确认记录"):
+            app.products.save_product_profile(removed_published)
+
+        err_resp, err_status = product_facade.save_product_payload({"product": removed_published})
+        assert err_status == 400
+        assert err_resp["ok"] is False
+        assert "规格 0" in err_resp["error"]
+
+        # 底层 db.upsert_product_model 事务内同样阻止删除已发布 SKU 并自动回滚
+        with pytest.raises(ValueError, match="已有平台发布或待确认记录"):
+            app.db.upsert_product_model(removed_published)
+        reloaded = app.db.load_product_model(saved["product_id"])
+        assert [row["id"] for row in reloaded["sku_items"]] == ["fact-0", "fact-1"]
+
+        # 同商品未发布的 fact-1 仍可正常删除
+        removed_unpublished = deepcopy(profile)
+        removed_unpublished["sku_items"] = [row for row in profile["sku_items"] if row["id"] != "fact-1"]
+        ok_resp, ok_status = product_facade.save_product_payload({"product": removed_unpublished})
+        assert ok_status == 200 and ok_resp["ok"] is True
+        assert ok_resp["publishedSkuIds"] == ["fact-0"]
+        assert [row["id"] for row in ok_resp["product"]["sku_items"]] == ["fact-0"]
+
+
+def test_delete_sku_referenced_by_bundle_blocked_unless_bundle_deleted_together(tmp_path):
+    with temp_app_context(tmp_path) as app:
+        product = product_fixture()
+        product["sku_items"].append({
+            "id": "bundle-1",
+            "name": "两件装组合",
+            "bundle_components": [{"sku_id": "fact-0", "quantity": 2}],
+            "active": True,
+        })
+        saved = app.products.save_product(product)
+
+        # 仅删除被组合引用的子 SKU -> 被明确拦截
+        profile = app.products.find_indexed_product(saved["product_id"], include_drafts=False)
+        only_child_removed = deepcopy(profile)
+        only_child_removed["sku_items"] = [row for row in profile["sku_items"] if row["id"] != "fact-0"]
+        with pytest.raises(ValueError, match="两件装组合"):
+            app.products.save_product_profile(only_child_removed)
+
+        # 同时删除组合 SKU 与子 SKU -> 成功并同步清理草稿
+        both_removed = deepcopy(profile)
+        both_removed["sku_items"] = [
+            row for row in profile["sku_items"] if row["id"] not in {"fact-0", "bundle-1"}
+        ]
+        updated = app.products.save_product_profile(both_removed)
+        assert [row["id"] for row in updated["sku_items"]] == ["fact-1"]
+        assert [row["sku_id"] for row in app.db.load_draft_model("sku-draft")["sku_items"]] == ["fact-1"]

@@ -11,12 +11,14 @@ export type ProductEditorSection = 'all' | 'basic' | 'skus' | 'attributes'
 
 const props = withDefaults(defineProps<{
   product: Product
+  publishedSkuIds?: string[]
   ocr?: OcrProgress
   loading: boolean
   focusSkuId?: string
   activeSection?: ProductEditorSection
   embedded?: boolean
 }>(), {
+  publishedSkuIds: () => [],
   ocr: undefined,
   focusSkuId: '',
   activeSection: 'all',
@@ -236,6 +238,7 @@ watch(() => props.product.productId, () => {
       <SkuOcrStatus :state="ocr" @retry="emit('retryOcr')" />
       <ProductSkuEditor
         v-model="props.product.skuItems"
+        :published-sku-ids="props.publishedSkuIds"
         :ocr-rows="ocr?.rows"
         :focus-sku-id="props.focusSkuId"
         :images="props.product.source.imagePool"
