@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gongluErp · 连接与设置</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { background: #f4f4f5; overscroll-behavior: contain; }
+    body {
+      max-width: 480px;
+      margin: 32px auto;
+      padding: 12px;
+      color: #18181b;
+      font: 13px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    body.embedded { margin: 0 auto; padding: 8px 11px; font-size: 12px; }
+    header, nav, .row { display: flex; align-items: center; gap: 6px; }
+    header { margin: 0 0 14px; }
+    h1 { margin: 0; font-size: 17px; }
+    h2 { margin: 0; font-size: 1em; font-weight: 650; }
+    main, section, fieldset, form, .stack { display: grid; gap: 9px; min-width: 0; }
+    section, fieldset {
+      margin: 0;
+      padding: 11px;
+      border: 1px solid #e4e4e7;
+      border-radius: 8px;
+      background: #fff;
+    }
+    button, a, input, select {
+      min-width: 0;
+      color: inherit;
+      font: inherit;
+      background: #fff;
+      border: 1px solid #d4d4d8;
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    button, a { cursor: pointer; text-align: center; font-weight: 600; text-decoration: none; }
+    button:hover, a:hover { background: #f4f4f5; }
+    :focus-visible { outline: 2px solid #11763e; outline-offset: 1px; }
+    :disabled { cursor: wait; opacity: .64; }
+    .primary { background: #11763e; border-color: #11763e; color: white; }
+    .primary:hover { background: #0f6334; }
+    nav > *, .modes > * { flex: 1; }
+    .modes { padding: 3px; gap: 3px; background: #f4f4f5; border-radius: 7px; }
+    .modes button { border: 0; background: none; color: #60616a; }
+    .modes button[aria-pressed="true"] { background: white; color: #0f6334; box-shadow: 0 1px 3px #18181b20; }
+    .muted, #message { color: #60616a; overflow-wrap: anywhere; }
+    #message:empty { display: none; }
+    #message.error { color: #be123c; }
+    #status { margin-left: auto; color: #0f6334; font-weight: 600; }
+    #status.warn { color: #a16207; }
+    .presets { flex-wrap: wrap; }
+    .presets button, #refresh { font-size: 11px; padding: 3px 7px; color: #52525b; }
+    .summary { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .summary div { padding: 8px; background: #fafafa; border-radius: 6px; color: #60616a; }
+    b { display: block; color: #18181b; font-variant-numeric: tabular-nums; }
+    label { display: flex; gap: 4px; align-items: center; }
+    input[type=checkbox] { margin: 0; accent-color: #11763e; }
+    .row label:first-of-type { margin-left: auto; }
+  </style>
+</head>
+<body hidden>
+  <header>
+    <img src="icons/icon48.png" alt="" width="26" height="26">
+    <h1>gongluErp · 连接与设置</h1>
+    <span class="muted" id="version"></span>
+  </header>
+  <main>
+    <nav aria-label="业务入口">
+      <a href="https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/" target="_blank" rel="noopener">Ozon 中国商品馆</a>
+      <a href="https://www.1688.com/" target="_blank" rel="noopener">1688 找货</a>
+      <button id="library" class="primary">采集箱</button>
+    </nav>
+    <fieldset id="connection" disabled>
+      <div class="row">
+        <h2>连接方式</h2>
+        <span id="status">检测中</span>
+        <button id="refresh">刷新状态</button>
+      </div>
+      <div class="modes row">
+        <button id="desktop">桌面端免登录</button>
+        <button id="direct">直连后端</button>
+      </div>
+      <div id="desktop-section" class="stack" hidden>
+        <select id="target" aria-label="目标桌面端" hidden></select>
+        <div class="muted" id="desktop-summary"></div>
+        <button id="pair" class="primary" hidden>一键配对免登录</button>
+      </div>
+      <div id="direct-section" class="stack" hidden>
+        <label for="url">后端地址</label>
+        <input id="url" type="url" placeholder="http://127.0.0.1:5050">
+        <div class="row presets">
+          <span class="muted">本机端口</span>
+          <button>5050</button><button>3000</button><button>5000</button>
+        </div>
+        <button id="save" class="primary">保存并测试连接</button>
+        <form id="login" hidden>
+          <input id="email" aria-label="登录邮箱" autocomplete="username" type="email" required placeholder="gongluErp 登录邮箱">
+          <input id="password" aria-label="密码" autocomplete="current-password" type="password" required placeholder="密码">
+          <button class="primary" type="submit">登录 gongluErp</button>
+        </form>
+      </div>
+      <div id="message" role="status"></div>
+    </fieldset>
+    <section class="row" id="preferences" hidden>
+      <h2>打开 Ozon 时自动设置</h2>
+      <label><input type="checkbox" id="autoZh">中文</label>
+      <label><input type="checkbox" id="autoCny">CNY</label>
+    </section>
+    <section>
+      <h2>采集概况</h2>
+      <div class="summary">
+        <div>今日采入 1688<b id="today">—</b></div>
+        <div>Ozon 本地收藏<b id="favorites">—</b></div>
+        <div>采集箱 · 1688<b id="alibaba">—</b></div>
+        <div>采集箱 · 全部<b id="total">—</b></div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="settings.js"></script>
+</body>
+</html>

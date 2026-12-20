@@ -24,7 +24,7 @@ const groups: [Component, string[]][] = [
     'drafts_query', 'products_index_query', 'platform_orders_query', 'publish_logs_query',
     'publish_jobs_query', 'publish_job_status_query',
     'order_alibaba_preview', 'order_alibaba_batch_preview',
-    'draft_pricing_preview',
+    'draft_pricing_preview', 'draft_bundle_pricing_simulate',
   ]],
   [PhPencilSimple, [
     'order_notification_update', 'order_source_select', 'order_purchase_record',
@@ -42,7 +42,7 @@ const groups: [Component, string[]][] = [
     'order_alibaba_reconcile', 'online_products_reconcile', 'category_match',
     'category_precheck', 'product_publish_validate', 'store_auth_check', 'draft_sku_variants_check',
   ]],
-  [PhTrash, ['product_delete', 'draft_delete', 'order_purchase_cancel']],
+  [PhTrash, ['product_delete', 'draft_delete', 'draft_bundle_sku_delete', 'order_purchase_cancel']],
   [PhPaperPlaneTilt, ['order_buyer_chat_send', 'product_publish_request']],
   [PhCreditCard, ['order_alibaba_pay', 'order_alibaba_cashier']],
   [PhPlusCircle, ['order_alibaba_create', 'collection_links_add']],

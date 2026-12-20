@@ -64,7 +64,10 @@ from erp_web.facades.order_notification_facade import query_orders
 from erp_web.runtime_units.platform_query_capabilities import (
     PlatformQueryCapabilityScope,
 )
-from erp_web.runtime_units.draft_pricing_capabilities import DraftPricingCapabilityScope
+from erp_web.runtime_units.draft_pricing_capabilities import (
+    BundleSimulationCapabilityScope,
+    DraftPricingCapabilityScope,
+)
 from erp_web.runtime_units.upc_capabilities import (
     UpcCapabilityScope,
 )
@@ -216,7 +219,13 @@ def build_capability_binding_scope(
                 proposals=context.pricing_cache.package_proposals,
 
             ),
-            DraftPricingCapabilityScope: DraftPricingCapabilityScope(products=context.products),
+            DraftPricingCapabilityScope: DraftPricingCapabilityScope(
+                products=context.products,
+            ),
+            BundleSimulationCapabilityScope: BundleSimulationCapabilityScope(
+                products=context.products,
+                simulations=context.bundle_simulations,
+            ),
             UpcCapabilityScope: UpcCapabilityScope(
                 products=context.products,
                 database=context.db,

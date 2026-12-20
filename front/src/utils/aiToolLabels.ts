@@ -84,6 +84,7 @@ const toolLabels: Record<string, string> = {
   product_sku_facts_update: '更新商品 SKU 资料',
   draft_bundle_sku_save: '保存组合 SKU',
   draft_bundle_sku_save_batch: '批量保存组合 SKU',
+  draft_bundle_sku_delete: '删除组合 SKU',
   draft_changes_apply: '保存草稿修改',
   copy_generate: '生成商品文案',
   copy_generate_batch: '批量生成文案',
@@ -109,6 +110,7 @@ const toolLabels: Record<string, string> = {
   upc_import: '导入商品条码',
   draft_pricing_preview: '预览核价结果',
   draft_pricing_preview_batch: '批量预览核价结果',
+  draft_bundle_pricing_simulate: '模拟组合方案核价',
   draft_pricing_apply: '应用核价结果',
   draft_pricing_apply_batch: '批量应用核价结果',
   store_auth_checklist: '查看店铺授权要求',
@@ -162,6 +164,7 @@ const WRITE_TOOL_NAMES = new Set([
   'product_sku_facts_update',
   'draft_bundle_sku_save',
   'draft_bundle_sku_save_batch',
+  'draft_bundle_sku_delete',
   'draft_changes_apply',
   'copy_generate',
   'copy_generate_batch',
@@ -188,7 +191,23 @@ const WRITE_TOOL_NAMES = new Set([
   'claim_products',
 ])
 
+const SIDE_EFFECT_PREVIEW_OR_SYNC_TOOLS = new Set([
+  'online_products_reconcile',
+  'online_products_refresh_detail',
+  'online_products_refresh_status',
+  'order_alibaba_batch_preview',
+  'order_alibaba_preview',
+  'order_alibaba_reconcile',
+])
+
 export type AiToolCategory = 'read' | 'write' | 'compute'
+
+/** 判断是否为明确登记的纯只读查询工具（排除未知工具、run_code、交互提问与带写副作用的同步/预览工具）。 */
+export function isKnownReadOnlyTool(toolName: string): boolean {
+  if (!toolName || toolName === 'run_code' || toolName === 'request_user_input') return false
+  if (!(toolName in toolLabels)) return false
+  return !WRITE_TOOL_NAMES.has(toolName) && !SIDE_EFFECT_PREVIEW_OR_SYNC_TOOLS.has(toolName)
+}
 
 /** 将内部操作标识转换为用户可读的业务名称。 */
 export function describeAiTool(name: string): string {

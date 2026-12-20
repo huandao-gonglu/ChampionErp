@@ -15,7 +15,7 @@ keep the codebase honest now that the injection is gone:
 import importlib.util
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parents[1]
+APP_DIR = Path(__file__).resolve().parents[2]
 
 
 def _load_checker():

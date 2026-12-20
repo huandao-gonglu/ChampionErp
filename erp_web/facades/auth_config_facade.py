@@ -548,8 +548,12 @@ def _save_settings_payload_unlocked(
         app_dir = _app_dir()
         incoming_app = body.get("appConfig")
         if isinstance(incoming_app, dict) and incoming_app:
-            # 授权偏好只允许专用受信入口修改，设置页的旧快照不能覆盖当前授权。
-            incoming_app = {key: value for key, value in incoming_app.items() if key != "ai_tool_approval_mode"}
+            # 授权偏好和默认经营策略只允许专用受信入口修改，设置页的旧快照不能覆盖。
+            incoming_app = {
+                key: value
+                for key, value in incoming_app.items()
+                if key not in {"ai_tool_approval_mode", "ai_sku_strategy_default"}
+            }
             get_context().config.save_client_app_config(incoming_app)
         incoming_store = body.get("storeConfig")
         if isinstance(incoming_store, dict) and incoming_store:

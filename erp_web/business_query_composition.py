@@ -1,5 +1,6 @@
 """普通业务查询组合根：只声明一次，自动生成页面路由及 AI 可发现的数据目录。"""
-from erp_web.schemas.business_data import DashboardAnalyticsParameters, DraftDataParameters, DraftImageSetParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
+from erp_web.schemas.ai_sku_strategy import AI_SKU_STRATEGY_TEMPLATE_VERSION
+from erp_web.schemas.business_data import BundleSimulationDataParameters, DashboardAnalyticsParameters, DraftDataParameters, DraftImageSetParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
 from erp_web.schemas.business_data import QuotaParameters
 from erp_web.schemas.collection import CollectionLinkQuery
 from erp_web.schemas.sku_ocr import SkuOcrQuery
@@ -9,6 +10,7 @@ from erp_web.runtime_units.draft_image_prepare import inspect_draft_image_set
 from erp_web.services.catalog_query import index_payload
 from erp_web.services.business_queries import BusinessQueries, BusinessQuery
 from erp_web.services.dashboard_analytics import build_dashboard_analytics
+from erp_web.services.bundle_simulation_data import draft_bundle_simulation_data
 from erp_web.services.pricing_data import draft_pricing_data
 from erp_web.services import config_queries
 from erp_web.services.alibaba_authorization_service import onebound_quota_view
@@ -65,6 +67,10 @@ BUSINESS_QUERIES = BusinessQueries((
     BusinessQuery('draft.pricing', '逐 SKU 核价明细。shipping_summary 给出候选与决策的相对字段路径，用 fields 读取 sku_id 和这些路径即可核对物流，无需载入整份佣金回执或重复读取摘要。preview_id 读取未应用预览；历史未记录的筛选原因不能猜测。', PricingDataParameters,
                   lambda context, request: draft_pricing_data(context.products, context.pricing_cache, request), 'rows',
                   ('sku_id', 'target_key', 'applied_price', 'current_package', 'shipping_summary'), permission='pricing.read'),
+    BusinessQuery('draft.bundle_simulations', '组合方案批量模拟核价记录（只读）：返回候选构成、可售库存、包装来源、总价、平均单价、单件利润、订单利润、运费、跨档敏感性及过期状态。', BundleSimulationDataParameters,
+                  draft_bundle_simulation_data, 'candidates',
+                  ('candidate_id', 'name', 'total_units', 'comparable_units', 'available_stock', 'cost_cny', 'package_source', 'feasible', 'excluded_reason', 'quotes'),
+                  permission='pricing.read'),
     BusinessQuery('product.sku_ocr', '本机识别的 SKU 原图标注。可用 params.sku_ids 限定非组合款。candidates 为本体候选 cm/kg，match_text 为去空白并合并全半角的款名比对文本，lines 含原文、置信度和坐标。pending 未识别，empty 无文字，unavailable 无可用原图。', SkuOcrQuery,
                   product_ocr, 'rows', ('sku_id', 'asset_id', 'sha256', 'status', 'candidates'), permission='product.read', not_found_status=404),
     BusinessQuery('product.skus', '商品规格事实、成本、本体和包装尺寸重量及状态。可用 params.sku_ids 定向补查，metadata.updated_at 为商品版本。', ProductDataParameters,
@@ -101,6 +107,8 @@ BUSINESS_QUERIES = BusinessQueries((
                   config_queries.pricing_defaults, permission='pricing.read'),
     BusinessQuery('settings.approval', '业务工具审批模式：ask 为询问审批，auto 为自动审批（仅本地准备类操作自动批准），full 为完全授权；只读当前保存偏好，不代表任何额外业务授权。', NoDataParameters,
                   lambda context, _: {'mode': context.config.ai_tool_approval_mode()}),
+    BusinessQuery('settings.sku_strategy', '当前账号的默认商品上架经营策略（as_is 原样上架 / value_first 性价比优先 / profit_first 利润优先 / custom 自定义）及模板版本；只读偏好，不代表额外授权。', NoDataParameters,
+                  lambda context, _: {**context.config.ai_sku_strategy_default(), 'template_version': AI_SKU_STRATEGY_TEMPLATE_VERSION}),
     BusinessQuery('operations.availability', '当前请求的模型与桌面能力限制；仅描述本次连接，不代表其他设备都不可用。', NoDataParameters,
                   lambda context, _: {'ok': True, **operation_availability(context.config.load_app_config())}, http_path='/api/operation-availability'),
     BusinessQuery('collection.links', '个人空间的采集 URL、添加时间、方式、最近状态与商品结果。', NoDataParameters,

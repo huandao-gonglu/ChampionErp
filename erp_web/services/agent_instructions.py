@@ -8,6 +8,7 @@ from erp_web.services import ai_prompt_templates
 # 顺序是模型输入的一部分。禁止从目录遍历或用户配置推断模块。
 DOMAIN_MODULES = (
     "context",
+    "sku_strategy",
     "drafts",
     "attributes",
     "packaging",

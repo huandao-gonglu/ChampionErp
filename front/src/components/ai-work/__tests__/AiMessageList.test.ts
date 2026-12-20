@@ -121,7 +121,7 @@ describe('AI 对话按轮次展示', () => {
     }
   })
 
-  it('脚本检查重试收进过程，后续真实业务异常保留提示，历史刷新不改写原始错误', async () => {
+  it('脚本检查重试实时流隐藏、完成后收进过程，后续真实业务异常保留提示，历史刷新不改写原始错误', async () => {
     const check: AiUiPart = {
       type: 'tool-run_code', toolCallId: 'check', state: 'output-error', input: {},
       errorText: 'Type error in code:\nerror[unresolved-reference]: Name `online_products_change` used when not defined\nFix the errors and try again.',
@@ -134,15 +134,15 @@ describe('AI 对话按轮次展示', () => {
     const saved = JSON.stringify(parts)
     const wrapper = mount(AiMessageList, { props: { active: true, messages: [user(), reply('live', parts)] } })
     const timeline = wrapper.get('[data-testid="ai-turn-timeline"]')
-    const checkDetails = timeline.get<HTMLDetailsElement>('[data-testid="ai-tool-details"]')
-    expect(checkDetails.element.open).toBe(false)
-    expect(checkDetails.get('summary').text()).toContain('重新调整')
+    expect(timeline.text()).not.toContain('重新调整')
+    expect(timeline.findAll('[data-testid="ai-part-tool"]')).toHaveLength(2)
     expect(timeline.findAll('[role="alert"]').map(alert => alert.text())).toEqual(['当前商品有待核对的修改'])
 
     await wrapper.setProps({ active: false })
     expect(wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-process"]').element.open).toBe(false)
     await expand(wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-process"]'))
     await expand(wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-process"] [data-testid="ai-tool-details"]'))
+    expect(wrapper.get('[data-testid="ai-turn-process"]').text()).toContain('重新调整')
     expect(wrapper.get('[data-testid="ai-turn-process"]').text()).toContain('unresolved-reference')
     expect(wrapper.get('[data-testid="ai-turn-attention"]').text()).not.toContain('重新调整')
     expect(wrapper.get('[data-testid="ai-turn-attention"] [role="alert"]').text()).toBe('当前商品有待核对的修改')
@@ -151,6 +151,187 @@ describe('AI 对话按轮次展示', () => {
     expect(wrapper.get('[data-testid="ai-turn-process"]').text()).toContain('重新调整')
     expect(wrapper.get('[data-testid="ai-turn-attention"]').text()).toContain('当前商品有待核对的修改')
     expect(JSON.stringify(parts)).toBe(saved)
+  })
+
+  it('business_data_read 字段试探报错在实时流隐藏，完成后收进折叠过程且不干扰正文', async () => {
+    const missId: AiUiPart = {
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-1',
+      state: 'output-available',
+      input: { resource: 'draft.skus', fields: ['id'] },
+      output: {
+        ok: false,
+        error: {
+          code: 'BUSINESS_DATA_QUERY_INVALID',
+          message: "数据字段不存在：id；此处可用字段或范围：['sku_id', 'selected', 'sku']。使用点分隔路径，例如 rows.0.calculation_basis。",
+        },
+      },
+    }
+    const missBundle: AiUiPart = {
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-2',
+      state: 'output-available',
+      input: { resource: 'product.skus', fields: ['bundle_components'] },
+      output: {
+        ok: false,
+        error: {
+          code: 'BUSINESS_DATA_QUERY_INVALID',
+          message: "数据字段不存在：bundle_components；此处可用字段或范围：['id', 'master_sku']。使用点分隔路径，例如 rows.0.calculation_basis。",
+        },
+      },
+    }
+    const reading: AiUiPart = {
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-3',
+      state: 'input-available',
+      input: { resource: 'draft.skus', fields: ['sku_id', 'sku'] },
+    }
+    const finished: AiUiPart = {
+      ...reading,
+      state: 'output-available',
+      output: { data: [{ sku_id: 's1', sku: 'SKU-1' }] },
+    }
+
+    // 仅出现第一条试探报错、下一条尚未发出时：不闪红框，前置旁白维持过程权重，底部小鹿平稳思考。
+    const wrapper = mount(AiMessageList, {
+      props: {
+        active: true,
+        messages: [user('u1', '修改所选组合草稿SKU'), reply('a1', [text('先核对组合草稿字段'), missId])],
+      },
+    })
+    expect(wrapper.text()).not.toContain('操作失败')
+    expect(wrapper.text()).not.toContain('数据字段不存在')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="ai-part-tool"]')).toHaveLength(0)
+    expect(wrapper.get('[data-testid="ai-turn-timeline"] [data-testid="ai-part-text"]').classes()).toContain('text-xs')
+    expect(wrapper.get('[data-testid="ai-turn-status"]').text()).toBe('正在思考…')
+
+    // 连续两条试探报错后正在发起第 3 次读取：实时时间线仅显示当前正在读取业务数据，不出现红框和虚高步数。
+    await wrapper.setProps({
+      messages: [user('u1', '修改所选组合草稿SKU'), reply('a1', [missId, missBundle, reading])],
+    })
+    const liveRows = wrapper.findAll('[data-testid="ai-part-tool"]')
+    expect(liveRows).toHaveLength(1)
+    expect(liveRows[0].text()).toContain('正在读取业务数据')
+    expect(wrapper.text()).not.toContain('操作失败')
+    expect(wrapper.text()).not.toContain('数据字段不存在')
+    expect(wrapper.text()).not.toContain('重新调整')
+    expect(wrapper.find('[data-testid="ai-turn-step-count"]').exists()).toBe(false)
+
+    // 完成后不进入关注区，折叠过程仅计 1 步有效读取，展开仍可查原始自纠记录。
+    const finalParts = [missId, missBundle, finished, text('已核对并修改组合草稿 SKU。')]
+    const saved = JSON.stringify(finalParts)
+    await wrapper.setProps({
+      active: false,
+      messages: [user('u1', '修改所选组合草稿SKU'), reply('a1', finalParts)],
+    })
+    expect(wrapper.find('[data-testid="ai-turn-attention"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('操作失败')
+    expect(wrapper.text()).not.toContain('数据字段不存在')
+    expect(wrapper.get('[data-testid="ai-turn-response"]').text()).toBe('已核对并修改组合草稿 SKU。')
+
+    const process = wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-process"]')
+    expect(process.element.open).toBe(false)
+    expect(process.get('summary').text()).toContain('已处理 1 步 · 读取业务数据')
+    await expand(process)
+    const rows = process.findAll('[data-testid="ai-part-tool"]')
+    expect(rows).toHaveLength(3)
+    expect(rows[0].attributes('data-tool-status')).toBe('script_error')
+    expect(rows[0].text()).toContain('重新调整')
+    expect(rows[1].attributes('data-tool-status')).toBe('script_error')
+    await expand(rows[0].get<HTMLDetailsElement>('[data-testid="ai-tool-details"]'))
+    expect(rows[0].text()).toContain('BUSINESS_DATA_QUERY_INVALID')
+    expect(JSON.stringify(finalParts)).toBe(saved)
+  })
+
+  it('参数校验重试、输出超预算与只读中途恢复不弹红框，但写操作失败、权限不足与无正文死胡同仍外显', async () => {
+    const schemaRetry: AiUiPart = {
+      type: 'tool-draft_changes_apply',
+      toolCallId: 'schema-1',
+      state: 'output-error',
+      input: { draft_id: '' },
+      errorText: 'TOOL_INPUT_SCHEMA_INVALID: 工具参数不符合定义：draft_id 不能为空\n\nFix the errors and try again.',
+    }
+    const tooLargeRetry: AiUiPart = {
+      type: 'tool-draft_read',
+      toolCallId: 'large-1',
+      state: 'output-error',
+      input: { draft_id: 'd1' },
+      errorText: '工具输出 81920 字节，超过上限 65536 字节。请缩小读取范围；工具支持分页时设置较小的 limit 并按游标分段处理，不要原样重试。\n\nFix the errors and try again.',
+    }
+    const readMiss: AiUiPart = {
+      type: 'tool-draft_read',
+      toolCallId: 'read-miss',
+      state: 'output-available',
+      input: { draft_id: 'wrong-id' },
+      output: { ok: false, error: { code: 'DRAFT_NOT_FOUND', message: '草稿不存在' } },
+    }
+    const readOk: AiUiPart = {
+      type: 'tool-drafts_query',
+      toolCallId: 'read-ok',
+      state: 'output-available',
+      input: { scope: 'active' },
+      output: { items: [{ id: 'd1' }] },
+    }
+
+    const recovered = mount(AiMessageList, {
+      props: {
+        active: true,
+        messages: [user('u1', '核对草稿'), reply('a1', [schemaRetry, tooLargeRetry, readMiss, readOk])],
+      },
+    })
+    expect(recovered.findAll('[data-testid="ai-part-tool"]')).toHaveLength(1)
+    expect(recovered.text()).not.toContain('操作失败')
+    expect(recovered.text()).not.toContain('TOOL_INPUT_SCHEMA_INVALID')
+
+    await recovered.setProps({
+      active: false,
+      messages: [user('u1', '核对草稿'), reply('a1', [schemaRetry, tooLargeRetry, readMiss, readOk, text('已找到草稿 d1。')])],
+    })
+    expect(recovered.find('[data-testid="ai-turn-attention"]').exists()).toBe(false)
+    await expand(recovered.get<HTMLDetailsElement>('[data-testid="ai-turn-process"]'))
+    const retryRow = recovered.get('[data-testid="ai-turn-process"] [data-testid="ai-part-tool"]')
+    await expand(retryRow.get<HTMLDetailsElement>('[data-testid="ai-tool-details"]'))
+    expect(retryRow.get('[data-testid="ai-retry-diagnostic"]').text()).toContain('TOOL_INPUT_SCHEMA_INVALID')
+
+    // 写工具真实业务失败后跟只读查询，不能按只读中途失败吞掉。
+    const writeFailed: AiUiPart = {
+      type: 'tool-draft_changes_apply',
+      toolCallId: 'write-fail',
+      state: 'output-available',
+      input: { draft_id: 'd1' },
+      output: { ok: false, error: { code: 'DRAFT_CONFLICT', message: '草稿版本冲突，保存失败' } },
+    }
+    const writeWrapper = mount(AiMessageList, {
+      props: { messages: [user('u2', '保存草稿'), reply('a2', [writeFailed, readOk, text('请确认冲突。')])] },
+    })
+    expect(writeWrapper.get('[data-testid="ai-turn-attention"]').text()).toContain('草稿版本冲突，保存失败')
+
+    // 权限不足属于真实业务限制，不按参数试探吞掉。
+    const forbidden: AiUiPart = {
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-perm',
+      state: 'output-available',
+      input: { resource: 'shipping.tariff_rules' },
+      output: { ok: false, error: { code: 'BUSINESS_DATA_QUERY_INVALID', message: '无权读取此业务资源' } },
+    }
+    const permWrapper = mount(AiMessageList, {
+      props: { messages: [user('u3', '查运费'), reply('a3', [forbidden, readOk, text('缺少权限。')])] },
+    })
+    expect(permWrapper.get('[data-testid="ai-turn-attention"]').text()).toContain('无权读取此业务资源')
+
+    // 整轮异常中止、无成功步骤也无回复正文时，兜底保留最后一次失败提示避免静默消失。
+    const deadEnd: AiUiPart = {
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-dead',
+      state: 'output-available',
+      input: { resource: 'draft.skus', fields: ['id'] },
+      output: { ok: false, error: { code: 'BUSINESS_DATA_QUERY_INVALID', message: '数据字段不存在：id' } },
+    }
+    const deadEndWrapper = mount(AiMessageList, {
+      props: { messages: [user('u4', '查数据'), reply('a4', [deadEnd])] },
+    })
+    expect(deadEndWrapper.get('[data-testid="ai-turn-attention"]').text()).toContain('操作失败')
   })
 
   it('脚本检查失败后正常完成的回复不残留业务失败提示', async () => {

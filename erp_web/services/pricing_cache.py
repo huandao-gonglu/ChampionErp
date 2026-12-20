@@ -53,6 +53,7 @@ class ExpiringCache:
 class PricingCache:
     def __init__(self):
         self.rules = ExpiringCache(ttl=3600, capacity=4096)
+        self.simulation_receipts = ExpiringCache(ttl=600, capacity=4096)
         self.previews = ExpiringCache(ttl=600, capacity=32)
         self.package_proposals = ExpiringCache(ttl=1800, capacity=256)
 

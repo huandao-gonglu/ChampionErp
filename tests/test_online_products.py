@@ -386,28 +386,6 @@ def test_version_excludes_poll_timestamps_but_includes_hidden_state():
     assert snapshot_version(item)!=version
 
 
-def test_explicit_v15_migration_preserves_data_and_backup(tmp_path):
-    import sqlite3
-    from erp_web.db import ErpDatabase
-    from scripts.migrate_research_v18 import V15_SCHEMA_SQL
-    from scripts.migrate_online_products import migrate
-    path=tmp_path/"previous.sqlite3"
-    with sqlite3.connect(path) as c:
-        c.executescript(V15_SCHEMA_SQL)
-        c.execute("PRAGMA user_version=15")
-        c.execute("INSERT INTO store_auth(platform,credentials_json) VALUES(?,?)",("mercadolibre", '{"user_id":"preserved"}'))
-    backup=migrate(path)
-    assert backup.is_file()
-    assert backup.stat().st_mode & 0o777 == 0o600
-    with sqlite3.connect(backup) as c: assert c.execute("PRAGMA user_version").fetchone()[0]==15
-    with sqlite3.connect(path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0]==18
-        assert c.execute("SELECT COUNT(*) FROM online_listings").fetchone()[0]==0
-        assert c.execute("SELECT credentials_json FROM store_auth WHERE platform=?",("mercadolibre",)).fetchone()[0]=='{"user_id":"preserved"}'
-    ErpDatabase(path)
-    with pytest.raises(ValueError): migrate(path)
-
-
 def test_online_http_contracts(backend_server):
     import requests
     from erp_web.http_route_units.get_routes import FRONTEND_PAGE_ROUTES

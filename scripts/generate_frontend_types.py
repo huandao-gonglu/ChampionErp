@@ -18,6 +18,7 @@ OUTPUT = ROOT / "front/src/types/workflow.generated.ts"
 WORKFLOW_TYPES = ROOT / "front/src/types/workflow.ts"
 SCHEMA_MODULES = (
     "erp_web.schemas.agent_instructions",
+    "erp_web.schemas.ai_sku_strategy",
     "erp_shared.desktop",
     "erp_web.schemas.alibaba_authorization",
     "erp_web.schemas.onebound_quota",

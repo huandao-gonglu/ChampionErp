@@ -581,7 +581,7 @@ async function pushSnapshotViaDesktop(settings, snapshot) {
     return {
       ok: false,
       code: "DESKTOP_NOT_RUNNING",
-      error: "未检测到本地 gongluErp 桌面端，请打开桌面端（或在扩展图标里切换为「直连后端」）。",
+      error: "未检测到本地 gongluErp 桌面端，请打开桌面端（或在面板「连接与设置」中切换为「直连后端」）。",
     };
   }
   const tokens = await getBridgeTokens();
@@ -824,7 +824,7 @@ async function pushSnapshotViaDirect(settings, snapshot) {
     return {
       ok: false,
       code: "UNAUTHENTICATED",
-      error: "请先点击扩展图标登录 gongluErp（或切回「本地桌面端桥接」免登录模式）。",
+      error: "请在面板「连接与设置」中登录 gongluErp（或切回「本地桌面端桥接」免登录模式）。",
     };
   }
   const res = await erpFetch(activeSettings.erpBaseUrl, "/api/collect-snapshot", {
@@ -1004,9 +1004,26 @@ async function getActiveContext(settings, forceRefresh = false) {
   return await getDesktopBridgeContext(settings, forceRefresh);
 }
 
+chrome.action.onClicked.addListener(async (tab) => {
+  // 以当前标签页是否实际挂载面板为准，包含登录、验证等不注入面板的页面。
+  if (tab.id != null) {
+    const result = await chrome.tabs.sendMessage(tab.id, { action: "TOGGLE_PANEL" }, { frameId: 0 })
+      .catch(() => null);
+    if (result?.ok) return;
+  }
+  await chrome.runtime.openOptionsPage();
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const action = message?.action;
   (async () => {
+    if (action === "CHECK_SETTINGS_FRAME") {
+      if (!sender.tab || !sender.frameId || sender.url?.split("#")[0] !== chrome.runtime.getURL("settings.html")) {
+        return { ok: false };
+      }
+      return chrome.tabs.sendMessage(sender.tab.id, { action, nonce: message.nonce }, { frameId: 0 });
+    }
+
     const settings = await getSettings();
 
     if (action === "GET_CONTEXT") {

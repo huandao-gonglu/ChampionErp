@@ -1,14 +1,10 @@
-"""AiAgentFactory.run_sync() 等价契约黄金测试（重构计划 §11 阶段 1 / §12.1）。
+"""AiAgentFactory.run_sync() 同步执行与异常脱敏契约测试。
 
-统一 native event 内核替换后，这些测试固定重构前后的关键语义：
+覆盖统一 native stream 内核下的关键边界：
 
 - output validator 在同步 native stream 路径生效（ModelRetry → 模型修正）。
 - validator 持续失败映射为 validator.error_code 的安全错误；部分历史保存。
 - 工具执行失败映射为脱敏的 TOOL_EXECUTION_FAILED；工具只执行一次。
-
-成功 / Provider 失败 / deferred / 部分历史保存的等价性由
-``test_ai_agent_message_persistence.py`` 与
-``test_ai_agent_deferred_runtime.py`` 覆盖（均已切换到统一内核）。
 """
 
 from __future__ import annotations

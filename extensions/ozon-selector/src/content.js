@@ -19,14 +19,6 @@
   const VERSION_LABEL = EXTENSION_VERSION ? `v${EXTENSION_VERSION}` : "";
 
   const state = {
-    connectionMode: "desktop",
-    erpConnected: false,
-    erpPaired: false,
-    erpAuthenticated: false,
-    desktopAppName: "gongluErp",
-    desktopPort: 0,
-    erpBaseUrl: "http://127.0.0.1:5050",
-    erpUser: null,
     favorites: [],
     favoriteBySku: new Map(),
     favoriteSearch: "",
@@ -38,7 +30,7 @@
     detailShowFavorites: false,
     detailSearchSku: "",
     detailSearchDraft: "",
-    collapsed: false,
+    initiallyCollapsed: false,
     displayPrefs: { autoZh: null, autoCny: null },
     ozonLanguage: String(document.documentElement.lang || ""),
     ozonCurrency: "",
@@ -59,6 +51,8 @@
 
   let hostEl = null;
   let shadowRoot = null;
+  let renderConnection;
+  let refreshFacets;
 
   function isProductDetailPage(url = window.location.href) {
     try {
@@ -121,9 +115,18 @@
     }, 3600);
   }
 
-  function syncNativeFiltersFromCurrentUrl() {
-    const fromUrl = Filters.parseOzonNativeFiltersFromUrl(window.location.href);
-    state.nativeFilters = { ...Filters.DEFAULT_NATIVE_FILTERS, ...fromUrl };
+  function syncNativeFiltersFromCurrentUrl(previousUrl) {
+    const current = new URL(window.location.href);
+    const fromUrl = Filters.parseOzonNativeFiltersFromUrl(current.href);
+    // 侧栏改品牌时保留未应用的价格等输入，页面主动改了对应参数时以页面为准。
+    if (previousUrl && previousUrl.pathname === current.pathname &&
+        ["text", "category"].every((key) => previousUrl.searchParams.get(key) === current.searchParams.get(key))) {
+      const previous = Filters.parseOzonNativeFiltersFromUrl(previousUrl.href);
+      for (const key of Object.keys(fromUrl)) {
+        if (fromUrl[key] === previous[key]) fromUrl[key] = state.nativeFilters[key];
+      }
+    }
+    state.nativeFilters = fromUrl;
     // 价格区间归口到 Ozon 原生服务端筛选，避免翻页/清空后被旧本地缓存残留价格误伤
     state.filters.minPrice = state.nativeFilters.minPrice;
     state.filters.maxPrice = state.nativeFilters.maxPrice;
@@ -139,11 +142,7 @@
 
   function hasUnsyncedNativeChanges() {
     if (!Filters.supportsNativeFilterUrl(window.location.href)) return false;
-    const targetUrl = Filters.buildOzonNativeFilterUrl(
-      window.location.href,
-      state.filters,
-      state.nativeFilters
-    );
+    const targetUrl = Filters.buildOzonNativeFilterUrl(window.location.href, state.nativeFilters);
     return targetUrl !== window.location.href;
   }
 
@@ -195,7 +194,7 @@
         state.filters = { ...Filters.DEFAULT_FILTERS, ...cleanSaved };
       }
       if (typeof stored[COLLAPSED_STORAGE_KEY] === "boolean") {
-        state.collapsed = stored[COLLAPSED_STORAGE_KEY];
+        state.initiallyCollapsed = stored[COLLAPSED_STORAGE_KEY];
       }
       if (stored[DISPLAY_PREFS_KEY] && typeof stored[DISPLAY_PREFS_KEY] === "object") {
         const prefs = stored[DISPLAY_PREFS_KEY];
@@ -217,12 +216,6 @@
       toSave.displayMode = Filters.normalizeDisplayMode(toSave.displayMode);
       toSave.deliveryDaysOp = Filters.normalizeDeliveryDaysOp(toSave.deliveryDaysOp);
       await chrome.storage.local.set({ [FILTER_STORAGE_KEY]: toSave });
-    } catch {}
-  }
-
-  async function persistCollapsed() {
-    try {
-      await chrome.storage.local.set({ [COLLAPSED_STORAGE_KEY]: state.collapsed });
     } catch {}
   }
 
@@ -394,15 +387,7 @@
   async function syncErpContext(forceRefresh = false) {
     const res = await sendBackground({ action: "GET_CONTEXT", forceRefresh });
     if (!res || !res.ok) return;
-    state.connectionMode = res.mode || res.settings?.connectionMode || "desktop";
-    state.erpBaseUrl = res.settings?.erpBaseUrl || state.erpBaseUrl;
-    state.erpConnected = Boolean(res.session?.reachable);
-    state.erpPaired = res.session?.paired !== false;
-    state.erpAuthenticated = Boolean(res.session?.authenticated);
-    state.desktopAppName = res.desktop?.appName || "gongluErp";
-    state.desktopPort = Number(res.desktop?.port || 0);
-    state.erpUser = res.session?.user || null;
-    renderPanelHeaderAndStats();
+    renderConnection(res);
   }
 
   function setCachedDetailProduct(sku, detail) {
@@ -420,11 +405,9 @@
 
   function ingestWidgetStates(widgetStates, sourceUrl = "", meta = {}) {
     if (!widgetStates || typeof widgetStates !== "object") return;
-    const pageIsGlobal = Filters.isGlobalContextUrl(window.location.href);
     const pageCurrency = state.ozonCurrency || detectDomCurrency() || "RUB";
     const catalogItems = Parser.parseCatalogWidgetStates(widgetStates, {
       origin: window.location.origin,
-      pageIsGlobal,
       pageCurrency,
     });
     for (const [sku, item] of catalogItems.entries()) {
@@ -443,7 +426,6 @@
         sku: targetSku,
         url: targetUrl,
         origin: window.location.origin,
-        pageIsGlobal: Filters.isGlobalContextUrl(meta?.pageUrl || window.location.href),
         pageCurrency,
       });
       if (detail) {
@@ -468,6 +450,7 @@
   function handleUrlChange() {
     const nextUrl = window.location.href;
     if (nextUrl === state.currentUrl) return;
+    const previous = new URL(state.currentUrl);
     const prevWasDetail = isProductDetailPage(state.currentUrl);
     const nextIsDetail = isProductDetailPage(nextUrl);
     const prevSku = state.currentDetailSku;
@@ -500,7 +483,8 @@
     state.detailShowFavorites = false;
     state.selectedSkus.clear();
     state.cardRecords.clear();
-    syncNativeFiltersFromCurrentUrl();
+    syncNativeFiltersFromCurrentUrl(previous);
+    refreshFacets?.();
     syncInputsFromState();
     scheduleScan();
   }
@@ -773,9 +757,7 @@
     }
     const deliveryScopeText = deliveryParts.join(" | ");
     const originInfo = deliveryScopeText
-      ? Parser.classifyOrigin(deliveryScopeText, {
-          pageIsGlobal: Filters.isGlobalContextUrl(window.location.href),
-        })
+      ? Parser.classifyOrigin(deliveryScopeText)
       : { origin: "unknown", originLabel: "未明确", originReason: "", deliveryDays: null };
 
     // 评分/评论严格限定在当前商品评分 widget，识别 "没有评论 / Нет отзывов" 防止误抓推荐商品评分
@@ -1169,6 +1151,7 @@
       product.originReason || "",
       product.deliveryDays ?? "",
       product.isAd ? 1 : 0,
+      product.originalPrice ?? "",
       priceLabel,
       product.rating ?? "",
       product.reviewsCount ?? "",
@@ -1179,6 +1162,7 @@
     strip.dataset.ceRenderKey = renderKey;
 
     const originColors = {
+      china: { bg: "#f0fdf4", fg: "#0f6334", border: "#bbf7d0" },
       china_global: { bg: "#fffbeb", fg: "#b45309", border: "#fde68a" },
       local_ru: { bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" },
       unknown: { bg: "#f4f4f5", fg: "#52525b", border: "#e4e4e7" },
@@ -1198,6 +1182,8 @@
       ? `<span style="padding:1px 4px;border-radius:3px;background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;white-space:nowrap;" title="已关联 ${matched1688Count} 个 1688 已采集货源">已采1688</span>`
       : "";
     const ratingBits = [];
+    const discount = Filters.discountPercent(product);
+    if (discount !== null) ratingBits.push(`降 ${Number(discount.toFixed(1))}%`);
     if (product.rating !== null && product.rating !== undefined) ratingBits.push(`★${product.rating}`);
     if (product.reviewsCount !== null && product.reviewsCount !== undefined) ratingBits.push(`${product.reviewsCount}评`);
     const favBtnStyle = favorited
@@ -1233,7 +1219,7 @@
         e.stopPropagation();
         if (checkEl.checked) state.selectedSkus.add(sku);
         else state.selectedSkus.delete(sku);
-        renderPanelHeaderAndStats();
+        renderPanelStats();
         if (state.activeTab === "matched") renderMatchedListView();
       });
     }
@@ -1279,7 +1265,7 @@
       applyVisualFilterToCard(record);
       updateCardBadge(sku);
     }
-    renderPanelHeaderAndStats();
+    renderPanelStats();
     if (state.activeTab === "matched") renderMatchedListView();
   }
 
@@ -1304,7 +1290,7 @@
     }
 
     renderPanelMode();
-    const pageIsGlobal = Filters.isGlobalContextUrl(window.location.href);
+    refreshFacets();
     const pageCurrency = getActiveCurrency();
     const cards = discoverCatalogCards();
     const evalContext = {
@@ -1315,7 +1301,6 @@
     for (const [sku, el] of cards.entries()) {
       const domData = Parser.parseCardFromDom(el, {
         origin: window.location.origin,
-        pageIsGlobal,
         pageCurrency,
       });
       if (!domData) continue;
@@ -1339,23 +1324,13 @@
       }
     }
     syncDisplaySwitchesUi();
-    renderPanelHeaderAndStats();
+    renderPanelStats();
     if (state.activeTab === "matched") renderMatchedListView();
   }
 
   function scheduleScan() {
     if (state.scanTimer) clearTimeout(state.scanTimer);
     state.scanTimer = setTimeout(scanPage, 260);
-  }
-
-  function navigateToChinaPavilion() {
-    const targetUrl = Filters.buildChinaPavilionUrl(window.location.href);
-    updateFilter({ origin: "china_global" });
-    if (Filters.isChinaPavilionUrl(window.location.href) && targetUrl === window.location.href) {
-      showToast("当前已在 Ozon 中国商品馆页面", "info");
-      return;
-    }
-    window.location.href = targetUrl;
   }
 
   function escapeHtml(raw) {
@@ -1371,7 +1346,7 @@
     hostEl = document.createElement("div");
     hostEl.setAttribute("data-champion-ozon-host", "1");
     hostEl.style.cssText = "position:fixed;top:124px;right:14px;z-index:2147483640;";
-    shadowRoot = hostEl.attachShadow({ mode: "open" });
+    shadowRoot = hostEl.attachShadow({ mode: "closed" });
 
     shadowRoot.innerHTML = `
       <style>
@@ -1497,7 +1472,7 @@
         }
         .ce-icon-btn:hover { background: var(--ce-surface-subtle); color: var(--ce-text-primary); }
 
-        /* 顶部固定摘要区（状态 + 开关 + 统计 + 页签，不随内容滚出） */
+        /* 顶部固定摘要区 */
         .ce-top-fixed {
           flex: 0 0 auto;
           padding: 8px 12px;
@@ -1559,7 +1534,8 @@
           font-weight: 600;
           color: var(--ce-text-primary);
         }
-        .ce-switch input { display: none; }
+        .ce-switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+        .ce-switch input:focus-visible + .ce-switch-track { outline: 2px solid var(--ce-primary-700); outline-offset: 2px; }
         .ce-switch-track {
           width: 28px;
           height: 16px;
@@ -1602,15 +1578,15 @@
 
         .ce-tabs {
           display: grid;
-          grid-template-columns: repeat(3, 1fr);
+          grid-template-columns: 0.65fr 1fr 1fr 1.05fr;
           gap: 3px;
           background: var(--ce-surface-page);
           border: 1px solid var(--ce-border);
           padding: 2px;
           border-radius: var(--ce-radius-control);
         }
-        .ce-tabs.two {
-          grid-template-columns: 1fr 1fr;
+        .ce-tabs.detail {
+          grid-template-columns: 1fr 1.2fr 1fr;
         }
         .ce-btn.fav-active {
           background: var(--ce-warn-bg);
@@ -1647,22 +1623,19 @@
         }
         .ce-fav-offer-link:hover { background: var(--ce-primary-100); }
         .ce-tabs button {
+          min-width: 0;
+          overflow-wrap: anywhere;
           border: none;
           background: transparent;
           color: var(--ce-text-muted);
           font-size: 11.5px;
           font-weight: 600;
-          padding: 5px 6px;
+          padding: 5px 2px;
           border-radius: 4px;
           cursor: pointer;
           transition: background 0.15s, color 0.15s;
         }
         .ce-tabs button:hover { color: var(--ce-text-primary); }
-        .ce-tabs button.active {
-          background: var(--ce-surface-card);
-          color: var(--ce-primary-700);
-          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-        }
 
         /* 唯一滚动区：解决内外双滚动条与标题栏滚出问题 */
         .ce-scroll-body {
@@ -1725,6 +1698,7 @@
           border-radius: var(--ce-radius-badge);
         }
         .ce-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+        #ce-origin-seg { grid-template-columns: repeat(4, 1fr); }
         .ce-seg button {
           padding: 5px 4px;
           border: 1px solid var(--ce-border-strong);
@@ -1743,6 +1717,56 @@
           color: #ffffff;
         }
         .ce-row { display: flex; gap: 6px; align-items: center; }
+        .ce-row > :is(input, select) { min-width: 0; }
+        #ce-facets, .ce-option-list { display: flex; flex-wrap: wrap; gap: 5px; }
+        #ce-facets:empty { display: none; }
+        .ce-facet {
+          min-width: 0;
+          width: 100%;
+          padding: 6px 8px;
+          background: var(--ce-surface-subtle);
+          border: 1px solid var(--ce-border);
+          border-radius: var(--ce-radius-control);
+        }
+        .ce-facet summary { display: flex; gap: 8px; align-items: center; font-weight: 600; cursor: pointer; }
+        .ce-facet summary::after { content: "⌄"; color: var(--ce-text-muted); }
+        .ce-facet[open] summary::after { transform: rotate(180deg); }
+        .ce-facet-value {
+          margin-left: auto;
+          min-width: 0;
+          max-width: 68%;
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+          color: var(--ce-primary-700);
+          font-weight: 500;
+        }
+        .ce-facet > :not(summary) { margin-top: 7px; }
+        .ce-options { display: grid; gap: 6px; }
+        .ce-option, .ce-category-item {
+          display: inline-flex;
+          align-items: center;
+          max-width: 100%;
+          border-radius: 5px;
+          border: 1px solid var(--ce-border);
+          background: white;
+        }
+        .ce-option {
+          cursor: pointer;
+          font-size: 11px;
+          color: var(--ce-text-secondary);
+          padding: 4px 7px;
+          overflow-wrap: anywhere;
+          text-align: left;
+        }
+        .ce-category-item .ce-option { border: 0; }
+        .ce-category-item .ce-option + .ce-option { padding: 3px 6px; font-size: 13px; }
+        .ce-option:hover, .ce-option[aria-pressed=true] {
+          border-color: var(--ce-primary-200);
+          background: var(--ce-primary-50);
+          color: var(--ce-primary-700);
+        }
+        .ce-option:disabled { opacity: .5; cursor: not-allowed; }
         .ce-input, .ce-select {
           width: 100%;
           padding: 5px 8px;
@@ -1890,6 +1914,7 @@
         @media (prefers-reduced-motion: reduce) {
           *, *::before, *::after { transition: none !important; animation: none !important; }
         }
+        ${window.ChampionPanel.styles}
       </style>
 
       <button type="button" id="ce-fab" class="ce-fab" title="${escapeHtml(VERSION_LABEL ? `gongluErp 选品 ${VERSION_LABEL}` : "gongluErp 选品")}">
@@ -1907,23 +1932,42 @@
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">gongluErp · Ozon 选品</span>
           </div>
           <div class="ce-head-actions">
-            <button type="button" id="ce-open-erp" class="ce-icon-btn" title="打开 gongluErp 采集箱">采集箱</button>
-            <button type="button" id="ce-collapse" class="ce-icon-btn">收起</button>
+            <button type="button" class="ce-library ce-icon-btn" title="打开 gongluErp 采集箱">采集箱</button>
+            <button type="button" class="ce-collapse ce-icon-btn">收起</button>
           </div>
         </div>
 
         <!-- 固定顶部摘要区 -->
         <div class="ce-top-fixed">
+          <div id="ce-list-top" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="ce-tabs">
+              <button type="button" id="ce-tab-filters" class="active">筛选</button>
+              <button type="button" id="ce-tab-matched">筛出 (<span id="ce-tab-matched-count">0</span>)</button>
+              <button type="button" id="ce-tab-favorites">收藏 (<span id="ce-tab-fav-count">0</span>)</button>
+            </div>
+            <div class="ce-stats">
+              <div class="ce-stat"><b id="ce-stat-total">0</b><span>已扫描</span></div>
+              <div class="ce-stat"><b id="ce-stat-match" style="color:var(--ce-primary-700);">0</b><span>符合条件</span></div>
+              <div class="ce-stat"><b id="ce-stat-china">0</b><span>跨境含中国</span></div>
+              <div class="ce-stat"><b id="ce-stat-local">0</b><span>俄区本土</span></div>
+            </div>
+          </div>
+
+          <div id="ce-detail-top" style="display:none;">
+            <div class="ce-tabs detail">
+              <button type="button" id="ce-dtab-product" class="active">当前商品</button>
+              <button type="button" id="ce-dtab-favorites">我的收藏 (<span id="ce-dtab-fav-count">0</span>)</button>
+            </div>
+          </div>
           <div class="ce-status-bar">
-            <span id="ce-erp-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">连接 gongluErp 中...</span>
+            <button type="button" class="ce-connection" title="连接与设置">正在连接 gongluErp…</button>
             <span class="ce-status-right">
-              <button type="button" id="ce-quick-pair" class="ce-btn primary" style="display:none;flex:0 0 auto;padding:2px 8px;font-size:10.5px;">一键配对</button>
+              <button type="button" class="ce-pair ce-btn primary" style="display:none;flex:0 0 auto;padding:2px 8px;font-size:10.5px;">一键配对</button>
               ${VERSION_LABEL ? `<span id="ce-ext-version" class="ce-ver-badge" title="当前插件版本">${escapeHtml(VERSION_LABEL)}</span>` : ""}
             </span>
           </div>
-
           <div class="ce-ozon-bar">
-            <span class="ce-ozon-bar-title">Ozon 页面设置</span>
+            <span class="ce-ozon-bar-title">Ozon 页面显示</span>
             <div class="ce-switches">
               <label class="ce-switch" title="直接调用 Ozon 原生语言切换为简体中文">
                 <input type="checkbox" id="ce-toggle-zh" />
@@ -1937,28 +1981,6 @@
               </label>
             </div>
           </div>
-
-          <div id="ce-list-top" style="display:flex;flex-direction:column;gap:6px;">
-            <div class="ce-stats">
-              <div class="ce-stat"><b id="ce-stat-total">0</b><span>已扫描</span></div>
-              <div class="ce-stat"><b id="ce-stat-match" style="color:var(--ce-primary-700);">0</b><span>符合条件</span></div>
-              <div class="ce-stat"><b id="ce-stat-china">0</b><span>中国馆/海外</span></div>
-              <div class="ce-stat"><b id="ce-stat-local">0</b><span>俄区本土</span></div>
-            </div>
-
-            <div class="ce-tabs">
-              <button type="button" id="ce-tab-filters" class="active">筛选</button>
-              <button type="button" id="ce-tab-matched">筛出 (<span id="ce-tab-matched-count">0</span>)</button>
-              <button type="button" id="ce-tab-favorites">收藏 (<span id="ce-tab-fav-count">0</span>)</button>
-            </div>
-          </div>
-
-          <div id="ce-detail-top" style="display:none;">
-            <div class="ce-tabs two">
-              <button type="button" id="ce-dtab-product" class="active">当前商品</button>
-              <button type="button" id="ce-dtab-favorites">我的收藏 (<span id="ce-dtab-fav-count">0</span>)</button>
-            </div>
-          </div>
         </div>
 
         <!-- 唯一滚动主体区 -->
@@ -1966,27 +1988,26 @@
           <div id="ce-detail-section" class="ce-detail-card"></div>
 
           <div id="ce-list-section" style="display:flex;flex-direction:column;gap:8px;">
-            <div id="ce-home-guide" class="ce-card native" style="display:none;">
-              <div class="ce-card-title">快速进入 Ozon 中国商品馆 / 海外选品</div>
-              <div class="ce-row">
-                <input id="ce-china-search-input" class="ce-input" type="text" placeholder="在中国商品馆搜索（中文/俄文/英文）..." />
-                <button type="button" id="ce-china-search-btn" class="ce-btn primary" style="flex:0 0 auto;padding:5px 8px;">搜中国馆</button>
-              </div>
-              <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:5px;">
-                ${Filters.CHINA_CATEGORY_PRESETS.map(
-                  (p, i) => `<button type="button" data-ce-china-preset="${i}" class="ce-btn soft" style="padding:5px 6px;font-size:11px;">${escapeHtml(p.label)} →</button>`
-                ).join("")}
-              </div>
-            </div>
-
-            <!-- 视图 A：双层筛选 -->
             <div id="ce-filters-view" style="display:flex;flex-direction:column;gap:8px;">
-              <div class="ce-card native">
+              <section class="ce-card native">
                 <div class="ce-card-head">
-                  <span class="ce-card-title">1. Ozon 原生筛选（服务端直出·防风控）</span>
-                  <button type="button" id="ce-jump-china" class="ce-btn soft" style="padding:2px 6px;font-size:10.5px;">中国馆 →</button>
+                  <span class="ce-card-title">商品范围</span>
+                  <span class="ce-subnote">选择后直接切换</span>
                 </div>
-
+                <div class="ce-seg">
+                  ${Filters.SCOPES.map((scope) =>
+                    `<button type="button" data-ce-scope="${scope.value}">${scope.label}</button>`
+                  ).join("")}
+                </div>
+                <div class="ce-row">
+                  <input id="ce-scope-search" class="ce-input" type="search" aria-label="范围内搜索" placeholder="在当前范围搜索商品" />
+                  <button type="button" id="ce-scope-submit" class="ce-btn soft" style="flex:none;">搜索</button>
+                </div>
+                <div id="ce-categories"></div>
+                <div id="ce-facets"></div>
+              </section>
+              <div id="ce-native-card" class="ce-card native">
+                <span class="ce-card-title">Ozon 原生筛选</span>
                 <div class="ce-group">
                   <div class="ce-label">
                     <span>价格区间</span>
@@ -2013,31 +2034,34 @@
                   <label title="Ozon 原生原产国=中国 (country=20)"><input type="checkbox" id="ce-native-china-country" /> 中国原产</label>
                 </div>
 
-                <button type="button" id="ce-apply-native" class="ce-btn primary" title="直接把价格/排序/高评级/中国原产同步到 Ozon 服务端，大幅减少翻页次数">同步到 Ozon 服务端筛选</button>
-                <div class="ce-subnote">品牌/类目/材质可直接用 Ozon 左侧栏，与此处自动同步。</div>
+                <button type="button" id="ce-apply-native" class="ce-btn primary">应用原生筛选</button>
               </div>
 
               <div class="ce-card">
                 <div class="ce-card-head">
-                  <span class="ce-card-title">2. 插件二次补筛（Ozon 原生无此项）</span>
-                  <button type="button" id="ce-reset-filters" class="ce-btn" style="padding:2px 6px;font-size:10.5px;">重置补筛</button>
+                  <span class="ce-card-title">精细筛选</span>
+                  <button type="button" id="ce-reset-filters" class="ce-btn" style="padding:2px 6px;font-size:10.5px;">重置精筛</button>
                 </div>
 
                 <div class="ce-seg" id="ce-origin-seg">
-                  <button type="button" data-origin="all">全部发货地</button>
-                  <button type="button" data-origin="china_global">仅中国馆</button>
-                  <button type="button" data-origin="local_ru">仅俄区本土</button>
+                  <button type="button" data-origin="all">全部</button>
+                  <button type="button" data-origin="china">中国发货</button>
+                  <button type="button" data-origin="china_global" title="含中国发货">跨境</button>
+                  <button type="button" data-origin="local_ru">俄区本土</button>
                 </div>
-                <div id="ce-filter-conflict" style="display:none;padding:5px 7px;border-radius:5px;background:var(--ce-warn-bg);border:1px solid var(--ce-warn-border);color:var(--ce-warn-text);font-size:10.5px;line-height:1.4;"></div>
-
+                <div id="ce-filter-hint" class="ce-subnote" hidden></div>
                 <div class="ce-row">
                   <input id="ce-min-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≥" />
                   <span style="color:var(--ce-text-muted);">-</span>
-                  <input id="ce-max-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≤ (蓝海)" />
+                  <input id="ce-max-reviews" class="ce-input" type="number" min="0" step="1" placeholder="评论 ≤" />
                 </div>
 
                 <div class="ce-row">
-                  <input id="ce-min-rating" class="ce-input" style="flex:0.88;min-width:0;" type="number" min="1" max="5" step="0.1" placeholder="评分 ≥ 如4.8" />
+                  <input id="ce-min-rating" class="ce-input" style="flex:0.88;min-width:0;" type="number" min="1" max="5" step="0.1" placeholder="评分 ≥ 如 4.8" />
+                  <input id="ce-min-discount" class="ce-input" style="flex:1;min-width:0;" type="number" min="0" max="100" step="any" placeholder="降价 ≥ %" title="按商品原价与现价计算降幅" />
+                </div>
+                <div class="ce-row">
+                  <span class="ce-label" style="flex:0.88;">预计送达天数</span>
                   <div style="flex:1.12;display:flex;gap:3px;align-items:center;min-width:0;">
                     <select id="ce-days-op" class="ce-select compact" style="padding:5px 4px;font-size:11.5px;font-weight:600;text-align:center;" title="送达天数运算符：≦ 不超过 / ≧ 不少于">
                       <option value="lte">≦</option>
@@ -2048,8 +2072,8 @@
                 </div>
 
                 <div class="ce-row">
-                  <input id="ce-inc-kw" class="ce-input" type="text" placeholder="标题必含词..." />
-                  <input id="ce-exc-kw" class="ce-input" type="text" placeholder="排除词/品牌..." />
+                  <input id="ce-inc-kw" class="ce-input" type="text" placeholder="标题含任一词" />
+                  <input id="ce-exc-kw" class="ce-input" type="text" placeholder="标题排除词" />
                 </div>
 
                 <div class="ce-checks">
@@ -2059,11 +2083,11 @@
                     不匹配:
                     <select id="ce-display-mode" class="ce-select compact" style="padding:2px 5px;font-size:11px;">
                       <option value="dim">置灰弱化</option>
-                      <option value="placeholder">占位隐藏(防连刷)</option>
+                      <option value="placeholder">占位隐藏</option>
                     </select>
                   </label>
                 </div>
-                <div class="ce-subnote">防风控：保留卡片高度不塌缩；Ozon 页仅收藏与 1688 找货，进入 1688 页面后再直接采集入 ERP 采集箱。</div>
+                <div class="ce-subnote">仅筛选已加载的商品。多组关键词用逗号分隔。</div>
               </div>
             </div>
 
@@ -2092,20 +2116,26 @@
     `;
 
     document.documentElement.appendChild(hostEl);
+    renderConnection = window.ChampionPanel.mount({
+      root: shadowRoot,
+      site: "ozon",
+      collapsed: state.initiallyCollapsed,
+      storageKey: COLLAPSED_STORAGE_KEY,
+      refresh: syncErpContext,
+      send: sendBackground,
+      toast: showToast,
+    });
+    refreshFacets = window.ChampionNativeFacets.mount(shadowRoot, {
+      navigate: (url) => {
+        if (url && url !== window.location.href) window.location.href = url;
+      },
+      toast: showToast,
+    });
     bindPanelEvents();
     syncInputsFromState();
     syncDisplaySwitchesUi();
-    applyCollapsedState();
     renderPanelMode();
-    applyActiveTab({ resetScroll: false, rerender: false });
-  }
-
-  function applyCollapsedState() {
-    if (!shadowRoot) return;
-    const panel = shadowRoot.getElementById("ce-panel");
-    const fab = shadowRoot.getElementById("ce-fab");
-    if (panel) panel.classList.toggle("collapsed", state.collapsed);
-    if (fab) fab.classList.toggle("visible", state.collapsed);
+    renderPanelStats();
   }
 
   function applyActiveTab(options = {}) {
@@ -2312,6 +2342,7 @@
             : "";
         const ratingText = p.rating !== null && p.rating !== undefined ? `★${p.rating}` : "";
         const reviewsText = p.reviewsCount !== null && p.reviewsCount !== undefined ? `${p.reviewsCount}评` : "";
+        const discount = Filters.discountPercent(p);
         return `
           <div class="ce-matched-item" data-list-sku="${escapeHtml(sku)}">
             <input type="checkbox" data-list-check="${escapeHtml(sku)}" ${checked ? "checked" : ""} style="margin-top:3px;width:13px;height:13px;cursor:pointer;accent-color:#16a34a;flex:0 0 auto;" />
@@ -2320,9 +2351,10 @@
               <div class="ce-matched-title" data-list-locate="${escapeHtml(sku)}" title="点击定位到页面卡片">${escapeHtml(p.title)}</div>
               <div class="ce-matched-meta">
                 <b style="color:var(--ce-primary-700);">${escapeHtml(priceLabel)}</b>
+                ${discount !== null ? `<span>降 ${Number(discount.toFixed(1))}%</span>` : ""}
                 <span>${escapeHtml(p.originLabel || "")}</span>
                 ${daysText ? `<span>${escapeHtml(daysText)}</span>` : ""}
-                ${ratingText ? `<span>${escapeHtml(ratingText)} ${escapeHtml(reviewsText)}</span>` : ""}
+                ${ratingText || reviewsText ? `<span>${escapeHtml(ratingText)} ${escapeHtml(reviewsText)}</span>` : ""}
               </div>
               <div class="ce-row" style="margin-top:2px;gap:4px;">
                 <button type="button" data-list-img="${escapeHtml(sku)}" class="ce-btn" style="flex:1;padding:3px 5px;font-size:10.5px;">1688图搜</button>
@@ -2354,7 +2386,7 @@
         if (cb.checked) state.selectedSkus.add(sku);
         else state.selectedSkus.delete(sku);
         updateCardBadge(sku);
-        renderPanelHeaderAndStats();
+        renderPanelStats();
       });
     }
     for (const btn of container.querySelectorAll("[data-list-img]")) {
@@ -2382,12 +2414,8 @@
     const detailMode = isProductDetailPage();
     const listTop = shadowRoot.getElementById("ce-list-top");
     const detailTop = shadowRoot.getElementById("ce-detail-top");
-    const homeGuide = shadowRoot.getElementById("ce-home-guide");
     if (listTop) listTop.style.display = detailMode ? "none" : "flex";
     if (detailTop) detailTop.style.display = detailMode ? "block" : "none";
-    if (homeGuide) {
-      homeGuide.style.display = !detailMode && !Filters.supportsNativeFilterUrl(window.location.href) ? "flex" : "none";
-    }
     applyActiveTab({ resetScroll: false, rerender: false });
   }
 
@@ -2529,61 +2557,23 @@
     const btn = shadowRoot.getElementById("ce-apply-native");
     if (!btn) return;
     const supported = Filters.supportsNativeFilterUrl(window.location.href);
-    if (!supported) {
-      btn.className = "ce-btn";
-      btn.textContent = "请先进入中国馆 / 类目 / 搜索页再同步";
-      return;
-    }
-    const dirty = hasUnsyncedNativeChanges();
+    shadowRoot.getElementById("ce-native-card").style.display = supported ? "flex" : "none";
+    const dirty = supported && hasUnsyncedNativeChanges();
+    btn.disabled = !dirty;
     btn.className = dirty ? "ce-btn primary" : "ce-btn soft";
-    btn.textContent = dirty ? "同步到 Ozon 服务端筛选（有变更）" : "已与 Ozon 服务端筛选同步 ✓";
+    btn.textContent = dirty ? "应用原生筛选" : "原生筛选已同步";
   }
 
-  function renderPanelHeaderAndStats() {
+  function renderPanelStats() {
     if (!shadowRoot) return;
-    const dot = shadowRoot.getElementById("ce-dot");
-    const statusEl = shadowRoot.getElementById("ce-erp-status");
-    const pairBtn = shadowRoot.getElementById("ce-quick-pair");
-
-    if (dot && statusEl) {
-      if (pairBtn) pairBtn.style.display = "none";
-      if (state.connectionMode === "desktop") {
-        if (!state.erpConnected) {
-          dot.className = "ce-dot";
-          statusEl.textContent = "未检测到桌面端（点图标可切直连）";
-        } else if (!state.erpPaired) {
-          dot.className = "ce-dot warn";
-          statusEl.textContent = `发现 ${state.desktopAppName}`;
-          if (pairBtn) pairBtn.style.display = "inline-block";
-        } else if (!state.erpAuthenticated) {
-          dot.className = "ce-dot warn";
-          statusEl.textContent = `请在 ${state.desktopAppName} 桌面登录`;
-        } else {
-          dot.className = "ce-dot ok";
-          const name = state.erpUser?.display_name || state.erpUser?.email || "已就绪";
-          statusEl.textContent = `桌面免登录 · ${name}`;
-        }
-      } else if (!state.erpConnected) {
-        dot.className = "ce-dot";
-        statusEl.textContent = "直连未连通（点图标检查）";
-      } else if (!state.erpAuthenticated) {
-        dot.className = "ce-dot warn";
-        statusEl.textContent = "直连已通，待登录";
-      } else {
-        dot.className = "ce-dot ok";
-        const name = state.erpUser?.display_name || state.erpUser?.email || "已登录";
-        statusEl.textContent = `直连就绪 · ${name}`;
-      }
-    }
-
     let total = 0;
     let matched = 0;
-    let china = 0;
+    let crossBorder = 0;
     let local = 0;
     for (const record of state.cardRecords.values()) {
       total += 1;
       if (record.matched) matched += 1;
-      if (record.product.origin === "china_global") china += 1;
+      if (["china", "china_global"].includes(record.product.origin)) crossBorder += 1;
       if (record.product.origin === "local_ru") local += 1;
     }
     const setText = (id, val) => {
@@ -2592,27 +2582,19 @@
     };
     setText("ce-stat-total", total);
     setText("ce-stat-match", matched);
-    setText("ce-stat-china", china);
+    setText("ce-stat-china", crossBorder);
     setText("ce-stat-local", local);
     setText("ce-tab-matched-count", matched);
     setText("ce-tab-fav-count", state.favorites.length);
     setText("ce-dtab-fav-count", state.favorites.length);
 
-    const conflictEl = shadowRoot.getElementById("ce-filter-conflict");
-    if (conflictEl) {
-      const targetDays = Filters.toOptionalNumber(state.filters.maxDeliveryDays);
-      const daysOp = Filters.normalizeDeliveryDaysOp(state.filters.deliveryDaysOp);
-      if (state.filters.origin === "china_global" && daysOp === "lte" && targetDays !== null && targetDays <= 11) {
-        conflictEl.style.display = "block";
-        conflictEl.textContent = `提示：中国馆/海外发货通常需 12–25 天，当前「送达 ≦ ${targetDays} 天」可能会过滤掉全部跨境商品，建议切为 ≧ 或放宽。`;
-      } else if (state.filters.origin === "local_ru" && daysOp === "gte" && targetDays !== null && targetDays >= 7) {
-        conflictEl.style.display = "block";
-        conflictEl.textContent = `提示：俄区本土发货通常为 0–6 天，当前「送达 ≧ ${targetDays} 天」可能会过滤掉全部本土商品，建议切为 ≦ 或清空。`;
-      } else {
-        conflictEl.style.display = "none";
-      }
-    }
-
+    const hints = [];
+    if (state.filters.origin !== "all") hints.push("未确认发货地的商品已排除");
+    if (state.filters.minReviews !== "" || state.filters.maxReviews !== "") hints.push("评论数未知的商品已排除");
+    if (state.filters.minRating !== "") hints.push("评分下限仅在本页生效");
+    const hint = shadowRoot.getElementById("ce-filter-hint");
+    hint.hidden = !hints.length;
+    hint.textContent = hints.join("。");
     renderNativeSyncButton();
 
     const selectedCount = Array.from(state.selectedSkus).filter((sku) => state.cardRecords.has(sku)).length;
@@ -2641,6 +2623,7 @@
     bindVal("ce-native-delivery", n.delivery);
     const daysOp = Filters.normalizeDeliveryDaysOp(f.deliveryDaysOp);
     bindVal("ce-min-rating", f.minRating);
+    bindVal("ce-min-discount", f.minDiscount);
     bindVal("ce-days-op", daysOp);
     bindVal("ce-max-days", f.maxDeliveryDays);
     const daysInput = shadowRoot.getElementById("ce-max-days");
@@ -2682,20 +2665,6 @@
   }
 
   function bindPanelEvents() {
-    shadowRoot.getElementById("ce-collapse").addEventListener("click", () => {
-      state.collapsed = true;
-      persistCollapsed();
-      applyCollapsedState();
-    });
-    shadowRoot.getElementById("ce-fab").addEventListener("click", () => {
-      state.collapsed = false;
-      persistCollapsed();
-      applyCollapsedState();
-    });
-    shadowRoot.getElementById("ce-open-erp").addEventListener("click", () => {
-      sendBackground({ action: "OPEN_ERP_LIBRARY" });
-    });
-
     shadowRoot.getElementById("ce-tab-filters").addEventListener("click", () => {
       state.activeTab = "filters";
       applyActiveTab();
@@ -2730,25 +2699,6 @@
       });
     }
 
-    const quickPair = shadowRoot.getElementById("ce-quick-pair");
-    if (quickPair) {
-      quickPair.addEventListener("click", async () => {
-        quickPair.disabled = true;
-        showToast(`请在 ${state.desktopAppName} 桌面弹窗中点击「允许连接」...`, "info");
-        try {
-          const res = await sendBackground({ action: "PAIR_DESKTOP", port: state.desktopPort });
-          if (res?.ok) {
-            await syncErpContext(true);
-            showToast("配对成功！后续无需在插件中登录。", "success");
-          } else {
-            showToast(res?.error || "配对失败或已取消", "warn");
-          }
-        } finally {
-          quickPair.disabled = false;
-        }
-      });
-    }
-
     // 原生筛选控件
     const nativeInputMap = [
       ["ce-min-price", "minPrice", "input"],
@@ -2769,7 +2719,7 @@
       updateNativeFilter({ chinaCountry: e.target.checked });
     });
 
-    // 插件二次补筛控件
+    // 精细筛选控件
     for (const btn of shadowRoot.querySelectorAll("#ce-origin-seg button")) {
       btn.addEventListener("click", () => {
         updateFilter({ origin: btn.getAttribute("data-origin") || "all" });
@@ -2778,6 +2728,7 @@
 
     const inputMap = [
       ["ce-min-rating", "minRating", "input"],
+      ["ce-min-discount", "minDiscount", "input"],
       ["ce-days-op", "deliveryDaysOp", "change"],
       ["ce-max-days", "maxDeliveryDays", "input"],
       ["ce-min-reviews", "minReviews", "input"],
@@ -2806,55 +2757,12 @@
         minPrice: state.nativeFilters.minPrice,
         maxPrice: state.nativeFilters.maxPrice,
       });
-      showToast("已重置插件二次补筛条件", "info");
+      showToast("已重置精细筛选条件", "info");
     });
-
-    shadowRoot.getElementById("ce-jump-china").addEventListener("click", () => {
-      navigateToChinaPavilion();
-    });
-
-    const chinaSearchInput = shadowRoot.getElementById("ce-china-search-input");
-    const chinaSearchBtn = shadowRoot.getElementById("ce-china-search-btn");
-    const triggerChinaSearch = () => {
-      const kw = String(chinaSearchInput?.value || "").trim();
-      updateFilter({ origin: "china_global" });
-      window.location.href = Filters.buildChinaSearchUrl(kw, window.location.origin);
-    };
-    if (chinaSearchBtn) chinaSearchBtn.addEventListener("click", triggerChinaSearch);
-    if (chinaSearchInput) {
-      chinaSearchInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          triggerChinaSearch();
-        }
-      });
-    }
-    for (const presetBtn of shadowRoot.querySelectorAll("[data-ce-china-preset]")) {
-      presetBtn.addEventListener("click", () => {
-        const idx = Number(presetBtn.getAttribute("data-ce-china-preset"));
-        const preset = Filters.CHINA_CATEGORY_PRESETS[idx];
-        if (!preset) return;
-        updateFilter({ origin: "china_global" });
-        window.location.href = preset.url;
-      });
-    }
 
     shadowRoot.getElementById("ce-apply-native").addEventListener("click", () => {
-      if (!Filters.supportsNativeFilterUrl(window.location.href)) {
-        showToast("请先进入中国商品馆、类目页或搜索关键词，再同步 Ozon 服务端筛选", "warn");
-        return;
-      }
-      const nextUrl = Filters.buildOzonNativeFilterUrl(
-        window.location.href,
-        state.filters,
-        state.nativeFilters
-      );
-      if (nextUrl === window.location.href) {
-        showToast("当前页面已与 Ozon 服务端筛选参数一致", "info");
-        return;
-      }
-      showToast("正在同步到 Ozon 服务端筛选...", "info");
-      window.location.href = nextUrl;
+      if (!hasUnsyncedNativeChanges()) return;
+      window.location.href = Filters.buildOzonNativeFilterUrl(window.location.href, state.nativeFilters);
     });
 
     shadowRoot.getElementById("ce-select-matched").addEventListener("click", () => {
@@ -2899,6 +2807,8 @@
       scheduleScan();
     });
     observer.observe(document.body, { childList: true, subtree: true });
+    const facetObserver = new MutationObserver(() => refreshFacets());
+    facetObserver.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["aria-checked", "checked"] });
 
     window.addEventListener("popstate", handleUrlChange);
     setInterval(handleUrlChange, 1000);
@@ -2923,46 +2833,6 @@
           autoCny: typeof prefs.autoCny === "boolean" ? prefs.autoCny : null,
         };
         syncDisplaySwitchesUi();
-      }
-    });
-
-    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (message?.action === "TOGGLE_PANEL") {
-        state.collapsed = !state.collapsed;
-        persistCollapsed();
-        applyCollapsedState();
-        sendResponse({ ok: true, collapsed: state.collapsed });
-        return;
-      }
-      if (message?.action === "GET_OZON_DISPLAY_STATE") {
-        fetchOzonDisplayState()
-          .then((live) => sendResponse({ ok: true, ...live, prefs: state.displayPrefs }))
-          .catch(() => sendResponse({
-            ok: true,
-            language: state.ozonLanguage,
-            currency: getActiveCurrency(),
-            prefs: state.displayPrefs,
-          }));
-        return true;
-      }
-      if (message?.action === "SET_OZON_DISPLAY") {
-        (async () => {
-          const patch = {};
-          let targetLocale = "";
-          let targetCurrency = "";
-          if (typeof message.zh === "boolean") {
-            patch.autoZh = message.zh;
-            targetLocale = message.zh ? "zh-Hans" : "ru";
-          }
-          if (typeof message.cny === "boolean") {
-            patch.autoCny = message.cny;
-            targetCurrency = message.cny ? "CNY" : "RUB";
-          }
-          await persistDisplayPrefs(patch);
-          const res = await applyOzonNativeDisplay({ targetLocale, targetCurrency, reload: true });
-          sendResponse(res);
-        })();
-        return true;
       }
     });
   }

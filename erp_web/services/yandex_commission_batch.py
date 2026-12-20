@@ -66,7 +66,7 @@ def parse_rule(tariff: dict, price: Decimal) -> CommissionRule | None:
 
 
 class YandexCommissionBatch:
-    def __init__(self, store: dict, request: Callable, *, rule_cache=None):
+    def __init__(self, store: dict, request: Callable, *, rule_cache=None, receipt_cache=None):
         self.store = store
         self.request = request
         self.receipts: dict[str, dict | ValueError] = {}
@@ -75,12 +75,18 @@ class YandexCommissionBatch:
         self.request_count = 0
         self.duration_ms = 0.0
         self.rule_cache = rule_cache
+        self.receipt_cache = receipt_cache
         # 缓存不保留凭据明文；账户、授权或包装参数变化不会借用原规则。
         self.account_key = hashlib.sha256(json.dumps(store, sort_keys=True, default=str).encode()).hexdigest()
 
     @staticmethod
     def key(offer: dict, currency: str, campaign_id: str = '') -> str:
         return json.dumps([campaign_id, currency, offer], sort_keys=True)
+
+    def receipt_cache_key(self, offer: dict, currency: str, campaign_id: str = '') -> str:
+        return hashlib.sha256(self.key(
+            {"account": self.account_key, **offer}, currency, campaign_id or str(self.store.get('campaign_id') or '')
+        ).encode()).hexdigest()
 
     def rule_key(self, offer: dict, currency: str, campaign_id: str = '') -> str:
         return hashlib.sha256(self.key(
@@ -97,6 +103,11 @@ class YandexCommissionBatch:
             raise receipt
         if receipt is not None:
             return deepcopy(receipt)
+        if self.receipt_cache is not None:
+            cached = self.receipt_cache.get(self.receipt_cache_key(offer, currency, campaign_id))
+            if cached is not None:
+                self.receipts[key] = deepcopy(cached)
+                return deepcopy(cached)
         if not force_official and self.rule_cache is not None:
             rule = self.rule_cache.get(self.rule_key(offer, currency, campaign_id))
             amount = rule_fee(rule, Decimal(str(offer["price"]))) if rule else None
@@ -153,6 +164,8 @@ class YandexCommissionBatch:
                                 raise ValueError("Yandex 官方佣金币种与当前店铺发布币种不一致")
                             _number(fee.get("amount"))
                             self.receipts[key] = deepcopy(fee)
+                            if self.receipt_cache is not None:
+                                self.receipt_cache.put(self.receipt_cache_key(_offer, currency, campaign_id), fee)
                             if self.rule_cache is not None:
                                 rule_key = self.rule_key(_offer, currency, campaign_id)
                                 rule = parse_rule(fee, Decimal(str(_offer["price"])))

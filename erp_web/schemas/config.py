@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, TypedDict
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
 from .ai_approval import AiToolApprovalMode
+from .ai_sku_strategy import AiSkuStrategyDefault
 from .wechat_channel import WECHAT_FORWARD_TYPES, WechatForwardType
 from .forbidden_categories import ForbiddenCategories
 
@@ -173,6 +174,7 @@ class AppConfig(TypedDict, total=False):
     image_hosting: dict[str, Any]
     image_presets: dict[str, Any]
     ai_tool_approval_mode: AiToolApprovalMode
+    ai_sku_strategy_default: AiSkuStrategyDefault
     ai_models: list[AiModelConfig]
     ai_use_case_bindings: dict[str, AiUseCaseBinding]
     pricing: dict[str, Any]

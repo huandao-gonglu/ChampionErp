@@ -303,6 +303,13 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         fields={"mode": FieldRule("enum", choices=frozenset({"ask", "auto", "full"}))},
         required=("mode",),
     ),
+    "/api/ai/sku-strategy-default": _contract(
+        fields={
+            "mode": FieldRule("enum", choices=frozenset({"as_is", "value_first", "profit_first", "custom"})),
+            "custom_note": FieldRule("string", allow_empty=True),
+        },
+        required=("mode",),
+    ),
     "/api/ai/chat-preferences": _contract(
         fields={
             "model_id": FieldRule("string", allow_empty=True),
@@ -626,6 +633,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
             "messages": ARRAY,
             "target_draft_ids": ARRAY,
             "page_context": OBJECT,
+            "sku_strategy": OBJECT,
             "queue_if_busy": BOOLEAN,
             "answer_to": STRING,
         },

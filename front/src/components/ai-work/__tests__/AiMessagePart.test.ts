@@ -178,6 +178,45 @@ describe('AiMessagePart', () => {
     expect(wrapper.text()).not.toContain('已修复')
   })
 
+  it('business_data_read 字段自纠与入参 Schema 重试默认折叠为重新调整，权限不足仍外显操作失败', async () => {
+    const fieldRetry = mountPart({
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-field',
+      state: 'output-available',
+      input: { resource: 'draft.skus', fields: ['id'] },
+      output: { ok: false, error: { code: 'BUSINESS_DATA_QUERY_INVALID', message: '数据字段不存在：id' } },
+    })
+    expect(fieldRetry.get('[data-testid="ai-part-tool"]').attributes('data-tool-status')).toBe('script_error')
+    expect(fieldRetry.get('summary').text()).toContain('重新调整')
+    expect(fieldRetry.find('[role="alert"]').exists()).toBe(false)
+    expect(fieldRetry.text()).not.toContain('操作失败')
+    expect(fieldRetry.text()).not.toContain('数据字段不存在')
+    await expand(fieldRetry.get<HTMLDetailsElement>('[data-testid="ai-tool-details"]'))
+    expect(fieldRetry.text()).toContain('数据字段不存在：id')
+
+    const schemaRetry = mountPart({
+      type: 'tool-draft_read',
+      toolCallId: 'schema-retry',
+      state: 'output-error',
+      input: {},
+      errorText: 'TOOL_INPUT_SCHEMA_INVALID: 缺少必填字段 draft_id\n\nFix the errors and try again.',
+    })
+    expect(schemaRetry.get('[data-testid="ai-part-tool"]').attributes('data-tool-status')).toBe('script_error')
+    expect(schemaRetry.find('[role="alert"]').exists()).toBe(false)
+    await expand(schemaRetry.get<HTMLDetailsElement>('[data-testid="ai-tool-details"]'))
+    expect(schemaRetry.get('[data-testid="ai-retry-diagnostic"]').text()).toContain('TOOL_INPUT_SCHEMA_INVALID')
+
+    const forbidden = mountPart({
+      type: 'tool-business_data_read',
+      toolCallId: 'bd-denied',
+      state: 'output-available',
+      output: { ok: false, error: { code: 'BUSINESS_DATA_QUERY_INVALID', message: '无权读取此业务资源' } },
+    })
+    expect(forbidden.get('[data-testid="ai-part-tool"]').attributes('data-tool-status')).toBe('failed')
+    expect(forbidden.get('summary').text()).toContain('操作失败')
+    expect(forbidden.get('[role="alert"]').text()).toContain('无权读取此业务资源')
+  })
+
   it('run_code 去技术化展示业务动作、同行紧凑进度、单步耗时并格式化展开脚本', async () => {
     const outputSpy = vi.fn(() => ({ done: 20 }))
     const wrapper = mount(AiMessagePart, {

@@ -31,6 +31,7 @@ from erp_web.schemas.sku_ocr import SkuOcrRow
 from erp_web.schemas.product_facts import (
     BundleSkuSaveItem,
     DraftBundleSkuBatchSaveRequest,
+    DraftBundleSkuDeleteRequest,
     DraftBundleSkuSaveRequest,
     ProductSkuFactsUpdateRequest,
 )
@@ -2218,12 +2219,24 @@ class ProductStore:
 
     @product_mutation("draft")
     def update_draft_sku_selection(
-        self, draft_id: str, selected_sku_ids: list[str]
+        self,
+        draft_id: str,
+        selected_sku_ids: list[str],
+        *,
+        expected_draft_updated_at: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
         """在商品锁内更新一份草稿的勾选，保留所有 SKU 内容和共享商品事实。"""
         existing = self._db.load_draft_model(draft_id)
         if not existing:
             return {}, {"error": "草稿不存在", "error_code": "DRAFT_NOT_FOUND"}, 404
+        if (
+            expected_draft_updated_at is not None
+            and str(existing.get("updated_at") or "") != expected_draft_updated_at
+        ):
+            return {}, {
+                "error": "草稿已更新，请重新读取后核对勾选。",
+                "error_code": "DRAFT_CHANGED",
+            }, 409
         selected = set(selected_sku_ids)
         if len(selected) != len(selected_sku_ids):
             return {}, {"error": "SKU ID 不得重复", "error_code": "DRAFT_SKU_SELECTION_INVALID"}, 400
@@ -2264,7 +2277,11 @@ class ProductStore:
             row["selected"] = row["sku_id"] in selected
         # 复用编辑器保存的归一化和预检失效规则，不在能力层读改写整份草稿。
         saved_result, error, status = self.save_draft_content(
-            {"draft_id": draft_id, "sku_items": rows},
+            {
+                "draft_id": draft_id,
+                "updated_at": str(existing.get("updated_at") or ""),
+                "sku_items": rows,
+            },
             include_product_drafts=False,
         )
         saved_draft = saved_result.get("draft") if isinstance(saved_result, dict) else None
@@ -2520,11 +2537,20 @@ class ProductStore:
         published_ids: set[str] | None = None
         preserve_bundle_edges: set[str] = set()
         pending_meta: list[dict[str, Any]] = []
+        batch_component_sigs: list[list[dict[str, Any]]] = []
 
         for item in items:
             components = [{"sku_id": comp.sku_id, "quantity": comp.quantity} for comp in item.bundle_components]
+            if any(bundle_components_equal(prev, components) for prev in batch_component_sigs):
+                return {}, {
+                    "ok": False,
+                    "error": "同一批次包含构成完全相同的重复组合 SKU。",
+                    "error_code": "BUNDLE_SKU_INVALID",
+                }, 400
+            batch_component_sigs.append(components)
             target_sku_id = str(item.sku_id or "").strip()
             created = not target_sku_id
+            reused = False
             dimensions_cleared = False
             explicit_edges_set = bool(
                 item.package_dimensions
@@ -2547,6 +2573,23 @@ class ProductStore:
                         "error": f"指定的图片资产不存在于当前商品图片池：{cleaned_image_asset_id}",
                         "error_code": "BUNDLE_SKU_INVALID",
                     }, 400
+
+            if created:
+                matches = [
+                    existing_row
+                    for existing_row in sku_items
+                    if isinstance(existing_row, dict)
+                    and is_bundle_sku(existing_row)
+                    and bundle_components_equal(existing_row.get("bundle_components"), components)
+                ]
+                matched = next(
+                    (existing_row for existing_row in matches if existing_row.get("active", True)),
+                    matches[0] if matches else None,
+                )
+                if matched is not None:
+                    target_sku_id = str(matched.get("id") or "").strip()
+                    created = False
+                    reused = True
 
             if created:
                 target_sku_id = uuid.uuid4().hex
@@ -2594,33 +2637,58 @@ class ProductStore:
                             "error": "该组合 SKU 已有平台发布记录，禁止修改包含的子 SKU，请停用后新建。",
                             "error_code": "BUNDLE_SKU_PUBLISHED_LOCKED",
                         }, 409
-                row["name"] = item.name
-                row["options"] = {str(k).strip(): str(v).strip() for k, v in item.options.items() if str(k).strip()}
-                row["bundle_components"] = components
-                row["active"] = item.active
-                if item.barcode is not None:
-                    row["barcode"] = str(item.barcode).strip()
-                if cleaned_image_asset_id is not None:
-                    row["image_asset_id"] = cleaned_image_asset_id
-                if components_changed and not explicit_edges_set:
-                    dimensions_cleared = clear_bundle_edge_dimensions(row)
-                dims = dict(row.get("package_dimensions") or {})
-                if item.package_dimensions:
-                    for field, val in item.package_dimensions.model_dump(exclude_unset=True).items():
-                        dims[field] = str(val)
-                if item.weight_override and explicit_weight is not None:
-                    row["weight_override"] = True
-                    dims["weight_kg"] = str(explicit_weight)
+                if reused:
+                    if published_ids is None:
+                        published_ids = self._db.published_sku_ids_for_product(product_id)
+                    is_published = target_sku_id in published_ids
+                    if not is_published:
+                        row["name"] = item.name or str(row.get("name") or "")
+                        if item.options:
+                            row["options"] = {str(k).strip(): str(v).strip() for k, v in item.options.items() if str(k).strip()}
+                        if item.barcode is not None:
+                            row["barcode"] = str(item.barcode).strip()
+                        if cleaned_image_asset_id is not None:
+                            row["image_asset_id"] = cleaned_image_asset_id
+                        if item.package_dimensions:
+                            dims = dict(row.get("package_dimensions") or {})
+                            for field, val in item.package_dimensions.model_dump(exclude_unset=True).items():
+                                dims[field] = str(val)
+                            row["package_dimensions"] = dims
+                        if item.weight_override and explicit_weight is not None:
+                            dims = dict(row.get("package_dimensions") or {})
+                            row["weight_override"] = True
+                            dims["weight_kg"] = str(explicit_weight)
+                            row["package_dimensions"] = dims
+                    row["active"] = item.active
                 else:
-                    row.pop("weight_override", None)
-                    dims["weight_kg"] = ""
-                row["package_dimensions"] = dims
+                    row["name"] = item.name
+                    row["options"] = {str(k).strip(): str(v).strip() for k, v in item.options.items() if str(k).strip()}
+                    row["bundle_components"] = components
+                    row["active"] = item.active
+                    if item.barcode is not None:
+                        row["barcode"] = str(item.barcode).strip()
+                    if cleaned_image_asset_id is not None:
+                        row["image_asset_id"] = cleaned_image_asset_id
+                    if components_changed and not explicit_edges_set:
+                        dimensions_cleared = clear_bundle_edge_dimensions(row)
+                    dims = dict(row.get("package_dimensions") or {})
+                    if item.package_dimensions:
+                        for field, val in item.package_dimensions.model_dump(exclude_unset=True).items():
+                            dims[field] = str(val)
+                    if item.weight_override and explicit_weight is not None:
+                        row["weight_override"] = True
+                        dims["weight_kg"] = str(explicit_weight)
+                    else:
+                        row.pop("weight_override", None)
+                        dims["weight_kg"] = ""
+                    row["package_dimensions"] = dims
 
             if explicit_edges_set:
                 preserve_bundle_edges.add(target_sku_id)
             pending_meta.append({
                 "sku_id": target_sku_id,
                 "created": created,
+                "reused": reused,
                 "dimensions_cleared": dimensions_cleared,
                 "before_pricing_applied": before_pricing_map.get(target_sku_id, False),
                 "desired_selected": bool(item.selected and item.active),
@@ -2716,6 +2784,7 @@ class ProductStore:
                 "weight_kg": str((saved_fact.get("package_dimensions") or {}).get("weight_kg") or ""),
                 "total_units": bundle_total_units(saved_fact),
                 "created": meta["created"],
+                "reused": meta["reused"],
                 "dimensions_cleared": meta["dimensions_cleared"],
                 "pricing_invalidated": meta["before_pricing_applied"] and not after_pricing_applied,
                 "active": bool(saved_fact.get("active", True)),
@@ -2735,6 +2804,113 @@ class ProductStore:
             "items": result_items,
             "sku_items": saved_product.get("sku_items") or [],
             "draft_validation_errors": saved_draft.get("validation_errors") or [],
+        }, None, 200
+
+    @product_mutation("draft")
+    def delete_draft_bundle_skus(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+        """单次商品锁内删除未发布、未被其他草稿勾选引用的组合 SKU（禁止删除原子 SKU）。"""
+        try:
+            request = DraftBundleSkuDeleteRequest.model_validate(payload)
+        except ValidationError as exc:
+            msg = "; ".join(str(err.get("msg") or "参数无效") for err in exc.errors())
+            return {}, {"ok": False, "error": msg, "error_code": "BUNDLE_SKU_DELETE_INVALID"}, 400
+        existing_draft = self._db.load_draft_model(request.draft_id)
+        if not existing_draft:
+            return {}, {"ok": False, "error": "草稿不存在", "error_code": "DRAFT_NOT_FOUND"}, 404
+        product_id = str(existing_draft.get("source_product_id") or existing_draft.get("product_id") or "").strip()
+        product = self.load_product_from_index(product_id, include_drafts=True)
+        if product.get("product_id") != product_id:
+            return {}, {"ok": False, "error": "商品不存在", "error_code": "PRODUCT_NOT_FOUND"}, 404
+        if str(product.get("updated_at") or "") != request.expected_product_updated_at:
+            return {}, {"ok": False, "error": "商品资料已更新，请刷新后重试。", "error_code": "PRODUCT_CHANGED"}, 409
+        if str(existing_draft.get("updated_at") or "") != request.expected_draft_updated_at:
+            return {}, {"ok": False, "error": "草稿已更新，请刷新后重试。", "error_code": "DRAFT_CHANGED"}, 409
+
+        sku_items = deepcopy(product.get("sku_items") or [])
+        by_id = {str(row.get("id") or "").strip(): row for row in sku_items if isinstance(row, dict)}
+        target_ids = list(request.sku_ids)
+        missing = [sid for sid in target_ids if sid not in by_id]
+        if missing:
+            return {}, {
+                "ok": False,
+                "error": "指定的组合 SKU 不存在：" + "、".join(missing),
+                "error_code": "SKU_NOT_FOUND",
+            }, 404
+        non_bundle = [sid for sid in target_ids if not is_bundle_sku(by_id[sid])]
+        if non_bundle:
+            return {}, {
+                "ok": False,
+                "error": "禁止删除原始/原子 SKU，仅支持删除未发布且无引用的组合 SKU：" + "、".join(non_bundle),
+                "error_code": "BUNDLE_SKU_DELETE_FORBIDDEN",
+            }, 400
+        published_ids = self._db.published_sku_ids_for_product(product_id)
+        blocked_published = [sid for sid in target_ids if sid in published_ids]
+        if blocked_published:
+            return {}, {
+                "ok": False,
+                "error": "以下组合 SKU 已有平台发布或待确认记录，不能删除：" + "、".join(blocked_published),
+                "error_code": "BUNDLE_SKU_PUBLISHED_LOCKED",
+            }, 409
+
+        referenced: list[str] = []
+        target_set = set(target_ids)
+        for other_summary in self._db.iter_draft_records(scope="all"):
+            if str(other_summary.get("product_id") or "").strip() != product_id:
+                continue
+            other_id = str(other_summary.get("draft_id") or "").strip()
+            if not other_id or other_id == request.draft_id:
+                continue
+            other_draft = self._db.load_draft_model(other_id)
+            if not other_draft:
+                continue
+            for row in other_draft.get("sku_items") or []:
+                if not isinstance(row, dict):
+                    continue
+                sid = str(row.get("sku_id") or "").strip()
+                if sid not in target_set:
+                    continue
+                pubs = row.get("publications")
+                has_pubs = isinstance(pubs, dict) and any(bool(v) for v in pubs.values())
+                if row.get("selected") is True or has_pubs:
+                    if sid not in referenced:
+                        referenced.append(sid)
+        if referenced:
+            return {}, {
+                "ok": False,
+                "error": "以下组合 SKU 已被其他草稿勾选或引用，不能从商品主档删除，请在当前草稿取消勾选即可：" + "、".join(referenced),
+                "error_code": "BUNDLE_SKU_REFERENCED_BY_OTHER_DRAFT",
+            }, 409
+
+        remaining = [
+            row for row in sku_items
+            if str((row or {}).get("id") or "").strip() not in target_set
+        ]
+        try:
+            saved_product = self.save_product_profile(
+                {
+                    "product_id": product_id,
+                    "updated_at": product["updated_at"],
+                    "sku_items": remaining,
+                },
+                include_drafts=False,
+            )
+        except ValueError as exc:
+            message = str(exc)
+            code = "BUNDLE_SKU_PUBLISHED_LOCKED" if "已有平台发布" in message else "BUNDLE_SKU_DELETE_INVALID"
+            status_code = 409 if code == "BUNDLE_SKU_PUBLISHED_LOCKED" else 400
+            return {}, {"ok": False, "error": message, "error_code": code}, status_code
+
+        reloaded_draft = self._db.load_draft_model(request.draft_id) or {}
+        return {
+            "ok": True,
+            "product_id": product_id,
+            "draft_id": request.draft_id,
+            "deleted_count": len(target_ids),
+            "deleted_sku_ids": tuple(target_ids),
+            "product_updated_at": str(saved_product.get("updated_at") or ""),
+            "draft_updated_at": str(reloaded_draft.get("updated_at") or ""),
         }, None, 200
 
     @product_mutation("draft")

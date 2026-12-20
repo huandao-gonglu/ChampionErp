@@ -1,6 +1,6 @@
 import type { UIMessage } from 'ai'
 import type { AiTurnTiming, AiUiPart, BusinessWriteReceipt, CodeProgressSnapshot, ManualAiAction, PendingToolCall } from '@/types/aiWork'
-import { describeAiTool, describeRunCodeAction } from './aiToolLabels'
+import { describeAiTool, describeRunCodeAction, isKnownReadOnlyTool } from './aiToolLabels'
 import { splitAssistantText } from './aiThinkingPresentation'
 
 export interface MessageGroup {
@@ -11,6 +11,7 @@ export interface MessageGroup {
   timing?: AiTurnTiming
   manualAction?: ManualAiAction
   writeReceipts?: BusinessWriteReceipt[]
+  skuStrategy?: { mode: string; template_version: string; custom_note?: string }
 }
 
 /** 仅派生展示分组，不改写 SDK 消息；用户补充消息始终构成新的边界。 */
@@ -24,6 +25,7 @@ export function groupAiMessages(messages: UIMessage[]): MessageGroup[] {
       ai_turn?: AiTurnTiming
       manual_ai_action?: ManualAiAction
       business_write_receipts?: BusinessWriteReceipt[]
+      sku_strategy?: { mode: string; template_version: string; custom_note?: string }
     } | undefined
     const receipts = Array.isArray(metadata?.business_write_receipts) ? metadata.business_write_receipts : []
     if (message.role === 'user') timing = metadata?.ai_turn
@@ -42,6 +44,7 @@ export function groupAiMessages(messages: UIMessage[]): MessageGroup[] {
         messageId: message.id,
         timing,
         manualAction: metadata?.manual_ai_action,
+        ...(metadata?.sku_strategy && typeof metadata.sku_strategy === 'object' ? { skuStrategy: metadata.sku_strategy } : {}),
         ...(receipts.length ? { writeReceipts: [...receipts] } : {}),
       })
     }
@@ -234,16 +237,66 @@ export function nestedWriteReceiptsForCall(
   return writeReceipts.filter(receipt => receipt.tool_call_id.startsWith(prefix))
 }
 
-function isRecoverableIntermediateRunCodeFailure(part: AiUiPart): boolean {
-  if (aiToolName(part) !== 'run_code') return false
+const INTRINSIC_ADJUSTMENT_ERROR_CODES = new Set([
+  'BUSINESS_DATA_QUERY_INVALID',
+  'TOOL_INPUT_SCHEMA_INVALID',
+  'TOOL_OUTPUT_TOO_LARGE',
+  'CATEGORY_QUERY_INVALID',
+  'ATTRIBUTE_CANDIDATE_QUERY_INVALID',
+  'CATEGORY_SEARCH_PAGE_TOO_LARGE',
+  'PRODUCTS_INDEX_SNAPSHOT_REQUIRED',
+  'PRODUCTS_INDEX_SNAPSHOT_STALE',
+  'PRODUCTS_INDEX_POSITION_INVALID',
+  'DRAFT_QUERY_SNAPSHOT_REQUIRED',
+  'DRAFT_QUERY_SNAPSHOT_NOT_FOUND',
+])
+
+function isPermissionDenialError(output: Record<string, unknown>): boolean {
+  const error = record(output.error)
+  const code = asNonEmptyString(error.code)
+  if (code === 'TOOL_PERMISSION_DENIED') return true
+  if (code === 'BUSINESS_DATA_QUERY_INVALID' && asNonEmptyString(error.message).includes('无权')) return true
+  return false
+}
+
+/** 识别面向模型的纯查询/参数/分页自纠错误；排除权限不足、致命模型故障与未知副作用。 */
+function isIntrinsicOutputAdjustment(output: Record<string, unknown>): boolean {
+  if (outputHasUnknownOutcome(output)) return false
+  if (output.ok !== false && output.status !== 'failed') return false
+  if (isPermissionDenialError(output)) return false
+  const code = asNonEmptyString(record(output.error).code)
+  return INTRINSIC_ADJUSTMENT_ERROR_CODES.has(code)
+}
+
+/** 识别执行前或原生 ModelRetry 产生的模型纠偏诊断（脚本检查、入参 Schema 校验、读取超预算、用户插入新消息重读）。 */
+function isIntrinsicErrorTextAdjustment(toolName: string, errorText: string): boolean {
+  if (!errorText) return false
+  if (toolName === 'run_code' && /^(?:Type|Syntax) error in code:\r?\n/.test(errorText)) return true
+  if (/^TOOL_INPUT_SCHEMA_INVALID:/.test(errorText)) return true
+  if (/^\d+ validation errors?:\r?\n```json\r?\n/.test(errorText)) return true
+  if (/(?:^TOOL_OUTPUT_TOO_LARGE\b|^工具输出\s+\d+\s+字节，超过上限)[\s\S]*请缩小读取范围/.test(errorText)) return true
+  if (/^用户已提交更新。请先读取下一次模型请求中的新用户消息/.test(errorText)) return true
+  return false
+}
+
+function isRecoverableIntermediateFailure(part: AiUiPart): boolean {
   if (fatalModelErrorInfo(part) || desktopImageAction(part)) return false
   const tool = part as ToolPartView
   const output = record(tool.output)
-  if (outputHasUnknownOutcome(output)) return false
-  if (tool.state === 'output-error') {
-    if (output.ok === false || output.status === 'failed') return false
-    return /^(?:Runtime error:\r?\n|The code crashed the sandbox worker)/.test(tool.errorText || '')
+  if (outputHasUnknownOutcome(output) || isPermissionDenialError(output)) return false
+  const rawName = aiToolName(part)
+  if (rawName === 'run_code') {
+    if (tool.state === 'output-error') {
+      if (output.ok === false || output.status === 'failed') return false
+      return /^(?:Runtime error:\r?\n|The code crashed the sandbox worker)/.test(tool.errorText || '')
+    }
+    if (tool.state === 'output-available') {
+      return output.ok === false || output.status === 'failed'
+    }
+    return false
   }
+  if (!isKnownReadOnlyTool(rawName)) return false
+  if (tool.state === 'output-error') return true
   if (tool.state === 'output-available') {
     return output.ok === false || output.status === 'failed'
   }
@@ -257,11 +310,16 @@ export function aiToolStatus(part: AiUiPart, pendingKind?: PendingToolCall['kind
   if (desktopImageAction(part)) return 'desktop'
   if (outputHasUnknownOutcome(output)) return 'unknown'
   if (tool.state === 'output-denied') return 'denied'
-  if (output.ok === false || output.status === 'failed') return 'failed'
+  if (output.ok === false || output.status === 'failed') {
+    if (!fatalModelErrorInfo(part) && isIntrinsicOutputAdjustment(output)) return 'script_error'
+    return 'failed'
+  }
   if (tool.state === 'output-error') {
-    // Code Mode 原生 ModelRetry 将执行前诊断放在 errorText，没有结构化错误类别。
-    // 只识别其固定前缀；运行时错误是否已由后续步骤恢复由 presentAssistantParts 结合上下文判定。
-    if (aiToolName(part) === 'run_code' && /^(?:Type|Syntax) error in code:\r?\n/.test(tool.errorText || '')) return 'script_error'
+    // 原生 ModelRetry / 校验诊断放进 errorText，没有结构化错误类别。
+    // 只识别固定自纠格式；中途运行时错误或只读失败是否已由后续步骤恢复由 presentAssistantParts 结合上下文判定。
+    if (!fatalModelErrorInfo(part) && isIntrinsicErrorTextAdjustment(aiToolName(part), tool.errorText || '')) {
+      return 'script_error'
+    }
     return 'failed'
   }
   if (output.status === 'partial') return 'partial'
@@ -287,6 +345,8 @@ export interface DisplayPart {
   pendingKind?: PendingToolCall['kind']
   progress?: string
   statusOverride?: ToolDisplayStatus
+  /** 原生顺序中位于工具调用之前的过渡旁白，即使紧随其后的工具在实时流中被隐藏自纠也保持过程权重。 */
+  precedesTool?: boolean
 }
 
 export function displayToolStatus(entry: DisplayPart, active = false): ToolDisplayStatus {
@@ -343,11 +403,11 @@ export function presentAssistantParts(
       entry.statusOverride = 'unknown'
       return
     }
-    // 中途 run_code 运行时异常或返回的非致命失败回执（如打印变量 r1 / 校验打回后自行修正，且无未知副作用），
-    // 在后续步骤已继续执行/完成时归为内部重试调整，避免完成态残留误导性红框。
+    // 中途 run_code 运行时异常、非致命校验失败对象或纯只读查询失败（且无未知副作用），
+    // 在后续步骤已继续执行/完成时归为内部重试调整，避免实时或完成态残留误导性红框。
     if (
       baseStatuses[index] === 'failed'
-      && isRecoverableIntermediateRunCodeFailure(entry.part)
+      && isRecoverableIntermediateFailure(entry.part)
       && index < lastProgressedToolIndex
     ) {
       entry.statusOverride = 'script_error'
@@ -361,8 +421,40 @@ export function presentAssistantParts(
   }
   let lastTool = -1
   entries.forEach((entry, index) => { if (isAiToolPart(entry.part)) lastTool = index })
+  entries.forEach((entry, index) => {
+    if (entry.part.type === 'text' && index < lastTool) entry.precedesTool = true
+  })
+  // 整轮已结束却没有任何成功步骤、关注项或答复正文时，若只剩下自纠重试，保留最后一次失败以免静默吞错。
+  if (!live && lastProgressedToolIndex === -1 && !receiptActions.length && !fatalReceiptAlerts.length) {
+    const hasResponse = entries.some((entry, index) => {
+      const { part } = entry
+      if (part.type === 'file' || part.type === 'source-url' || part.type === 'source-document') return true
+      return part.type === 'text' && index >= lastTool && hasVisibleOrFoldableText(part, false)
+    })
+    const hasAttentionTool = entries.some(entry => (
+      isAiToolPart(entry.part) && toolNeedsAttention(displayToolStatus(entry, false))
+    ))
+    if (!hasResponse && !hasAttentionTool) {
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index]
+        if (isAiToolPart(entry.part) && displayToolStatus(entry, false) === 'script_error') {
+          entry.statusOverride = 'failed'
+          break
+        }
+      }
+    }
+  }
+  const isHiddenInLiveTimeline = (entry: DisplayPart): boolean => (
+    isAiToolPart(entry.part)
+    && displayToolStatus(entry, live) === 'script_error'
+    && !fatalModelErrorInfo(entry.part)
+    && !desktopImageAction(entry.part)
+  )
   const timeline = [
-    ...entries.filter(({ part }, index) => hasVisibleOrFoldableText(part, index < lastTool)),
+    ...entries.filter((entry, index) => (
+      !isHiddenInLiveTimeline(entry)
+      && hasVisibleOrFoldableText(entry.part, index < lastTool)
+    )),
     ...receiptActions,
     ...fatalReceiptAlerts,
   ]

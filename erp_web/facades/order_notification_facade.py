@@ -14,7 +14,6 @@ from erp_web.services.order_query_service import OrderQueryService
 from erp_web.services.order_center_query_service import OrderCenterQueryService
 from erp_web.schemas.platform_query_capabilities import PlatformOrdersQueryRequest
 from erp_web.services.order_progress_sync_service import sync_order_progress
-from erp_web.stores.order_notification_migration import import_historical_notifications
 from erp_web.stores.order_notification_store import OrderNotificationStore
 
 
@@ -22,7 +21,6 @@ def create_order_notification_service(context, *, start_worker=True):
     store = OrderNotificationStore(
         context.paths.data_dir / "order-notifications.sqlite3"
     )
-    import_historical_notifications(store, context.paths.db_path)
     def refresh_progress(order_id, checkpoint):
         return sync_order_progress(context.order_procurement, context.fulfillment,
                                    lambda: alibaba_runtime_config(context.config),

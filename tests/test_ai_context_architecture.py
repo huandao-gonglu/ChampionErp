@@ -663,6 +663,7 @@ def test_write_capability_outputs_exclude_unbounded_aggregates() -> None:
 
 def test_save_receipts_do_not_use_unbounded_dict_resource() -> None:
     from erp_web.schemas.draft_pricing import DraftPricingResult
+    from erp_web.schemas.product_facts import DraftBundleSkuDeleteResult
     from erp_web.schemas.product_write_capabilities import (
         DraftDuplicateResult,
         DraftSkuSelectionUpdateResult,
@@ -674,6 +675,7 @@ def test_save_receipts_do_not_use_unbounded_dict_resource() -> None:
     for model in (
         DraftDuplicateResult,
         DraftSkuSelectionUpdateResult,
+        DraftBundleSkuDeleteResult,
         ProductSaveResult,
         DraftSaveResult,
         ProductProfilePatchResult,
@@ -714,6 +716,7 @@ def test_generic_object_saves_not_in_global_task_allowlist() -> None:
         "product_profile_patch",
         "draft_duplicate",
         "draft_sku_selection_update",
+        "draft_bundle_sku_delete",
         "product_sku_facts_update",
         "draft_package_estimates_confirm",
         "draft_pricing_apply",
@@ -722,6 +725,30 @@ def test_generic_object_saves_not_in_global_task_allowlist() -> None:
         assert focused in _WRITE_CAPABILITIES, (
             f"focused write {focused} 必须进入 Global Task allowlist"
         )
+
+
+def test_sku_strategy_and_bundle_simulation_keep_domain_boundaries():
+    """经营策略与组合试算遵守单一数据目录、独立存储库及高影响删除审批边界。"""
+    from erp_web.ai_capability_composition import APPLICATION_CAPABILITY_CATALOG, GLOBAL_CHAT_CAPABILITIES, _WRITE_CAPABILITIES
+    from erp_web.business_query_composition import BUSINESS_QUERIES
+    from erp_web.business_query_inventory import APP_CONFIG_READS
+
+    assert APP_CONFIG_READS["ai_sku_strategy_default"] == "settings.sku_strategy"
+    query_names = {q.name for q in BUSINESS_QUERIES.definitions}
+    assert {"settings.sku_strategy", "draft.bundle_simulations"} <= query_names
+
+    sim_tool = APPLICATION_CAPABILITY_CATALOG.tools["draft_bundle_pricing_simulate"].definition
+    assert sim_tool.name in GLOBAL_CHAT_CAPABILITIES
+    assert sim_tool.side_effect == "none"
+
+    del_tool = APPLICATION_CAPABILITY_CATALOG.tools["draft_bundle_sku_delete"].definition
+    assert del_tool.name in _WRITE_CAPABILITIES
+    assert del_tool.side_effect == "write" and del_tool.approval_required
+
+    store_targets = {target for _, target in imported_targets([ROOT / "erp_web/stores/bundle_simulation_store.py"])}
+    assert not any(t.startswith(("pydantic_ai", "openai", "httpx", "requests")) for t in store_targets)
+    assert "bundle_simulations" not in (ROOT / "erp_web/db.py").read_text(encoding="utf-8")
+    assert "get_context" not in (ROOT / "erp_web/runtime_units/draft_pricing_capabilities.py").read_text(encoding="utf-8")
 
 
 # -- 模型上下文投影与 Provider 协议所有权守卫（修复计划第 15 节） ------------

@@ -168,6 +168,7 @@ class AppContext:
         self._fulfillment = None
         self._yandex_logistics = None
         self._pricing_cache = None
+        self._bundle_simulations = None
         self._conversation_titles = None
         self._image_batches = None
         self._desktop_connections = None
@@ -277,6 +278,18 @@ class AppContext:
 
                     self._pricing_cache = PricingCache()
         return self._pricing_cache
+
+    @property
+    def bundle_simulations(self):
+        if self._bundle_simulations is None:
+            with self._lazy_lock:
+                if self._bundle_simulations is None:
+                    from erp_web.stores.bundle_simulation_store import BundleSimulationStore
+
+                    self._bundle_simulations = BundleSimulationStore(
+                        self.paths.data_dir / "bundle-simulations.sqlite3"
+                    )
+        return self._bundle_simulations
 
     @property
     def conversation_titles(self):
@@ -724,8 +737,6 @@ def bind_context(context: AppContext):
 def build_default_context() -> AppContext:
     """Build the context from the repository layout (current APP_DIR logic)."""
     paths = AppPaths.from_app_dir(_DEFAULT_APP_DIR)
-    if (paths.app_dir / "migration-incomplete").exists():
-        raise RuntimeError("业务数据迁移尚未完成，请检查迁移报告后再启动。")
     return AppContext(paths=paths, db=ErpDatabase(paths.db_path))
 
 

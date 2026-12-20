@@ -110,7 +110,7 @@ function isLiveProcessEntry(entry: DisplayPart, recentIndex: number): boolean {
   if (isStandaloneLiveCard(entry)) return false
   if (isAiToolPart(entry.part)) return true
   const timelineIndex = liveSplit.value.earlier.length + recentIndex
-  if (entry.part.type === 'text') return timelineIndex < liveLastToolIndex.value
+  if (entry.part.type === 'text') return Boolean(entry.precedesTool) || timelineIndex < liveLastToolIndex.value
   return entry.part.type !== 'file' && entry.part.type !== 'source-url' && entry.part.type !== 'source-document'
 }
 function liveEntryWrapperClass(entry: DisplayPart, recentIndex: number): string {

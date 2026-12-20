@@ -22,6 +22,8 @@ from erp_web.schemas.product_facts import (
     DraftBundleSkuBatchItemResult,
     DraftBundleSkuBatchSaveRequest,
     DraftBundleSkuBatchSaveResult,
+    DraftBundleSkuDeleteRequest,
+    DraftBundleSkuDeleteResult,
     DraftBundleSkuSaveRequest,
     DraftBundleSkuSaveResult,
     ProductSkuFactsUpdateRequest,
@@ -58,6 +60,10 @@ class ProductDraftWriteStore(Protocol):
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
     def save_draft_bundle_skus(
+        self, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
+
+    def delete_draft_bundle_skus(
         self, payload: dict[str, Any]
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
@@ -106,7 +112,11 @@ class ProductDraftWriteStore(Protocol):
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
     def update_draft_sku_selection(
-        self, draft_id: str, selected_sku_ids: list[str],
+        self,
+        draft_id: str,
+        selected_sku_ids: list[str],
+        *,
+        expected_draft_updated_at: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]: ...
 
     def update_product_sku_facts(
@@ -837,6 +847,74 @@ def draft_bundle_sku_save_batch(
     })
 
 
+def _bundle_sku_delete_approval_snapshot(
+    request: DraftBundleSkuDeleteRequest,
+    scope: ProductWriteCapabilityScope,
+) -> ToolApprovalSnapshot:
+    """服务端生成的组合 SKU 删除审批快照（高影响，ask/auto 均需人工确认）。"""
+    ids = _normalized_ids(request.sku_ids)
+    draft_res, draft_err, _ = scope.products.load_draft_content(
+        request.draft_id, include_product_drafts=False,
+    )
+    draft = draft_res.get("draft") if draft_err is None and isinstance(draft_res, dict) else {}
+    product = draft_res.get("product") if draft_err is None and isinstance(draft_res, dict) else {}
+    preview = "、".join(ids[:5])
+    more = f"（另有 {len(ids) - 5} 个）" if len(ids) > 5 else ""
+    return ToolApprovalSnapshot(
+        summary=f"删除 {len(ids)} 个未发布且无引用的组合 SKU：{preview}{more}",
+        approval_tier="high_impact",
+        canonical_payload={
+            "draft_id": request.draft_id,
+            "sku_ids": ids,
+            "expected_product_updated_at": request.expected_product_updated_at,
+            "expected_draft_updated_at": request.expected_draft_updated_at,
+            "product_updated_at": _text((product or {}).get("updated_at")),
+            "draft_updated_at": _text((draft or {}).get("updated_at")),
+        },
+    )
+
+
+@ai_tool(
+    name="draft_bundle_sku_delete",
+    description=(
+        "删除商品主档中未发布、且未被其他草稿勾选引用的组合 SKU（用于撤销或恢复原样）。"
+        "严禁删除原始/原子 SKU；需传 draft_id、expected_product_updated_at、expected_draft_updated_at 与 sku_ids，"
+        "高影响操作须经人工确认（ask/auto 均需审批，full 自动批准）。"
+    ),
+    permission="product.write",
+    side_effect="write",
+    approval_required=True,
+    approval_snapshot=_bundle_sku_delete_approval_snapshot,
+    idempotency="required",
+    idempotency_keys=("operation_key",),
+    recovery_policy="manual",
+    version="1",
+)
+def draft_bundle_sku_delete(
+    request: DraftBundleSkuDeleteRequest,
+    scope: Annotated[ProductWriteCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> DraftBundleSkuDeleteResult:
+    execution.bounded_timeout_seconds()
+    snapshot = _bundle_sku_delete_approval_snapshot(request, scope)
+    verify_execution_approval(
+        execution,
+        snapshot=snapshot,
+        capability_name="draft_bundle_sku_delete",
+        capability_version="1",
+        stale_code="BUNDLE_SKU_DELETE_APPROVAL_STALE",
+    )
+    result, error, _ = scope.products.delete_draft_bundle_skus(request.model_dump())
+    if error is not None:
+        raise BusinessCapabilityError(
+            str(error.get("error_code") or "BUNDLE_SKU_DELETE_FAILED"),
+            str(error.get("error") or "删除组合 SKU 失败"),
+        )
+    return DraftBundleSkuDeleteResult.model_validate({
+        key: result[key] for key in DraftBundleSkuDeleteResult.model_fields
+    })
+
+
 @ai_tool(
     name="product_duplicate",
     description=(
@@ -880,6 +958,7 @@ PRODUCT_WRITE_AI_CAPABILITIES = (
     product_sku_facts_update,
     draft_bundle_sku_save,
     draft_bundle_sku_save_batch,
+    draft_bundle_sku_delete,
 )
 
 DRAFT_WRITE_AI_CAPABILITIES = (
@@ -902,6 +981,7 @@ __all__ = [
     "ProductWriteCapabilityScope",
     "draft_bundle_sku_save",
     "draft_bundle_sku_save_batch",
+    "draft_bundle_sku_delete",
     "draft_delete",
     "draft_read",
     "draft_save",

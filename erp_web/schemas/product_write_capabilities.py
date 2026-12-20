@@ -231,12 +231,16 @@ class DraftDuplicateResult(BaseModel):
     draft_id: str
     product_id: str
     platform: str
+    updated_at: str = Field(default="", max_length=64)
 
 
 class DraftSkuSelectionUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
+    expected_draft_updated_at: Annotated[
+        TrimmedText, StringConstraints(min_length=1, max_length=64)
+    ] = Field(description="当前草稿的 updated_at 版本号；版本不符时拒绝写入以防覆盖并发编辑。")
     selected_sku_ids: Annotated[
         tuple[Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)], ...],
         Field(max_length=100),

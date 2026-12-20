@@ -289,6 +289,10 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         disposition="excluded", reason="仅受信 UI 可设置工具审批偏好，模型不能自行授权。",
     ),
     AiCapabilityCoverageEntry(
+        method="POST", path="/api/ai/sku-strategy-default", business_domain="配置基础设施",
+        disposition="excluded", reason="仅对话框 UI 可保存当前账号的默认经营策略偏好，模型不能自行修改默认策略。",
+    ),
+    AiCapabilityCoverageEntry(
         method="POST", path="/api/ai/chat-preferences", business_domain="配置基础设施",
         disposition="excluded", reason="仅对话界面命令行切换全局 AI 模型与思考深度偏好，不作为模型业务工具。",
     ),

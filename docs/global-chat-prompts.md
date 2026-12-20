@@ -13,6 +13,7 @@
 | business | [global_chat.json](../erp_web/assets/prompts/global_chat.json) | 目标、授权、更正、补查、何时澄清、批量验收 | DRAFT-005、007、008、009，CHAT-002、003 |
 | execution | execution.md | 发现工具、分页、直接调用与可选脚本、重试、审批和提问方式 | QUERY-001 至 006，DRAFT-002、004 |
 | system | [systemAgents.md](../erp_web/assets/systemAgents.md) 与 context.md | 公共引言、配置和历史事实、附图与长期偏好 | PRICE-001、002，PREF-001、002 |
+| system | sku_strategy.md | 二元清洗、经营策略、组合模拟核价与安全落地边界 | [test_ai_sku_strategy.py](../tests/test_ai_sku_strategy.py) |
 | system | drafts.md | 完整准备、发布边界、核价依赖和预检 | DRAFT-001 至 006，PRICE-001 |
 | system | attributes.md | 类目、公共与 SKU 属性、库存和变体复核 | ATTR-001、002，DRAFT-003、004 |
 | system | packaging.md | 只读、来源、允许填写的事实、何时估算 | PKG-001 至 005、007、008、011 |

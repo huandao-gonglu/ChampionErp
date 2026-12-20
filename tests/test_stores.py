@@ -222,7 +222,8 @@ def test_library_list_and_editor_skip_unrelated_data(monkeypatch) -> None:
     assert row["product_id"] == saved["product_id"] and row["title"] == saved["source"]["title"]
     assert "product_json" not in row and "drafts" not in row
     detail, status = load_product_payload({"editor_only": True, "product_file_path": row["product_file_path"]})
-    assert status == 200 and set(detail) == {"ok", "product", "imagePool"}
+    assert status == 200 and set(detail) == {"ok", "product", "publishedSkuIds", "imagePool"}
+    assert detail["publishedSkuIds"] == []
     assert detail["product"]["product_id"] == saved["product_id"]
 
 

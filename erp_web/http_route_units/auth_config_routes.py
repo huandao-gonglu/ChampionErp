@@ -8,6 +8,7 @@ from erp_web.schemas.requests import validate_request_payload
 from .common import JsonRequestHandler
 from ..facades import auth_config_facade
 from ..facades import ai_approval_facade
+from ..facades import ai_sku_strategy_facade
 
 
 PostHandler = Callable[[JsonRequestHandler], None]
@@ -36,6 +37,12 @@ def handle_ai_approval_mode_save(handler: JsonRequestHandler) -> None:
     _send(handler, ai_approval_facade.save_approval_mode_payload(
         validate_request_payload(handler.read_body(), endpoint=handler.path),
         approval_token=_approval_token(handler),
+    ))
+
+
+def handle_ai_sku_strategy_default_save(handler: JsonRequestHandler) -> None:
+    _send(handler, ai_sku_strategy_facade.save_sku_strategy_default_payload(
+        validate_request_payload(handler.read_body(), endpoint=handler.path),
     ))
 
 
@@ -207,6 +214,7 @@ POST_HANDLERS: dict[str, PostHandler] = {
     "/api/system-settings/user-agents": handle_user_agents_save,
     "/api/system-settings/forbidden-categories/import": handle_forbidden_categories_import,
     "/api/ai/approval-mode": handle_ai_approval_mode_save,
+    "/api/ai/sku-strategy-default": handle_ai_sku_strategy_default_save,
     "/api/ai/chat-preferences": handle_ai_chat_preferences_save,
     "/api/system-settings": handle_system_settings_save,
     "/api/system-settings/watermark-preview": handle_watermark_preview,

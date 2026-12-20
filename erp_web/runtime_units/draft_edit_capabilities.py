@@ -55,6 +55,7 @@ def draft_duplicate(
         draft_id=draft["draft_id"],
         product_id=draft["product_id"],
         platform=draft["platform"],
+        updated_at=str(draft.get("updated_at") or ""),
     )
 
 
@@ -62,7 +63,8 @@ def draft_duplicate(
     name="draft_sku_selection_update",
     description=(
         "设置指定草稿最终勾选的完整 SKU ID 集合，未列出的取消勾选，空列表表示全不选。"
-        "先用 draft_read 确认 SKU ID；只修改这份草稿的发布选择，不删除商品 SKU、不修改其他草稿。"
+        "先用 draft_read 确认 SKU ID 和草稿 updated_at，并传 expected_draft_updated_at 做版本校验（版本冲突时拒绝写入以免覆盖并发编辑）。"
+        "只修改这份草稿的发布选择，不删除商品 SKU、不修改其他草稿。"
         "可在复制草稿后仅选择一个 SKU 或任意分组，以形成独立刊登。返回最新 updated_at，后续同草稿写入请沿用该版本。"
     ),
     permission="draft.write",
@@ -71,7 +73,7 @@ def draft_duplicate(
     idempotency="required",
     idempotency_keys=("operation_key",),
     recovery_policy="idempotent",
-    version="1",
+    version="2",
 )
 def draft_sku_selection_update(
     request: DraftSkuSelectionUpdateRequest,
@@ -80,7 +82,9 @@ def draft_sku_selection_update(
 ) -> DraftSkuSelectionUpdateResult:
     del execution
     result = _require_result(scope.products.update_draft_sku_selection(
-        request.draft_id, list(request.selected_sku_ids),
+        request.draft_id,
+        list(request.selected_sku_ids),
+        expected_draft_updated_at=request.expected_draft_updated_at,
     ))
     return DraftSkuSelectionUpdateResult(
         draft_id=request.draft_id,

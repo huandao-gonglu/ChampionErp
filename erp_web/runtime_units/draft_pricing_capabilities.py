@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 from typing import Annotated, Any
 
+from erp_web.runtime_units.bundle_pricing_simulation import simulate_bundle_pricing
 from erp_web.runtime_units.draft_pricing import (
     DraftPricingStore,
     apply_draft_pricing_batch,
@@ -10,6 +11,10 @@ from erp_web.runtime_units.draft_pricing import (
     price_drafts_batch,
 )
 from erp_web.schemas.ai_trace import AiExecutionContext
+from erp_web.schemas.bundle_simulation import (
+    DraftBundlePricingSimulateRequest,
+    DraftBundlePricingSimulateResult,
+)
 from erp_web.schemas.draft_pricing import (
     DraftPricingBatchApplyRequest,
     DraftPricingBatchItemResult,
@@ -22,11 +27,18 @@ from erp_web.schemas.draft_pricing import (
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.product_model.sku_model import PACKAGE_FIELDS
+from erp_web.stores.bundle_simulation_store import BundleSimulationStore
 
 
 @dataclass(frozen=True)
 class DraftPricingCapabilityScope:
     products: DraftPricingStore
+
+
+@dataclass(frozen=True)
+class BundleSimulationCapabilityScope:
+    products: DraftPricingStore
+    simulations: BundleSimulationStore
 
 
 _MISSING_PACKAGE_GUIDANCE = (
@@ -167,15 +179,45 @@ def draft_pricing_apply_batch(
     return pricing_batch_summary(apply_draft_pricing_batch(request, product_store=scope.products))
 
 
+@ai_tool(
+    name="draft_bundle_pricing_simulate",
+    description=(
+        "在内存副本上对同商品候选方案（已有 SKU、原厂多件装或未创建的虚拟组合 SKU，1～50 个）批量模拟核价。"
+        "复用正式核价引擎并保存只读试算记录（不创建 SKU、不改草稿、不覆盖正式报价、不触发审批）。"
+        "支持传入 comparable_units 统一换算可比单位（如 3 包×10 张传 30，互补套装按完整套数传 1）；"
+        "支持传入 target_category_ids 在草稿尚未选类目或对比单品/套装类目时临时指定末级 category_id 查官方佣金（不修改草稿）；"
+        "支持 temp_package 临时估算区间（区间跨档时返回上下端点与 ranking_sensitive_candidate_ids）；"
+        "计划在 Yandex 同卡保留 2 个及以上 SKU 时，须传入 co_publish_groups 按统一选仓重算，确保与正式核价一致。"
+        "结果可通过 business_data_read 读取 draft.bundle_simulations 查看；仅在候选入选后才调用 draft_bundle_sku_save_batch 创建。"
+    ),
+    permission="pricing.read",
+    side_effect="none",
+    recovery_policy="retry_safe",
+    version="1",
+)
+def draft_bundle_pricing_simulate(
+    request: DraftBundlePricingSimulateRequest,
+    scope: Annotated[BundleSimulationCapabilityScope, Injected()],
+) -> DraftBundlePricingSimulateResult:
+    return simulate_bundle_pricing(
+        request,
+        product_store=scope.products,
+        simulation_store=scope.simulations,
+    )
+
+
 DRAFT_PRICING_AI_CAPABILITIES = (
     draft_pricing_preview,
     draft_pricing_preview_batch,
+    draft_bundle_pricing_simulate,
     draft_pricing_apply,
     draft_pricing_apply_batch,
 )
 __all__ = [
+    "BundleSimulationCapabilityScope",
     "DraftPricingCapabilityScope",
     "DRAFT_PRICING_AI_CAPABILITIES",
+    "draft_bundle_pricing_simulate",
     "draft_pricing_preview",
     "draft_pricing_preview_batch",
     "draft_pricing_apply",

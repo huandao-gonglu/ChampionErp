@@ -9,6 +9,10 @@ from uuid import uuid4
 from pydantic_ai import RunCancelled
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 
+from erp_web.schemas.ai_sku_strategy import (
+    AI_SKU_STRATEGY_TEMPLATE_VERSION,
+    normalize_ai_sku_strategy_default,
+)
 from erp_web.schemas.chat_conversations import is_global_id, reply_root
 from erp_web.services.ai_agent_factory import AiAgentExecutionError
 from erp_web.services.ai_run_cancellation import bind_cancellation_token
@@ -150,8 +154,19 @@ class ChatConversationService:
     def accept_text(self, conversation_id: str, message_id: str, text: str):
         if not text.strip() or len(text) > MAX_USER_TEXT_CHARS:
             raise ChatConversationError(400, "AI_CHAT_MESSAGE_INVALID", "请输入不超过 32000 字符的文字。")
+        try:
+            default_strategy = normalize_ai_sku_strategy_default(
+                self.chat_service.app_config.get("ai_sku_strategy_default")
+            )
+        except ValueError:
+            default_strategy = {"mode": "as_is", "custom_note": ""}
+        strategy_meta = {**default_strategy, "template_version": AI_SKU_STRATEGY_TEMPLATE_VERSION}
         with self.run_registry.input_guard():
-            self.accept_input(conversation_id, message_id, [ModelRequest(parts=[UserPromptPart(text)])])
+            self.accept_input(
+                conversation_id,
+                message_id,
+                [ModelRequest(parts=[UserPromptPart(text)], metadata={"sku_strategy": strategy_meta})],
+            )
             return self.prepare_accepted(conversation_id, message_id)
 
     def prepare_accepted(self, conversation_id, message_id):

@@ -15,13 +15,6 @@
   const VERSION_LABEL = EXTENSION_VERSION ? `v${EXTENSION_VERSION}` : "";
 
   const state = {
-    connectionMode: "desktop",
-    erpConnected: false,
-    erpPaired: false,
-    erpAuthenticated: false,
-    desktopAppName: "gongluErp",
-    desktopPort: 0,
-    erpUser: null,
     importedOfferIds: new Set(),
     importedUrls: new Set(),
     inboxTotal: 0,
@@ -37,7 +30,7 @@
     },
     favorites: [],
     activeTab: "current", // current | favorites
-    collapsed: false,
+    initiallyCollapsed: false,
     dimImported: false,
     detailPreview: null,
     detailLastResult: null,
@@ -50,6 +43,7 @@
 
   let hostEl = null;
   let shadowRoot = null;
+  let renderConnection;
 
   function isDetailPage() {
     return Parser.is1688DetailPage(window.location.href);
@@ -127,7 +121,7 @@
         DIM_IMPORTED_STORAGE_KEY,
       ]);
       if (typeof stored[COLLAPSED_STORAGE_KEY] === "boolean") {
-        state.collapsed = stored[COLLAPSED_STORAGE_KEY];
+        state.initiallyCollapsed = stored[COLLAPSED_STORAGE_KEY];
       }
       if (typeof stored[DIM_IMPORTED_STORAGE_KEY] === "boolean") {
         state.dimImported = stored[DIM_IMPORTED_STORAGE_KEY];
@@ -791,13 +785,7 @@
   async function syncErpContext(forceRefresh = false) {
     const res = await sendBackground({ action: "GET_CONTEXT", forceRefresh });
     if (!res || !res.ok) return;
-    state.connectionMode = res.mode || res.settings?.connectionMode || "desktop";
-    state.erpConnected = Boolean(res.session?.reachable);
-    state.erpPaired = res.session?.paired !== false;
-    state.erpAuthenticated = Boolean(res.session?.authenticated);
-    state.desktopAppName = res.desktop?.appName || "gongluErp";
-    state.desktopPort = Number(res.desktop?.port || 0);
-    state.erpUser = res.session?.user || null;
+    renderConnection(res);
     state.todayImported = Number(res.today?.imported || 0);
     if (res.imported?.ok) {
       state.importedOfferIds = new Set((res.imported.offerIds || []).map(String));
@@ -805,7 +793,7 @@
       state.inboxTotal = Number(res.imported.total || 0);
       state.alibabaCount = Number(res.imported.alibabaCount || state.importedOfferIds.size);
     }
-    renderHeaderAndStats();
+    renderStats();
     refreshAllCardBadges();
     if (isDetailPage()) renderDetailView();
   }
@@ -853,7 +841,7 @@
     state.favorites = next;
     await chrome.storage.local.set({ [FAVORITES_STORAGE_KEY]: next });
     renderOzonRefBox();
-    renderHeaderAndStats();
+    renderStats();
     if (state.activeTab === "favorites") renderFavoritesView();
   }
 
@@ -967,7 +955,7 @@
       }
     } finally {
       state.collectingOfferIds.delete(offerId);
-      renderHeaderAndStats();
+      renderStats();
       renderDetailView();
     }
   }
@@ -1099,7 +1087,7 @@
       state.detailPreview = Parser.extract1688ContextPreview(html, window.location.href, document.title);
       renderModeLayout();
       renderDetailView();
-      renderHeaderAndStats();
+      renderStats();
       return;
     }
 
@@ -1115,7 +1103,7 @@
         state.cardRecords.delete(offerId);
       }
     }
-    renderHeaderAndStats();
+    renderStats();
   }
 
   function scheduleScan() {
@@ -1132,7 +1120,7 @@
     hostEl = document.createElement("div");
     hostEl.setAttribute("data-champion-1688-host", "1");
     hostEl.style.cssText = "position:fixed;top:116px;right:14px;z-index:2147483640;";
-    shadowRoot = hostEl.attachShadow({ mode: "open" });
+    shadowRoot = hostEl.attachShadow({ mode: "closed" });
 
     shadowRoot.innerHTML = `
       <style>
@@ -1180,7 +1168,7 @@
         .ce-fab-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--ce-primary-500); }
 
         .ce-panel {
-          width: min(320px, 100vw - 28px);
+          width: min(344px, 100vw - 28px);
           max-height: calc(100vh - 136px);
           display: flex;
           flex-direction: column;
@@ -1268,7 +1256,7 @@
         }
         .ce-tabs {
           display: grid;
-          grid-template-columns: 1fr 1fr;
+          grid-template-columns: 1fr 1.2fr 1fr;
           gap: 3px;
           background: var(--ce-surface-page);
           border: 1px solid var(--ce-border);
@@ -1276,20 +1264,18 @@
           border-radius: 6px;
         }
         .ce-tabs button {
+          min-width: 0;
+          overflow-wrap: anywhere;
           border: none;
           background: transparent;
           color: var(--ce-text-muted);
           font-size: 11.5px;
           font-weight: 600;
-          padding: 5px 6px;
+          padding: 5px 2px;
           border-radius: 4px;
           cursor: pointer;
         }
-        .ce-tabs button.active {
-          background: var(--ce-surface-card);
-          color: var(--ce-primary-700);
-          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-        }
+
         .ce-body {
           flex: 1 1 auto;
           min-height: 0;
@@ -1422,6 +1408,7 @@
         @media (prefers-reduced-motion: reduce) {
           *, *::before, *::after { transition: none !important; animation: none !important; }
         }
+        ${window.ChampionPanel.styles}
       </style>
 
       <button type="button" id="ce1688-fab" class="ce-fab" title="${escapeHtml(VERSION_LABEL ? `gongluErp 采集 ${VERSION_LABEL}` : "gongluErp 采集")}">
@@ -1438,22 +1425,22 @@
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">gongluErp · 1688 采集</span>
           </div>
           <div class="ce-head-actions">
-            <button type="button" id="ce1688-open-lib" class="ce-btn" style="padding:3px 7px;font-size:11px;">采集箱</button>
-            <button type="button" id="ce1688-collapse" class="ce-btn" style="padding:3px 7px;font-size:11px;">收起</button>
+            <button type="button" class="ce-library ce-btn" style="padding:3px 7px;font-size:11px;">采集箱</button>
+            <button type="button" class="ce-collapse ce-btn" style="padding:3px 7px;font-size:11px;">收起</button>
           </div>
         </div>
 
         <div class="ce-top">
-          <div class="ce-status">
-            <span id="ce1688-status" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">连接 gongluErp 中...</span>
-            <span class="ce-status-right">
-              <button type="button" id="ce1688-pair" class="ce-btn primary" style="display:none;padding:2px 7px;font-size:10.5px;">一键配对</button>
-              ${VERSION_LABEL ? `<span id="ce1688-ext-version" class="ce-ver-badge" title="当前插件版本">${escapeHtml(VERSION_LABEL)}</span>` : ""}
-            </span>
-          </div>
           <div class="ce-tabs">
             <button type="button" id="ce1688-tab-current" class="active">当前页采集</button>
             <button type="button" id="ce1688-tab-favs">Ozon 收藏 (<span id="ce1688-fav-count">0</span>)</button>
+          </div>
+          <div class="ce-status">
+            <button type="button" class="ce-connection" title="连接与设置">正在连接 gongluErp…</button>
+            <span class="ce-status-right">
+              <button type="button" class="ce-pair ce-btn primary" style="display:none;padding:2px 7px;font-size:10.5px;">一键配对</button>
+              ${VERSION_LABEL ? `<span id="ce1688-ext-version" class="ce-ver-badge" title="当前插件版本">${escapeHtml(VERSION_LABEL)}</span>` : ""}
+            </span>
           </div>
         </div>
 
@@ -1483,19 +1470,19 @@
     `;
 
     document.documentElement.appendChild(hostEl);
+    renderConnection = window.ChampionPanel.mount({
+      root: shadowRoot,
+      site: "1688",
+      collapsed: state.initiallyCollapsed,
+      storageKey: COLLAPSED_STORAGE_KEY,
+      refresh: syncErpContext,
+      send: sendBackground,
+      toast: showToast,
+    });
     bindEvents();
-    applyCollapsed();
     renderModeLayout();
     renderOzonRefBox();
-    renderHeaderAndStats();
-  }
-
-  function applyCollapsed() {
-    if (!shadowRoot) return;
-    const panel = shadowRoot.getElementById("ce1688-panel");
-    const fab = shadowRoot.getElementById("ce1688-fab");
-    if (panel) panel.classList.toggle("collapsed", state.collapsed);
-    if (fab) fab.classList.toggle("visible", state.collapsed);
+    renderStats();
   }
 
   function renderModeLayout() {
@@ -1741,42 +1728,8 @@
     }
   }
 
-  function renderHeaderAndStats() {
+  function renderStats() {
     if (!shadowRoot) return;
-    const dot = shadowRoot.getElementById("ce1688-dot");
-    const statusEl = shadowRoot.getElementById("ce1688-status");
-    const pairBtn = shadowRoot.getElementById("ce1688-pair");
-    if (dot && statusEl) {
-      if (pairBtn) pairBtn.style.display = "none";
-      if (state.connectionMode === "desktop") {
-        if (!state.erpConnected) {
-          dot.className = "ce-dot";
-          statusEl.textContent = "未检测到桌面端（点图标可切直连）";
-        } else if (!state.erpPaired) {
-          dot.className = "ce-dot warn";
-          statusEl.textContent = `发现 ${state.desktopAppName}`;
-          if (pairBtn) pairBtn.style.display = "inline-block";
-        } else if (!state.erpAuthenticated) {
-          dot.className = "ce-dot warn";
-          statusEl.textContent = `请在 ${state.desktopAppName} 桌面登录`;
-        } else {
-          dot.className = "ce-dot ok";
-          const name = state.erpUser?.display_name || state.erpUser?.email || "已就绪";
-          statusEl.textContent = `桌面免登录 · ${name}`;
-        }
-      } else if (!state.erpConnected) {
-        dot.className = "ce-dot";
-        statusEl.textContent = "直连未连通（点图标检查）";
-      } else if (!state.erpAuthenticated) {
-        dot.className = "ce-dot warn";
-        statusEl.textContent = "直连已通，待登录";
-      } else {
-        dot.className = "ce-dot ok";
-        const name = state.erpUser?.display_name || state.erpUser?.email || "已登录";
-        statusEl.textContent = `直连就绪 · ${name}`;
-      }
-    }
-
     const setText = (id, val) => {
       const el = shadowRoot.getElementById(id);
       if (el) el.textContent = String(val);
@@ -1795,19 +1748,6 @@
   }
 
   function bindEvents() {
-    shadowRoot.getElementById("ce1688-collapse").addEventListener("click", () => {
-      state.collapsed = true;
-      chrome.storage.local.set({ [COLLAPSED_STORAGE_KEY]: true }).catch(() => {});
-      applyCollapsed();
-    });
-    shadowRoot.getElementById("ce1688-fab").addEventListener("click", () => {
-      state.collapsed = false;
-      chrome.storage.local.set({ [COLLAPSED_STORAGE_KEY]: false }).catch(() => {});
-      applyCollapsed();
-    });
-    shadowRoot.getElementById("ce1688-open-lib").addEventListener("click", () => {
-      sendBackground({ action: "OPEN_ERP_LIBRARY" });
-    });
     shadowRoot.getElementById("ce1688-tab-current").addEventListener("click", () => {
       state.activeTab = "current";
       renderModeLayout();
@@ -1819,24 +1759,6 @@
       renderOzonRefBox();
       renderFavoritesView();
     });
-    const pairBtn = shadowRoot.getElementById("ce1688-pair");
-    if (pairBtn) {
-      pairBtn.addEventListener("click", async () => {
-        pairBtn.disabled = true;
-        showToast(`请在 ${state.desktopAppName} 桌面弹窗中点击「允许连接」...`, "info");
-        try {
-          const res = await sendBackground({ action: "PAIR_DESKTOP", port: state.desktopPort });
-          if (res?.ok) {
-            await syncErpContext(true);
-            showToast("配对成功！后续无需在插件中登录。", "success");
-          } else {
-            showToast(res?.error || "配对失败或已取消", "warn");
-          }
-        } finally {
-          pairBtn.disabled = false;
-        }
-      });
-    }
     const dimCb = shadowRoot.getElementById("ce1688-dim-imported");
     if (dimCb) {
       dimCb.addEventListener("change", () => {
@@ -1891,17 +1813,8 @@
           ? changes[FAVORITES_STORAGE_KEY].newValue
           : [];
         renderOzonRefBox();
-        renderHeaderAndStats();
+        renderStats();
         if (state.activeTab === "favorites") renderFavoritesView();
-      }
-    });
-
-    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (message?.action === "TOGGLE_PANEL") {
-        state.collapsed = !state.collapsed;
-        chrome.storage.local.set({ [COLLAPSED_STORAGE_KEY]: state.collapsed }).catch(() => {});
-        applyCollapsed();
-        sendResponse({ ok: true, collapsed: state.collapsed });
       }
     });
   }

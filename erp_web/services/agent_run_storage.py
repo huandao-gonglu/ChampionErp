@@ -16,6 +16,7 @@ from pydantic_ai.models import ModelRequestContext
 
 from erp_web.stores.agent_call_store import AgentCallStore
 from erp_web.schemas.ai_page_context import page_context_instructions
+from erp_web.schemas.ai_sku_strategy import sku_strategy_instructions
 from erp_web.schemas.ai_approval import AiToolApprovalMode
 from erp_web.services.ai_run_cancellation import check_cancellation
 from erp_web.services.manual_ai_action import manual_action_with_progress, read_manual_ai_action
@@ -90,6 +91,8 @@ class AgentRunStorage:
         self.target_draft_ids: tuple[str, ...] = store.selected_drafts(conversation_id)
         self.web_input = False
         self.page_context = None
+        self.sku_strategy: dict[str, Any] | None = None
+        self._strategy_locked = False
         self.immediate_context = []
         for message in history:
             metadata = message.metadata or {}
@@ -97,10 +100,13 @@ class AgentRunStorage:
                 self.web_input = bool(metadata.get("web_input"))
             if "page_context" in metadata:
                 self.page_context = metadata["page_context"]
+            if "sku_strategy" in metadata and "answer_to" not in metadata and isinstance(metadata["sku_strategy"], dict):
+                self.sku_strategy = metadata["sku_strategy"]
             if "immediate_context" in metadata:
                 self.immediate_context = metadata["immediate_context"]
 
     def resume_deferred(self, requests) -> None:
+        self._strategy_locked = True
         self.resuming_tools = frozenset(call.tool_name for call in (*requests.approvals, *requests.calls))
         # 只有继续原有 Deferred 操作才恢复来源。新运行仅接受本轮收件箱提供的来源。
         last_input = next(((m.metadata or {}) for m in reversed(self.history) if (m.metadata or {}).get("user_message_id")), {})
@@ -135,8 +141,13 @@ class AgentRunStorage:
         # 避免模型在网页端跳过图片工具直接拒绝处理。
         other_model_limits = (reason for use_case, reason in availability["blocked_use_cases"].items()
                               if use_case != "image.translate")
-        return "\n".join(filter(None, (background, action_context, page_context_instructions(self.page_context),
-                                      *other_model_limits)))
+        return "\n".join(filter(None, (
+            background,
+            action_context,
+            page_context_instructions(self.page_context),
+            sku_strategy_instructions(self.sku_strategy),
+            *other_model_limits,
+        )))
 
     def code_failure_instructions(self, messages: list) -> str:
         """脚本异常时提示复用已有结果，有写入时附实际回执。"""
@@ -199,14 +210,26 @@ class AgentRunStorage:
                 for message in messages:
                     message.run_id = ctx.run_id
                     message.conversation_id = self.conversation_id
-                    self.page_context = (message.metadata or {}).get("page_context")
-                    self.web_input = bool((message.metadata or {}).get("web_input"))
-                    background = (message.metadata or {}).get("immediate_context")
+                    orig_meta = message.metadata or {}
+                    self.page_context = orig_meta.get("page_context")
+                    self.web_input = bool(orig_meta.get("web_input"))
+                    strategy = orig_meta.get("sku_strategy")
+                    answer_to = orig_meta.get("answer_to")
+                    applied_strategy = False
+                    if isinstance(strategy, dict) and not answer_to and not self._strategy_locked:
+                        self.sku_strategy = strategy
+                        self._strategy_locked = True
+                        applied_strategy = True
+                    background = orig_meta.get("immediate_context")
                     if background is not None:
                         self.immediate_context = background
                     message.metadata = {"user_message_id": row["message_id"], "page_context": self.page_context}
                     if self.web_input:
                         message.metadata["web_input"] = True
+                    if applied_strategy:
+                        message.metadata["sku_strategy"] = strategy
+                    if answer_to:
+                        message.metadata["answer_to"] = answer_to
                     if background:
                         message.metadata["immediate_context"] = background
                 # 在模型节点开始前更新页面背景，用户消息由原生队列注入和编码。

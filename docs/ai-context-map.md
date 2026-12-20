@@ -222,7 +222,7 @@ Yandex 新核价保留实际筛选与整组选仓依据；历史缺失依据不�
 借用该连接在后台执行；`DesktopConnections.call` 在委派范围内只放行 `canvas.check` / `canvas.edit` / 只读 `canvas.accounts` / `collect.read`，
 授权写入、CLI 与本机配置仍须桌面本机发起。页面可用性在 `delegated_use_cases` 中声明（仅 Canvas 的 `image.translate`），
 前端 `modelRequiresDesktop` 据此直接提交；没有或多台在线桌面时走桌面交接（AI 工具经 `waiting_desktop` 自动唤起桌面等待，失败才返回 AI）。审批恢复与
-`/api/image-processing/continue` 不使用代执行。回归见 `tests/test_desktop_split.py` 与 `tests/test_chat_image_processing.py`。
+`/api/image-processing/continue` 不使用代执行。回归见 `tests/test_desktop_runtime_boundary.py` 与 `tests/test_chat_image_processing.py`。
 
 Gemini Canvas 作为内置固定不可删模型（`gemini_canvas_browser`，`canvas_managed=True`，自动匹配跳过，需显式绑定到 `image.translate`）展示于「授权配置 → AI 模型」左侧列表；支持在设置卡中直接选择图片模型（默认且当前实测可用 `gemini-3.1-flash-image-preview`，并支持自定义模型名）与思考深度（`thinking_level`：留空默认启用推荐的 `high` 视觉自检，或显式选 `high` / `minimal`），由 `erp_shared/browser_ai.py` 声明能力目录并经 `ai_model_config.public_ai_config` 下发，`LocalConfig.model()` 作为业务字段保留且不影响 `local_config_fingerprint`；桌面端执行 `canvas.edit` 时默认传 `responseModalities=["IMAGE"]` 与 `maxOutputTokens=32768`，按需写入 `imageConfig.aspectRatio` 与 `thinkingConfig.thinkingLevel`，偶发 `MAX_TOKENS` / `STOP` 无图时原地静默兜底重试 1 次，失败态仍经 `DesktopReply.trace` 透传并落盘到批次失败项。其修图项目地址（`canvas_url`）由管理员在「系统设置 → 企业共享配置」（`/api/admin/settings`）统一维护并经根库 `ConfigStore.gemini_canvas_url()` 下发，桌面端 `LocalConfig.model()` 经 `erp_shared.browser_ai.normalize_canvas_url` 白名单校验后生效（不破坏用户本机代理的 `local_config_fingerprint`）。Electron `embedded-browser.cjs` 按 ERP 账号哈希持久化多 Google 账号分区与元数据（兼容承接旧 `canvas` 分区，写回加锁重读防并发覆盖，配置文件损坏/不可读时拒绝覆盖原文件，支持原子 `only_if_exists`、邮箱去重延迟清理在用旧分区与空闲保活 5 分钟），桌面端提供 `canvas.accounts` / `canvas.account.login` / `canvas.account.logout` / `canvas.account.toggle` 与后端 `/api/ai-config/canvas/account-{login,logout,toggle}`；登录态校验提取 Google 邮箱与名称，取消登录先核对 Python 侧在途/抢占/独占槽位与 Electron 侧任务未占用再彻底清空对应分区存储；多启用账号默认回落 `canvas` 会话，单账号上限 2 路、总护栏 8 路并经 `AdaptiveAccountPool` 做阶梯退避与 AIMD 缩放；多账号首轮预检并行且不弹窗，准备失败的账号在剩余时间内按顺序各重开一次隐藏页面。只在没有可用账号且确需验证时允许一次交互。停用、受限及限流中的账号不纳入恢复。账号登录与修图通道分别展示，登录待验证的账号在后续预检中可重新核验。`preview_cached` 由 Electron 依据空闲预览页实时派生，不写入账号档案。详见 [Gemini Canvas 修图](gemini-canvas-image-edit.md)。`owner_hash` 变化时自动清空常驻执行器内上一个 ERP 账号的限流与热页缓存；Canvas 请求过滤 `thought` 中间图并在单图模式收敛至最后一张有效终图，同时提取轻量执行追踪（`actual_model_version`、`thought_summary`、`thought_image_count`、`has_thought_signature`、`usage`、`attempts`/`retried_reasons`），兼容中英文共享应用确认弹窗、HTTP 401 非 JSON 自动重登与 `AbortSignal.timeout`。网页端只读展示在线桌面账号摘要，任何配置/账号操作均经 `launchDesktop` 唤起桌面端。
 
@@ -246,7 +246,6 @@ Browser/CLI Provider 与后端 Canvas 适配器按现有桌面绑定规则执行
 `scripts/build_desktop_runtime.py` 和 `scripts/desktop_runtime.spec` 构建本机执行器。
 `requirements-desktop-build.txt` 引用运行依赖 `requirements-desktop.txt` 并指定打包工具。
 桌面构建和服务器部署共用 `scripts/install_release_dependencies.py` 安装各自的 Python 依赖并复用本机 wheel 缓存。
-`scripts/migrate_desktop_business.py` 提供先备份的离线一次性迁移与关联检查，浏览器资料留在本机。
 统一发布等待由 `scripts/release.py` → `deploy/release_server.py` 协调，服务端入口为
 `erp_web/release_guard.py`。新增能启动业务工作的入口须在领取前检查准入；已接工作的异步分支须在提交到线程或队列前登记，
 直到真实工作返回。排队和线程交接期间同样受保护。可恢复的外部确认由原领域服务处理，平台待确认状态本身不占用发布等待。
@@ -357,8 +356,7 @@ Browser/CLI Provider 与后端 Canvas 适配器按现有桌面绑定规则执行
 ## SQLite 数据库版本边界
 
 - `erp_web/db.py` 是当前结构与版本门禁的唯一 owner，当前 `SCHEMA_VERSION=18`。仅真正空库自动建表，已有库须完整匹配 v18。运行时不补列、不删表、不升级。
-- `scripts/migrate_research_v18.py --app-dir <业务根目录>` 离线检查根库和 `users/*/erp.sqlite3`。对已知 v15、v16、v17 结构先做 SQLite 一致性备份，再补齐必要的列表派生列及在线商品结构，删除调研候选表、任务表及所属索引，校验 v18 签名。已无调研对象的完整过渡版 v17 仍会备份并升版。既有调研数据只保留在备份中。
-- `scripts/migrate_online_products.py` 与 `scripts/migrate_online_operations.py` 分别保留 v15、v16 单库入口，共用上述离线迁移。旧桌面业务迁入只升级目标副本。发布时的停服、自动回滚和手工恢复见[服务器部署](server-deployment.md#业务主库升级到-v18)。
+- `scripts/migrate_research_v18.py --app-dir <业务根目录>` 离线检查根库和 `users/*/erp.sqlite3`。对已知 v15、v16、v17 结构先做 SQLite 一致性备份，再补齐必要的列表派生列及在线商品结构，删除调研候选表、任务表及所属索引，校验 v18 签名。已无调研对象的完整过渡版 v17 仍会备份并升版。既有调研数据只保留在备份中。发布时的停服、自动回滚和手工恢复见[服务器部署](server-deployment.md#业务主库升级到-v18)。
 - `upc_pool.json` 是已购买 UPC 的显式资产导入，不属于 schema 迁移。
 - 结构拒绝信息列出多余、缺失或定义不一致的对象，不再把同版本结构差异误报为版本过旧。
 
@@ -509,7 +507,6 @@ Browser/CLI Provider 与后端 Canvas 适配器按现有桌面绑定规则执行
   不伪造 publication，不修改 `ProductStore` 的归属。
 - `marketplaces/online_buyer_links.py` 纯函数提取平台买家链接，规范化为 `BuyerLink`，随列表/详情返回。
   Yandex 使用 B2C `showcaseUrls`，Mercado 使用站点子刊登 `permalink`；不猜测缺失地址。
-  `scripts/backfill_online_buyer_links.py` 补齐当前账号存量链接，只更新导航元数据，保留业务版本及同步时间。
 - `product_model/online_operation_model.py` 是回执语义与冲突范围的纯逻辑 owner，Service 和 Store 共用。
   Yandex 库存/隐藏接口的 `OK`、Mercado 同步成功回执记为 `confirmed`（本次操作已完成），不占用商品；
   Mercado 传统 PUT 允许空对象，User Products 按目标身份和逐项 `success/errors` 判断。Yandex 价格/内容审核及 Mercado `task_id`
@@ -1065,7 +1062,7 @@ Direct 边界仅在异常确实来自此终态的 Pydantic OpenAI adapter、API 
 - `erp_web/schemas/category.py`：规范化候选（含双语 `name_zh/path_zh`）、搜索结果、匹配结果 shape，以及
   Agent Service 与领域工具共同使用的请求级 `CategoryCandidateLedger`（支持 `record_prefetched` 与 `mark_forbidden`）；
   `normalize_category_attribute_definition` 为带单位属性暴露 `unit_options/default_unit`。
-- `tests/test_category_searchers.py`、`tests/test_ozon_category_api.py`、`tests/test_category_match_v2_refactor.py`：平台对象选择、SQLite FTS5 检索、L1/L2/L3 本地化、1+N 批量匹配、错误分类和 Ozon 复合键/游标分页测试。
+- `tests/test_category_search.py`、`tests/test_ozon_category_api.py`、`tests/test_category_match_pipeline.py`：平台对象选择、SQLite FTS5 检索、L1/L2/L3 本地化、1+N 批量匹配、错误分类和 Ozon 复合键/游标分页测试。
 
 `erp_web/runtime_units/category_query_capabilities.py::category_search`（v3）为通用 AI 查询入口，
 接收 `product_type` 与 `keywords` 列表，合并查询固定语言的通用名和补充词，复用
@@ -1416,10 +1413,6 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   RUR），只作用于最终 payload 与发现归一化，不是币种来源。
 - 商品 payload 的读取兼容保留在归一化边界；旧数字售价和无指纹核价只标记
   失效，不自动猜币种；这是商品 payload 兼容，不是 SQLite 旧版本运行时迁移。
-- `erp_web/stores/store_currency_migration.py`：发布币种事实源切换的一次性内容迁移
-  （幂等）：Ozon 旧合同币种迁移为 locked+ready 并删除 `contract_currency`；Yandex /
-  Mercado Libre 的静态推断重置为 unresolved；静态 JSON 剥离派生币种字段并按授权状态
-  迁移 `account_site_id`。
 
 ## 商品与草稿
 
@@ -1451,7 +1444,8 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
   本次只增加业务工具和范围校验，不新增 Agent loop、恢复协议或审批状态机。
   已核对本地 `pydantic-ai-slim==2.43.0` 与官方 Function Tools / Toolsets 文档。
 
-- 同商品组合 SKU 打包出售：纯校验与派生逻辑位于 `product_model/bundle_model.py`（`bundle_components: [{sku_id, quantity}]`、总件数 `>= 2`、禁止嵌套/自引用/重复，按子 SKU 确定性派生 `cost_cny`/`weight_kg`/`supplier_stock`/`battery`/`liquid`，支持 `weight_override`），沿用 `product.sku_items` JSON 存储，不改动 `PRODUCT_SCHEMA_VERSION` 与 `ErpDatabase` 的数据库结构。草稿内经 `POST /api/drafts/bundle-sku` → `product_facade` → `ProductStore.save_draft_bundle_sku` 与 AI 写工具 `draft_bundle_sku_save` / 批量工具 `draft_bundle_sku_save_batch`（经 `ProductStore.save_draft_bundle_skus` 在单次商品锁内原子批量校验与落盘最多 100 个组合 SKU，均位于 `runtime_units/product_write_capabilities.py`）原地新增/编辑，支持可选 `image_asset_id`（缺省留空以保留套装缺图合成流程，显式传入时校验图片池归属），不丢失未保存草稿改动；任一草稿存在非空 `publications` 后锁定 `bundle_components`（`db.py::published_sku_ids_for_product` 改用 SQLite `json_each` 零整稿反序列化提取），未发布组合调整构成且未传新三边时自动清空旧长宽高与 `package_estimates`。`ProductStore` 的 `save_product`/`save_product_profile`/`save_draft_content`/`update_product_sku_facts`/`update_draft_sku_selection` 内部按需传 `include_drafts=False` 消除无关草稿重读；`merge_model.py::_canonical_pricing_mapping` 修复重复递归，`normalize_platform_draft` 跳过拷贝被覆盖草稿，`source_facts.py::invalidate_source_changes` 支持未受影响时零拷贝短路；`image_pool_core.py::enrich_image_pool_item_dimensions` 同时识别持久化的 `width`/`height` 避免重复 `PIL.Image.open`；`sku_model.py::compact_persisted_exchange_rates` 在核价落库及 `db.py::_draft_storage_payload` 写盘边界裁剪 `pricing.exchange_rates` 中的 `raw` 与无关币种，保留核价来源、时间、覆盖及所涉币种汇率。
+- 同商品组合 SKU 打包出售：纯校验与派生逻辑位于 `product_model/bundle_model.py`（`bundle_components: [{sku_id, quantity}]`、总件数 `>= 2`、禁止嵌套/自引用/重复，按子 SKU 确定性派生 `cost_cny`/`weight_kg`/`supplier_stock`/`battery`/`liquid`，支持 `weight_override`），沿用 `product.sku_items` JSON 存储，不改动 `PRODUCT_SCHEMA_VERSION` 与 `ErpDatabase` 的数据库结构。草稿内经 `POST /api/drafts/bundle-sku` → `product_facade` → `ProductStore.save_draft_bundle_sku` 与 AI 写工具 `draft_bundle_sku_save` / 批量工具 `draft_bundle_sku_save_batch`（经 `ProductStore.save_draft_bundle_skus` 在单次商品锁内原子批量校验与落盘最多 100 个组合 SKU，均位于 `runtime_units/product_write_capabilities.py`）原地新增/编辑；新建请求按 `bundle_components_equal`（忽略子件顺序）自动复用商品主档已有等价组合 SKU 并返回 `reused`，同批重复构成直接拒绝；组合 SKU 在 `new_draft_sku_rows` 及 `DraftSkuPanel.vue` 自动补行时默认 `selected=false` 防止跨草稿误带入；`draft_bundle_sku_delete`（高影响，`approval_required=True`、`approval_tier="high_impact"`）支持审批删除未发布且未被其他草稿勾选引用的组合 SKU（严禁删原子 SKU）；`draft_sku_selection_update` 强制要求 `expected_draft_updated_at` 并在锁内 CAS 校验（409 `DRAFT_CHANGED`）。支持可选 `image_asset_id`（缺省留空以保留套装缺图合成流程，显式传入时校验图片池归属），不丢失未保存草稿改动；任一草稿存在非空 `publications` 后锁定 `bundle_components`（`db.py::published_sku_ids_for_product` 改用 SQLite `json_each` 零整稿反序列化提取），未发布组合调整构成且未传新三边时自动清空旧长宽高与 `package_estimates`。`ProductStore` 的 `save_product`/`save_product_profile`/`save_draft_content`/`update_product_sku_facts`/`update_draft_sku_selection` 内部按需传 `include_drafts=False` 消除无关草稿重读；`merge_model.py::_canonical_pricing_mapping` 修复重复递归，`normalize_platform_draft` 跳过拷贝被覆盖草稿，`source_facts.py::invalidate_source_changes` 支持未受影响时零拷贝短路；`image_pool_core.py::enrich_image_pool_item_dimensions` 同时识别持久化的 `width`/`height` 避免重复 `PIL.Image.open`；`sku_model.py::compact_persisted_exchange_rates` 在核价落库及 `db.py::_draft_storage_payload` 写盘边界裁剪 `pricing.exchange_rates` 中的 `raw` 与无关币种，保留核价来源、时间、覆盖及所涉币种汇率。
+- 组合方案批量模拟核价与 AI 经营策略：`schemas/ai_sku_strategy.py` 定义四档策略（`as_is`/`value_first`/`profit_first`/`custom`）与版本化模板 `v1`（独立于 `ask/auto/full` 审批模式）；账号默认策略存 `app_config.ai_sku_strategy_default`（受 `config_store.py`/`auth_config_facade.py` 保护，经 `POST /api/ai/sku-strategy-default` 保存，统一查询 `settings.sku_strategy`）；前端 `AiSkuStrategySelect.vue` 挂载于 `AiChatComposer.vue`，发送新任务消息时随 `ModelRequest.metadata["sku_strategy"]` 写入原生历史，`answer_to` 及审批恢复不覆盖，`AgentRunStorage.context_instructions()` 按发起消息动态注入策略指令（不改写 `UserPromptPart.content`）。批量试算经 `runtime_units/bundle_pricing_simulation.py` → `draft_bundle_pricing_simulate`（经独立的必填 `BundleSimulationCapabilityScope` 注入 `products`/`simulations`，复用 `services/pricing_basis.py`、`draft_pricing._prepare`/`_build_estimate_plan`/`PricingSession.for_simulation().calculate_many`（合并高/低端点批查并短期复用 `PricingCache.simulation_receipts`，汇率并发拉取经 `ExchangeRateService._fetch_lock` 单飞）、逐候选独立选仓与 `co_publish_groups` 同卡统一 `unify_yandex_warehouse` 重算；支持只读 `target_category_ids` 临时类目覆盖、未核实采集净重不阻断显式 `temp_package.weight_kg` 试算，且区分 `crosses_tier` 跨渠道/仓与 `estimate_needs_review` 同档价差待核实），结果独立持久化至 `stores/bundle_simulation_store.py`（`bundle-simulations.sqlite3`，不触碰 `erp.sqlite3`），页面与 AI 经统一查询 `draft.bundle_simulations`（`services/bundle_simulation_data.py`）读取并实时判定 `stale`（含 `draft_pricing_basis_fingerprint` 核价条件变更）。
 - 组合 SKU 生图与文案：保持 1 SKU = 1 图；`ImageStylePreset` 与 `ImageSetPlan` 新增 `allow_main_image_text: bool = False`（内置预设默认关闭），`MAX_SYNTHESIZED_SKU_REFERENCES` 升至 `6`，`image_translate_service.select_source_images` 保持调用方 `image_ids` 顺序；`image_set_service.py` 按有序子 SKU 参考图生成组合 SKU 图并在 dedup 键附加 `|bundle:{sig}`，`image_preset_service.py` 适配 `allow_main_image_text`（关闭时纯实物展示全部子件及数量，开启时允许简洁目标语言组合/件数标注）；`copy_service.py` 对 `is_bundle=true` 的组合 SKU 隔离人工手填 `sku.name`（仅传 `sku_id`/`is_bundle`/`total_units`/`bundle_items` 及已填 `attributes_by_target` 平台属性，经 `CategoryCatalog.cached_attribute_labels` 本地缓存解析属性名且零远端请求）并注入 `SKU selection mix`（`bundle_only` / `mixed_single_and_bundle`）；`schemas/copy.py::LocalizedCopyOutput` 新增仅给运营查看的中文 `warnings`（落库至 `draft.copy_warnings`，前端 `DraftEditorPanel.vue` 黄条展示与 `draft_read`/批量回执透出，永不进入平台发布报文）及 Yandex/Ozon 多 SKU（≥2）逐项 `sku_titles`（落库至 `draft.sku_items[].title`，经 `apply_copy_payload_to_draft` 统一落盘，留空回退公共 `draft.title`）；`sku_publish_projection.py::sku_context` 与 `sku_model.py::single_sku_publish_draft` 在 Yandex/Ozon 替换单 SKU 标题前先显式冻结公共 `grouping.name`，防止 Ozon `_ozon_attributes` 重读 `draft.title` 导致拆卡，`publish_validation.py` 对 Yandex/Ozon 补齐 120 字符 `TITLE_TOO_LONG` 预检；前端 `BundleSkuDialog.vue` 勾选/改量自动派生默认组合名（手动修改后停止联动，支持「重置为自动名称」）。
 - 组合 SKU 核价、尺寸估算与发布：`draft_pricing.py` / `pricing_service.py` 在 `calculation_basis["bundle_basis"]` 记录组合构成并参与报价指纹；`yandex_pricing_selection.py` 输出分仓诊断 `excluded_sku_ids` 与 `displaced_skus`；`draft_package_estimates_propose` 支持普通与组合 SKU 传 `allow_overwrite=true` 纠正已有尺寸（或原子 SKU 已有毛重）并记录 `previous_dimensions` 供审批对比；`ozon_export_pricing.py` 按子件聚合组合成本/电液并修正 `restock` → `resell` 校验；`publish_validation.py` / `publish_validation_session.py` 按 `(platform, account_id)` 隔离 `local_sku_conflict`（复用 `online_product_service.account_identity`），`sku_publish_adapter.py` 新增 `BUNDLE_COMPONENT_INACTIVE` / `BUNDLE_BARCODE_DUPLICATE` / `BUNDLE_WEIGHT_BELOW_COMPONENTS` / `BUNDLE_UNIT_COUNT_MISMATCH` 预检项（缺失子件时直接记录 `BUNDLE_COMPONENT_INACTIVE` 并跳过该 SKU 叶子校验）；`sku_publish_projection.py::sku_context` 投影组合 SKU 时保留所引用子 SKU 主档事实（`single_draft.sku_items` 仍仅含当前组合 SKU），确保叶子适配器重调 `normalize_product_fields` 时支持仅选组合 SKU 独立预检与发布。前端 `OnlineProductsPanel.vue` 将 `kind === 'group'` 展示文案统一为「合卡商品」以区别于组合 SKU。
 
@@ -1691,7 +1685,7 @@ SKU 新草稿默认选品由 `sku_model.new_draft_sku_rows` 定义：全部启�
 - 已核对安装的 Pydantic AI 2.43.0 与[原生工具准备](https://ai.pydantic.dev/tools-advanced/#agent-wide-dynamic-tools)、[Deferred Tools](https://ai.pydantic.dev/deferred-tools/) 文档。直接使用原生 `PrepareTools` 管理额度/收尾时间、`RunContext.enqueue` 注入用户消息，以及原生 Deferred 审批/恢复；无需另建授权 Agent、消息历史协议或状态机。
 - `product_sku_facts_update` 是 SKU 来源资料写入口，声明在 `runtime_units/product_write_capabilities.py`，契约在 `schemas/product_facts.py`，写入由 `ProductStore.update_product_sku_facts` 持锁执行。请求明确商品 ID、商品版本及逐 SKU 差异；`product_read` 返回对应版本和 SKU 事实。整批校验后更新商品，所有引用草稿读取同一事实。未知 SKU、重复 SKU、过期版本及非法数值均在保存前拒绝。旧 `draft_sku_package_update` 已删除。
 - `product_model/source_facts.py` 定义来源归属、Schema 4 → 5 迁移与受影响草稿失效；`db.py` 在商品保存事务内更新全部引用草稿（包括非最新副本）。`scripts/migrate_product_source_facts.py` 提供只读预览和带完整备份的事务清理。商品非空值优先，空值只接受一致草稿值，冲突副本删除；旧商品级采购成本保留为待确认参考，不分配到 SKU。历史报价依据、发布及订单快照不重写。
-- `ProductSkuEditor.vue` 承担来源资料及批量编辑；草稿 SKU 和核价缺资料入口定位商品编辑器。刷新同步商品上下文，来源变化使旧报价失效；只发生来源与校验元数据变化时保留未保存的草稿内容和费用。回归见 `tests/test_product_source_facts.py`、`tests/test_product_facts_native.py` 及前端相关组件测试。
+- `ProductSkuEditor.vue` 承担来源资料及批量编辑；草稿 SKU 和核价缺资料入口定位商品编辑器。刷新同步商品上下文，来源变化使旧报价失效；只发生来源与校验元数据变化时保留未保存的草稿内容和费用。回归见 `tests/test_product_source_facts.py`、`tests/test_native_agent_integration.py` 及前端相关组件测试。
 - `draft_sku_attributes_update` 仅写平台类目属性，不能写包装字段。通用 `draft_save` 仍为 internal，不为包装编辑重新开放整对象保存。
 
 ### 属性事实边界
@@ -1746,7 +1740,7 @@ SKU 新草稿默认选品由 `sku_model.new_draft_sku_rows` 定义：全部启�
 - HTTP 唯一入口：`erp_web/http_route_units/order_routes.py`，覆盖 Mercado Libre/Ozon/Yandex 回调和 `/api/orders` 本地查询及明确用户命令。
 - 领域装配：`erp_web/facades/order_notification_facade.py`。平台差异集中在 `runtime_units/order_notifications.py` 与 `runtime_units/orders_{mercadolibre,ozon,yandex}.py`。
 - 后台处理：`erp_web/services/order_notification_service.py`，领域任务领取、平台隔离和回调重试；不参与 Agent 生命周期。导航进入订单中心时检查自动同步；`useOrderCenterEntrySync` 只监听实际导航进入，初次挂载、焦点恢复、详情参数变化和本地轮询不触发。后端订单库 `settings` 按平台账号原子保存自动同步尝试时间，间隔由系统设置指定（默认及最低 5 小时），失败也计入且跨窗口/重启生效；手动同步不受该间隔限制。主动同步失败不自动重试，历史重试和过期执行记录转为失败；后台不再创建定期对账任务，旧 `sync_schedule` 表不再读取。
-- 持久化：`erp_web/stores/order_notification_store.py`，独立订单库中的收件箱、快照、租约和未读提醒；`order_notification_migration.py` 仅执行主库历史通知的幂等导入。
+- 持久化：`erp_web/stores/order_notification_store.py`，独立订单库中的收件箱、快照、租约和未读提醒。
 - 共享契约：`erp_web/schemas/orders.py`。AI `platform_orders_query` 与界面读取同一份本地快照，不触发同步远端查询，不获取回调凭据。
 - 店铺范围：`OrderNotificationService.shops/accounts` 从本地订单领域库读取当前授权店铺；`schemas/orders.py::account_pairs/account_in_scope` 展开并校验精确身份。Yandex 后台同步与在线商品共用 `marketplaces/yandex_http.py::fetch_yandex_shop_names`，按企业及凭据指纹保存完整目录、每批最多 50 个 campaign 查询，订单与交货批次保留实际 campaign。Yandex 同步持久化 `OrderSnapshot.created_at`（平台 `creationDate`）；窗口外本地未终态订单由 `orders_yandex.py::YandexOrderAdapter.read_tracked` 按 `created_at` 分 30 天窗最多 50 单合批回查（无 `created_at` 旧单按最早已知时间锚点最多回溯 6 个 30 天窗口），回调由 `read_order` 复用本地已知 `created_at`。平台同步任务沿用既有身份；页面默认全部店铺，`shop` 仅限定读取与计数，不更改发布配置。采购、回调、履约、收货仓、面单和聊天共用该范围；采购来源按实际店铺身份匹配。回归入口为 `tests/test_order_multishop.py`。
 - 金额：`orders_yandex.py::normalize_yandex_amount` 负责订单及 SKU 行的十进制金额归一化，`OrderAmountBreakdown` 保留付款、补贴和积分抵扣。`OrderAmountDetails.vue` 明确商品金额与旧付款快照的口径，不将其标成净到账；明细按平台行小计展示，不再乘数量。
@@ -1784,7 +1778,7 @@ SKU 新草稿默认选品由 `sku_model.new_draft_sku_rows` 定义：全部启�
 - `services/fulfillment_packages.py::parcel_payloads` 只验证包裹自身完整性和运单唯一性，并生成 `package_of=1` 的 `package_list`；`num` 是包裹实际商品件数。`delivery_packages` 处理主图托管。采购来源选填，多来源可写入说明，不拼造单值采购单号。
 - 多个参与报单的运单仍须在所选真实仓库服务中指定 `consolidation_service_id`；仓库打包锁定、账号归属、创建未知结果与远端防重边界保留。
 - `facades/order_procurement_facade.py` 负责装配；`services/order_procurement_service.py` 负责唯一来源匹配、人工确认和详情契约；`schemas/order_procurement.py` 与 `stores/order_procurement_store.py` 管理订单级采购单、来源版本和请求幂等。自动采购仍精确校验供应商 SKU、冻结金额与地址，并阻止未决请求重复下单。
-- 运行时只读写新结构。`scripts/import_order_center_data.py` 为一次性离线导入：按销售订单、平台与采购单号合并旧记录，按运单合并旧包裹，重映射自动采购回执；保留源库和核对报告。参见 [履约说明](crossborder-fulfillment.md) 的导入步骤。回归入口：`test_order_center_import.py`、`test_fulfillment_packages.py`、`OrderParcelModel.test.ts`。
+- 运行时只读写新结构（历史一次性离线导入脚本已退役）。回归入口：`test_fulfillment_packages.py`、`OrderParcelModel.test.ts`。
 
 - `runtime_units/order_source_bindings.py` 从冻结发布任务提取关联；`publish_bus.py` 在发布终态持久保存，采购服务仅在首次启用时一次性回填历史任务（由 `procurement_meta.publish_jobs_backfilled_v1` 标记），不再每次启动全表扫描 `publish_jobs`。采集箱美化展示规格文案不阻断底层 `(offer_id, sku_id, spec_id)` 自动采购身份。
 - 商品 SKU 持有脱离 `draft_id` 的稳定统一货号 `master_sku`（[sku_model.py](../erp_web/product_model/sku_model.py)），新草稿跨平台默认继承同一 `master_sku`（同平台复制草稿时追加副本后缀防撞 SKU）；采集箱删除商品（`remove_product_from_library`）在存在关联草稿时仅将商品移出采集箱（`in_library=false`），不再触发 `ON DELETE CASCADE` 误删草稿与图片，待关联草稿全部删除且无发布记录后自动回收孤儿主档。

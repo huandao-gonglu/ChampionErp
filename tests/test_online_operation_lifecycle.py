@@ -1,17 +1,13 @@
 """平台受理与商品占用分离；覆盖历史回执、真实异步任务和并发写入。"""
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
 
-from erp_web.db import ErpDatabase, _current_schema_signature, _schema_signature
 from erp_web.runtime_units.online_product_capabilities import _call
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.stores.online_product_store import OnlineConflict
-from scripts.migrate_online_operations import migrate
-from scripts.migrate_research_v18 import V16_SCHEMA_SQL
 from tests.test_online_products import setup_online, price_request, expire  # noqa: F401
 
 
@@ -169,45 +165,3 @@ def test_ai_conflict_keeps_blocking_job_identity(setup_online):
         _call(service.change, price_request(service))
     assert error.value.code == "ONLINE_CONFLICT"
     assert error.value.details == {"conflict_job_id": job["id"]}
-
-
-def test_v16_migration_keeps_all_rows_and_backup_and_limits_execution_index(tmp_path):
-    path = tmp_path / "previous.sqlite3"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(V16_SCHEMA_SQL)
-        conn.execute("PRAGMA user_version=16")
-        conn.execute("INSERT INTO store_auth(platform,credentials_json) VALUES('ozon',?)", ('{"client_id":"保留账号"}',))
-        conn.execute("""INSERT INTO online_jobs(id,platform,account_id,operation,target_id,status,idempotency_key,
-            request_json,result_json,dispatched,created_at,updated_at) VALUES
-            ('old','yandex','shop','stock','sku','submitted','original-key','{}','{"receipt":{"status":"OK"}}',1,'old','old')""")
-        original = conn.execute("SELECT * FROM online_jobs").fetchall()
-    backup = migrate(path)
-    assert backup.stat().st_mode & 0o777 == 0o600
-    with sqlite3.connect(backup) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
-        assert conn.execute("SELECT * FROM online_jobs").fetchall() == original
-    ErpDatabase(path)
-    with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 18
-        assert _schema_signature(conn) == _current_schema_signature()
-        assert conn.execute("SELECT * FROM online_jobs").fetchall() == original
-        assert conn.execute("SELECT credentials_json FROM store_auth").fetchone()[0] == '{"client_id":"保留账号"}'
-        conn.execute("""INSERT INTO online_jobs SELECT 'new',platform,account_id,operation,target_id,'queued','new-key',
-            request_json,'{}','',0,0,created_at,updated_at FROM online_jobs WHERE id='old'""")
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute("""INSERT INTO online_jobs SELECT 'duplicate',platform,account_id,operation,target_id,'running','other-key',
-                request_json,'{}','',0,0,created_at,updated_at FROM online_jobs WHERE id='old'""")
-    with pytest.raises(ValueError):
-        migrate(path)
-
-
-def test_v16_migration_rejects_unrecognized_schema_without_touching_data(tmp_path):
-    path = tmp_path / "other.sqlite3"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(V16_SCHEMA_SQL)
-        conn.execute("PRAGMA user_version=16")
-        conn.execute("CREATE TABLE unknown_table(id TEXT)")
-    before = path.read_bytes()
-    with pytest.raises(ValueError, match="结构完整"):
-        migrate(path)
-    assert path.read_bytes() == before and not list(tmp_path.glob('*.bak'))

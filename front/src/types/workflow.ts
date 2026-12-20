@@ -5,6 +5,7 @@ export {
   API_SCHEMA_VERSION,
   PRODUCT_SCHEMA_VERSION,
   type BackendUserAgentsDocument,
+  type BackendAiSkuStrategyDefault,
   type BackendDesktopCall,
   type BackendDesktopReply,
   type BackendAlibabaAuthorizationStatus,

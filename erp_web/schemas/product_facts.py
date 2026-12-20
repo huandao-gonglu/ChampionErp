@@ -187,6 +187,7 @@ class DraftBundleSkuSaveResult(BaseModel):
     weight_kg: str
     total_units: int = Field(ge=2)
     created: bool
+    reused: bool = False
     dimensions_cleared: bool
     pricing_invalidated: bool
     active: bool
@@ -202,6 +203,7 @@ class DraftBundleSkuBatchItemResult(BaseModel):
     weight_kg: str
     total_units: int = Field(ge=2)
     created: bool
+    reused: bool = False
     dimensions_cleared: bool
     pricing_invalidated: bool
     active: bool
@@ -218,3 +220,30 @@ class DraftBundleSkuBatchSaveResult(BaseModel):
     created_count: int = Field(ge=0)
     updated_count: int = Field(ge=0)
     items: list[DraftBundleSkuBatchItemResult]
+
+
+class DraftBundleSkuDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    draft_id: Identity
+    expected_product_updated_at: Identity
+    expected_draft_updated_at: Identity
+    sku_ids: Annotated[
+        tuple[Identity, ...],
+        Field(min_length=1, max_length=100),
+    ]
+
+    @model_validator(mode="after")
+    def validate_unique_skus(self):
+        if len(set(self.sku_ids)) != len(self.sku_ids):
+            raise ValueError("sku_ids 不得重复。")
+        return self
+
+
+class DraftBundleSkuDeleteResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    product_id: Identity
+    draft_id: Identity
+    deleted_count: int = Field(ge=1)
+    deleted_sku_ids: tuple[str, ...]
+    product_updated_at: Identity
+    draft_updated_at: Identity

@@ -24,7 +24,7 @@ Usage::
     python3 scripts/check_implicit_names.py [package_dir ...]
 
 Defaults to checking ``erp_web/``. Exits non-zero when unresolved names are
-found (after applying ``WHITELIST``). ``tests/test_architecture.py`` runs the
+found (after applying ``WHITELIST``). ``tests/architecture/test_implicit_names.py`` runs the
 same check in CI fashion so regressions cannot creep back in.
 """
 

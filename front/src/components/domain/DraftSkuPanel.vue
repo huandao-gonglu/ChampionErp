@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { PhImage, PhMagnifyingGlass, PhX } from '@phosphor-icons/vue'
+import { fetchDraftBundleSimulation, type BundleSimulationView } from '@/api/bundleSimulations'
 import SkuImagePicker from './SkuImagePicker.vue'
 import SkuCollapsibleSection from './SkuCollapsibleSection.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
@@ -18,6 +19,36 @@ const expanded = ref('')
 const searchQuery = ref('')
 const preview = ref<{ asset: ImageAsset; name: string } | null>(null)
 const failedImages = ref(new Set<string>())
+const simulation = ref<BundleSimulationView | null>(null)
+const simulationExpanded = ref(false)
+const simulationLoading = ref(false)
+const packageSourceLabels: Record<string, string> = {
+  product_measured: '实测包装',
+  product_estimate: '商品估算',
+  derived_from_body: '本体派生',
+  child_package_reference: '子件包装参考',
+  temp_estimate: '临时估算',
+  missing: '缺尺寸',
+}
+let simLoadSeq = 0
+async function loadBundleSimulation(draftId: string) {
+  const seq = ++simLoadSeq
+  if (!draftId) {
+    simulation.value = null
+    return
+  }
+  simulationLoading.value = true
+  try {
+    const data = await fetchDraftBundleSimulation(draftId)
+    if (seq === simLoadSeq) {
+      simulation.value = data
+    }
+  } catch {
+    if (seq === simLoadSeq) simulation.value = null
+  } finally {
+    if (seq === simLoadSeq) simulationLoading.value = false
+  }
+}
 const skuById = computed(() => new Map(props.skus.map(sku => [sku.id, sku])))
 const imageById = computed(() => new Map((props.images || []).map(image => [image.id, image])))
 function skuImageAssetId(row: DraftSku, sku: ProductSku) {
@@ -87,7 +118,7 @@ watch(() => [props.draft.draftId, props.draft.skuItems, props.skus.map(row => [r
       }
       const supplierStock = String(sku.supplier_stock ?? '').trim()
       if (!row) {
-        props.draft.skuItems.push({ sku_id: sku.id, selected: true, sku: '', title: '', stock: supplierStock, overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} })
+        props.draft.skuItems.push({ sku_id: sku.id, selected: !isBundleSku(sku), sku: '', title: '', stock: supplierStock, overrides: {}, attributes_by_target: {}, pricing: {}, publications: {} })
       } else if (!String(row.stock ?? '').trim()) {
         row.stock = supplierStock
       }
@@ -112,10 +143,12 @@ watch(
   },
   { flush: 'sync' },
 )
-watch(() => props.draft.draftId, () => {
+watch(() => props.draft.draftId, (draftId) => {
   searchQuery.value = ''
   preview.value = null
-})
+  simulationExpanded.value = false
+  void loadBundleSimulation(draftId)
+}, { immediate: true })
 const statusLabels: Record<string, string> = { published: '已发布', failed: '失败', dispatching: '正在发送', outcome_unknown: '结果待核对', pending_confirmation: '等待平台确认', confirmed: '已确认组合', mismatch: '平台分组不一致', awaiting_remote_confirmation: '组合结果待确认', not_requested: '独立刊登' }
 function statusLabel(status: unknown) { return statusLabels[String(status)] || String(status || '等待确认') }
 const searchTokens = computed(() => searchQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean))
@@ -191,7 +224,7 @@ const groupingResults = computed(() => ((props.draft.raw.target_sites as Unknown
 <template>
   <SkuCollapsibleSection title="发布 SKU" :summary="`已选择 ${selectedCount} / ${pairs.length}`">
     <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3"><p class="muted">启用规格默认全选，可取消不刊登的规格。修改只影响当前草稿。可售库存默认填写供应商库存，可手动调整。采购成本、包装及运输属性统一在商品中维护。</p><div class="flex flex-wrap gap-2"><button type="button" class="btn btn-primary" :disabled="loading || !skus.some(s => !(s.bundle_components && s.bundle_components.length))" @click="emit('addBundleSku')">添加组合 SKU</button><button class="btn btn-outline" :disabled="loading" @click="setAllSelected(true)">全选启用规格</button><button class="btn btn-outline" :disabled="loading" @click="setAllSelected(false)">取消全选</button></div></div>
+      <div class="flex flex-wrap items-center justify-between gap-3"><p class="muted">普通启用规格默认全选，其他草稿创建的组合 SKU 默认不勾选，可按需勾选或取消。修改只影响当前草稿。可售库存默认填写供应商库存，可手动调整。采购成本、包装及运输属性统一在商品中维护。</p><div class="flex flex-wrap gap-2"><button type="button" class="btn btn-primary" :disabled="loading || !skus.some(s => !(s.bundle_components && s.bundle_components.length))" @click="emit('addBundleSku')">添加组合 SKU</button><button class="btn btn-outline" :disabled="loading" @click="setAllSelected(true)">全选启用规格</button><button class="btn btn-outline" :disabled="loading" @click="setAllSelected(false)">取消全选</button></div></div>
       <div class="flex flex-wrap gap-4"><label class="text-sm">发布组织方式<select v-model="draft.grouping.mode" :disabled="loading" class="input mt-1"><option value="combined">组合展示</option><option value="separate">独立刊登</option></select></label><label class="grow text-sm">平台组名<input v-model="draft.grouping.name" class="input mt-1" :placeholder="draft.title" :disabled="loading || draft.grouping.mode === 'separate'" /></label></div>
       <p v-for="item in groupingResults" :key="item.target" class="text-sm">{{ item.target }}：{{ statusLabel(item.grouping.status) }}</p>
       <p v-if="!pairs.length" class="rounded-lg bg-slate-50 p-5 text-sm dark:bg-dark-900">暂无启用的 SKU，请先在商品的“规格与 SKU”中启用或添加规格。</p>
@@ -308,6 +341,87 @@ const groupingResults = computed(() => ((props.draft.raw.target_sites as Unknown
           </tbody>
         </table>
       </fieldset>
+      <div
+        v-if="simulation?.has_simulation"
+        class="rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-dark-700 dark:bg-dark-900/50"
+        data-testid="bundle-simulation-panel"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-semibold text-slate-800 dark:text-slate-100">AI 组合试算记录</span>
+            <span class="text-slate-500 dark:text-accent-400">共 {{ simulation.candidates.length }} 个候选</span>
+            <span
+              v-if="simulation.stale"
+              class="status-badge bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+              data-testid="bundle-simulation-stale-badge"
+            >
+              记录已过期{{ simulation.stale_reasons.length ? `：${simulation.stale_reasons.join('、')}` : '' }}
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="ws-row-btn"
+              :disabled="simulationLoading"
+              @click="loadBundleSimulation(draft.draftId)"
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              class="ws-row-btn"
+              data-testid="bundle-simulation-toggle"
+              @click="simulationExpanded = !simulationExpanded"
+            >
+              {{ simulationExpanded ? '收起' : '展开明细' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="simulationExpanded" class="mt-3 overflow-x-auto">
+          <table class="ws-table w-full text-xs">
+            <thead>
+              <tr>
+                <th>候选方案</th>
+                <th>可比单位</th>
+                <th>成本</th>
+                <th>可售套数</th>
+                <th>包装来源</th>
+                <th>总价</th>
+                <th>均价</th>
+                <th>单件利润</th>
+                <th>订单利润</th>
+                <th>运费</th>
+                <th>结论 / 排除依据</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="cand in simulation.candidates" :key="cand.candidate_id">
+                <td class="font-medium">{{ cand.name }}</td>
+                <td>{{ cand.comparable_units }} {{ cand.comparable_unit_label }}</td>
+                <td>{{ cand.cost_cny ?? '—' }}</td>
+                <td>{{ cand.available_stock ?? '—' }}</td>
+                <td :title="cand.package_basis">{{ packageSourceLabels[cand.package_source] || cand.package_source }}</td>
+                <template v-if="cand.quotes.length">
+                  <td>{{ cand.quotes[0].total_price ?? '—' }} {{ cand.quotes[0].currency }}</td>
+                  <td>{{ cand.quotes[0].unit_price ?? '—' }}</td>
+                  <td>{{ cand.quotes[0].unit_profit_cny ?? '—' }}</td>
+                  <td>{{ cand.quotes[0].order_profit_cny ?? '—' }}</td>
+                  <td>{{ cand.quotes[0].shipping_cost_cny ?? '—' }}</td>
+                </template>
+                <template v-else>
+                  <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
+                </template>
+                <td>
+                  <span v-if="!cand.feasible" class="text-rose-600 dark:text-rose-300">{{ cand.excluded_reason }}</span>
+                  <span v-else-if="cand.quotes[0]?.crosses_tier" :title="cand.quotes[0]?.estimate_check_reason" class="text-amber-700 dark:text-amber-300">可行（跨运费档，建议核实尺寸）</span>
+                  <span v-else-if="cand.quotes[0]?.estimate_needs_review" :title="cand.quotes[0]?.estimate_check_reason" class="text-amber-700 dark:text-amber-300">可行（同档估算价差待核实）</span>
+                  <span v-else class="text-emerald-700 dark:text-emerald-300">可行</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </SkuCollapsibleSection>
 

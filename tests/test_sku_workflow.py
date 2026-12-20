@@ -516,3 +516,18 @@ def test_delete_sku_referenced_by_bundle_blocked_unless_bundle_deleted_together(
         updated = app.products.save_product_profile(both_removed)
         assert [row["id"] for row in updated["sku_items"]] == ["fact-1"]
         assert [row["sku_id"] for row in app.db.load_draft_model("sku-draft")["sku_items"]] == ["fact-1"]
+
+
+def test_normalization_removes_retired_draft_sales_fields():
+    from erp_web.product_model import normalize_platform_draft
+
+    draft = normalize_platform_draft({"draft_id": "draft-1", "sku": "old", "stock": "100", "upc": "old",
+                                      "package_dimensions": {"weight_kg": "9"}, "publication": {"item_id": "old"}}, "ozon")
+    assert not {"sku", "stock", "upc", "package_dimensions", "publication"}.intersection(draft)
+
+
+def test_sku_publications_mark_remote_listing():
+    from erp_web.product_model import draft_has_remote_listing
+
+    assert draft_has_remote_listing({"sku_items": [{"publications": {"ozon:global": {"status": "pending_confirmation"}}}]})
+    assert not draft_has_remote_listing({"sku_items": [{"publications": {}}]})

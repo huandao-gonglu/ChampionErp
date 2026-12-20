@@ -192,8 +192,7 @@ def test_fee_rule_solver_stays_pure_and_local_estimates_are_not_publish_evidence
 
 
 def test_retired_currency_source_strings_are_gone() -> None:
-    # 退役的静态币种来源字符串不得再出现在后端代码中；唯一例外是一次性
-    # 迁移模块（它必须识别旧键才能物理删除它们）。
+    # 退役的静态币种来源字符串不得再出现在后端代码中。
     retired = (
         "site_rule",
         "campaign_rule",
@@ -203,10 +202,7 @@ def test_retired_currency_source_strings_are_gone() -> None:
         "site_locked",
         "campaign_locked",
     )
-    exempt = {"store_currency_migration.py"}
     for path in python_files("erp_web"):
-        if path.name in exempt:
-            continue
         text = path.read_text(encoding="utf-8")
         for marker in retired:
             assert marker not in text, (

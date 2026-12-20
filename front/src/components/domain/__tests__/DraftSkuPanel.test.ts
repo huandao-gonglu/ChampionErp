@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { apiClient } from '@/api/client'
 import DraftSkuPanel from '@/components/domain/DraftSkuPanel.vue'
 import SkuImagePicker from '@/components/domain/SkuImagePicker.vue'
 import { createEmptyDraftDetail } from '@/constants/initialState'
@@ -371,5 +374,77 @@ describe('草稿 SKU 选品', () => {
     await headerCheckbox.setValue(false)
     expect(draft.skuItems.map(row => row.selected)).toEqual([true, false, false])
     expect(wrapper.text()).toContain('已选择 1 / 3')
+  })
+
+  it('其他草稿创建的组合 SKU 自动补行时默认不勾选，并展示 AI 组合试算记录及过期状态', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValue({
+      data: {
+        has_simulation: true,
+        simulation_id: 'sim-1',
+        stale: true,
+        stale_reasons: ['草稿已更新'],
+        target_keys: ['yandex:global'],
+        candidates: [
+          {
+            candidate_id: 'sp-6',
+            name: '海绵 6 件装',
+            total_units: 6,
+            comparable_units: 6,
+            comparable_unit_label: '件',
+            available_stock: 80,
+            cost_cny: 12,
+            package_source: 'temp_estimate',
+            package_basis: '6 块叠放',
+            feasible: true,
+            excluded_reason: '',
+            quotes: [
+              {
+                target_key: 'yandex:global',
+                feasible: true,
+                excluded_reason: '',
+                currency: 'CNY',
+                total_price: 54,
+                unit_price: 9,
+                order_profit_cny: 19,
+                unit_profit_cny: 3.17,
+                margin_percent: 35.19,
+                shipping_cost_cny: 23,
+                shipping_route: 'standard',
+                crosses_tier: false,
+              },
+            ],
+          },
+        ],
+      },
+    } as never)
+    try {
+      const draft = reactive(createEmptyDraftDetail('yandex'))
+      draft.draftId = 'draft-bundle-isolation'
+      const skus: ProductSku[] = [
+        { ...facts[0]!, id: 'single-1', name: '单件', active: true },
+        {
+          ...facts[0]!,
+          id: 'bundle-1',
+          name: '组合2件装',
+          active: true,
+          bundle_components: [{ sku_id: 'single-1', quantity: 2 }],
+        },
+      ]
+      const wrapper = mount(DraftSkuPanel, { props: { draft, skus, loading: false } })
+      const byId = Object.fromEntries(draft.skuItems.map(row => [row.sku_id, row.selected]))
+      expect(byId['single-1']).toBe(true)
+      expect(byId['bundle-1']).toBe(false)
+
+      await flushPromises()
+      expect(wrapper.find('[data-testid="bundle-simulation-panel"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="bundle-simulation-stale-badge"]').text()).toContain('记录已过期')
+      await wrapper.get('[data-testid="bundle-simulation-toggle"]').trigger('click')
+      expect(wrapper.text()).toContain('海绵 6 件装')
+      expect(wrapper.text()).toContain('临时估算')
+      const panelSource = readFileSync(resolve(__dirname, '../DraftSkuPanel.vue'), 'utf-8')
+      expect(panelSource).not.toContain('apiClient')
+    } finally {
+      getSpy.mockRestore()
+    }
   })
 })

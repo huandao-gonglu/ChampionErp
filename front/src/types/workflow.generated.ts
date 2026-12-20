@@ -11,6 +11,11 @@ export interface BackendUserAgentsDocument {
   revision: string
 }
 
+export interface BackendAiSkuStrategyDefault {
+  mode: "as_is" | "value_first" | "profit_first" | "custom"
+  custom_note: string
+}
+
 export interface BackendDesktopCall {
   id: string
   operation: "browser.status" | "collect.read" | "collect.verify" | "browser.ai.open" | "browser.ai.chat" | "canvas.check" | "canvas.edit" | "canvas.accounts" | "canvas.account.login" | "canvas.account.logout" | "canvas.account.toggle" | "cli.run" | "cli.status" | "config.read" | "config.write" | "auth.open"
@@ -854,6 +859,7 @@ export interface BackendAppConfig {
   image_hosting?: Record<string, unknown>
   image_presets?: Record<string, unknown>
   ai_tool_approval_mode?: "ask" | "auto" | "full"
+  ai_sku_strategy_default?: BackendAiSkuStrategyDefault
   ai_models?: Array<BackendAiModelConfig>
   ai_use_case_bindings?: Record<string, BackendAiUseCaseBinding>
   pricing?: Record<string, unknown>

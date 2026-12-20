@@ -32,6 +32,7 @@ from erp_web.db import ErpDatabase
 from erp_web.marketplace_registry import MARKETPLACE_SPECS, marketplace_spec
 from erp_web.runtime_units.json_store import write_json
 from erp_web.schemas.ai_approval import AiToolApprovalMode, normalize_ai_tool_approval_mode
+from erp_web.schemas.ai_sku_strategy import AiSkuStrategyDefault, normalize_ai_sku_strategy_default
 from erp_web.schemas.image_hosting import ImageHostingError
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.schemas.pricing_templates import SavePricingTemplate
@@ -430,13 +431,6 @@ class ConfigStore:
         self._store_config_path = paths.store_config_path
         self._db = db
         self._save_lock = threading.RLock()
-        # 发布币种事实源切换的一次性内容迁移（幂等）：必须在首次读取配置
-        # 前执行，否则旧静态文件里的退役派生字段会触发 DB-owned 校验。
-        from erp_web.stores.store_currency_migration import (
-            migrate_store_currency_source,
-        )
-
-        migrate_store_currency_source(db, self._store_config_path)
 
     # -- 集成授权与订单回调配置 --------------------------------------------------
 
@@ -813,14 +807,25 @@ class ConfigStore:
         return normalized_runtime
 
     def save_app_config(
-        self, config: dict[str, Any], *, approval_mode: AiToolApprovalMode | None = None,
+        self,
+        config: dict[str, Any],
+        *,
+        approval_mode: AiToolApprovalMode | None = None,
+        sku_strategy_default: AiSkuStrategyDefault | None = None,
     ) -> None:
         with self._save_lock:
-            # 普通设置保存可能持有旧快照；审批偏好只通过专用受信入口更新。
-            config = {**config, "ai_tool_approval_mode": (
-                self.ai_tool_approval_mode() if approval_mode is None
-                else normalize_ai_tool_approval_mode(approval_mode)
-            )}
+            # 普通设置保存可能持有旧快照；审批偏好与默认经营策略只通过专用受信入口更新。
+            config = {
+                **config,
+                "ai_tool_approval_mode": (
+                    self.ai_tool_approval_mode() if approval_mode is None
+                    else normalize_ai_tool_approval_mode(approval_mode)
+                ),
+                "ai_sku_strategy_default": (
+                    self.ai_sku_strategy_default() if sku_strategy_default is None
+                    else normalize_ai_sku_strategy_default(sku_strategy_default)
+                ),
+            }
             if self.managed_models is not None:
                 config["ai_models"] = self.check_system_models(config.get("ai_models"))
             if isinstance(config.get("ai_models"), list):
@@ -862,6 +867,11 @@ class ConfigStore:
         """审批时读取最新偏好，避免长运行继续沿用已撤回的完全授权。"""
         with self._save_lock:
             return normalize_ai_tool_approval_mode(self.load_app_config()["ai_tool_approval_mode"])
+
+    def ai_sku_strategy_default(self) -> AiSkuStrategyDefault:
+        """读取当前账号的默认经营策略偏好。"""
+        with self._save_lock:
+            return normalize_ai_sku_strategy_default(self.load_app_config().get("ai_sku_strategy_default"))
 
     def system_settings(self) -> dict:
         return self.load_app_config()["system_settings"]
@@ -923,6 +933,14 @@ class ConfigStore:
             config = self.load_app_config()
             self.save_app_config(config, approval_mode=mode)
             return self.ai_tool_approval_mode()
+
+    def save_ai_sku_strategy_default(self, value: Any) -> AiSkuStrategyDefault:
+        """在同一配置锁内更新账号默认经营策略，保留模型、审批模式与店铺等其他配置。"""
+        normalized = normalize_ai_sku_strategy_default(value)
+        with self._save_lock:
+            config = self.load_app_config()
+            self.save_app_config(config, sku_strategy_default=normalized)
+            return self.ai_sku_strategy_default()
 
     def save_global_chat_preferences(
         self,

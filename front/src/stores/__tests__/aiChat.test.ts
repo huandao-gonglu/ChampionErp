@@ -895,4 +895,99 @@ describe('包装尺寸与重量估算指令', () => {
     expect(sent[2]).toContain('缺失尺寸的 SKU：sku-a')
     expect(sent[2]).not.toContain('缺失重量的 SKU')
   })
+
+  it('发送与排队消息附带经营策略，answerQuestion 不覆盖原任务策略，openConversation 从历史回显策略', async () => {
+    const bodies: Record<string, unknown>[] = []
+    mocks.fetchUiMessages.mockResolvedValue({ history_version: 0, messages: [], pending_tool_calls: [], received_messages: [] })
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      bodies.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify({ message: 'ok' }), { status: 202 })
+    }))
+    const { useAiSkuStrategyStore } = await import('@/stores/aiSkuStrategy')
+    const strategyStore = useAiSkuStrategyStore()
+    const store = useAiChatStore()
+
+    const convId = store.startConversation()
+    strategyStore.setSelection(convId, { mode: 'value_first' })
+    store.input = '整理这批 SKU'
+    store.sendMessage()
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]?.sku_strategy).toEqual({
+      mode: 'value_first',
+      template_version: 'v1',
+      custom_note: '',
+    })
+
+    store.openConversation({
+      ok: true,
+      conversation_id: convId,
+      history_version: 1,
+      run_active: true,
+      messages: [],
+      pending_tool_calls: [],
+      received_messages: [],
+    } as never)
+    strategyStore.setSelection(convId, { mode: 'profit_first' })
+    store.input = '补充说明'
+    store.sendMessage()
+    await vi.waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]?.sku_strategy).toEqual({
+      mode: 'profit_first',
+      template_version: 'v1',
+      custom_note: '',
+    })
+
+    await store.answerQuestion(convId, 'q-1', '最多 6 件')
+    expect(bodies[2]).not.toHaveProperty('sku_strategy')
+    expect(bodies[2]?.answer_to).toBe('q-1')
+
+    const historyConvId = 'conversation_global_chat_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    store.openConversation({
+      ok: true,
+      conversation_id: historyConvId,
+      history_version: 2,
+      run_active: false,
+      messages: [{
+        id: 'm1',
+        role: 'user',
+        parts: [{ type: 'text', text: '历史消息' }],
+        metadata: { sku_strategy: { mode: 'custom', template_version: 'v1', custom_note: '只做两件装' } },
+      }],
+      pending_tool_calls: [],
+      received_messages: [],
+    } as never)
+    expect(strategyStore.selectionFor(historyConvId)).toEqual({
+      mode: 'custom',
+      template_version: 'v1',
+      custom_note: '只做两件装',
+    })
+  })
+
+  it('未手动选择经营策略时省略 sku_strategy 由服务端补默认值；显式选择 as_is 时携带', async () => {
+    const bodies: Record<string, unknown>[] = []
+    mocks.fetchUiMessages.mockResolvedValue({ history_version: 0, messages: [], pending_tool_calls: [], received_messages: [] })
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      bodies.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify({ message: 'ok' }), { status: 202 })
+    }))
+    const { useAiSkuStrategyStore } = await import('@/stores/aiSkuStrategy')
+    const strategyStore = useAiSkuStrategyStore()
+    const store = useAiChatStore()
+
+    const freshId = store.startConversation()
+    store.input = '默认策略直接发送'
+    store.sendMessage()
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).not.toHaveProperty('sku_strategy')
+
+    strategyStore.setSelection(freshId, { mode: 'as_is' })
+    store.input = '显式选原样上架'
+    store.sendMessage()
+    await vi.waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]?.sku_strategy).toEqual({
+      mode: 'as_is',
+      template_version: 'v1',
+      custom_note: '',
+    })
+  })
 })

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-APP_DIR = Path(__file__).resolve().parents[1]
+APP_DIR = Path(__file__).resolve().parents[2]
 FRONT_DIR = APP_DIR / "front"
 FRONT_INDEX_PATH = FRONT_DIR / "index.html"
 FRONT_SRC_DIR = FRONT_DIR / "src"

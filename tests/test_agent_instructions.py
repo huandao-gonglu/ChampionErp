@@ -169,6 +169,7 @@ def test_instruction_modules_keep_order_and_resolve_tools_once(
     """替换成标记文本，锁定分段、分隔符和顺序，不冻结业务措辞。"""
     modules = (
         "context",
+        "sku_strategy",
         "drafts",
         "attributes",
         "packaging",

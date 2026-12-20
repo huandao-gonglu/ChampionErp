@@ -12,7 +12,7 @@ from typing import Any
 
 from erp_web.schemas.category_grouping import listing_group_name
 from .common import package_mode
-from .bundle_model import normalize_bundle_components, validate_and_recompute_bundle_skus
+from .bundle_model import is_bundle_sku, normalize_bundle_components, validate_and_recompute_bundle_skus
 from .package_facts import (
     EDGE_FIELDS,
     PACKAGE_FIELDS,
@@ -392,8 +392,12 @@ def merge_collected_skus(existing: Any, source: dict[str, Any]) -> list[dict[str
 
 
 def new_draft_sku_rows(product_skus: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """新草稿只加入启用规格并默认选中；卖家编码在取得草稿身份后生成。"""
-    return [{"sku_id": row["id"], "selected": True} for row in product_skus if row.get("active") is not False]
+    """新草稿加入启用规格；普通规格默认勾选，组合 SKU 默认不勾选（避免跨草稿误带入）。"""
+    return [
+        {"sku_id": row["id"], "selected": not is_bundle_sku(row)}
+        for row in product_skus
+        if row.get("active") is not False
+    ]
 
 
 def normalize_draft_skus(

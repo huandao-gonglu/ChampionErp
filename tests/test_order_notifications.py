@@ -21,7 +21,6 @@ from erp_web.runtime_units.orders_ozon import OzonOrderAdapter
 from erp_web.runtime_units.orders_yandex import YandexOrderAdapter
 from erp_web.schemas.orders import OrderEvent, OrderSnapshot
 from erp_web.services.order_notification_service import OrderNotificationService
-from erp_web.stores.order_notification_migration import import_historical_notifications
 from erp_web.stores.order_notification_store import OrderNotificationStore
 
 CONFIG = {
@@ -365,29 +364,6 @@ def test_ml_shipping_detail_and_fraud_prevent_false_pending(monkeypatch):
     assert adapter.normalize(row).state == "shipped"
     with pytest.raises(ValueError):
         adapter.normalize({**row, "seller": {"id": 99}})
-
-
-def test_historical_import_is_idempotent_and_keeps_source(store, tmp_path):
-    source = tmp_path / "source.sqlite3"
-    with sqlite3.connect(source) as conn:
-        conn.execute(
-            "CREATE TABLE order_notifications(id INTEGER,topic TEXT,resource TEXT,raw_json TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO order_notifications VALUES (1,?,?,?)",
-            (
-                "orders_v2",
-                "/orders/7",
-                json.dumps({"user_id": "1", "raw": {"_id": "old"}}),
-            ),
-        )
-    import_historical_notifications(store, source)
-    import_historical_notifications(store, source)
-    assert len(store.read({"mercadolibre": "1"})["notifications"]) == 1
-    with sqlite3.connect(source) as conn:
-        assert (
-            conn.execute("SELECT COUNT(*) FROM order_notifications").fetchone()[0] == 1
-        )
 
 
 def test_http_callback_and_reads_are_separate_from_remote_availability(store):

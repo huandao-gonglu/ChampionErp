@@ -13,6 +13,7 @@ import { GLOBAL_CHAT_CONVERSATION_PREFIX } from '@/types/aiWork'
 import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, LiveImageBatchHint, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { useAiPageContextStore } from './aiPageContext'
 import { useAiChatPreferencesStore } from './aiChatPreferences'
+import { useAiSkuStrategyStore } from './aiSkuStrategy'
 import { useAppStore } from './app'
 import type { ChatEffortValue } from '@/api/aiChatPreferences'
 import { projectChatMessages } from '@/utils/aiChatMessages'
@@ -39,6 +40,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const selectionKey = businessStorageKey(AI_CHAT_SELECTION_KEY)
   const pageContext = useAiPageContextStore()
   const chatPreferences = useAiChatPreferencesStore()
+  const skuStrategy = useAiSkuStrategyStore()
   const activeConversationId = ref<string | null>(null)
   const chat = shallowRef<Chat<UIMessage> | null>(null)
   const input = ref('')
@@ -376,6 +378,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
       }
       chat.value.messages = detail.messages
       historyVersion.value = detail.history_version
+      const lastStrategyMsg = detail.messages
+        .slice()
+        .reverse()
+        .find(msg => msg.role === 'user' && Boolean((msg.metadata as Record<string, unknown> | undefined)?.sku_strategy))
+      if (lastStrategyMsg) {
+        skuStrategy.hydrateFromHistory(conversationId, (lastStrategyMsg.metadata as Record<string, unknown>).sku_strategy)
+      }
       // 无 HTTP 状态的流错误（如断流 network error）只表示浏览器没收完输出；
       // 后台运行独立继续，此时以服务端快照为准，真实运行失败由 run_error 表达。
       if (chat.value.error && !(chat.value.error as AiChatError).status) chat.value.clearError()
@@ -592,11 +601,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
     const requestVersion = stopRequestVersion
     pendingInputIds.add(messageId)
     let response: Response
+    const selectedStrategy = skuStrategy.payloadFor(id)
     try {
       response = await accountFetch(AI_CHAT_RUNS_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         id, queue_if_busy: true, trigger: 'submit-message', messages: [{ id: messageId, role: 'user', parts: [{ type: 'text', text }, ...files] }],
         target_draft_ids: targetDraftIds.value,
         page_context: pageContext.snapshot(),
+        ...(selectedStrategy ? { sku_strategy: selectedStrategy } : {}),
       }) })
     } catch (cause) {
       if (requestVersion !== stopRequestVersion) return
@@ -639,6 +650,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
       state: { chat: { text: rawText, attachments, conversationId: handoffConversationId, floating: floatingOpen.value, draftIds: handoffDraftIds } },
     })) return false
     if (startNew || !chat.value) startConversation()
+    const sendingConversationId = activeConversationId.value
+    if (sendingConversationId) skuStrategy.promoteNewToConversation(sendingConversationId)
     rememberConversation(activeConversationId.value)
     images.clear()
     input.value = ''
@@ -666,9 +679,11 @@ export const useAiChatStore = defineStore('aiChat', () => {
       generation++
       disconnectEvents()
       localTurnStartedAt.value = new Date().toISOString()
+      const selectedStrategy = skuStrategy.payloadFor(sendingConversationId)
       void instance?.sendMessage(files.length ? { text, files } : { text }, { body: {
         target_draft_ids: [...targetDraftIds.value],
         page_context: pageContext.snapshot(),
+        ...(selectedStrategy ? { sku_strategy: selectedStrategy } : {}),
       } }).then(() => {
         const status = (instance.error as AiChatError | undefined)?.status
         if (files.length && status && status >= 400 && status < 500) restoreInput()
@@ -927,6 +942,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
     queueAction.value = ''
     parallelReplies.value = detail.parallel_replies ?? []
     receivedNotice.value = ''
+    const lastStrategyMsg = detail.messages
+      .slice()
+      .reverse()
+      .find(msg => msg.role === 'user' && Boolean((msg.metadata as Record<string, unknown> | undefined)?.sku_strategy))
+    if (lastStrategyMsg) {
+      skuStrategy.hydrateFromHistory(id, (lastStrategyMsg.metadata as Record<string, unknown>).sku_strategy)
+    }
     finishRestore()
     connectEvents(id)
     if (runActive.value || parallelPolling.value || hasExternalPending.value || watchingActionJob.value) scheduleResync(id, 200)

@@ -48,6 +48,11 @@ from erp_web.services.ai_chat_detached_runner import get_detached_chat_runner
 from erp_web.services.agent_run_storage import stored_run_error
 from erp_web.services.manual_ai_action import manual_action_with_progress, read_manual_ai_action
 from erp_web.schemas.ai_page_context import AiPageContext
+from erp_web.schemas.ai_sku_strategy import (
+    AI_SKU_STRATEGY_TEMPLATE_VERSION,
+    AiSkuStrategySelection,
+    normalize_ai_sku_strategy_default,
+)
 from erp_web.schemas.ai_work import AiTurnTiming
 from erp_web.services.global_agent_chat_service import (
     GLOBAL_CHAT_ACTOR_ID,
@@ -313,10 +318,38 @@ class VercelAiUiService(ChatConversationService):
                     422, "AI_CHAT_PAGE_CONTEXT_INVALID", "页面背景只能包含有效的页面位置和资源 ID。"
                 ) from None
             messages = self._load_new_messages(message)
-            for item in messages:
-                item.metadata = {"page_context": page_context, "web_input": True}
             from .chat_queue_service import related_context
             answer_to = raw.get("answer_to")
+            sku_strategy_meta = None
+            if answer_to is None:
+                if "sku_strategy" in raw and raw["sku_strategy"] is not None:
+                    try:
+                        parsed_strategy = AiSkuStrategySelection.model_validate(raw["sku_strategy"])
+                    except ValidationError:
+                        raise VercelUiProtocolError(
+                            422,
+                            "AI_CHAT_SKU_STRATEGY_INVALID",
+                            "经营策略只能包含有效的 mode、template_version 和 custom_note。",
+                        ) from None
+                    sku_strategy_meta = parsed_strategy.to_message_metadata(
+                        template_version=AI_SKU_STRATEGY_TEMPLATE_VERSION
+                    )
+                else:
+                    try:
+                        default_strategy = normalize_ai_sku_strategy_default(
+                            self.chat_service.app_config.get("ai_sku_strategy_default")
+                        )
+                    except ValueError:
+                        default_strategy = {"mode": "as_is", "custom_note": ""}
+                    sku_strategy_meta = {
+                        **default_strategy,
+                        "template_version": AI_SKU_STRATEGY_TEMPLATE_VERSION,
+                    }
+            for item in messages:
+                meta = {"page_context": page_context, "web_input": True}
+                if sku_strategy_meta is not None:
+                    meta["sku_strategy"] = sku_strategy_meta
+                item.metadata = meta
             related = related_context(self, conversation_id) if answer_to is None else []
             if related:
                 for item in messages:

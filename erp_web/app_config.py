@@ -6,6 +6,7 @@ from typing import Any
 from erp_web.services import ai_model_config
 from erp_web.services.image_hosting_config import normalize_image_hosting
 from erp_web.schemas.ai_approval import normalize_ai_tool_approval_mode
+from erp_web.schemas.ai_sku_strategy import normalize_ai_sku_strategy_default
 from erp_web.schemas.config import SystemSettingsRequest
 from erp_web.schemas.forbidden_categories import ForbiddenCategoryConfiguration
 from erp_web.schemas.image_presets import ImagePresetsConfiguration
@@ -48,6 +49,7 @@ def default_app_config() -> dict[str, Any]:
         "image_hosting": {"default_profile_id": "", "profiles": []},
         "image_presets": ImagePresetsConfiguration().model_dump(),
         "ai_tool_approval_mode": "ask",
+        "ai_sku_strategy_default": {"mode": "as_is", "custom_note": ""},
         "auto_ai_recognition": "0",
         "alibaba_cookie": "",
         "1688_api": {
@@ -135,6 +137,9 @@ def normalize_app_config(config: dict[str, Any]) -> dict[str, Any]:
     }
     canonical["ai_tool_approval_mode"] = normalize_ai_tool_approval_mode(
         incoming.get("ai_tool_approval_mode", "ask")
+    )
+    canonical["ai_sku_strategy_default"] = normalize_ai_sku_strategy_default(
+        incoming.get("ai_sku_strategy_default")
     )
     raw_system = incoming.get("system_settings")
     if isinstance(raw_system, dict):

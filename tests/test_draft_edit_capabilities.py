@@ -68,10 +68,13 @@ def test_native_agent_copies_five_drafts_then_selects_one_sku_each(tmp_path):
                                    tool_call_id=f"copy-{len(copies)}")}
         elif not selections:
             copied_ids[:] = [p.content["draft_id"] for p in copies]
+            copied_versions = [p.content["updated_at"] for p in copies]
             assert len(set(copied_ids)) == 5
             yield {
                 i: python_call(name="draft_sku_selection_update", json_args=json.dumps({
-                    "draft_id": copied_id, "selected_sku_ids": [f"sku-{i}"],
+                    "draft_id": copied_id,
+                    "expected_draft_updated_at": copied_versions[i],
+                    "selected_sku_ids": [f"sku-{i}"],
                 }), tool_call_id=f"select-{i}")
                 for i, copied_id in enumerate(copied_ids)
             }
@@ -166,7 +169,8 @@ def test_only_successful_same_conversation_copy_receipts_extend_scope():
     select_tool = toolset.bindings["draft_sku_selection_update"]
     copied = copy_tool.executor({"draft_id": source_id}, execution(source_id))
     copy_id = copied["draft_id"]
-    args = {"draft_id": copy_id, "selected_sku_ids": ["sku-0"]}
+    copy_ver = copied["updated_at"]
+    args = {"draft_id": copy_id, "expected_draft_updated_at": copy_ver, "selected_sku_ids": ["sku-0"]}
     with pytest.raises(AiToolExecutionError, match="范围"):
         select_tool.executor(args, execution(source_id))
     app.agent_calls.begin_write(CONVERSATION, "copy", "draft_duplicate", {"draft_id": source_id})
@@ -180,28 +184,39 @@ def test_only_successful_same_conversation_copy_receipts_extend_scope():
     grandchild = copy_tool.executor({"draft_id": copy_id}, execution(source_id))
     app.agent_calls.begin_write(CONVERSATION, "grandchild", "draft_duplicate", {"draft_id": copy_id})
     app.agent_calls.finish(CONVERSATION, "grandchild", grandchild)
-    assert select_tool.executor({"draft_id": grandchild["draft_id"], "selected_sku_ids": []}, execution(source_id))["changed"] is True
+    assert select_tool.executor({
+        "draft_id": grandchild["draft_id"],
+        "expected_draft_updated_at": grandchild["updated_at"],
+        "selected_sku_ids": [],
+    }, execution(source_id))["changed"] is True
     with pytest.raises(AiToolExecutionError, match="范围"):
         select_tool.executor(args, execution(source_id, conversation="another-conversation"))
     sibling = copy_tool.executor({"draft_id": source_id}, execution(source_id))
     with pytest.raises(AiToolExecutionError, match="范围"):
-        select_tool.executor({**args, "draft_id": sibling["draft_id"]}, execution(source_id))
+        select_tool.executor({**args, "draft_id": sibling["draft_id"], "expected_draft_updated_at": sibling["updated_at"]}, execution(source_id))
     with pytest.raises(AiToolExecutionError, match="范围"):
         copy_tool.executor({"draft_id": sibling["draft_id"]}, execution(source_id))
     # 新一轮仍可操作合法副本，但不会扩大新的手工选择范围。
     app.agent_calls.receive(CONVERSATION, "next", [ModelRequest(parts=[UserPromptPart("继续修改副本")])])
-    assert select_tool.executor(args, execution(source_id))["changed"] is False
+    assert select_tool.executor({**args, "expected_draft_updated_at": updated["updated_at"]}, execution(source_id))["changed"] is False
     with pytest.raises(AiToolExecutionError, match="范围"):
-        select_tool.executor(args, execution(sibling["draft_id"]))
+        select_tool.executor({**args, "expected_draft_updated_at": updated["updated_at"]}, execution(sibling["draft_id"]))
 
 
 def test_selection_schema_and_read_preserve_boolean_and_structured_overrides():
     app, source_id = seed_draft()
     for ids in ([""], ["sku-0", "sku-0"]):
         with pytest.raises(ValidationError):
-            DraftSkuSelectionUpdateRequest(draft_id=source_id, selected_sku_ids=ids)
+            DraftSkuSelectionUpdateRequest(draft_id=source_id, expected_draft_updated_at="v1", selected_sku_ids=ids)
     with pytest.raises(ValidationError):
-        DraftSkuSelectionUpdateRequest(draft_id=source_id, selected_sku_ids=[], product_id="injected")
+        DraftSkuSelectionUpdateRequest(draft_id=source_id, expected_draft_updated_at="v1", selected_sku_ids=[], product_id="injected")
+    with pytest.raises(ValidationError):
+        DraftSkuSelectionUpdateRequest(draft_id=source_id, selected_sku_ids=[])
+    # 版本冲突拒绝写入
+    stale_res, stale_err, stale_status = app.products.update_draft_sku_selection(
+        source_id, ["sku-0"], expected_draft_updated_at="stale-version",
+    )
+    assert stale_status == 409 and stale_err["error_code"] == "DRAFT_CHANGED"
     toolset = build_global_chat_toolset(app)
     result = toolset.bindings["draft_read"].executor({"draft_id": source_id}, execution(source_id))
     assert result["draft"]["sku_items"][0]["selected"] is True

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "gongluErp · Ozon 选品 & 1688 采集助手",
-  "version": "1.1.7",
+  "version": "1.1.9",
   "description": "在 Ozon 页面筛选中国馆/俄区本土商品，支持本地收藏与 1688 图搜/标题搜索；在 1688 页面直接采集商品入 gongluErp 采集箱。",
   "icons": {
     "16": "icons/icon16.png",
@@ -10,13 +10,13 @@
   },
   "action": {
     "default_title": "gongluErp · Ozon 选品 & 1688 采集助手",
-    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
+  "options_page": "settings.html",
   "permissions": [
     "storage",
     "tabs"
@@ -39,7 +39,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "icons/icon48.png"
+        "icons/icon48.png",
+        "settings.html"
       ],
       "matches": [
         "https://www.ozon.ru/*",
@@ -78,6 +79,8 @@
       "js": [
         "src/ozon-parser.js",
         "src/filters.js",
+        "src/native-facets.js",
+        "src/panel.js",
         "src/content.js"
       ],
       "run_at": "document_idle"
@@ -105,6 +108,7 @@
       ],
       "js": [
         "src/1688-parser.js",
+        "src/panel.js",
         "src/1688-content.js"
       ],
       "run_at": "document_idle"

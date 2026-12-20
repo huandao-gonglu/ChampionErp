@@ -109,6 +109,7 @@ class ExchangeRateService:
     def __init__(self, db: ErpDatabase) -> None:
         self._db = db
         self._lock = threading.Lock()
+        self._fetch_lock = threading.Lock()
         self._cached_result: dict[str, Any] | None = None
         self._cached_at_ts: float = 0.0
         self._cached_url = ""
@@ -236,51 +237,58 @@ class ExchangeRateService:
             with self._lock:
                 if self._cached_result is not None and self._cached_url == api_url and now - self._cached_at_ts < ttl_seconds:
                     return {**deepcopy(self._cached_result), "cached": True}
-            # 启动 / 缓存 miss：先查表，fetched_at 在 TTL 内直接用。
-            rates, fetched_at = self._load_stored(api_url)
-            fetched_ts = self._parse_fetched_at(fetched_at)
-            if rates and fetched_ts > 0 and now - fetched_ts < ttl_seconds:
-                stored_result = self._stored_result(stale=False, api_url=api_url)
-                if stored_result is not None:
-                    with self._lock:
-                        self._cached_result = deepcopy(stored_result)
-                        self._cached_at_ts = fetched_ts
-                        self._cached_url = api_url
-                    return stored_result
-        fetched = self._fetch_remote(api_url, cfg["timeout_seconds"])
-        if not fetched.get("ok"):
-            error = str(fetched.get("error") or "实时汇率获取失败")
-            fallback = self._stored_result(stale=True, api_url=api_url, error=error)
-            if fallback is not None:
-                return fallback
-            failure: dict[str, Any] = {"ok": False, "error": error, "source": public_source}
-            if "raw" in fetched:
-                failure["raw"] = fetched["raw"]
-            return failure
-        rates = fetched["parsed_rates"]
-        section = fetched["rates"]
-        payload = fetched["raw"]
-        fetched_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-        result = {
-            "ok": True,
-            "source": public_source,
-            "fetched_at": fetched_at,
-            "cached": False,
-            "rates": section,
-            "raw": payload,
-        }
-        try:
-            self._db.save_exchange_rates(
-                {self._pair(currency): float(rate) for currency, rate in rates.items() if rate > 0},
-                fetched_at, source=api_url,
-            )
-        except Exception:
-            pass  # 表写失败不阻塞核价；内存缓存仍然生效。
-        with self._lock:
-            self._cached_result = deepcopy(result)
-            self._cached_at_ts = now
-            self._cached_url = api_url
-        return result
+        # 并发刷新单飞：同一 URL 仅发一次外部汇率请求，其余并发请求复用刷新结果。
+        with self._fetch_lock:
+            now = time.time()
+            if not force_refresh and ttl_seconds > 0:
+                with self._lock:
+                    if self._cached_result is not None and self._cached_url == api_url and now - self._cached_at_ts < ttl_seconds:
+                        return {**deepcopy(self._cached_result), "cached": True}
+                # 启动 / 缓存 miss：先查表，fetched_at 在 TTL 内直接用。
+                rates, fetched_at = self._load_stored(api_url)
+                fetched_ts = self._parse_fetched_at(fetched_at)
+                if rates and fetched_ts > 0 and now - fetched_ts < ttl_seconds:
+                    stored_result = self._stored_result(stale=False, api_url=api_url)
+                    if stored_result is not None:
+                        with self._lock:
+                            self._cached_result = deepcopy(stored_result)
+                            self._cached_at_ts = fetched_ts
+                            self._cached_url = api_url
+                        return stored_result
+            fetched = self._fetch_remote(api_url, cfg["timeout_seconds"])
+            if not fetched.get("ok"):
+                error = str(fetched.get("error") or "实时汇率获取失败")
+                fallback = self._stored_result(stale=True, api_url=api_url, error=error)
+                if fallback is not None:
+                    return fallback
+                failure: dict[str, Any] = {"ok": False, "error": error, "source": public_source}
+                if "raw" in fetched:
+                    failure["raw"] = fetched["raw"]
+                return failure
+            rates = fetched["parsed_rates"]
+            section = fetched["rates"]
+            payload = fetched["raw"]
+            fetched_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            result = {
+                "ok": True,
+                "source": public_source,
+                "fetched_at": fetched_at,
+                "cached": False,
+                "rates": section,
+                "raw": payload,
+            }
+            try:
+                self._db.save_exchange_rates(
+                    {self._pair(currency): float(rate) for currency, rate in rates.items() if rate > 0},
+                    fetched_at, source=api_url,
+                )
+            except Exception:
+                pass  # 表写失败不阻塞核价；内存缓存仍然生效。
+            with self._lock:
+                self._cached_result = deepcopy(result)
+                self._cached_at_ts = now
+                self._cached_url = api_url
+            return result
 
 
 def fetch_pricing_exchange_rates(force_refresh: bool = False, config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -298,18 +306,23 @@ def probe_pricing_exchange_rates(config: dict[str, Any] | None = None) -> dict[s
 class PricingSession:
     """本轮共享官方回执与渠道快照；佣金规则通过独立缓存复用后仍须核验。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, receipt_cache=None) -> None:
         self.store_config = get_context().config.load_store_config()
         self.shipping = PricingShipping(get_context().paths.data_dir / "tariffs", self.store_config,
                                         snapshot_loader=get_context().tariffs.load,
                                         yandex_plans_loader=lambda: get_context().yandex_logistics.pricing_plans())
-        self.yandex_commissions = create_yandex_commission_batch(self.store_config)
+        self.yandex_commissions = create_yandex_commission_batch(self.store_config, receipt_cache=receipt_cache)
         self.commissions = PricingCommissions(self.store_config, ozon_category_loader=self.ozon_categories,
                                               yandex_quote=self.yandex_commissions.quote)
         self.shipping.commission_resolver = self.commissions
         self.exchange_rates: dict[str, Any] | None = None
         self.token_loaded = False
         self.token_error: str | None = None
+
+    @classmethod
+    def for_simulation(cls) -> "PricingSession":
+        """只读批量试算会话：在短期 TTL 内复用同参数的 Yandex 官方费用回执，避免多轮试算撞外部请求上限。"""
+        return cls(receipt_cache=get_context().pricing_cache.simulation_receipts)
 
     def ozon_categories(self) -> list[dict[str, Any]]:
         store = self.store_config.get("ozon") or {}

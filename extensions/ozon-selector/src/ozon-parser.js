@@ -20,111 +20,11 @@
     "七": 6, "八": 7, "九": 8, "十": 9, "十一": 10, "十二": 11,
   };
 
-  const OVERSEAS_MARKERS = [
-    "из-за рубежа",
-    "из\u2011за рубежа",
-    "из\u2013за рубежа",
-    "доставка из-за рубежа",
-    "доставка из\u2011за рубежа",
-    "зарубежн",
-    "из китая",
-    "доставка из китая",
-    "товары из китая",
-    "ozon global",
-    "crossborder",
-    "таможен",
-    "пошлин",
-    "паспортные данные",
-    "доставка из гонконга",
-    "доставка из турции",
-    "доставка из беларуси",
-    "доставка из казахстана",
-    "доставка из армении",
-    "доставка из кореи",
-    "доставка из японии",
-    "доставка из оаэ",
-    "from china",
-    "shipped from china",
-    "中国商品",
-    "从中国",
-    "中国发货",
-    "来自中国",
-    "海外发货",
-    "海外直邮",
-    "海外仓",
-    "国外发货",
-    "从国外",
-    "境外",
-    "国际配送",
-    "跨境配送",
-    "跨境",
-    "关税",
-    "清关",
-    "海关",
-    "护照信息",
-    "中国香港",
-    "吉林省",
-    "黑龙江省",
-    "辽宁省",
-    "广东省",
-    "浙江省",
-    "福建省",
-    "江苏省",
-    "山东省",
-    "河北省",
-    "河南省",
-    "湖北省",
-    "湖南省",
-    "四川省",
-    "安徽省",
-    "江西省",
-    "云南省",
-    "广西",
-    "贵州省",
-    "山西省",
-    "陕西省",
-    "海南省",
-    "上海市",
-    "北京市",
-    "天津市",
-    "重庆市",
-    "义乌",
-    "深圳",
-    "广州市",
-    "东莞市",
-    "杭州市",
-    "宁波市",
-    "厦门市",
-    "泉州市",
-    "苏州市",
-    "青岛市",
-    "绥芬河",
-    "满洲里",
-    "珲春",
-  ];
-
-  const LOCAL_MARKERS = [
-    "сегодня",
-    "завтра",
-    "послезавтра",
-    "за час",
-    "ozon express",
-    "экспресс-доставка",
-    "экспресс доставка",
-    "ozon fresh",
-    "со склада ozon",
-    "склад ozon",
-    "今天",
-    "今日",
-    "明天",
-    "明日",
-    "后天",
-    "次日达",
-    "极速达",
-    "小时达",
-    "ozon 仓库",
-    "ozon仓库",
-  ];
+  // 仅使用配送区域的直接证据。原产国、馆别、送达日期都无法证明发货地。
+  const CHINA_DISPATCH = /(?:从中国(?:境内|大陆|国内)?(?:发货|寄出|配送|直邮|运送|发出)|中国(?:大陆)?(?:仓库?|发货|直邮|寄出)|(?:发货地|发货仓|发货地址)\s*[:：]?\s*中国|(?:доставка|отправка|доставляется|отправляется)\s+из китая|^(?:из китая|from china)$|(?:shipped|ships|shipping|delivery) from china)/i;
+  const CHINA_WAREHOUSE = /(?:仓库|发货地|发货仓|发货地址)[，,：:、\s]*(?:中国[，,\s]*)?(?:吉林省|黑龙江省|辽宁省|广东省|浙江省|福建省|江苏省|山东省|河北省|河南省|湖北省|湖南省|四川省|安徽省|江西省|云南省|广西|贵州省|山西省|陕西省|海南省|上海市|北京市|天津市|重庆市|义乌|深圳|广州市|东莞市|杭州市|宁波市|厦门市|泉州市|苏州市|青岛市|绥芬河|满洲里|珲春)/;
+  const RUSSIA_DISPATCH = /(?:俄罗斯(?:本土|本地)?(?:仓|发货|直邮|寄出)|从俄罗斯(?:境内)?(?:发货|配送|寄出)|(?:发货地|发货仓|发货地址)\s*[:：]?\s*俄罗斯|из россии|со склада в россии|российский склад|(?:shipped|ships|delivery) from russia)/i;
+  const CROSS_BORDER = /(?:из[-‑– ]за рубежа|доставка из (?:гонконга|турции|беларуси|казахстана|армении|кореи|японии|оаэ)|ozon global|crossborder|таможен|пошлин|海外发货|海外直邮|国外发货|从国外|境外发货|国际配送|跨境配送|跨境发货|清关|海关|关税)/i;
 
   const SKU_PATH_RE = /\/product\/(?:[^/?#]*-)?(\d{4,})(?:\/|$)/i;
   // JS 正则 \b 不支持西里尔字母，统一使用显式前后字母排除避免 г/кг/мм/м/реклама 等静默失效
@@ -457,13 +357,14 @@
       return val !== null ? Math.round(val * 1000) : null;
     }
 
-    const fullMatch = clean.match(/(\d{1,3}(?:[,\s]\d{3})+|\d+)\s*(?:条)?\s*(?:отзыв|оценк|review|评价|评论)/i);
+    // “4.8 123 条评论”中的 8 属于评分，不能拼成 8123 条。
+    const fullMatch = clean.match(/(?<![\d.,])(\d{1,3}(?:[,\s]\d{3})+|\d+)\s*(?:条)?\s*(?:отзыв|оценк|review|评价|评论)/i);
     if (fullMatch) {
       const digits = fullMatch[1].replace(/[\s,]+/g, "");
       const val = Number(digits);
       return Number.isFinite(val) ? val : null;
     }
-    return null;
+    return NO_REVIEWS_RE.test(clean) ? 0 : null;
   }
 
   function parseRating(text) {
@@ -616,104 +517,28 @@
     return null;
   }
 
-  function hasLocalDeliveryMarker(lowerText) {
-    const cleaned = stripDeliveryNoise(lowerText).toLowerCase();
-    for (const marker of LOCAL_MARKERS) {
-      if (marker === "сегодня") {
-        if (/(?:^|[^а-яё])сегодня(?![а-яё])/i.test(cleaned)) return true;
-      } else if (marker === "завтра") {
-        if (/(?:^|[^а-яё])завтра(?![а-яё])/i.test(cleaned)) return true;
-      } else if (marker === "послезавтра") {
-        if (/(?:^|[^а-яё])послезавтра(?![а-яё])/i.test(cleaned)) return true;
-      } else if (cleaned.includes(marker)) {
-        return true;
-      }
-    }
-    return false;
+  function hasCrossBorderFlag(data) {
+    return [data?.isGlobal, data?.isCrossborder].some((flag) => /^(?:true|1)$/i.test(String(flag))) ||
+      /(?:^|[_-])(?:global|crossborder)(?:$|[_-])/i.test(String(data?.deliverySchema || ""));
   }
 
   function classifyOrigin(rawText, options = {}) {
-    const lower = cleanSpaces(rawText).toLowerCase();
-    const deliveryDays = options.deliveryDays ?? parseDeliveryDays(rawText, options.nowDate);
-    const explicitGlobal = Boolean(options.isGlobal || options.isCrossborder);
-    const pageIsGlobal = Boolean(options.pageIsGlobal);
-
-    if (explicitGlobal) {
-      return {
-        origin: "china_global",
-        originLabel: "中国馆/海外",
-        originReason: "Ozon 跨境标记",
-        deliveryDays,
-      };
+    const text = cleanSpaces(rawText);
+    const deliveryDays = options.deliveryDays ?? parseDeliveryDays(text, options.nowDate);
+    const china = CHINA_DISPATCH.test(text) || CHINA_WAREHOUSE.test(text);
+    const local = RUSSIA_DISPATCH.test(text);
+    const global = hasCrossBorderFlag(options);
+    const overseas = global || CROSS_BORDER.test(text);
+    if (china && !local) {
+      return { origin: "china", originLabel: "中国发货", originReason: "配送信息标明中国发货", deliveryDays };
     }
-
-    for (const marker of OVERSEAS_MARKERS) {
-      if (lower.includes(marker)) {
-        const isChina =
-          marker.includes("кита") ||
-          marker.includes("china") ||
-          marker.includes("中国") ||
-          marker.includes("省") ||
-          marker.includes("市") ||
-          marker === "广西" ||
-          marker === "义乌" ||
-          marker === "深圳" ||
-          marker === "绥芬河" ||
-          marker === "满洲里" ||
-          marker === "珲春";
-        return {
-          origin: "china_global",
-          originLabel: "中国馆/海外",
-          originReason: isChina ? "中国发货" : "海外发货",
-          deliveryDays,
-        };
-      }
+    if (overseas && !local) {
+      return { origin: "china_global", originLabel: "跨境", originReason: global ? "Ozon 跨境标记" : "海外发货", deliveryDays };
     }
-
-    const hasLocalMarker = hasLocalDeliveryMarker(lower);
-    if (hasLocalMarker && (deliveryDays === null || deliveryDays <= 6)) {
-      return {
-        origin: "local_ru",
-        originLabel: "俄区本土",
-        originReason: "本土快速配送",
-        deliveryDays,
-      };
+    if (local && !china && !overseas) {
+      return { origin: "local_ru", originLabel: "俄区本土", originReason: "配送信息标明俄罗斯发货", deliveryDays };
     }
-
-    if (pageIsGlobal && (deliveryDays === null || deliveryDays >= 6)) {
-      return {
-        origin: "china_global",
-        originLabel: "中国馆/海外",
-        originReason: "当前中国馆/海外页",
-        deliveryDays,
-      };
-    }
-
-    if (deliveryDays !== null) {
-      if (deliveryDays >= 10) {
-        return {
-          origin: "china_global",
-          originLabel: "中国馆/海外",
-          originReason: `预计 ${deliveryDays} 天(疑似跨境)`,
-          deliveryDays,
-        };
-      }
-      if (deliveryDays <= 6) {
-        return {
-          origin: "local_ru",
-          originLabel: "俄区本土",
-          originReason: `预计 ${deliveryDays} 天(本土)`,
-          deliveryDays,
-        };
-      }
-    }
-
-    return {
-      origin: "unknown",
-      originLabel: "未明确",
-      originReason: deliveryDays !== null ? `预计 ${deliveryDays} 天` : "未识别发货地",
-      deliveryDays,
-    };
+    return { origin: "unknown", originLabel: "未明确", originReason: "发货地证据不足或冲突", deliveryDays };
   }
 
   function safeJsonParse(value) {
@@ -1002,12 +827,8 @@
       rawItem?.isSponsored ||
       /[?&](?:advert|adv_|from_ad)=/i.test(String(rawLink))
     );
-    let isGlobal = Boolean(
-      rawItem?.isGlobal ||
-      rawItem?.isCrossborder ||
-      String(rawItem?.deliverySchema || "").toLowerCase().includes("global") ||
-      String(rawItem?.cellTrackingInfo?.product?.deliverySchema || "").toLowerCase().includes("global")
-    );
+    const isGlobal = hasCrossBorderFlag(rawItem) || hasCrossBorderFlag(rawItem.delivery) ||
+      hasCrossBorderFlag(rawItem.cellTrackingInfo?.product);
 
     const mainState = Array.isArray(rawItem.mainState) ? rawItem.mainState : [];
     for (const atom of mainState) {
@@ -1115,12 +936,11 @@
       currency = detectCurrencyFromText(combinedText) || options.pageCurrency || "RUB";
     }
     if (rating === null) rating = parseRating(combinedText);
-    if (reviewsCount === null) reviewsCount = parseReviewsCount(combinedText);
+    if (reviewsCount === null) reviewsCount = parseReviewsCount(title ? combinedText.replace(title, "") : combinedText);
 
     const images = extractImagesFromObject(rawItem.tileImage || rawItem.images || rawItem.image || []);
     const originInfo = classifyOrigin(originText, {
       isGlobal,
-      pageIsGlobal: options.pageIsGlobal,
       nowDate: options.nowDate,
     });
 
@@ -1486,13 +1306,7 @@
         /^webcrossborder(?:-|$)/i.test(lowerKey) ||
         /^delivery(?:-|$)/i.test(lowerKey)
       ) {
-        if (
-          state.isGlobal ||
-          state.isCrossborder ||
-          /global|crossborder/i.test(String(state.deliverySchema || ""))
-        ) {
-          isGlobal = true;
-        }
+        if (hasCrossBorderFlag(state)) isGlobal = true;
         originTextParts.push(...collectStrings(state));
       }
     }
@@ -1514,7 +1328,6 @@
     if (isGlobal || joinedOrigin) {
       const originInfo = classifyOrigin(joinedOrigin, {
         isGlobal,
-        pageIsGlobal: options.pageIsGlobal,
         nowDate: options.nowDate,
       });
       detail.origin = originInfo.origin;
@@ -1551,11 +1364,6 @@
     return detail;
   }
 
-  function isExplicitOverseasReason(reason) {
-    const text = String(reason || "");
-    return text === "Ozon 跨境标记" || text === "中国发货" || text === "海外发货";
-  }
-
   function mergeProductData(base, incoming) {
     if (!base) return { ...incoming };
     if (!incoming) return { ...base };
@@ -1574,21 +1382,20 @@
     const baseIsApi = base.source === "detail_api" || base.source === "api";
     const incomingHasOrigin = Boolean(incoming.origin && incoming.origin !== "unknown");
     const baseHasOrigin = Boolean(base.origin && base.origin !== "unknown");
-    const incomingExplicitGlobal = incoming.origin === "china_global" && isExplicitOverseasReason(incoming.originReason);
-    const baseExplicitGlobal = base.origin === "china_global" && isExplicitOverseasReason(base.originReason);
-
-    const useIncomingOrigin =
-      incomingHasOrigin &&
-      (
-        !baseHasOrigin ||
-        (incomingExplicitGlobal && !baseExplicitGlobal) ||
-        ((incomingIsApi || incoming.source === base.source) && !(baseExplicitGlobal && !incomingExplicitGlobal))
-      );
+    // 有明确发货国时，通用跨境标记不能将其降级。不同来源信息冲突时优先商品 API。
+    const incomingPrecise = incoming.origin === "china" || incoming.origin === "local_ru";
+    const basePrecise = base.origin === "china" || base.origin === "local_ru";
+    const useIncomingOrigin = incomingHasOrigin && (
+      !baseHasOrigin || (incomingPrecise && !basePrecise) ||
+      (incomingIsApi && !(base.origin === "china" && incoming.origin === "china_global")) ||
+      (!baseIsApi && incomingPrecise === basePrecise)
+    );
 
     const chosenOrigin = useIncomingOrigin ? incoming.origin : (base.origin || incoming.origin || "unknown");
     const chosenOriginLabel = useIncomingOrigin ? incoming.originLabel : (base.originLabel || incoming.originLabel || "未明确");
     const chosenOriginReason = useIncomingOrigin ? incoming.originReason : (base.originReason || incoming.originReason || "");
-    const sameOriginBucket = incoming.origin === base.origin || !baseHasOrigin || !incomingHasOrigin;
+    const sameOriginBucket = incoming.origin === base.origin || !baseHasOrigin || !incomingHasOrigin ||
+      (["china", "china_global"].includes(incoming.origin) && ["china", "china_global"].includes(base.origin));
     const chosenDeliveryDays = useIncomingOrigin
       ? (incoming.deliveryDays ?? (sameOriginBucket ? base.deliveryDays : null) ?? null)
       : (base.deliveryDays ?? (sameOriginBucket ? incoming.deliveryDays : null) ?? null);
@@ -1754,11 +1561,10 @@
     const originalPrice = parsedPrices.originalPrice;
     const currency = parsedPrices.currency || options.pageCurrency || "RUB";
     const rating = parseRating(fullText);
-    const reviewsCount = parseReviewsCount(fullText);
     // 剥离标题后再判定发货地，避免标题中的 "Чай из Китая" 等误判本土仓商品
     const originText = title ? cleanSpaces(fullText.replace(title, " ")) : fullText;
+    const reviewsCount = parseReviewsCount(originText);
     const originInfo = classifyOrigin(originText, {
-      pageIsGlobal: options.pageIsGlobal,
       nowDate: options.nowDate,
     });
     const isAd =

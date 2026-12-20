@@ -34,6 +34,12 @@ from erp_web.schemas.draft_pricing import (
 )
 from erp_web.services.ai_run_cancellation import check_cancellation
 from erp_web.services.capability_errors import BusinessCapabilityError
+from erp_web.services.pricing_basis import (
+    clean_store_configuration_basis,
+    pricing_environment_fingerprint,
+    pricing_json_fingerprint,
+    pricing_target_key,
+)
 from erp_web.services.pricing_service import pricing_calculation_fingerprint
 from erp_web.services.yandex_pricing_selection import unify_yandex_warehouse
 
@@ -47,11 +53,11 @@ class DraftPricingStore(Protocol):
 
 
 def target_key(target: dict[str, Any]) -> str:
-    return f"{target.get('platform', '')}:{target.get('site', '')}".lower()
+    return pricing_target_key(target)
 
 
 def _fingerprint(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    return pricing_json_fingerprint(value)
 
 
 def _store_config() -> dict[str, Any]:
@@ -60,24 +66,16 @@ def _store_config() -> dict[str, Any]:
 
 def _configuration_basis(config: dict[str, Any]) -> dict[str, Any]:
     # 刷新访问令牌不改变报价语义；账户、币种、物流与授权变化仍参与并发检查。
-    ignored = {"access_token", "refresh_token", "expires_at", "token_updated_at", "updated_at", "last_auth_at",
-               "checked_at", "currency_verified_at", "auth_checked_at"}
-    def clean(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {key: clean(item) for key, item in value.items() if key not in ignored}
-        if isinstance(value, list):
-            return [clean(item) for item in value]
-        return value
-    return clean(config)
+    return clean_store_configuration_basis(config)
 
 
 def _pricing_environment() -> str:
     """应用沿用预览的汇率快照，但配置或物流费率版本改变必须重算。"""
     context = get_context()
-    return _fingerprint([
+    return pricing_environment_fingerprint(
         context.config.load_app_config().get("pricing_defaults"),
         context.tariffs.versions(),
-    ])
+    )
 
 
 def _patch_fields(model: Any) -> dict[str, Any]:

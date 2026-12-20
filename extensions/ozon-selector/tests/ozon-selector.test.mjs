@@ -69,23 +69,33 @@ test("解析中/俄文送达日期并忽略免息天数且支持跨年日期", (
   assert.equal(Parser.parseDeliveryDays("0%至140天 电动磨粉机", dec5), null);
 });
 
-test("发货地分类：中国馆/海外 vs 俄区本土 vs 未知（兼容中/俄文）", () => {
+test("发货地分类区分中国发货、跨境、俄罗斯和未知（兼容中/俄文）", () => {
   const dec5 = new Date(2026, 11, 5);
   const chinaExplicit = Parser.classifyOrigin("Доставка из-за рубежа · 20 декабря", { nowDate: dec5 });
   assert.equal(chinaExplicit.origin, "china_global");
   assert.equal(chinaExplicit.deliveryDays, 15);
 
   const chinaCn = Parser.classifyOrigin("从Ozon合作伙伴仓库，吉林省 跨境配送条件 12月12日开始发货", { nowDate: dec5 });
-  assert.equal(chinaCn.origin, "china_global");
+  assert.equal(chinaCn.origin, "china");
   assert.equal(chinaCn.deliveryDays, 7);
 
-  const localCn = Parser.classifyOrigin("明天 · Ozon 仓库", { nowDate: dec5 });
+  const localCn = Parser.classifyOrigin("明天 · 俄罗斯仓库", { nowDate: dec5 });
   assert.equal(localCn.origin, "local_ru");
   assert.equal(localCn.deliveryDays, 1);
 
-  const inferredChina = Parser.classifyOrigin("十二月24日", { nowDate: dec5 });
-  assert.equal(inferredChina.origin, "china_global");
-  assert.equal(inferredChina.deliveryDays, 19);
+  const slow = Parser.classifyOrigin("十二月24日", { nowDate: dec5, pageIsGlobal: true });
+  assert.equal(slow.origin, "unknown");
+  assert.equal(slow.deliveryDays, 19);
+  assert.equal(Parser.classifyOrigin("明天 · Ozon 仓库").origin, "unknown");
+  assert.equal(Parser.classifyOrigin("中国原产 · 预计 15 天").origin, "unknown");
+  assert.equal(Parser.classifyOrigin("Доставка из Китая", { isGlobal: true }).origin, "china");
+  assert.equal(Parser.classifyOrigin("Склад Ozon · доставка из России").origin, "local_ru");
+  assert.equal(Parser.classifyOrigin("跨境配送 · 俄罗斯发货").origin, "unknown");
+  assert.equal(Filters.evaluateProduct(chinaExplicit, { origin: "china" }).matched, false);
+  assert.equal(Filters.evaluateProduct(chinaCn, { origin: "china_global" }).matched, true);
+  assert.equal(Filters.evaluateProduct(slow, { origin: "china_global" }).matched, false);
+  assert.equal(Filters.evaluateProduct(slow, { deliveryDaysOp: "gte", maxDeliveryDays: 15 }).matched, true);
+  assert.equal(Parser.mergeProductData(chinaCn, { ...chinaExplicit, source: "api" }).origin, "china");
 });
 
 test("解析 Ozon 列表页 composer-api searchResultsV2 JSON（含 CNY 价格与高清图升级）", () => {
@@ -131,7 +141,7 @@ test("解析 Ozon 列表页 composer-api searchResultsV2 JSON（含 CNY 价格�
   assert.equal(item.currency, "CNY");
   assert.equal(item.rating, 4.8);
   assert.equal(item.reviewsCount, 2646);
-  assert.equal(item.origin, "china_global");
+  assert.equal(item.origin, "unknown", "中国馆与长时效不能推断发货地");
   assert.equal(item.deliveryDays, 15);
   assert.equal(item.isAd, true);
   assert.equal(item.mainImage, "https://ir.ozone.ru/s3/multimedia-1-a/wc1000/70012345.jpg");
@@ -351,10 +361,6 @@ test("构造与回读 Ozon 原生 URL 筛选/排序参数与真实中国商品�
   const nextUrl = Filters.buildOzonNativeFilterUrl(
     "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?brand=87355184&page=3&layout_page_index=3&paginator_token=999",
     {
-      origin: "china_global",
-      minRating: "4.6",
-    },
-    {
       minPrice: "10",
       maxPrice: "50",
       sorting: "rating",
@@ -389,7 +395,6 @@ test("构造与回读 Ozon 原生 URL 筛选/排序参数与真实中国商品�
   // 取消中国原产时，应保留用户已选的其他原产国
   const multiCountryRemoved = Filters.buildOzonNativeFilterUrl(
     "https://www.ozon.ru/search/?text=lamp&country=20,9",
-    {},
     { chinaCountry: false }
   );
   assert.equal(new URL(multiCountryRemoved).searchParams.get("country"), "9");
@@ -401,24 +406,24 @@ test("构造与回读 Ozon 原生 URL 筛选/排序参数与真实中国商品�
 
   // 无论从首页、空搜索还是类目页点直达中国馆，都直达真实中国商品馆（保留搜索关键词）
   assert.equal(
-    Filters.buildChinaPavilionUrl("https://www.ozon.ru/"),
+    Filters.scopeUrl("https://www.ozon.ru/", "china"),
     "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/"
   );
   assert.equal(
-    Filters.buildChinaPavilionUrl("https://www.ozon.ru/category/dom-i-sad-14500/?page=2"),
+    Filters.scopeUrl("https://www.ozon.ru/category/dom-i-sad-14500/?page=2", "china"),
     "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/"
   );
   assert.equal(
-    Filters.buildChinaPavilionUrl("https://www.ozon.ru/search/?text=lamp&page=2"),
+    Filters.scopeUrl("https://www.ozon.ru/search/?text=lamp&page=2", "china"),
     "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?text=lamp"
   );
   assert.equal(
-    Filters.buildChinaSearchUrl("剪刀"),
+    Filters.scopeUrl("https://www.ozon.ru/", "china", "剪刀"),
     "https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/?text=%E5%89%AA%E5%88%80"
   );
-  assert.equal(Filters.isChinaPavilionUrl("https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/"), true);
-  assert.equal(Filters.isGlobalContextUrl("https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/"), true);
-  assert.equal(Filters.isGlobalContextUrl("https://www.ozon.ru/highlight/ozon-global-155600/"), true);
+  assert.equal(Filters.catalogScope(Filters.CHINA_PAVILION_URL), "china");
+  assert.equal(Filters.catalogScope(Filters.OZON_GLOBAL_URL), "global");
+  assert.equal(Filters.scopeUrl(Filters.CHINA_PAVILION_URL + "?text=abc", "all"), "https://www.ozon.ru/search/?text=abc");
   assert.equal(Filters.isOzonHomePage("https://www.ozon.ru/"), true);
   assert.equal(Filters.supportsNativeFilterUrl("https://www.ozon.ru/"), false);
   assert.equal(Filters.supportsNativeFilterUrl("https://www.ozon.ru/highlight/tovary-iz-kitaya-935133/"), true);
@@ -740,7 +745,7 @@ test("西里尔词边界、发货地抗污染、API 路由校验与跨币种合�
         { type: "priceV2", priceV2: { price: [{ text: "450 ₽" }] } },
         { type: "textAtom", id: "name", textAtom: { text: "Чай из Китая Bone China 150 г" } },
       ],
-      bottomButtons: [{ text: "Завтра, склад Ozon" }],
+      bottomButtons: [{ text: "Завтра, со склада в России" }],
       badges: [{ text: "Реклама" }],
     },
     { nowDate: dec6 }
@@ -949,4 +954,45 @@ test("Ozon 详情页 webBestSeller 跟卖数、最低跟卖价、新版 webCurre
   assert.equal(fav.otherSellersCount, 6);
   assert.equal(fav.otherSellersMinPrice, 560.73);
   assert.equal(fav.otherSellersCurrency, "CNY");
+});
+
+test("评论数仅以已确认的值参与筛选，评分小数不拼入三位评论数", () => {
+  assert.equal(Parser.parseReviewsCount("4.8 123 отзыва"), 123);
+  assert.equal(Parser.parseReviewsCount("4,8 123 456 отзывов"), 123456);
+  assert.equal(Parser.parseReviewsCount("4.8 100 条评价"), 100);
+  for (const text of ["暂无评论", "Нет отзывов", "0 条评价"]) {
+    assert.equal(Parser.parseReviewsCount(text), 0);
+    const tile = Parser.parseTileItem({ sku: 123456, labels: [{ text }] });
+    assert.equal(tile.reviewsCount, 0);
+    assert.equal(Filters.evaluateProduct(tile, { maxReviews: "0" }).matched, true);
+  }
+  assert.equal(Parser.parseReviewsCount("店铺新品"), null);
+  for (const value of [null, undefined, ""]) {
+    const result = Filters.evaluateProduct({ reviewsCount: value }, { maxReviews: 50 });
+    assert.deepEqual(result.reasons, ["评论数未知"]);
+  }
+  assert.equal(Filters.evaluateProduct({}, {}).matched, true);
+  assert.equal(Filters.hasActiveFilters({ maxReviews: 0 }), true);
+});
+
+test("降价比例按可比原价计算，边界按实际降幅判断", () => {
+  assert.equal(Filters.hasActiveFilters({ minDiscount: 30 }), true);
+  assert.equal(Filters.evaluateProduct({ price: 7, originalPrice: 10 }, { minDiscount: 30 }).matched, true);
+  assert.equal(Filters.evaluateProduct({ price: 7.01, originalPrice: 10 }, { minDiscount: 30 }).matched, false);
+  for (const originalPrice of [null, 0, 9, 10]) {
+    assert.equal(Filters.evaluateProduct({ price: 10, originalPrice }, { minDiscount: 1 }).matched, false);
+  }
+  assert.equal(Filters.evaluateProduct({ price: 10 }, { minDiscount: 0 }).matched, true);
+});
+
+test("原生筛选只改用户指定字段，保留动态配送、品牌、类目、海外范围及分页状态", () => {
+  const url = "https://www.ozon.ru/search/?text=lamp&from_global=true&delivery=99&brand=1&brand=2&category=14500&page=3";
+  assert.equal(Filters.buildOzonNativeFilterUrl(url, Filters.parseOzonNativeFiltersFromUrl(url)), url);
+  const next = new URL(Filters.buildOzonNativeFilterUrl(url, { sorting: "price", minRating: "4.9", origin: "local_ru" }));
+  assert.equal(next.searchParams.get("is_high_rating"), null);
+  assert.equal(next.searchParams.get("delivery"), "99");
+  assert.deepEqual(next.searchParams.getAll("brand"), ["1", "2"]);
+  assert.equal(next.searchParams.get("category"), "14500");
+  assert.equal(next.searchParams.get("from_global"), "true");
+  assert.equal(next.searchParams.has("page"), false);
 });

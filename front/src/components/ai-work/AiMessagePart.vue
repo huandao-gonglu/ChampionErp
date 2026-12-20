@@ -166,6 +166,10 @@ const scriptDiagnostic = computed(() => (
     && /^(?:(?:Type|Syntax) error in code:|Runtime error:)\r?\n/.test(tool.value.errorText || '')
     ? tool.value.errorText : ''
 ))
+const retryDiagnostic = computed(() => (
+  status.value === 'script_error' && !scriptDiagnostic.value && !toolOutputJson.value && tool.value.errorText
+    ? tool.value.errorText : ''
+))
 const nestedReceiptErrorMessage = computed(() => {
   if (!isRunCode.value) return ''
   const messages: string[] = []
@@ -550,6 +554,10 @@ const statusLabels: Record<string, string> = {
         <template v-if="scriptDiagnostic">
           <p class="text-xs text-slate-500">脚本诊断</p>
           <pre data-testid="ai-script-diagnostic" class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-caption leading-5 text-slate-600 dark:text-accent-200">{{ scriptDiagnostic }}</pre>
+        </template>
+        <template v-else-if="retryDiagnostic">
+          <p class="text-xs text-slate-500">调整诊断</p>
+          <pre data-testid="ai-retry-diagnostic" class="max-h-64 overflow-auto whitespace-pre-wrap break-words text-caption leading-5 text-slate-600 dark:text-accent-200">{{ retryDiagnostic }}</pre>
         </template>
       </div>
     </details>

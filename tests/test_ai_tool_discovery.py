@@ -304,6 +304,7 @@ def test_tool_discovery_filters_low_score_description_noise():
     assert set(pricing) == {
         "draft_pricing_preview",
         "draft_pricing_preview_batch",
+        "draft_bundle_pricing_simulate",
         "draft_pricing_apply",
         "draft_pricing_apply_batch",
     }

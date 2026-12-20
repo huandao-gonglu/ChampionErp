@@ -17,10 +17,14 @@ from erp_web.services import pricing_service
 from erp_web.services.yandex_commission_batch import YandexCommissionBatch, parse_rule
 
 
-def create_yandex_commission_batch(store_config: dict) -> YandexCommissionBatch:
+def create_yandex_commission_batch(store_config: dict, *, receipt_cache=None) -> YandexCommissionBatch:
     from erp_web.context import get_context
-    return YandexCommissionBatch(store_config.get("yandex") or {}, request_yandex_json,
-                                 rule_cache=get_context().pricing_cache.rules)
+    return YandexCommissionBatch(
+        store_config.get("yandex") or {},
+        request_yandex_json,
+        rule_cache=get_context().pricing_cache.rules,
+        receipt_cache=receipt_cache,
+    )
 
 
 def decimal(value, label, *, positive=False):
