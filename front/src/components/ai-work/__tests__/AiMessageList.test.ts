@@ -600,6 +600,7 @@ describe('AI 对话按轮次展示', () => {
     expect(prose.closest('details')).toBeNull()
     expect(wrapper.find('[data-testid="ai-turn-process"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="ai-turn-progress"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('并行 2 项')
     const rows = timeline().findAll('[data-testid="ai-part-tool"]')
     expect(rows[0].attributes('data-tool-status')).toBe('preparing')
     expect(rows[0].get('summary').text()).toContain('正在查询采购记录')
@@ -615,6 +616,7 @@ describe('AI 对话按轮次展示', () => {
     expect(timeline().get('[data-testid="ai-part-tool"]').element).toBe(rows[0].element)
     expect(detail.open).toBe(true)
     expect(rows[0].attributes('data-tool-status')).toBe('completed')
+    expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('第 2 步')
     expect(rows[0].get('summary').text()).not.toContain('已完成')
     const texts = timeline().findAll('[data-testid="ai-part-text"]')
     expect(texts[0].classes()).toContain('text-xs')
@@ -788,7 +790,7 @@ describe('AI 对话按轮次展示', () => {
       },
     })
 
-    expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('6/6')
+    expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('第 6 步')
     const earlier = wrapper.get<HTMLDetailsElement>('[data-testid="ai-turn-earlier-steps"]')
     expect(earlier.element.open).toBe(false)
     expect(earlier.get('summary').text()).toContain('已完成 3 个前置步骤')

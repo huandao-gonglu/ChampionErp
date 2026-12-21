@@ -215,4 +215,82 @@ describe('AiAssistantTurn 的正文标签展示', () => {
       wrapper.unmount()
     }
   })
+
+  it('实时步骤角标如实反映累计步数与并行项，不虚构总步数分母', async () => {
+    const toolPart = (id: string, state: 'input-streaming' | 'input-available' | 'output-available') => ({
+      type: 'tool-draft_read',
+      toolCallId: id,
+      state,
+      input: { draft_id: id },
+      ...(state === 'output-available' ? { output: { ok: true } } : {}),
+    } as never)
+
+    const wrapper = mount(AiAssistantTurn, {
+      props: {
+        active: true,
+        parts: [toolPart('t1', 'input-available')],
+      },
+    })
+    try {
+      // 仅 1 个步骤时不显示角标。
+      expect(wrapper.find('[data-testid="ai-turn-step-count"]').exists()).toBe(false)
+
+      // 初始并行发起 2 项工具。
+      await wrapper.setProps({
+        parts: [toolPart('t1', 'input-streaming'), toolPart('t2', 'input-available')],
+      })
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('并行 2 项')
+
+      // 完成 1 项、剩余 1 项运行中。
+      await wrapper.setProps({
+        parts: [toolPart('t1', 'output-available'), toolPart('t2', 'input-available')],
+      })
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('第 2 步')
+
+      // 两项均完成后模型思考/回复阶段，展示已完成步数。
+      await wrapper.setProps({
+        parts: [toolPart('t1', 'output-available'), toolPart('t2', 'output-available')],
+      })
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('已完成 2 步')
+
+      // 已有已完成步骤后再次并行发起 3 项工具。
+      await wrapper.setProps({
+        parts: [
+          toolPart('t1', 'output-available'),
+          toolPart('t2', 'output-available'),
+          toolPart('t3', 'input-available'),
+          toolPart('t4', 'input-available'),
+          toolPart('t5', 'input-streaming'),
+        ],
+      })
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('已完成 2 步 · 并行 3 项')
+
+      // 并行项逐步收尾至最后 1 项与全部完成。
+      await wrapper.setProps({
+        parts: [
+          toolPart('t1', 'output-available'),
+          toolPart('t2', 'output-available'),
+          toolPart('t3', 'output-available'),
+          toolPart('t4', 'output-available'),
+          toolPart('t5', 'input-available'),
+        ],
+      })
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('第 5 步')
+
+      await wrapper.setProps({
+        parts: [
+          toolPart('t1', 'output-available'),
+          toolPart('t2', 'output-available'),
+          toolPart('t3', 'output-available'),
+          toolPart('t4', 'output-available'),
+          toolPart('t5', 'output-available'),
+          { type: 'text', text: '正在整理总结…', state: 'streaming' },
+        ],
+      })
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('已完成 5 步')
+      expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).not.toContain('/')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

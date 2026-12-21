@@ -91,8 +91,12 @@ const liveStepBadge = computed(() => {
   if (waitingForUser.value) return ''
   const tools = timeline.value.filter(entry => isAiToolPart(entry.part))
   if (tools.length < 2) return ''
-  const done = tools.filter(entry => !['preparing', 'waiting', 'running', 'approval', 'input'].includes(displayToolStatus(entry, true))).length
-  return `${Math.min(done + 1, tools.length)}/${tools.length}`
+  const statuses = tools.map(entry => displayToolStatus(entry, true))
+  const running = statuses.filter(st => ['preparing', 'waiting', 'running'].includes(st)).length
+  const done = statuses.filter(st => !['preparing', 'waiting', 'running', 'approval', 'input'].includes(st)).length
+  if (running > 1) return done > 0 ? `已完成 ${done} 步 · 并行 ${running} 项` : `并行 ${running} 项`
+  if (running === 1) return `第 ${done + 1} 步`
+  return done > 0 ? `已完成 ${done} 步` : ''
 })
 const liveSplit = computed(() => splitLiveTimeline(timeline.value))
 const liveLastToolIndex = computed(() => {
