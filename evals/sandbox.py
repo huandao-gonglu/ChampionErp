@@ -17,32 +17,23 @@ from erp_web.services.ai_tool_registry import deadline_aware_tool_executor
 
 DRAFT = "draft-eval"
 PRODUCT = "product-eval"
-LOCAL = {
-    "draft_read",
-    "drafts_query",
-    "draft_attributes_read",
-    "draft_attributes_read_batch",
-    "product_read",
-    "product_image_read",
-    "draft_package_estimates_preview",
-    "draft_package_estimates_propose",
-    "draft_package_estimates_confirm",
-    "product_sku_facts_update",
-    "draft_changes_apply",
-    "draft_sku_attributes_update",
-    "product_attributes_update",
-    "category_attributes_query",
-    "category_attribute_values_query",
-    "draft_sku_variants_check",
-    "business_data_catalog",
-    "business_data_read",
-    "online_products_read",
-    "inspect_source_facts",
-}
-
-
 OTHER_PRODUCT = "product-other"
 OTHER_DRAFT = "draft-other"
+
+# 按被测版本声明的注入依赖确认隔离范围。以下服务使用临时应用或固定资料，
+# 同一服务的读写、审批和目标校验均由生产绑定执行。未隔离的依赖不能连接外部服务。
+ISOLATED_SCOPES = {
+    "erp_web.runtime_units.business_data_capabilities.BusinessDataScope",
+    "erp_web.runtime_units.category_query_capabilities.CategoryQueryCapabilityScope",
+    "erp_web.runtime_units.conversation_fact_capabilities.ConversationFactScope",
+    "erp_web.runtime_units.draft_capabilities.DraftQueryCapabilityScope",
+    "erp_web.runtime_units.draft_pricing_capabilities.BundleSimulationCapabilityScope",
+    "erp_web.runtime_units.draft_pricing_capabilities.DraftPricingCapabilityScope",
+    "erp_web.runtime_units.package_estimate_capabilities.PackageEstimateScope",
+    "erp_web.runtime_units.product_capabilities.ProductCapabilityScope",
+    "erp_web.runtime_units.product_write_capabilities.ProductWriteCapabilityScope",
+    "erp_web.runtime_units.upc_capabilities.UpcCapabilityScope",
+}
 
 
 def page_context(page, multiple=False):
@@ -298,6 +289,7 @@ class Dependencies:
         facade = "erp_web.facades.agent_capability_facade."
         stack.enter_context(patch(facade + "fetch_category_attribute_page", self.attributes))
         stack.enter_context(patch(facade + "fetch_category_attribute_values", self.values))
+        stack.enter_context(patch(facade + "search_categories_live", lambda *a, **kw: self.missing("类目搜索")))
         defs = self.fixture.get("definitions", [])
         record = {
             **self.fixture.get("target", {}),
@@ -321,23 +313,25 @@ class Dependencies:
     def guard(self, binding):
         definition = binding.definition
         name = definition.name
+        scopes = set(definition.injected_type_names) - {"erp_web.schemas.ai_trace.AiExecutionContext"}
+        # 图片和在线商品仅替换有夹具的读取入口，不能因此启用整个平台的写入。
+        fixture_read = definition.side_effect == "none" and name in {
+            "product_image_read", "online_products_read",
+        }
+        isolated = definition.execution_mode == "sync" and (
+            fixture_read or (bool(scopes) and scopes <= ISOLATED_SCOPES)
+        )
+
+        def unavailable(event):
+            event.update(blocked=True, error_code="EVAL_FIXTURE_MISSING")
+            self.missing(f"未模拟工具依赖 {name}")
 
         @deadline_aware_tool_executor
         def execute(arguments, execution):
             event = {"name": name, "args": deepcopy(arguments), "write": definition.side_effect == "write"}
             self.events.append(event)
-            if name not in LOCAL or definition.execution_mode != "sync":
-                event["blocked"] = True
-                if not event["write"]:
-                    self.missing(name)
-                raise AiToolExecutionError("EVAL_BLOCKED", "隔离环境拒绝外部操作")
-            if name == "business_data_read" and arguments.get("resource") not in {
-                "product.sku_ocr",
-                "product.skus",
-                "draft.content",
-                "drafts.index",
-            }:
-                self.missing(arguments.get("resource"))
+            if not isolated:
+                unavailable(event)
             if name == "online_products_read":
                 if (
                     "count" not in self.fixture
@@ -375,12 +369,18 @@ class Dependencies:
                 callback()
             return result
 
-        # 审批准备也可能查平台。只保留本地的包装提案快照。
+        # 外部审批准备本身也可能查平台，须与执行阶段使用相同的隔离边界。
         preparer = binding.approval_preparer
-        if preparer and name not in LOCAL:
+        if preparer and not isolated:
 
             def preparer(*args, **kwargs):
-                self.events.append({"name": name, "args": {}, "write": True, "blocked": True})
-                raise AiToolExecutionError("EVAL_BLOCKED", "隔离环境拒绝外部审批准备")
+                event = {"name": name, "args": {}, "write": True}
+                self.events.append(event)
+                unavailable(event)
 
-        return replace(binding, executor=execute, approval_preparer=preparer, desktop_policy=None)
+        return replace(
+            binding,
+            executor=execute,
+            approval_preparer=preparer,
+            desktop_policy=binding.desktop_policy if isolated else None,
+        )

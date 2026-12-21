@@ -187,3 +187,77 @@ def test_read_preserves_deferred_open_history_without_synthesis(
         if type(part).__name__.endswith("ToolReturnPart")
     }
     assert returned_ids == set()
+
+
+def test_save_and_commit_losslessly_compress_original_history(tmp_path: Path) -> None:
+    """续写旧 JSON 时，所有指令与混合批次的原生回执可按字节还原。"""
+    from pydantic_ai.messages import ToolReturnPart
+    from erp_web.stores.agent_call_store import AgentCallStore
+
+    db, store = _store(tmp_path)
+    conversation = "conversation_global_chat_compressed"
+    rules = "规范条款" * 2000
+    messages = [
+        ModelRequest(parts=[UserPromptPart("第一轮")], instructions="A" + rules),
+        ModelResponse(parts=[TextPart("回复")]),
+        ModelRequest(parts=[UserPromptPart("第二轮")], instructions="B" + rules),
+    ]
+    legacy = ModelMessagesTypeAdapter.dump_json(messages)
+    with db._connect() as conn, conn:
+        conn.execute(
+            "INSERT INTO pydantic_message_histories "
+            "(conversation_id,messages_json,history_version,created_at,updated_at) VALUES(?,?,1,'a','a')",
+            (conversation, legacy),
+        )
+    assert db.conversation_openings([conversation]) == {conversation: "第一轮"}
+    restored = store.get(conversation).model_messages()
+    receipts = {
+        name: {
+            "tool_name": name,
+            "outcome": "success",
+            "content": {
+                "items": [
+                    {"ok": True, "result": {key: "receipt", "warnings": ["核对"], "data": "明细" * 2000}},
+                    {"ok": False, "errors": [{"message": "无法核价"}]},
+                ],
+            },
+        }
+        for name, key in (
+            ("draft_pricing_preview_batch", "preview_id"),
+            ("draft_bundle_pricing_simulate_batch", "simulation_id"),
+            ("draft_attributes_read_batch", "product_id"),
+        )
+    }
+    restored.append(ModelRequest(parts=[ToolReturnPart(
+        tool_name="run_code", tool_call_id="rc", content="完成",
+        metadata={"code_mode": True, "tool_returns": receipts},
+    )], instructions="C" + rules))
+    expected = ModelMessagesTypeAdapter.dump_json(restored)
+
+    for version in (2, 3):
+        if version == 2:
+            assert store.save(conversation, restored).messages_json == expected
+        else:
+            assert AgentCallStore(db).commit(conversation, restored, expected_version=2) == version
+        with db._connect() as conn:
+            blob = conn.execute(
+                "SELECT messages_json FROM pydantic_message_histories WHERE conversation_id=?", (conversation,)
+            ).fetchone()[0]
+        assert len(blob) < len(expected) // 2
+        assert db.get_pydantic_message_history(conversation)["messages_json"] == expected
+        assert db.conversation_openings([conversation]) == {conversation: "第一轮"}
+        loaded = store.get(conversation)
+        assert loaded.history_version == version
+        assert loaded.messages_json == expected
+        assert loaded.model_messages()[-1].parts[0].metadata["tool_returns"] == receipts
+
+
+def test_store_reports_corrupt_compressed_history(tmp_path: Path) -> None:
+    db, store = _store(tmp_path)
+    db.replace_pydantic_message_history("bad", b"\x1f\x8b", now="2026-08-14T00:00:00+00:00")
+    good = "conversation_global_chat_ok"
+    store.save(good, [ModelRequest(parts=[UserPromptPart("仍可显示")], instructions="长指令" * 2000)])
+    assert db.conversation_openings(["bad", good]) == {"bad": "", good: "仍可显示"}
+    with pytest.raises(PydanticMessageStoreError) as caught:
+        store.get("bad")
+    assert caught.value.code == "PYDANTIC_MESSAGE_HISTORY_CORRUPT"

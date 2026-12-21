@@ -114,6 +114,8 @@ def request_context(url, headers=None, *, data=None, method="GET", timeout=30, s
     read_put = platform == "yandex" and method.upper() == "PUT" and bool(re.fullmatch(r"/v2/campaigns/[1-9][0-9]*/first-mile/shipments", parsed.path))
     # 接口标识去掉 URL 参数与动态数字 ID，避免敏感查询进入日志。
     interface = re.sub(r"/[0-9]+(?=/|$)", "/:id", (parsed.path or "/"))[:240]
+    if platform == "mercadolibre":
+        interface = re.sub(r"^/categories/[A-Za-z]{2,4}[0-9]+(?=/|$)", "/categories/:id", interface)
     known_ai_path = any(parsed.path.endswith(path) for path in ("/chat/completions", "/responses", "/embeddings", "/images/generations", "/images/edits"))
     if platform not in {"ozon", "mercadolibre", "yandex"} and not (platform.startswith("ai:") and known_ai_path):
         interface = "/resource/" + credential_fingerprint(parsed.path or "/")

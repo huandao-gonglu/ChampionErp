@@ -250,12 +250,13 @@ aside .title {
   gap: 9px;
   color: var(--muted);
 }
-.metric:hover {
-  background: #223144;
-}
 .metric:has(:checked) {
   color: var(--text);
   background: var(--tint);
+}
+.metric:hover {
+  color: var(--text);
+  background: #293b50;
 }
 .metric i,
 .swatch {
@@ -269,8 +270,11 @@ aside .title {
 .metric i {
   margin-left: auto;
 }
-.metric:not(:has(:checked)) i {
+.metric:not(:has(:checked)):not(:hover) i {
   opacity: 0.38;
+}
+.metric:hover i {
+  background: repeating-linear-gradient(to right, var(--color) 0 7px, transparent 7px 11px);
 }
 .metric small {
   font-size: 12px;
@@ -348,6 +352,20 @@ article {
   align-items: center;
   gap: 9px;
   margin-top: 4px;
+}
+#tip .tip-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 3px;
+}
+.tip-baseline {
+  color: #c9dfff;
+  background: #21334b;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 12px;
+  font-weight: 600;
 }
 #tip b {
   margin-left: auto;

@@ -1633,3 +1633,402 @@ def test_crosses_tier_distinguishes_same_route_spread_and_simulation_batches_req
             assert remote_reqs["count"] == 2  # 正式核价未传入 receipt_cache，照常请求远端。
     finally:
         app.close()
+
+
+def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_co_publish_groups(tmp_path, monkeypatch):
+    """跨草稿 draft_bundle_pricing_simulate_batch 共享单个 PricingSession 合批算价与统一选仓，并隔离单项失败。"""
+    from erp_web.runtime_units import bundle_pricing_simulation
+    from erp_web.runtime_units.draft_pricing_capabilities import (
+        BundleSimulationCapabilityScope,
+        draft_bundle_pricing_simulate_batch,
+    )
+    from erp_web.schemas.bundle_simulation import DraftBundlePricingSimulateBatchRequest
+
+    app = _make_context(tmp_path)
+    try:
+        with bind_context(app):
+            p1, d1 = _seed_sponge_product(app, with_second_draft=False, platform="yandex")
+            # 复制出第二份独立商品和 Yandex 草稿用于跨草稿批量试算验证。
+            p2 = deepcopy(p1)
+            p2["product_id"] = "prod-sponge-batch-2"
+            p2["drafts"]["yandex"]["draft_id"] = "draft-yandex-batch-2"
+            p2["drafts"]["yandex"]["product_id"] = "prod-sponge-batch-2"
+            p2["drafts"]["yandex"]["source_product_id"] = "prod-sponge-batch-2"
+            app.products.save_product(p2)
+            d2 = app.products.draft_record("draft-yandex-batch-2")
+
+            class _BatchTrackingSession:
+                created = 0
+
+                def __init__(self):
+                    type(self).created += 1
+                    self.calls: list[list[dict]] = []
+                    self.shipping = SimpleNamespace(
+                        yandex_plans=[
+                            {"publish_warehouse_id": "wh-a"},
+                            {"publish_warehouse_id": "wh-b"},
+                        ],
+                        module=SimpleNamespace(ozon_discovery_ms=0.0),
+                    )
+
+                def calculate_many(self, inputs: list[dict]) -> list[dict]:
+                    self.calls.append(list(inputs))
+                    allowed = {p["publish_warehouse_id"] for p in self.shipping.yandex_plans}
+                    outputs = []
+                    for item in inputs:
+                        weight = float(item.get("weight_kg") or 0.2)
+                        # 轻件（<=0.25）最优在 wh-a；重件（>0.25）只能走 wh-b，触发 co_publish_groups 统一仓重算。
+                        if weight <= 0.25:
+                            cands = [
+                                {"fulfillment_plan": {"publish_warehouse_id": "wh-a"}, "amount_cny": "10.0"},
+                                {"fulfillment_plan": {"publish_warehouse_id": "wh-b"}, "amount_cny": "18.0"},
+                            ]
+                        else:
+                            cands = [
+                                {"fulfillment_plan": {"publish_warehouse_id": "wh-b"}, "amount_cny": "24.0"},
+                            ]
+                        elig = [c for c in cands if c["fulfillment_plan"]["publish_warehouse_id"] in allowed]
+                        picked = min(elig, key=lambda c: float(c["amount_cny"]))
+                        wh = picked["fulfillment_plan"]["publish_warehouse_id"]
+                        ship = float(picked["amount_cny"])
+                        cost = float(item.get("cost_cny") or 10.0)
+                        total_price = round((cost + ship) / 0.7, 2)
+                        profit = round(total_price * 0.2, 2)
+                        q = {
+                            "platform": "yandex",
+                            "site": "global",
+                            "target_key": "yandex:global",
+                            "ok": True,
+                            "listing_currency": "CNY",
+                            "calculation_fingerprint": f"b-{wh}-{weight}",
+                            "calculation_basis": {
+                                "shipping_evidence": {
+                                    "route": f"Route-{wh}",
+                                    "fulfillment_plan": {"publish_warehouse_id": wh},
+                                    "decision": {"source": "fake"},
+                                }
+                            },
+                            "applied_price": {"amount": f"{total_price:.2f}", "currency": "CNY"},
+                            "shipping_cost_cny": ship,
+                            "commission_cny": 0.0,
+                            "payment_fee_cny": 0.0,
+                            "other_fee_cny": 0.0,
+                            "profit_cny": profit,
+                            "margin_percent": round(profit / total_price * 100, 2),
+                            "is_loss": False,
+                            "errors": [],
+                            "shipping_candidates": cands,
+                        }
+                        outputs.append({"ok": True, "results": [q], "targets": [q], "errors": [], "exchange_rates": {}})
+                    return outputs
+
+            shared_sessions: list[_BatchTrackingSession] = []
+
+            def _make_session():
+                s = _BatchTrackingSession()
+                shared_sessions.append(s)
+                return s
+
+            monkeypatch.setattr(bundle_pricing_simulation, "PricingSession", _make_session)
+            monkeypatch.setattr(
+                app.yandex_logistics,
+                "plans",
+                lambda: [{"publish_warehouse_id": "wh-a"}, {"publish_warehouse_id": "wh-b"}],
+            )
+
+            batch_res = draft_bundle_pricing_simulate_batch(
+                DraftBundlePricingSimulateBatchRequest.model_validate({
+                    "items": [
+                        {
+                            "draft_id": d1["draft_id"],
+                            "candidates": [
+                                {"candidate_id": "s1", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
+                                {
+                                    "candidate_id": "b2",
+                                    "name": "两件装",
+                                    "bundle_components": [{"sku_id": "sku-1", "quantity": 2}],
+                                    "comparable_units": 2,
+                                    "temp_package": {
+                                        "length_cm": {"low": 10.0, "suggested": 10.0, "high": 10.0},
+                                        "width_cm": {"low": 8.0, "suggested": 8.0, "high": 8.0},
+                                        "height_cm": {"low": 6.0, "suggested": 6.0, "high": 6.0},
+                                        "weight_kg": {"low": 0.4, "suggested": 0.4, "high": 0.4},
+                                        "basis": "批量试算两件装",
+                                    },
+                                },
+                            ],
+                            "co_publish_groups": [{"group_id": "mix", "candidate_ids": ["s1", "b2"]}],
+                        },
+                        {
+                            "draft_id": "d-not-found",
+                            "candidates": [{"candidate_id": "x1", "name": "缺失草稿", "sku_id": "sku-1"}],
+                        },
+                        {
+                            "draft_id": d2["draft_id"],
+                            "candidates": [
+                                {"candidate_id": "s1", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
+                                {
+                                    "candidate_id": "b2",
+                                    "name": "两件装",
+                                    "bundle_components": [{"sku_id": "sku-1", "quantity": 2}],
+                                    "comparable_units": 2,
+                                    "temp_package": {
+                                        "length_cm": {"low": 10.0, "suggested": 10.0, "high": 10.0},
+                                        "width_cm": {"low": 8.0, "suggested": 8.0, "high": 8.0},
+                                        "height_cm": {"low": 6.0, "suggested": 6.0, "high": 6.0},
+                                        "weight_kg": {"low": 0.4, "suggested": 0.4, "high": 0.4},
+                                        "basis": "批量试算两件装",
+                                    },
+                                },
+                            ],
+                            "co_publish_groups": [{"group_id": "mix", "candidate_ids": ["s1", "b2"]}],
+                        },
+                    ],
+                }),
+                BundleSimulationCapabilityScope(products=app.products, simulations=app.bundle_simulations),
+            )
+            assert batch_res.total == 3
+            assert batch_res.succeeded_count == 2
+            assert batch_res.failed_count == 1
+            assert batch_res.items[0].ok is True and batch_res.items[0].result is not None
+            assert batch_res.items[1].ok is False and batch_res.items[1].error_code == "DRAFT_NOT_FOUND"
+            assert batch_res.items[2].ok is True and batch_res.items[2].result is not None
+
+            # 两份草稿共用 1 个 PricingSession，且总共只发 2 次 calculate_many：
+            # 1 次跨草稿合并高低端点初算（2 草稿 × [s1, b2_high, b2_low] = 6 项）
+            # + 1 次跨草稿合批 wh-b 统一仓重算（2 草稿高/低端轻件单品合并为 1 次批查，不会逐草稿发 1 项碎片请求）。
+            assert len(shared_sessions) == 1
+            assert len(shared_sessions[0].calls) == 2
+            assert len(shared_sessions[0].calls[0]) == 6
+            assert len(shared_sessions[0].calls[1]) == 4
+
+            for idx in (0, 2):
+                sim = batch_res.items[idx].result
+                assert sim is not None
+                assert sim.candidates_omitted is False
+                assert sim.co_publish_groups[0].feasible is True
+                assert sim.co_publish_groups[0].yandex_warehouse_id == "wh-b"
+                assert len(sim.co_publish_groups[0].displaced_skus) == 1
+                # 完整未裁剪记录（含 components、high_package、co_publish_groups[].candidates）仍持久化在 store。
+                stored_records = app.bundle_simulations.list_for_draft(sim.draft_id)
+                assert len(stored_records) >= 1
+                stored_full = app.bundle_simulations.get(sim.draft_id, sim.simulation_id)
+                assert stored_full is not None
+                stored_payload = stored_full["payload"]
+                assert len(stored_payload["candidates"][0]["components"]) >= 1
+                assert stored_payload["candidates"][0]["high_package"]
+                assert len(stored_payload["co_publish_groups"][0]["candidates"]) == 2
+
+            # 在只够放下摘要和一部分候选的预算内，保留同卡组和市场结论。
+            monkeypatch.setattr(bundle_pricing_simulation, "_BATCH_SIMULATION_SAFE_OUTPUT_BYTES", 3200)
+            trimmed_res = draft_bundle_pricing_simulate_batch(
+                DraftBundlePricingSimulateBatchRequest.model_validate({
+                    "items": [
+                        {
+                            "draft_id": d1["draft_id"],
+                            "candidates": [
+                                {"candidate_id": "s1", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
+                                {
+                                    "candidate_id": "b2",
+                                    "name": "两件装",
+                                    "bundle_components": [{"sku_id": "sku-1", "quantity": 2}],
+                                    "comparable_units": 2,
+                                    "temp_package": {
+                                        "length_cm": {"low": 10.0, "suggested": 10.0, "high": 10.0},
+                                        "width_cm": {"low": 8.0, "suggested": 8.0, "high": 8.0},
+                                        "height_cm": {"low": 6.0, "suggested": 6.0, "high": 6.0},
+                                        "weight_kg": {"low": 0.4, "suggested": 0.4, "high": 0.4},
+                                        "basis": "预算裁剪测试",
+                                    },
+                                },
+                            ],
+                            "co_publish_groups": [{"group_id": "mix", "candidate_ids": ["s1", "b2"]}],
+                        },
+                        {
+                            "draft_id": d2["draft_id"],
+                            "candidates": [
+                                {"candidate_id": "s1", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
+                            ],
+                        },
+                    ],
+                }),
+                BundleSimulationCapabilityScope(products=app.products, simulations=app.bundle_simulations),
+            )
+            assert trimmed_res.succeeded_count == 2
+            assert len(trimmed_res.model_dump_json().encode()) <= 3200
+            assert trimmed_res.detail_hint and "draft.bundle_simulations" in trimmed_res.detail_hint
+            # 候选更多的 d1 优先省略 inline candidates，但摘要与同卡选仓结论完整保留。
+            assert trimmed_res.items[0].result is not None
+            assert trimmed_res.items[0].result.candidates_omitted is True
+            assert trimmed_res.items[0].result.candidates == []
+            assert len(trimmed_res.items[0].result.market_summaries) == 1
+            assert trimmed_res.items[0].result.co_publish_groups[0].yandex_warehouse_id == "wh-b"
+            # 进一步压低预算会省略市场汇总，但不能将 d2 原本就空的同卡组标为省略。
+            smaller, hint = bundle_pricing_simulation._fit_batch_simulation_items_to_budget(
+                trimmed_res.items, budget_bytes=1500,
+            )
+            assert smaller[0].result.co_publish_groups_omitted
+            assert not smaller[1].result.co_publish_groups_omitted
+            assert any(item.result.summary_omitted for item in smaller)
+            assert bundle_pricing_simulation._batch_simulation_serialized_bytes(smaller, detail_hint=hint) <= 1500
+            # store 中仍保有刚刚保存的完整未裁剪记录。
+            latest_d1 = app.bundle_simulations.get(d1["draft_id"], trimmed_res.items[0].result.simulation_id)
+            assert latest_d1 is not None
+            assert len(latest_d1["payload"]["candidates"]) == 2
+    finally:
+        app.close()
+
+
+@pytest.fixture
+def simulation_drafts(tmp_path, monkeypatch):
+    """同一个测试商品派生多份独立草稿，不访问真实店铺。"""
+    from contextlib import nullcontext
+
+    app = _make_context(tmp_path)
+    try:
+        with bind_context(app):
+            product, draft = _seed_sponge_product(app, with_second_draft=False)
+
+            def load(draft_id):
+                product_id = "product-" + draft_id
+                return {
+                    "product": {**product, "product_id": product_id},
+                    "draft": {**draft, "draft_id": draft_id, "product_id": product_id, "source_product_id": product_id},
+                }, None, 200
+
+            monkeypatch.setattr(app.products, "load_draft_content", load)
+            monkeypatch.setattr(app.products, "mutation_scope", lambda _: nullcontext())
+            yield app, product
+    finally:
+        app.close()
+
+
+def _simulation_batch(count):
+    from erp_web.schemas.bundle_simulation import DraftBundlePricingSimulateBatchRequest
+
+    return DraftBundlePricingSimulateBatchRequest.model_validate({"items": [
+        {"draft_id": f"d{i}", "candidates": [{"candidate_id": "s1", "name": "单件", "sku_id": "sku-1"}]}
+        for i in range(count)
+    ]})
+
+
+def test_pricing_failure_is_not_a_commercial_exclusion(simulation_drafts):
+    from erp_web.services.capability_errors import BusinessCapabilityError
+
+    app, _ = simulation_drafts
+
+    class MixedSession(_FakePricingSession):
+        def calculate_many(self, inputs):
+            results = super().calculate_many(inputs)
+            results[0] = {"ok": False, "error_code": "STORE_CURRENCY_UNRESOLVED", "error": "店铺币种未解析"}
+            if len(inputs) > 1:
+                results[1].update(ok=False)
+                results[1]["results"][0].update(ok=False, errors=[{"message": "超重"}])
+                results[2] = {"ok": False, "error": "实时汇率获取失败", "results": []}
+            return results
+
+    scope = dict(product_store=app.products, simulation_store=app.bundle_simulations, session_factory=MixedSession)
+    request = _simulation_batch(4)
+    result = bundle_pricing_simulation.simulate_bundle_pricing_batch(request, **scope)
+    assert (result.succeeded_count, result.failed_count) == (2, 2)
+    assert [i.ok for i in result.items] == [False, True, False, True]
+    assert result.items[0].error_code == "STORE_CURRENCY_UNRESOLVED"
+    assert result.items[0].error == "店铺币种未解析"
+    assert result.items[1].result.excluded_count == 1
+    assert result.items[2].error == "实时汇率获取失败"
+    with pytest.raises(BusinessCapabilityError) as caught:
+        bundle_pricing_simulation.simulate_bundle_pricing(request.items[0], **scope)
+    assert caught.value.code == "STORE_CURRENCY_UNRESOLVED"
+    assert [bool(app.bundle_simulations.get(f"d{i}")) for i in range(4)] == [False, True, False, True]
+
+
+def test_batch_save_isolated_but_cancellation_stops_remaining_writes(simulation_drafts, monkeypatch):
+    from pydantic_ai import CancellationToken, RunCancelled
+    from erp_web.services.ai_run_cancellation import bind_cancellation_token
+
+    app, _ = simulation_drafts
+    token = CancellationToken()
+    saved = []
+
+    def save(**values):
+        if values["draft_id"] == "d1":
+            raise OSError("模拟写入失败")
+        saved.append(values["draft_id"])
+        if len(saved) == 1:
+            token.cancel()
+
+    monkeypatch.setattr(app.bundle_simulations, "save", save)
+    scope = dict(product_store=app.products, simulation_store=app.bundle_simulations, session_factory=_FakePricingSession)
+    result = bundle_pricing_simulation.simulate_bundle_pricing_batch(_simulation_batch(3), **scope)
+    assert [i.ok for i in result.items] == [True, False, True]
+    assert result.failed_count == 1
+    assert saved == ["d0", "d2"]
+    token = CancellationToken()
+    saved.clear()
+    with bind_cancellation_token(token), pytest.raises(RunCancelled):
+        bundle_pricing_simulation.simulate_bundle_pricing_batch(_simulation_batch(3), **scope)
+    assert saved == ["d0"]
+
+
+def test_large_batches_fit_runtime_budget_and_are_readable_by_id(simulation_drafts, monkeypatch):
+    from itertools import combinations
+    from erp_web.schemas.ai_tools import AiToolCommand
+    from erp_web.services.ai_tool_runtime import AiToolRuntime
+    from erp_web.services.global_agent_chat_service import GLOBAL_CHAT_PROFILE
+    from erp_web.services.batch_output import json_bytes
+
+    app, product = simulation_drafts
+    monkeypatch.setattr(bundle_pricing_simulation, "PricingSession", _FakePricingSession)
+    toolset = build_global_chat_toolset(app)
+    runtime = AiToolRuntime(
+        toolset=toolset, max_output_bytes=GLOBAL_CHAT_PROFILE.max_tool_output_bytes,
+        execution_context=AiExecutionContext(
+            task_run_id="test-batch", attempt_id="1", deadline_at=None, budget_profile="default",
+            permissions=GLOBAL_CHAT_PROFILE.permissions,
+        ),
+    )
+
+    def call(name, call_id, **args):
+        result = runtime.execute(AiToolCommand(
+            call_id=call_id, tool_name=name, tool_version=toolset.bindings[name].definition.version,
+            arguments=args, round=1,
+        ))
+        assert result.ok, result.error
+        output = result.to_dict()["output"]
+        assert json_bytes(output) <= 210_000
+        return output
+
+    candidates = [
+        {"candidate_id": str(i), "name": f"商品{i}", "sku_id": sku["id"]}
+        for i, sku in enumerate(product["sku_items"])
+    ]
+    groups = [
+        {"group_id": f"combo-{i}", "name": f"同卡方案{i}", "candidate_ids": list(pair)}
+        for i, pair in enumerate(combinations((c["candidate_id"] for c in candidates), 2))
+    ]
+    batch = call("draft_bundle_pricing_simulate_batch", "simulate", items=[
+        {"draft_id": f"d{i}", "candidates": candidates, "co_publish_groups": groups} for i in range(50)
+    ])
+    assert batch["succeeded_count"] == 50
+    assert all(item["result"]["simulation_id"] for item in batch["items"])
+    selected = next(item for item in batch["items"] if item["result"]["co_publish_groups_omitted"])
+    detail = call(
+        "business_data_read", "groups", resource="draft.bundle_simulations", path="co_publish_groups", limit=1,
+        params={"draft_id": selected["draft_id"], "simulation_id": selected["result"]["simulation_id"]},
+    )
+    assert detail["total"] == len(groups) and detail["next_offset"] == 1
+    assert detail["data"][0]["name"] == groups[0]["name"]
+
+    product["source"]["attributes"] = {"采集属性": "长" * 750}
+    for scope in ("common", "sku"):
+        batch = call(
+            "draft_attributes_read_batch", "attributes-" + scope, draft_ids=[f"d{i}" for i in range(100)],
+            platform="yandex", site="global", scope=scope,
+        )
+        assert batch["ok_count"] == 100 and "draft_attributes_read" in batch["detail_hint"]
+        summary = next(item for item in batch["items"] if item["summary"])
+        assert summary["result"] is None
+        detail = call("draft_attributes_read", "common-" + scope, draft_id=summary["draft_id"], scope="common")
+        assert detail["product"]["source_attributes"] == product["source"]["attributes"]
+        assert detail["product"]["product_id"] == summary["summary"]["product_id"]
+        assert detail["missing_stock_sku_count"] == summary["summary"]["missing_stock_sku_count"]

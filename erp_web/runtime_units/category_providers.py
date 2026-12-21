@@ -975,11 +975,11 @@ class YandexCategoryProvider(CategoryProvider):
     """Yandex 官方类目树/类目参数的通用 Provider。
 
     只允许选择叶子类目；类目树使用本地 SQLite FTS5 搜索与导航，不为每次输入发远端请求。
-    参数定义的新鲜窗口缩短到 6 小时，尊重 Yandex 的小时级配额。
+    参数定义新鲜窗口与其他平台一致为 24 小时，减少多草稿批量作业重复冷拉类目定义。
     """
 
     platform = "yandex"
-    definition_fresh_ttl_seconds = 6 * 3600
+    definition_fresh_ttl_seconds = 24 * 3600
 
     def resolve_site(self, site: str = "") -> str:
         del site

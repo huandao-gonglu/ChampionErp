@@ -167,3 +167,23 @@ def test_publish_jobs_never_persist_credentials(tmp_path) -> None:
     assert not sensitive_paths(persisted)
     assert access_token not in raw_payload
     assert app_secret not in raw_payload
+
+
+def test_message_compression_is_confined_to_history_blobs(tmp_path) -> None:
+    """同一份页面操作写入历史和收件箱，压缩仅限历史列，对外均为完整原生 JSON。"""
+    from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+    from erp_web.stores.agent_call_store import AgentCallStore
+
+    db = ErpDatabase(tmp_path / "erp.sqlite3")
+    request = ModelRequest(parts=[UserPromptPart("请核对商品")], instructions="规则" * 3000)
+    expected = ModelMessagesTypeAdapter.dump_json([request])
+    AgentCallStore(db).start_manual_action(
+        "manual", request, {}, profile_id="profile", actor_id="user", tenant_id="tenant",
+    )
+    with db._connect() as conn:
+        row = conn.execute(
+            """SELECT h.messages_json, i.messages_json FROM pydantic_message_histories h
+               JOIN ai_chat_inbox i USING (conversation_id) WHERE h.conversation_id = ?""", ("manual",),
+        ).fetchone()
+    assert len(row[0]) < len(expected)
+    assert row[1] == expected == db.get_pydantic_message_history("manual")["messages_json"]

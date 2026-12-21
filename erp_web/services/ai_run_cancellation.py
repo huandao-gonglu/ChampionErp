@@ -5,6 +5,8 @@ from contextvars import ContextVar
 
 from pydantic_ai import CancellationToken, RunCancelled
 
+__all__ = ["RunCancelled", "bind_cancellation_token", "check_cancellation", "current_cancellation_token"]
+
 _token: ContextVar[CancellationToken | None] = ContextVar("ai_cancellation_token", default=None)
 
 

@@ -1480,3 +1480,98 @@ def test_compact_persisted_exchange_rates_and_legacy_draft_cleanup(tmp_path):
         assert "raw" not in saved_rates
         assert set(saved_rates["rates"]["currency_usd_rates"]) == {"USD", "CNY", "MXN", "RUB"}
         assert saved_rates["manual_overrides"] == {"usd_cny_rate": 7.1}
+
+
+def test_bundle_unit_count_mismatch_respects_multi_unit_child_skus(tmp_path):
+    """子件本身是多只/多片装（如 100 只/盒）时，组合 ×2 填写 200 只不应误报 BUNDLE_UNIT_COUNT_MISMATCH，漏乘或单件子件错填仍报错。"""
+    from erp_web.runtime_units.publish_context import PreparedPublishContext
+    from erp_web.runtime_units.sku_publish_adapter import SkuGroupPublishingAdapter
+
+    class _NoopItemAdapter:
+        platform = "yandex"
+
+        def validate_draft(self, ctx, config):
+            del ctx, config
+            return {"ok": True, "errors": [], "warnings": []}
+
+    def _check_warnings(child_attr_val, bundle_attr_val, *, mixed=False):
+        product = {
+            "product_id": "p-gloves",
+            "name": "丁腈手套",
+            "source": {"image_pool": [{"id": "img-1", "url": "https://cdn.example.com/g.jpg"}]},
+            "sku_items": [
+                {
+                    "id": "child-100",
+                    "name": "黑色【100只】/ S",
+                    "active": True,
+                    "cost_cny": "10",
+                    "image_asset_id": "img-1",
+                    "package_dimensions": {"length_cm": "26", "width_cm": "13", "height_cm": "8", "weight_kg": "0.5"},
+                },
+                {
+                    "id": "bundle-200",
+                    "name": "黑色【200只（100只×2）】/ S",
+                    "active": True,
+                    "cost_cny": "20",
+                    "image_asset_id": "img-1",
+                    "bundle_components": [{"sku_id": "child-100", "quantity": 2}],
+                    "package_dimensions": {"length_cm": "26", "width_cm": "13", "height_cm": "16", "weight_kg": "1.05"},
+                },
+            ],
+        }
+        draft = {
+            "draft_id": "d-gloves",
+            "platform": "yandex",
+            "site": "global",
+            "category_id": "12943742",
+            "attributes": {},
+            "target_sites": [{"platform": "yandex", "site": "global", "category_id": "12943742", "attributes": {}}],
+            "sku_items": [
+                {
+                    "sku_id": "child-100",
+                    "sku": "GLV-100",
+                    "selected": False,
+                    "stock": "100",
+                    "attributes_by_target": {"yandex:global": ({"14805583": child_attr_val} if child_attr_val is not None else {})},
+                },
+                {
+                    "sku_id": "bundle-200",
+                    "sku": "GLV-200",
+                    "selected": True,
+                    "stock": "50",
+                    "attributes_by_target": {"yandex:global": {"14805583": bundle_attr_val}},
+                },
+            ],
+        }
+        if mixed:
+            draft["target_sites"][0]["attributes"]["14805583"] = {"unit": "шт", "value": 50}
+            product["sku_items"].append({**product["sku_items"][0], "id": "child-50"})
+            product["sku_items"][1]["bundle_components"] = [
+                {"sku_id": "child-100", "quantity": 1}, {"sku_id": "child-50", "quantity": 1},
+            ]
+            draft["sku_items"].append({"sku_id": "child-50", "sku": "GLV-50", "selected": False})
+        product["drafts"] = {"yandex": draft}
+        ctx = PreparedPublishContext(
+            product=product,
+            draft=draft,
+            target=draft["target_sites"][0],
+            category_definition=None,
+            platform="yandex",
+        )
+        res = SkuGroupPublishingAdapter(_NoopItemAdapter()).validate_draft(ctx, {})
+        return [w for w in res.get("warnings", []) if w.get("code") == "BUNDLE_UNIT_COUNT_MISMATCH"]
+
+    # 1) 子件为 100 只，组合 ×2 填 200 只：不误报。
+    assert _check_warnings({"unit": "шт", "value": 100}, {"unit": "шт", "value": 200}) == []
+    # 2) 子件为 100 只，组合 ×2 填 2（按盒数计）：同样允许。
+    assert _check_warnings({"unit": "шт", "value": 100}, {"unit": "шт", "value": 2}) == []
+    # 3) 子件为 100 只，组合 ×2 漏乘仍填 100 只：必须告警并提示子件合计 200。
+    missed = _check_warnings({"unit": "шт", "value": 100}, {"unit": "шт", "value": 100})
+    assert len(missed) == 1 and "200" in missed[0]["message"]
+    # 4) 普通单件子件组合 ×2 错填 1：仍触发告警。
+    single_bad = _check_warnings(None, {"unit": "шт", "value": 1})
+    assert len(single_bad) == 1 and "组合总件数（2）" in single_bad[0]["message"]
+    # A 覆盖为 100，B 继承公共 50，按两盒或合计 150 只均有效。
+    assert _check_warnings(100, 150, mixed=True) == []
+    assert _check_warnings(100, 2, mixed=True) == []
+    assert "150" in _check_warnings(100, 101, mixed=True)[0]["message"]

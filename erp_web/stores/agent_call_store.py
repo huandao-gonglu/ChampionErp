@@ -21,6 +21,7 @@ from pydantic_ai.usage import RunUsage
 
 from erp_web.db import ErpDatabase, utc_now
 from erp_web.schemas.ai_work import BusinessWriteReceipt
+from erp_web.stores.message_history_blob import pack_message_history
 from erp_web.stores.pydantic_message_store import (
     canonical_model_messages_json,
     PydanticMessageStoreError,
@@ -166,7 +167,7 @@ class AgentCallStore:
         consumed_sequences: Sequence[int] = (),
         replace_deferred: bool = True,
     ) -> int:
-        encoded = canonical_model_messages_json(messages, stored=False)
+        encoded = pack_message_history(canonical_model_messages_json(messages, stored=False))
         now = utc_now()
         with self.db._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -351,6 +352,7 @@ class AgentCallStore:
     ) -> None:
         """领取页面操作并保存真实用户输入。已接收的操作不会进入模型投递队列。"""
         encoded = canonical_model_messages_json([message], stored=False)
+        history_blob = pack_message_history(encoded)
         now = utc_now()
         try:
             with self.db._connect() as conn, conn:
@@ -361,7 +363,7 @@ class AgentCallStore:
                 conn.execute(
                     """INSERT INTO pydantic_message_histories
                     (conversation_id,messages_json,history_version,created_at,updated_at) VALUES(?,?,1,?,?)""",
-                    (conversation_id, encoded, now, now),
+                    (conversation_id, history_blob, now, now),
                 )
                 conn.execute(
                     """INSERT INTO ai_chat_turn_claims

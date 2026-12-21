@@ -22,6 +22,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from erp_web.stores.message_history_blob import (
+    InvalidMessageHistoryBlob,
+    pack_message_history,
+    unpack_message_history,
+)
 from erp_web.stores.product_description_migration import migrate_draft_description, migrate_product_description
 from erp_web.product_model.sku_model import (
     compact_persisted_exchange_rates,
@@ -4026,7 +4031,7 @@ class ErpDatabase:
     def _pydantic_message_history_row(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "conversation_id": str(row["conversation_id"] or ""),
-            "messages_json": bytes(row["messages_json"]),
+            "messages_json": unpack_message_history(row["messages_json"]),
             "history_version": int(row["history_version"] or 0),
             "created_at": str(row["created_at"] or ""),
             "updated_at": str(row["updated_at"] or ""),
@@ -4056,6 +4061,7 @@ class ErpDatabase:
         timestamp = str(now or "").strip()
         if not timestamp:
             raise ValueError("Pydantic 消息历史缺少存储时间。")
+        blob = pack_message_history(messages_json)
         with self._write_lock:
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -4074,13 +4080,14 @@ class ErpDatabase:
                         """,
                         (
                             normalized_id,
-                            sqlite3.Binary(messages_json),
+                            sqlite3.Binary(blob),
                             timestamp,
                             timestamp,
                         ),
                     )
                     row = conn.execute(
-                        self._PYDANTIC_MESSAGE_HISTORY_SELECT,
+                        """SELECT conversation_id, history_version, created_at, updated_at
+                           FROM pydantic_message_histories WHERE conversation_id=?""",
                         (normalized_id,),
                     ).fetchone()
                     conn.commit()
@@ -4088,7 +4095,7 @@ class ErpDatabase:
                     conn.rollback()
                     raise
         assert row is not None
-        return self._pydantic_message_history_row(row)
+        return {**dict(row), "messages_json": messages_json}
 
     def get_pydantic_message_history(
         self,
@@ -4128,8 +4135,17 @@ class ErpDatabase:
         """旧对话只抽取可展示的首句，图片字节和业务 Agent 的内部提示留在历史里。"""
         if not ids:
             return {}
+
+        def history_for_opening(blob: bytes) -> bytes | None:
+            try:
+                return unpack_message_history(blob)
+            except InvalidMessageHistoryBlob:
+                # 列表只跳过损坏记录的首句。打开该对话时仍须报告损坏，不能覆盖原历史。
+                return None
+
         placeholders = ",".join("?" for _ in ids)
         with self._connect() as conn:
+            conn.create_function("unpack_history", 1, history_for_opening, deterministic=True)
             rows = conn.execute(f"""
                 SELECT h.conversation_id, (
                     SELECT substr(CASE
@@ -4142,7 +4158,7 @@ class ErpDatabase:
                                     WHERE type='text' AND length(trim(value))>0 LIMIT 1),'图片对话')
                             END
                         END, 1, 160)
-                    FROM json_each(CAST(h.messages_json AS TEXT)) m, json_each(m.value,'$.parts') p
+                    FROM json_each(CAST(unpack_history(h.messages_json) AS TEXT)) m, json_each(m.value,'$.parts') p
                     WHERE json_extract(p.value,'$.part_kind')='user-prompt'
                       AND (h.conversation_id GLOB 'conversation_global_chat_*'
                            OR length(json_extract(m.value,'$.metadata.presentation_user_message'))>0)

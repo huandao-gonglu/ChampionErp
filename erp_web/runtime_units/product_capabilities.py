@@ -6,8 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass
+import os
 from typing import Annotated, Any, Protocol, ContextManager
 
+from erp_shared.collection import collection_link_key
 from erp_web.product_model import (
     draft_image_refs_from_assets,
     normalize_draft_image_refs,
@@ -34,6 +36,7 @@ from erp_web.schemas.product_capabilities import (
     DraftAttributesReadBatchItem,
     DraftAttributesReadBatchRequest,
     DraftAttributesReadBatchResult,
+    DraftAttributesReadBatchSummary,
     DraftSkuAttributesUpdateRequest,
     DraftSkuVariantsCheckBatchItem,
     DraftSkuVariantsCheckBatchRequest,
@@ -52,7 +55,8 @@ from erp_web.schemas.product_capabilities import (
     ProductReadRequest,
     ProductReadResult,
 )
-from erp_web.services.ai_run_cancellation import check_cancellation
+from erp_web.services.ai_run_cancellation import RunCancelled, check_cancellation
+from erp_web.services.batch_output import json_bytes, shrink_largest
 from erp_web.schemas.publish_capabilities import PublishIssueSku
 from erp_web.runtime_units.category_attribute_access import attribute_write_scope
 from erp_web.runtime_units.category_catalog import get_category_catalog
@@ -821,13 +825,124 @@ def draft_attributes_read(
     return _read_draft_attributes(request, scope)
 
 
+_BATCH_ATTRS_SAFE_OUTPUT_BYTES = 210_000
+
+
+_BATCH_ATTRS_DETAIL_HINT = (
+    "ok=true 且 result 为空表示批量明细已省略。按 draft_id 用 draft_attributes_read(scope='common') 补读商品和公共属性，"
+    "SKU 用原平台和站点、scope='sku'、offset=0、limit 分页，随后按 next_offset 继续。"
+)
+
+
+def _batch_read_serialized_bytes(items: list[DraftAttributesReadBatchItem], duplicate_groups: list[list[str]]) -> int:
+    return json_bytes({
+        "total": len(items),
+        "ok_count": sum(1 for item in items if item.ok),
+        "error_count": sum(1 for item in items if not item.ok),
+        "detail_hint": _BATCH_ATTRS_DETAIL_HINT if any(item.ok and item.result is None for item in items) else "",
+        "duplicate_product_groups": duplicate_groups,
+        "items": [item.model_dump(mode="json") for item in items],
+    })
+
+
+def _attributes_summary(item: DraftAttributesReadBatchItem) -> DraftAttributesReadBatchItem:
+    result = item.result
+    if result is None:
+        return item
+    summary = DraftAttributesReadBatchSummary(
+        product_id=result.product.product_id,
+        product_updated_at=result.product.updated_at,
+        updated_at=result.updated_at,
+        sku_count=result.sku_count,
+        missing_stock_sku_count=result.missing_stock_sku_count,
+        missing_package_sku_count=result.missing_package_sku_count,
+        suspicious_package_sku_count=result.suspicious_package_sku_count,
+    )
+    return item.model_copy(update={"result": None, "summary": summary})
+
+
+def _fit_batch_attributes_to_budget(
+    items: list[DraftAttributesReadBatchItem],
+    duplicate_groups: list[list[str]],
+) -> list[DraftAttributesReadBatchItem]:
+    """先缩小各草稿的 SKU 页，再对大份公共资料改用可单独补读的摘要。"""
+    current = list(items)
+    excess = _batch_read_serialized_bytes(current, duplicate_groups) - _BATCH_ATTRS_SAFE_OUTPUT_BYTES
+    while excess > 0:
+        longest = max((len(item.result.skus) for item in current if item.result), default=0)
+        if not longest:
+            break
+        cap = longest // 2
+        for idx, item in enumerate(current):
+            result = item.result
+            if result is not None and len(result.skus) > cap:
+                page = result.model_copy(update={"skus": result.skus[:cap], "next_offset": cap})
+                current[idx] = item.model_copy(update={"result": page})
+        excess = _batch_read_serialized_bytes(current, duplicate_groups) - _BATCH_ATTRS_SAFE_OUTPUT_BYTES
+    if excess <= 0:
+        return current
+
+    excess += json_bytes(_BATCH_ATTRS_DETAIL_HINT) - json_bytes("")
+    excess = shrink_largest(current, excess, _attributes_summary)
+    excess = shrink_largest(current, excess, lambda item: item.model_copy(
+        update={"error": item.error[:100] + "…"}
+    ) if len(item.error) > 100 else item)
+    # 极长 ID 也可能占满预算，保留每份草稿的 ID、状态及整批重复关系。
+    shrink_largest(current, excess, lambda item: item.model_copy(update={"summary": None}) if item.summary else item)
+    return current
+
+
+def _detect_duplicate_product_groups(items: list[DraftAttributesReadBatchItem]) -> list[list[str]]:
+    """识别批量草稿中指向同一商品的重复草稿（按 product_id 或归一化 source_url 归并）。"""
+    ordered_ids: list[str] = []
+    parent: dict[str, str] = {}
+
+    def _find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    first_by_pid: dict[str, str] = {}
+    first_by_url: dict[str, str] = {}
+    for item in items:
+        if not item.ok or item.result is None:
+            continue
+        did = item.draft_id
+        ordered_ids.append(did)
+        parent[did] = did
+        pid = item.result.product.product_id
+        src_url = collection_link_key(item.result.product.source_url)
+        if pid:
+            if pid in first_by_pid:
+                _union(first_by_pid[pid], did)
+            else:
+                first_by_pid[pid] = did
+        if src_url:
+            if src_url in first_by_url:
+                _union(first_by_url[src_url], did)
+            else:
+                first_by_url[src_url] = did
+
+    grouped: dict[str, list[str]] = {}
+    for did in ordered_ids:
+        grouped.setdefault(_find(did), []).append(did)
+    return [group for group in grouped.values() if len(group) >= 2]
+
+
 @ai_tool(
     name="draft_attributes_read_batch",
     description=(
         "批量读取多份草稿属性、库存、尺寸重量和包装信息。返回商品主档事实（含 product_id、updated_at、weight_kg、dimensions、source_attributes）、"
-        "目标类目、已填公共属性及全范围 missing_stock_sku_count/missing_package_sku_count/suspicious_package_sku_count（缺失数为零不表示已核实）；scope=sku 时额外返回每份草稿全部已选启用 SKU 事实与属性。"
-        "两种范围均可直接调用。大量明细需要跨页比对时可用 run_code 汇总，保留覆盖范围和疑点。"
-        "单份草稿优先 draft_attributes_read；多份用 max_skus_per_draft 限量，按各自 next_offset 用 draft_attributes_read 续读。"
+        "目标类目、已填公共属性、同商品重复草稿分组 duplicate_product_groups 及全范围 missing_stock_sku_count/missing_package_sku_count/suspicious_package_sku_count（缺失数为零不表示已核实）；"
+        "scope=sku 时额外返回每份草稿已选启用 SKU 事实与属性（总输出接近大小上限时自动对长列表分页并返回各草稿 next_offset，按各自 next_offset 用 draft_attributes_read 续读）。"
+        "若公共资料也超限，成功项以 summary 代替 result，按 detail_hint 逐份补读。大量明细可用 run_code 汇总，保留覆盖范围和疑点。"
+        "单份草稿优先 draft_attributes_read；多份可用 max_skus_per_draft 主动限量。"
     ),
     permission="product.read", side_effect="none", recovery_policy="retry_safe", version="1",
 )
@@ -851,6 +966,8 @@ def draft_attributes_read_batch(
                 scope,
             )
             return DraftAttributesReadBatchItem(draft_id=draft_id, ok=True, result=result)
+        except RunCancelled:
+            raise
         except BusinessCapabilityError as exc:
             message = str(exc)
             if exc.code == "DRAFT_NOT_FOUND":
@@ -861,18 +978,19 @@ def draft_attributes_read_batch(
             return DraftAttributesReadBatchItem(
                 draft_id=draft_id,
                 ok=False,
-                error_code=exc.code,
-                error=message,
+                error_code=exc.code[:120],
+                error=message[:1000],
             )
         except Exception as exc:
             return DraftAttributesReadBatchItem(
                 draft_id=draft_id,
                 ok=False,
                 error_code="DRAFT_ATTRIBUTES_READ_FAILED",
-                error=str(exc) or "批量读取草稿属性失败",
+                error=(str(exc) or "批量读取草稿属性失败")[:1000],
             )
 
-    workers = min(_BATCH_ATTRIBUTES_READ_MAX_WORKERS, len(draft_ids))
+    cpu_cap = max(1, (os.cpu_count() or 1) * 2)
+    workers = min(_BATCH_ATTRIBUTES_READ_MAX_WORKERS, cpu_cap, len(draft_ids))
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="draft-attrs-read-batch") as pool:
             futures = [pool.submit(copy_context().run, _run_one, draft_id) for draft_id in draft_ids]
@@ -880,11 +998,17 @@ def draft_attributes_read_batch(
     else:
         items = [_run_one(draft_id) for draft_id in draft_ids]
 
+    duplicate_product_groups = _detect_duplicate_product_groups(items)
+
+    items = _fit_batch_attributes_to_budget(items, duplicate_product_groups)
+
     ok_count = sum(1 for item in items if item.ok)
     return DraftAttributesReadBatchResult(
         total=len(items),
         ok_count=ok_count,
         error_count=len(items) - ok_count,
+        detail_hint=_BATCH_ATTRS_DETAIL_HINT if any(item.ok and item.result is None for item in items) else "",
+        duplicate_product_groups=duplicate_product_groups,
         items=items,
     )
 

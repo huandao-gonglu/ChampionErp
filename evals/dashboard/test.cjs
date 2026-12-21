@@ -21,7 +21,15 @@ function create(t) {
     $(id).value = value
     $(id).dispatchEvent(new window.Event('change'))
   }
-  return { $, update, choose }
+  function hover(key, enter = true) {
+    const label = $('m-' + key).closest('label')
+    label.dispatchEvent(new window.MouseEvent(enter ? 'mouseenter' : 'mouseleave'))
+  }
+  function tipAt(i) {
+    $('graph').querySelectorAll('rect')[i].onfocus()
+    return $('tip').textContent
+  }
+  return { $, update, choose, hover, tipAt }
 }
 
 function batch(number, name, mode = 'live') {
@@ -113,8 +121,80 @@ function directions($, metric) {
   return y.slice(1).map((value, i) => Math.sign(y[i] - value))
 }
 
+test('图例悬停只突出对应虚线，未勾选项可预览，移开后按实际勾选状态绘制', (t) => {
+  const { $, update, hover } = create(t)
+  update('preview', [batch(2, '1.2.429'), batch(1, '1.2.415')])
+  const dashed = () => [...$('graph').querySelectorAll('path[stroke-dasharray]')].map((p) => p.dataset.metric)
+  const paths = () => [...$('graph').querySelectorAll('path')].map((p) => p.dataset.metric)
+  const original = paths()
+  const table = $('compare').innerHTML
+  hover('elapsed')
+  assert.deepEqual(dashed(), ['elapsed'])
+  assert.equal(paths().at(-1), 'elapsed')
+  assert.equal(paths().length, original.length)
+  hover('elapsed', false)
+  assert.deepEqual(dashed(), [])
+  assert.deepEqual(paths(), original)
+  hover('pass')
+  assert.deepEqual(paths(), [...original, 'pass'])
+  assert.deepEqual(dashed(), ['pass'])
+  assert.equal($('m-pass').checked, false)
+  assert.equal($('compare').innerHTML, table)
+  hover('pass', false)
+  assert.deepEqual(paths(), original)
+  hover('pass')
+  $('m-pass').click()
+  assert.deepEqual(dashed(), ['pass'])
+  hover('pass', false)
+  assert.deepEqual(dashed(), [])
+  assert.deepEqual(paths(), [...original, 'pass'])
+  hover('cache')
+  assert.deepEqual(dashed(), [])
+  assert.deepEqual(paths(), [...original, 'pass'])
+})
+
+test('预览不同单位或无勾选的指标，不改动原始刻度和筛选', (t) => {
+  const { $, update, choose, hover } = create(t)
+  update('scale', [batch(2, '1.2.429'), batch(1, '1.2.415')])
+  for (const key of ['tokens', 'requests', 'tools', 'cache']) $('m-' + key).click()
+  choose('scale', 'raw')
+  const before = $('graph').innerHTML
+  hover('pass')
+  assert.ok($('graph').querySelector('path[data-metric="pass"][stroke-dasharray]'))
+  assert.match($('annotation').textContent, /峰值/)
+  hover('pass', false)
+  assert.equal($('scale').value, 'raw')
+  assert.equal($('scale').querySelector('[value=raw]').disabled, false)
+  assert.equal($('graph').innerHTML, before)
+  $('m-elapsed').click()
+  hover('tokens')
+  assert.ok($('graph').querySelector('path[data-metric="tokens"][stroke-dasharray]'))
+  hover('tokens', false)
+  assert.equal($('metrics').querySelector('input:checked'), null)
+  assert.match($('graph').textContent, /选择数据维度/)
+})
+
+test('提示框和横向对比共用筛选后的基准版本，单版本不显示对比', (t) => {
+  const { $, update, tipAt } = create(t)
+  update('baseline', [batch(3, '1.2.429'), batch(2, '1.2.415'), batch(1, '1.2.383')])
+  tipAt(0)
+  assert.equal($('tip').querySelector('.tip-baseline').textContent, '基准版本')
+  assert.equal($('tip').querySelector('.delta'), null)
+  assert.match(tipAt(2), /耗时36 秒变差 200%/)
+  assert.equal($('tip').querySelector('strong').textContent, '1.2.429')
+  assert.equal($('tip').querySelector('.tip-baseline').textContent, '基准版本 1.2.383')
+  assert.match($('summary').textContent, /基准版本 1\.2\.383/)
+  $('versions').querySelector('input:checked').click()
+  assert.match(tipAt(1), /耗时36 秒变差 50%/)
+  assert.equal($('tip').querySelector('.tip-baseline').textContent, '基准版本 1.2.415')
+  assert.match($('summary').textContent, /基准版本 1\.2\.415/)
+  $('versions').querySelector('input:checked').click()
+  assert.doesNotMatch(tipAt(0), /基准|变差|改善/)
+  assert.doesNotMatch($('summary').textContent, /基准/)
+})
+
 test('三版同图时，命中率提高和 Token 减少都向上，原值与相对改善率同时可查', (t) => {
-  const { $, update, choose } = create(t)
+  const { $, update, choose, tipAt } = create(t)
   const batches = [1, 2, 3].map((i) => {
     const b = batch(i, '1.2.' + i)
     Object.assign(b.rows[0], {
@@ -129,10 +209,6 @@ test('三版同图时，命中率提高和 Token 减少都向上，原值与相�
   assert.deepEqual(directions($, 'tokens'), [-1, 1])
   assert.deepEqual(directions($, 'cache'), [1, -1])
   assert.match($('graph').textContent, /\+50%/)
-  const tipAt = (i) => {
-    $('graph').querySelectorAll('rect')[i].onfocus()
-    return $('tip').textContent
-  }
   assert.match(tipAt(1), /Token 用量1,500变差 50%/)
   assert.match(tipAt(1), /缓存命中率75%改善 50%/)
   assert.match(tipAt(2), /Token 用量500改善 50%/)
@@ -218,7 +294,7 @@ test('主线跨评估器按版本取最后一批全量，忽略单例、未完�
 })
 
 test('同版本双提交对照的主线取候选提交，调优保留两列和每列的重复记录', (t) => {
-  const { $, update } = create(t)
+  const { $, update, tipAt } = create(t)
   const pair = batch(2, '1.2.415')
   const extra = pair.rows.map((r) => ({ ...r, sha: '9999999abcdef', elapsed: 60 }))
   pair.versions['9999999abcdef'] = '1.2.415'
@@ -230,6 +306,8 @@ test('同版本双提交对照的主线取候选提交，调优保留两列和�
   assert.equal($('compare').rows[2].cells[1].textContent, '24 秒')
   assert.match($('compare').rows[2].cells[2].textContent, /^50 秒/)
   assert.match($('graph').textContent, /abcdef.*999999/)
+  assert.match(tipAt(1), /基准批次 12\/18 12:00:02 · abcdef/)
+  assert.match($('tip').querySelector('p').textContent, /1\.2\.415/)
 })
 
 test('勾选部分版本重算相同输入和环境异常交集，保留版本筛选并自动纳入新版本', (t) => {

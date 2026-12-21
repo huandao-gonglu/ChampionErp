@@ -240,7 +240,117 @@ class DraftBundlePricingSimulateResult(BaseModel):
     co_publish_groups: list[BundleSimulationCoPublishGroupResult] = Field(default_factory=list)
 
 
+class DraftBundlePricingSimulateBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: Annotated[list[DraftBundlePricingSimulateRequest], Field(min_length=1, max_length=50)]
+
+    @model_validator(mode="after")
+    def validate_unique_drafts(self) -> "DraftBundlePricingSimulateBatchRequest":
+        draft_ids = [item.draft_id for item in self.items]
+        if len(set(draft_ids)) != len(draft_ids):
+            raise ValueError("批量试算 items 中的 draft_id 不得重复。")
+        return self
+
+
+class BundleSimulationBatchQuoteResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target_key: str
+    feasible: bool
+    excluded_reason: str = ""
+    currency: str = ""
+    total_price: float | None = None
+    unit_price: float | None = None
+    order_profit_cny: float | None = None
+    unit_profit_cny: float | None = None
+    margin_percent: float | None = None
+    shipping_cost_cny: float | None = None
+    warehouse_id: str = ""
+    crosses_tier: bool = False
+    estimate_needs_review: bool = False
+    low_endpoint_unit_price: float | None = None
+    low_endpoint_unit_profit_cny: float | None = None
+    is_loss: bool = False
+
+
+class BundleSimulationBatchCandidateResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    candidate_id: str
+    name: str
+    source_sku_id: str = ""
+    is_bundle: bool = False
+    total_units: int = 1
+    comparable_units: float = 1.0
+    comparable_unit_label: str = "件"
+    available_stock: int | None = None
+    cost_cny: float | None = None
+    package_source: PackageSource = "missing"
+    feasible: bool = True
+    excluded_reason: str = ""
+    quotes: list[BundleSimulationBatchQuoteResult] = Field(default_factory=list)
+
+
+class BundleSimulationBatchCoPublishGroupResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    group_id: str
+    name: str = ""
+    candidate_ids: list[str]
+    feasible: bool = True
+    excluded_reason: str = ""
+    yandex_warehouse_id: str = ""
+    displaced_skus: list[BundleSimulationDisplacedSku] = Field(default_factory=list)
+    market_summaries: list[BundleSimulationMarketSummary] = Field(default_factory=list)
+
+
+class DraftBundlePricingSimulateBatchDraftResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    simulation_id: str
+    draft_id: str
+    product_id: str
+    product_updated_at: str
+    draft_updated_at: str
+    created_at: str
+    target_keys: list[str]
+    target_category_ids: dict[str, str] = Field(default_factory=dict)
+    candidate_count: int
+    feasible_count: int
+    excluded_count: int
+    market_summaries: list[BundleSimulationMarketSummary]
+    candidates: list[BundleSimulationBatchCandidateResult] = Field(default_factory=list)
+    co_publish_groups: list[BundleSimulationBatchCoPublishGroupResult] = Field(default_factory=list)
+    candidates_omitted: bool = False
+    co_publish_groups_omitted: bool = False
+    summary_omitted: bool = False
+
+
+class DraftBundlePricingSimulateBatchItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
+    ok: bool
+    result: DraftBundlePricingSimulateBatchDraftResult | None = None
+    error_code: Annotated[TrimmedText, StringConstraints(max_length=120)] = ""
+    error: Annotated[TrimmedText, StringConstraints(max_length=1000)] = ""
+
+
+class DraftBundlePricingSimulateBatchResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    total: int = Field(ge=0)
+    succeeded_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    detail_hint: str = ""
+    items: list[DraftBundlePricingSimulateBatchItem] = Field(default_factory=list)
+
+
 __all__ = [
+    "BundleSimulationBatchCandidateResult",
+    "BundleSimulationBatchCoPublishGroupResult",
+    "BundleSimulationBatchQuoteResult",
     "BundleSimulationCandidateInput",
     "BundleSimulationCandidateResult",
     "BundleSimulationCoPublishCandidateResult",
@@ -250,6 +360,10 @@ __all__ = [
     "BundleSimulationDisplacedSku",
     "BundleSimulationMarketSummary",
     "BundleSimulationQuoteResult",
+    "DraftBundlePricingSimulateBatchDraftResult",
+    "DraftBundlePricingSimulateBatchItem",
+    "DraftBundlePricingSimulateBatchRequest",
+    "DraftBundlePricingSimulateBatchResult",
     "DraftBundlePricingSimulateRequest",
     "DraftBundlePricingSimulateResult",
     "PackageSource",

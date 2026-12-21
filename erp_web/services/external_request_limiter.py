@@ -33,6 +33,19 @@ ADAPTIVE_INCREASE_INTERVAL = 10.0
 # 自有图床 S3 上传与公开原图读取与第三方平台 API 预算隔离，避免图片上传挤占单轮 AI 平台调用额度。
 IMAGE_HOSTING_PLATFORMS = frozenset({"image_hosting:s3", "image_hosting:public"})
 IMAGE_HOSTING_OPERATION_REQUEST_LIMIT = 500
+# 只读类目参数/类目树元数据与核价/写操作预算隔离，避免多草稿冷缓存拉取类目定义挤占核价配额。
+CATEGORY_SCHEMA_READ_INTERFACES = frozenset({
+    "/v2/category/:id/parameters",
+    "/v2/categories/tree",
+    "/v1/description-category/attribute",
+    "/v1/description-category/attribute/values",
+    "/v1/description-category/attribute/values/search",
+    "/v1/description-category/tree",
+    "/categories/:id",
+    "/categories/:id/attributes",
+    "/categories/:id/technical_specs/input",
+})
+CATEGORY_SCHEMA_OPERATION_REQUEST_LIMIT = 150
 
 
 @dataclass(frozen=True)
@@ -205,6 +218,11 @@ class ExternalRequestLimiter:
             return (
                 f"{ctx.operation_id}:image_hosting",
                 max(ctx.max_operation_requests, IMAGE_HOSTING_OPERATION_REQUEST_LIMIT),
+            )
+        if ctx.semantics == "read" and ctx.interface in CATEGORY_SCHEMA_READ_INTERFACES:
+            return (
+                f"{ctx.operation_id}:category_schema",
+                max(ctx.max_operation_requests, CATEGORY_SCHEMA_OPERATION_REQUEST_LIMIT),
             )
         return (ctx.operation_id, ctx.max_operation_requests)
 

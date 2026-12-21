@@ -6,6 +6,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from erp_web.stores.message_history_blob import unpack_message_history
+
 READS = {
     "draft_attributes_read",
     "draft_read",
@@ -182,4 +184,4 @@ def capture(db_path: Path, conversation: str, turn: int):
         ).fetchone()
     if not row:
         raise ValueError("没有找到指定对话")
-    return extract(json.loads(row[0]), turn)
+    return extract(json.loads(unpack_message_history(row[0])), turn)

@@ -16,7 +16,7 @@ from .collect_helpers import collect_time_iso
 from .publish_context import PreparedPublishContext
 from .publish_validation_session import PublishValidationSession
 from .sku_precheck import summarize_sku_precheck
-from .sku_publish_projection import SkuGroupingMember, grouping_contract, sku_context, sku_quote_errors, target_key, validate_grouping
+from .sku_publish_projection import SkuGroupingMember, grouping_contract, sku_context, sku_listing_attributes, sku_quote_errors, target_key, validate_grouping
 
 PENDING = {"pending_confirmation", "publish_pending_confirmation"}
 SUCCESS = {"published", "imported", "real_publish_success", "success"}
@@ -153,6 +153,12 @@ class SkuGroupPublishingAdapter:
                         return int(parsed)
                     return None
 
+                unit_attr_id = {"yandex": "14805583", "ozon": "6949"}.get(self.platform, "")
+
+                def listing_units(sku_row: dict[str, Any]) -> int | None:
+                    attrs = sku_listing_attributes(context, sku_row, context.attribute_definitions_dicts)
+                    return _extract_positive_int(attrs.get(unit_attr_id))
+
                 all_product_barcodes: dict[str, set[str]] = {}
                 for p_sku in context.product.get("sku_items", []):
                     if isinstance(p_sku, dict):
@@ -160,6 +166,11 @@ class SkuGroupPublishingAdapter:
                         pid = text(p_sku.get("id"))
                         if bc and pid:
                             all_product_barcodes.setdefault(bc, set()).add(pid)
+                draft_rows_by_id: dict[str, dict[str, Any]] = {
+                    text(r.get("sku_id")): r
+                    for r in (context.draft.get("sku_items") or [])
+                    if isinstance(r, dict) and text(r.get("sku_id"))
+                }
 
                 for fact, row in selected:
                     sku_id = row["sku_id"]
@@ -222,21 +233,39 @@ class SkuGroupPublishingAdapter:
                                 sku_id=sku_id,
                                 severity="warning",
                             )
-                        unit_attr_id = "14805583" if self.platform == "yandex" else ("6949" if self.platform == "ozon" else "")
                         if unit_attr_id:
-                            merged_attrs = {
-                                **record(context.draft.get("attributes")),
-                                **record(context.target.get("attributes")),
-                                **record(record(row.get("attributes_by_target")).get(t_key)),
-                            }
-                            filled_units = _extract_positive_int(merged_attrs.get(unit_attr_id))
+                            filled_units = listing_units(row)
                             expected_units = int(b_basis.get("total_units") or 0)
-                            if filled_units is not None and expected_units >= 2 and filled_units != expected_units:
+                            # 子件本身为多件装（如 100 只/盒 × 2 盒 = 200 只）时，按子件平台件数属性乘以数量得到合法内含总件数。
+                            inner_units_sum = 0
+                            has_multi_unit_child = False
+                            for comp in fact.get("bundle_components") or []:
+                                if not isinstance(comp, dict):
+                                    continue
+                                cid = text(comp.get("sku_id"))
+                                qty = int(comp.get("quantity") or 0)
+                                if qty <= 0:
+                                    continue
+                                child_units = listing_units(draft_rows_by_id.get(cid, {}))
+                                if child_units is not None and child_units > 1:
+                                    has_multi_unit_child = True
+                                    inner_units_sum += child_units * qty
+                                else:
+                                    inner_units_sum += qty
+                            valid_unit_counts = {expected_units}
+                            if has_multi_unit_child and inner_units_sum >= 2:
+                                valid_unit_counts.add(inner_units_sum)
+                            if filled_units is not None and expected_units >= 2 and filled_units not in valid_unit_counts:
+                                expected_desc = (
+                                    f"组合件数（{expected_units} 组 / 子件合计 {inner_units_sum}）"
+                                    if has_multi_unit_child and inner_units_sum != expected_units
+                                    else f"组合总件数（{expected_units}）"
+                                )
                                 warnings.add(
                                     self._issue(
                                         "BUNDLE_UNIT_COUNT_MISMATCH",
                                         f"attributes.{unit_attr_id}",
-                                        f"平台件数属性（{filled_units}）与组合总件数（{expected_units}）不一致，请核对避免买家误解",
+                                        f"平台件数属性（{filled_units}）与{expected_desc}不一致，请核对避免买家误解",
                                         "前往 SKU 属性页核对包装件数/物品数量属性",
                                     ),
                                     sku_id=sku_id,

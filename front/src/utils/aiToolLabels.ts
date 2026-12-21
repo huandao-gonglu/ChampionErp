@@ -111,6 +111,7 @@ const toolLabels: Record<string, string> = {
   draft_pricing_preview: '预览核价结果',
   draft_pricing_preview_batch: '批量预览核价结果',
   draft_bundle_pricing_simulate: '模拟组合方案核价',
+  draft_bundle_pricing_simulate_batch: '批量模拟组合方案核价',
   draft_pricing_apply: '应用核价结果',
   draft_pricing_apply_batch: '批量应用核价结果',
   store_auth_checklist: '查看店铺授权要求',

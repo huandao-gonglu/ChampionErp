@@ -2,7 +2,7 @@
 
 候选以内存“虚拟组合 SKU”形式复用 ``draft_pricing._prepare``、
 ``_build_estimate_plan``、``PricingSession.calculate_many``、
-``unify_yandex_warehouse`` 和 ``_attach_package_estimate_checks``，
+``unify_yandex_warehouses_batch`` 和 ``_attach_package_estimate_checks``，
 保证与正式 ``draft_pricing_preview`` 同输入逐项一致。
 """
 
@@ -50,6 +50,9 @@ from erp_web.runtime_units.draft_pricing import (
 from erp_web.runtime_units.market_capability_support import load_draft
 from erp_web.runtime_units.pricing_runtime import PricingSession
 from erp_web.schemas.bundle_simulation import (
+    BundleSimulationBatchCandidateResult,
+    BundleSimulationBatchCoPublishGroupResult,
+    BundleSimulationBatchQuoteResult,
     BundleSimulationCandidateInput,
     BundleSimulationCandidateResult,
     BundleSimulationCoPublishCandidateResult,
@@ -58,16 +61,24 @@ from erp_web.schemas.bundle_simulation import (
     BundleSimulationDisplacedSku,
     BundleSimulationMarketSummary,
     BundleSimulationQuoteResult,
+    DraftBundlePricingSimulateBatchDraftResult,
+    DraftBundlePricingSimulateBatchItem,
+    DraftBundlePricingSimulateBatchRequest,
+    DraftBundlePricingSimulateBatchResult,
     DraftBundlePricingSimulateRequest,
     DraftBundlePricingSimulateResult,
     PackageSource,
     TempPackageRangeInput,
 )
 from erp_web.schemas.draft_pricing import DraftPricingRequest
-from erp_web.services.ai_run_cancellation import check_cancellation
+from erp_web.services.ai_run_cancellation import RunCancelled, check_cancellation
+from erp_web.services.batch_output import json_bytes, shrink_largest
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.services.pricing_basis import draft_pricing_basis_fingerprint
-from erp_web.services.yandex_pricing_selection import common_warehouse, unify_yandex_warehouse
+from erp_web.services.yandex_pricing_selection import (
+    common_warehouse,
+    unify_yandex_warehouses_batch,
+)
 from erp_web.stores.bundle_simulation_store import BundleSimulationStore
 
 
@@ -608,15 +619,12 @@ def _build_market_summaries(
     return summaries
 
 
-def simulate_bundle_pricing(
+def _prepare_bundle_simulation(
     request: DraftBundlePricingSimulateRequest,
     *,
     product_store: DraftPricingStore,
-    simulation_store: BundleSimulationStore,
-    session_factory: Callable[[], PricingSession] | None = None,
-    store_config_loader: Callable[[], dict[str, Any]] = _store_config,
-) -> DraftBundlePricingSimulateResult:
-    """在内存副本上构造虚拟组合 SKU，复用正式核价引擎批量试算并持久化只读试算记录。"""
+) -> dict[str, Any]:
+    """在内存副本上校验并装配单份草稿的试算输入，不执行任何平台外部请求。"""
     check_cancellation()
     with product_store.mutation_scope({"draft_id": request.draft_id}):
         original_draft, original_product = load_draft(product_store, request.draft_id)
@@ -663,13 +671,6 @@ def simulate_bundle_pricing(
 
     # 仅在内存虚拟商品副本内组装候选，绝不写回 ProductStore。
     virtual_product = deepcopy(base_product)
-    virtual_sku_items = list(virtual_product.get("sku_items") or [])
-    virtual_by_id = {
-        str(row.get("id") or "").strip(): row
-        for row in virtual_sku_items
-        if isinstance(row, dict) and str(row.get("id") or "").strip()
-    }
-    virtual_draft_rows: list[dict[str, Any]] = []
     candidate_records: list[dict[str, Any]] = []
     feasible_entries: list[dict[str, Any]] = []
 
@@ -811,7 +812,6 @@ def simulate_bundle_pricing(
             if pkg_err:
                 excluded_reason = pkg_err
 
-        # 为避免虚拟 ID 冲突，为本候选生成单候选临时草稿并使用正式 _prepare 派生计算输入。
         record: dict[str, Any] = {
             "candidate": cand,
             "virtual_sku_id": virtual_sku_id,
@@ -833,7 +833,6 @@ def simulate_bundle_pricing(
         candidate_records.append(record)
 
         if not excluded_reason and cand_sku is not None:
-            # 复用正式 draft_pricing._prepare 与 _build_estimate_plan（单候选独立构建以防子件污染）。
             single_draft = deepcopy(base_draft)
             existing_row = draft_row_by_id.get(cand.sku_id) if cand.sku_id else None
             draft_row = deepcopy(existing_row) if existing_row else {
@@ -865,99 +864,312 @@ def simulate_bundle_pricing(
                 "estimate_meta": estimate_meta,
             })
 
-    # 使用单一 PricingSession 批量计算所有可行候选（共享汇率、物流发现与平台佣金批查）。
-    eligible_quotes_by_target: dict[str, list[dict[str, Any]]] = {t_key: [] for t_key in target_keys}
-    raw_results: list[dict[str, Any]] = []
-    raw_low_by_idx: dict[int, dict[str, Any]] = {}
+    return {
+        "request": request,
+        "original_draft": original_draft,
+        "product_id": product_id,
+        "product_updated_at": product_updated_at,
+        "draft_updated_at": draft_updated_at,
+        "target_keys": target_keys,
+        "category_overrides": category_overrides,
+        "candidate_records": candidate_records,
+        "feasible_entries": feasible_entries,
+    }
+
+
+def _pricing_failure(calculation: dict[str, Any]) -> BusinessCapabilityError | None:
+    # 有逐市场报价时，即使超重或找不到共同仓，仍是有依据的商业不可行结果。
+    if calculation.get("results"):
+        return None
+    first = next((e for e in calculation.get("errors") or [] if isinstance(e, dict)), {})
+    return BusinessCapabilityError(
+        calculation.get("error_code") or first.get("code") or "PRICING_RESULT_INVALID",
+        calculation.get("error") or first.get("message") or "核价引擎未返回目标市场报价。",
+    )
+
+
+def _execute_prepared_simulations(
+    prepared_list: list[dict[str, Any]],
+    *,
+    simulation_store: BundleSimulationStore,
+    session_factory: Callable[[], PricingSession] | None = None,
+    store_config_loader: Callable[[], dict[str, Any]] = _store_config,
+) -> list[DraftBundlePricingSimulateResult | BusinessCapabilityError]:
+    """跨多份已准备草稿共享单个 PricingSession 合批执行试算、统一选仓与持久化。"""
+    if not prepared_list:
+        return []
+
+    failures: dict[int, BusinessCapabilityError] = {}
+    has_any_feasible = any(item["feasible_entries"] for item in prepared_list)
     session: PricingSession | None = None
-    if feasible_entries:
+    per_draft_raw: list[tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]] = [
+        ([], {}) for _ in prepared_list
+    ]
+    per_draft_eligible: list[dict[str, list[dict[str, Any]]]] = [
+        {t_key: [] for t_key in item["target_keys"]} for item in prepared_list
+    ]
+
+    if has_any_feasible:
         check_cancellation()
         session = (
             session_factory()
             if session_factory is not None
             else getattr(PricingSession, "for_simulation", PricingSession)()
         )
-        flat_inputs = [entry["input_item"]["input"] for entry in feasible_entries]
-        flat_low_indices: list[int] = []
-        flat_low_inputs: list[dict[str, Any]] = []
-        for idx, entry in enumerate(feasible_entries):
-            if entry["low_input_item"] is not None:
-                flat_low_indices.append(idx)
-                flat_low_inputs.append(entry["low_input_item"]["input"])
-        # 合并高/低端点一次送入 calculate_many，减少 Yandex 佣金批量请求次数。
-        combined_results = session.calculate_many([*flat_inputs, *flat_low_inputs])
-        all_results = combined_results[:len(flat_inputs)]
-        all_low_results = combined_results[len(flat_inputs):]
-        low_result_by_idx = dict(zip(flat_low_indices, all_low_results, strict=True))
-        if request.co_publish_groups:
-            raw_results = deepcopy(all_results)
-            raw_low_by_idx = deepcopy(low_result_by_idx)
+        flat_inputs: list[dict[str, Any]] = []
+        high_slots: list[tuple[int, int]] = []
+        low_slots: list[tuple[int, int]] = []
+        for draft_idx, item in enumerate(prepared_list):
+            for entry_idx, entry in enumerate(item["feasible_entries"]):
+                high_slots.append((draft_idx, entry_idx))
+                flat_inputs.append(entry["input_item"]["input"])
+        high_count = len(flat_inputs)
+        for draft_idx, item in enumerate(prepared_list):
+            for entry_idx, entry in enumerate(item["feasible_entries"]):
+                if entry["low_input_item"] is not None:
+                    low_slots.append((draft_idx, entry_idx))
+                    flat_inputs.append(entry["low_input_item"]["input"])
 
-        for idx, entry in enumerate(feasible_entries):
-            check_cancellation()
-            rec = entry["record"]
-            vid = rec["virtual_sku_id"]
-            # 逐候选独立选仓，避免大件/超重候选连坐拉垮轻小件候选；同卡组合由 co_publish_groups 单独统一选仓。
-            high_calc = unify_yandex_warehouse(session, [entry["input_item"]], [all_results[idx]])[0]
-            batch = {"ok": True, "items": [{"sku_id": vid, "result": high_calc}]}
-            low_batch = None
-            low_by_target: dict[str, dict[str, Any]] = {}
-            if idx in low_result_by_idx:
-                low_calc = unify_yandex_warehouse(
-                    session, [entry["low_input_item"]], [low_result_by_idx[idx]]
-                )[0]
-                low_batch = {"ok": True, "items": [{"sku_id": vid, "result": low_calc}]}
-                for q in low_calc.get("results") or []:
-                    if isinstance(q, dict):
-                        low_by_target[target_key(q)] = q
-            _attach_package_estimate_checks(batch, low_batch, entry["estimate_meta"])
-            rec["quotes"] = _build_quote_models(
-                high_calc, low_by_target, rec["comparable_units"], eligible_quotes_by_target
-            )
+        # 合并全部草稿的高/低端点候选一次送入 calculate_many，共享汇率、物流与佣金合批请求。
+        combined_results = session.calculate_many(flat_inputs)
+        all_high = combined_results[:high_count]
+        all_low = combined_results[high_count:]
 
-    candidate_models: list[BundleSimulationCandidateResult] = []
-    for rec in candidate_records:
-        cand = rec["candidate"]
-        quotes = rec["quotes"]
-        overall_feasible = not rec["excluded_reason"] and any(q.feasible for q in quotes)
-        reason = rec["excluded_reason"]
-        if not reason and not overall_feasible:
-            first_err = next((q.excluded_reason for q in quotes if q.excluded_reason), "")
-            reason = first_err or "所有目标市场均不可行"
-        candidate_models.append(
-            BundleSimulationCandidateResult(
-                candidate_id=cand.candidate_id,
-                name=cand.name,
-                source_sku_id=rec["source_sku_id"],
-                is_bundle=rec["is_bundle"],
-                total_units=rec["total_units"],
-                comparable_units=rec["comparable_units"],
-                comparable_unit_label=rec["comparable_unit_label"],
-                components=rec["components"],
-                available_stock=rec["available_stock"],
-                cost_cny=round(rec["cost_cny"], 2) if rec["cost_cny"] is not None else None,
-                package_source=rec["package_source"],
-                package_basis=rec["package_basis"],
-                high_package=rec["high_package"],
-                low_package=rec["low_package"],
-                feasible=overall_feasible,
-                excluded_reason=reason,
-                quotes=quotes,
-            )
-        )
+        high_by_draft: list[list[dict[str, Any]]] = [[] for _ in prepared_list]
+        for (draft_idx, _), res in zip(high_slots, all_high, strict=True):
+            high_by_draft[draft_idx].append(res)
+        low_by_draft: list[dict[int, dict[str, Any]]] = [{} for _ in prepared_list]
+        for (draft_idx, entry_idx), res in zip(low_slots, all_low, strict=True):
+            low_by_draft[draft_idx][entry_idx] = res
 
-    cand_model_by_id = {model.candidate_id: model for model in candidate_models}
-    feasible_idx_by_cid = {
-        entry["record"]["candidate"].candidate_id: idx
-        for idx, entry in enumerate(feasible_entries)
-    }
-    co_publish_results: list[BundleSimulationCoPublishGroupResult] = []
-    for group in request.co_publish_groups:
+        for draft_idx, item in enumerate(prepared_list):
+            for calc in (*high_by_draft[draft_idx], *low_by_draft[draft_idx].values()):
+                if failure := _pricing_failure(calc):
+                    failures[draft_idx] = failure
+                    break
+            if draft_idx not in failures and item["request"].co_publish_groups:
+                per_draft_raw[draft_idx] = (
+                    deepcopy(high_by_draft[draft_idx]),
+                    deepcopy(low_by_draft[draft_idx]),
+                )
+
+        # 逐候选独立选仓（跨草稿合批，避免单个候选拉垮其他候选）。
+        single_unify_groups: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+        single_high_pos: dict[tuple[int, int], int] = {}
+        single_low_pos: dict[tuple[int, int], int] = {}
+        for draft_idx, item in enumerate(prepared_list):
+            if draft_idx in failures:
+                continue
+            for entry_idx, entry in enumerate(item["feasible_entries"]):
+                single_high_pos[(draft_idx, entry_idx)] = len(single_unify_groups)
+                single_unify_groups.append(([entry["input_item"]], [high_by_draft[draft_idx][entry_idx]]))
+                if entry_idx in low_by_draft[draft_idx]:
+                    single_low_pos[(draft_idx, entry_idx)] = len(single_unify_groups)
+                    single_unify_groups.append(([entry["low_input_item"]], [low_by_draft[draft_idx][entry_idx]]))
+        unified_single = unify_yandex_warehouses_batch(session, single_unify_groups)
         check_cancellation()
-        excluded_members = [
-            cid for cid in group.candidate_ids
-            if cid not in feasible_idx_by_cid
-        ]
+
+        for draft_idx, item in enumerate(prepared_list):
+            if draft_idx in failures:
+                continue
+            eligible_quotes = per_draft_eligible[draft_idx]
+            for entry_idx, entry in enumerate(item["feasible_entries"]):
+                rec = entry["record"]
+                vid = rec["virtual_sku_id"]
+                high_calc = unified_single[single_high_pos[(draft_idx, entry_idx)]][0]
+                if failure := _pricing_failure(high_calc):
+                    failures[draft_idx] = failure
+                    break
+                batch = {"ok": True, "items": [{"sku_id": vid, "result": high_calc}]}
+                low_batch = None
+                low_by_target: dict[str, dict[str, Any]] = {}
+                if (draft_idx, entry_idx) in single_low_pos:
+                    low_calc = unified_single[single_low_pos[(draft_idx, entry_idx)]][0]
+                    if failure := _pricing_failure(low_calc):
+                        failures[draft_idx] = failure
+                        break
+                    low_batch = {"ok": True, "items": [{"sku_id": vid, "result": low_calc}]}
+                    for q in low_calc.get("results") or []:
+                        if isinstance(q, dict):
+                            low_by_target[target_key(q)] = q
+                _attach_package_estimate_checks(batch, low_batch, entry["estimate_meta"])
+                rec["quotes"] = _build_quote_models(
+                    high_calc, low_by_target, rec["comparable_units"], eligible_quotes
+                )
+
+    # 先构建全部单候选模型，再跨草稿合批执行 co_publish_groups 统一选仓重算。
+    per_draft_cand_models: list[list[BundleSimulationCandidateResult]] = []
+    co_unify_groups: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+    co_group_specs: list[list[dict[str, Any]]] = [[] for _ in prepared_list]
+
+    for draft_idx, item in enumerate(prepared_list):
+        check_cancellation()
+        if draft_idx in failures:
+            per_draft_cand_models.append([])
+            continue
+        candidate_models: list[BundleSimulationCandidateResult] = []
+        for rec in item["candidate_records"]:
+            cand = rec["candidate"]
+            quotes = rec["quotes"]
+            overall_feasible = not rec["excluded_reason"] and any(q.feasible for q in quotes)
+            reason = rec["excluded_reason"]
+            if not reason and not overall_feasible:
+                first_err = next((q.excluded_reason for q in quotes if q.excluded_reason), "")
+                reason = first_err or "所有目标市场均不可行"
+            candidate_models.append(
+                BundleSimulationCandidateResult(
+                    candidate_id=cand.candidate_id,
+                    name=cand.name,
+                    source_sku_id=rec["source_sku_id"],
+                    is_bundle=rec["is_bundle"],
+                    total_units=rec["total_units"],
+                    comparable_units=rec["comparable_units"],
+                    comparable_unit_label=rec["comparable_unit_label"],
+                    components=rec["components"],
+                    available_stock=rec["available_stock"],
+                    cost_cny=round(rec["cost_cny"], 2) if rec["cost_cny"] is not None else None,
+                    package_source=rec["package_source"],
+                    package_basis=rec["package_basis"],
+                    high_package=rec["high_package"],
+                    low_package=rec["low_package"],
+                    feasible=overall_feasible,
+                    excluded_reason=reason,
+                    quotes=quotes,
+                )
+            )
+        feasible_idx_by_cid = {
+            entry["record"]["candidate"].candidate_id: idx
+            for idx, entry in enumerate(item["feasible_entries"])
+        }
+        per_draft_cand_models.append(candidate_models)
+
+        raw_results, raw_low_by_idx = per_draft_raw[draft_idx]
+        feasible_entries = item["feasible_entries"]
+        for group in item["request"].co_publish_groups:
+            excluded_members = [cid for cid in group.candidate_ids if cid not in feasible_idx_by_cid]
+            if excluded_members:
+                co_group_specs[draft_idx].append({
+                    "group": group,
+                    "excluded_members": excluded_members,
+                })
+                continue
+            group_indices = [feasible_idx_by_cid[cid] for cid in group.candidate_ids]
+            group_inputs = [feasible_entries[idx]["input_item"] for idx in group_indices]
+            group_high_raw = [deepcopy(raw_results[idx]) for idx in group_indices]
+            high_unify_idx = len(co_unify_groups)
+            co_unify_groups.append((group_inputs, group_high_raw))
+
+            group_estimate_meta: dict[str, dict[str, Any]] = {}
+            for idx in group_indices:
+                group_estimate_meta.update(feasible_entries[idx]["estimate_meta"])
+            low_unify_idx: int | None = None
+            group_low_vids: list[str] = []
+            if group_estimate_meta:
+                group_low_inputs: list[dict[str, Any]] = []
+                group_low_raw: list[dict[str, Any]] = []
+                for idx in group_indices:
+                    entry = feasible_entries[idx]
+                    vid = entry["record"]["virtual_sku_id"]
+                    if entry["low_input_item"] is not None:
+                        group_low_inputs.append(entry["low_input_item"])
+                        group_low_raw.append(deepcopy(raw_low_by_idx[idx]))
+                        group_low_vids.append(vid)
+                    else:
+                        non_mercado_targets = [
+                            deepcopy(t)
+                            for t in entry["input_item"]["input"].get("targets") or []
+                            if str(t.get("platform") or "").lower() != "mercadolibre"
+                        ]
+                        if non_mercado_targets:
+                            group_low_inputs.append({
+                                "sku_id": vid,
+                                "input": {**entry["input_item"]["input"], "targets": non_mercado_targets},
+                            })
+                            raw_res = deepcopy(raw_results[idx])
+                            filtered = [
+                                q for q in (raw_res.get("results") or [])
+                                if str(q.get("platform") or "").lower() != "mercadolibre"
+                            ]
+                            raw_res["results"] = filtered
+                            raw_res["targets"] = filtered
+                            group_low_raw.append(raw_res)
+                            group_low_vids.append(vid)
+                if group_low_inputs:
+                    low_unify_idx = len(co_unify_groups)
+                    co_unify_groups.append((group_low_inputs, group_low_raw))
+
+            co_group_specs[draft_idx].append({
+                "group": group,
+                "excluded_members": [],
+                "group_indices": group_indices,
+                "high_unify_idx": high_unify_idx,
+                "low_unify_idx": low_unify_idx,
+                "group_low_vids": group_low_vids,
+                "group_estimate_meta": group_estimate_meta,
+            })
+
+    unified_co = (
+        unify_yandex_warehouses_batch(session, co_unify_groups)
+        if co_unify_groups and session is not None
+        else []
+    )
+    check_cancellation()
+
+    env_fp = _pricing_environment()
+    cfg_fp = _fingerprint(_configuration_basis(store_config_loader()))
+    created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    results: list[DraftBundlePricingSimulateResult | BusinessCapabilityError] = []
+    for draft_idx, item in enumerate(prepared_list):
+        check_cancellation()
+        if draft_idx in failures:
+            results.append(failures[draft_idx])
+            continue
+        try:
+            result = _build_simulation_result(
+                item, per_draft_cand_models[draft_idx], per_draft_eligible[draft_idx],
+                co_group_specs[draft_idx], unified_co, created_at,
+            )
+            check_cancellation()
+            simulation_store.save(
+                simulation_id=result.simulation_id,
+                draft_id=result.draft_id,
+                product_id=result.product_id,
+                product_updated_at=result.product_updated_at,
+                draft_updated_at=result.draft_updated_at,
+                environment_fingerprint=env_fp,
+                configuration_fingerprint=cfg_fp,
+                pricing_basis_fingerprint=draft_pricing_basis_fingerprint(item["original_draft"], result.target_keys),
+                target_keys=result.target_keys,
+                payload=result.model_dump(mode="json"),
+            )
+        except RunCancelled:
+            raise
+        except BusinessCapabilityError as exc:
+            results.append(exc)
+        except Exception:
+            results.append(BusinessCapabilityError("BUNDLE_SIMULATION_FAILED", "生成或保存组合方案试算结果失败。"))
+        else:
+            results.append(result)
+    return results
+
+
+def _build_simulation_result(
+    item: dict[str, Any],
+    candidate_models: list[BundleSimulationCandidateResult],
+    eligible_quotes: dict[str, list[dict[str, Any]]],
+    group_specs: list[dict[str, Any]],
+    unified_co: list[list[dict[str, Any]]],
+    created_at: str,
+) -> DraftBundlePricingSimulateResult:
+    request = item["request"]
+    target_keys = item["target_keys"]
+    feasible_entries = item["feasible_entries"]
+    cand_model_by_id = {model.candidate_id: model for model in candidate_models}
+    co_publish_results: list[BundleSimulationCoPublishGroupResult] = []
+    for spec in group_specs:
+        check_cancellation()
+        group = spec["group"]
+        excluded_members = spec["excluded_members"]
         if excluded_members:
             details = "；".join(
                 f"{cid}：{cand_model_by_id[cid].excluded_reason or '不可行'}"
@@ -984,11 +1196,11 @@ def simulate_bundle_pricing(
             )
             continue
 
-        assert session is not None
-        group_indices = [feasible_idx_by_cid[cid] for cid in group.candidate_ids]
-        group_inputs = [feasible_entries[idx]["input_item"] for idx in group_indices]
-        group_high_raw = [deepcopy(raw_results[idx]) for idx in group_indices]
-        group_high_calcs = unify_yandex_warehouse(session, group_inputs, group_high_raw)
+        group_indices = spec["group_indices"]
+        group_high_calcs = unified_co[spec["high_unify_idx"]]
+        for calc in group_high_calcs:
+            if failure := _pricing_failure(calc):
+                raise failure
         vid_to_cid = {
             feasible_entries[idx]["record"]["virtual_sku_id"]: cid
             for idx, cid in zip(group_indices, group.candidate_ids, strict=True)
@@ -1000,44 +1212,15 @@ def simulate_bundle_pricing(
                 for idx, calc in zip(group_indices, group_high_calcs, strict=True)
             ],
         }
-        group_estimate_meta: dict[str, dict[str, Any]] = {}
-        for idx in group_indices:
-            group_estimate_meta.update(feasible_entries[idx]["estimate_meta"])
         low_by_cid_target: dict[str, dict[str, dict[str, Any]]] = {cid: {} for cid in group.candidate_ids}
-        if group_estimate_meta:
-            group_low_inputs: list[dict[str, Any]] = []
-            group_low_raw: list[dict[str, Any]] = []
-            group_low_vids: list[str] = []
-            for idx in group_indices:
-                entry = feasible_entries[idx]
-                vid = entry["record"]["virtual_sku_id"]
-                if entry["low_input_item"] is not None:
-                    group_low_inputs.append(entry["low_input_item"])
-                    group_low_raw.append(deepcopy(raw_low_by_idx[idx]))
-                    group_low_vids.append(vid)
-                else:
-                    non_mercado_targets = [
-                        deepcopy(t)
-                        for t in entry["input_item"]["input"].get("targets") or []
-                        if str(t.get("platform") or "").lower() != "mercadolibre"
-                    ]
-                    if non_mercado_targets:
-                        group_low_inputs.append({
-                            "sku_id": vid,
-                            "input": {**entry["input_item"]["input"], "targets": non_mercado_targets},
-                        })
-                        raw_res = deepcopy(raw_results[idx])
-                        filtered = [
-                            q for q in (raw_res.get("results") or [])
-                            if str(q.get("platform") or "").lower() != "mercadolibre"
-                        ]
-                        raw_res["results"] = filtered
-                        raw_res["targets"] = filtered
-                        group_low_raw.append(raw_res)
-                        group_low_vids.append(vid)
+        if spec["group_estimate_meta"]:
             group_low_batch = None
-            if group_low_inputs:
-                group_low_calcs = unify_yandex_warehouse(session, group_low_inputs, group_low_raw)
+            if spec["low_unify_idx"] is not None:
+                group_low_calcs = unified_co[spec["low_unify_idx"]]
+                for calc in group_low_calcs:
+                    if failure := _pricing_failure(calc):
+                        raise failure
+                group_low_vids = spec["group_low_vids"]
                 group_low_batch = {
                     "ok": True,
                     "items": [
@@ -1050,7 +1233,7 @@ def simulate_bundle_pricing(
                     for q in calc.get("results") or []:
                         if isinstance(q, dict):
                             low_by_cid_target[cid][target_key(q)] = q
-            _attach_package_estimate_checks(group_batch, group_low_batch, group_estimate_meta)
+            _attach_package_estimate_checks(group_batch, group_low_batch, spec["group_estimate_meta"])
 
         group_wh_id, displaced_skus, wh_error = _extract_warehouse_selection(group_high_calcs, vid_to_cid)
         group_eligible_quotes: dict[str, list[dict[str, Any]]] = {t_key: [] for t_key in target_keys}
@@ -1104,19 +1287,18 @@ def simulate_bundle_pricing(
             )
         )
 
-    market_summaries = _build_market_summaries(target_keys, candidate_models, eligible_quotes_by_target)
-    feasible_count = sum(1 for item in candidate_models if item.feasible)
+    market_summaries = _build_market_summaries(target_keys, candidate_models, eligible_quotes)
+    feasible_count = sum(1 for c in candidate_models if c.feasible)
     simulation_id = uuid4().hex[:16]
-    created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    result = DraftBundlePricingSimulateResult(
+    return DraftBundlePricingSimulateResult(
         simulation_id=simulation_id,
         draft_id=request.draft_id,
-        product_id=product_id,
-        product_updated_at=product_updated_at,
-        draft_updated_at=draft_updated_at,
+        product_id=item["product_id"],
+        product_updated_at=item["product_updated_at"],
+        draft_updated_at=item["draft_updated_at"],
         created_at=created_at,
         target_keys=target_keys,
-        target_category_ids=category_overrides,
+        target_category_ids=item["category_overrides"],
         candidate_count=len(candidate_models),
         feasible_count=feasible_count,
         excluded_count=len(candidate_models) - feasible_count,
@@ -1124,19 +1306,219 @@ def simulate_bundle_pricing(
         candidates=candidate_models,
         co_publish_groups=co_publish_results,
     )
-    simulation_store.save(
-        simulation_id=simulation_id,
-        draft_id=request.draft_id,
-        product_id=product_id,
-        product_updated_at=product_updated_at,
-        draft_updated_at=draft_updated_at,
-        environment_fingerprint=_pricing_environment(),
-        configuration_fingerprint=_fingerprint(_configuration_basis(store_config_loader())),
-        pricing_basis_fingerprint=draft_pricing_basis_fingerprint(original_draft, target_keys),
-        target_keys=target_keys,
-        payload=result.model_dump(mode="json"),
-    )
+
+
+def simulate_bundle_pricing(
+    request: DraftBundlePricingSimulateRequest,
+    *,
+    product_store: DraftPricingStore,
+    simulation_store: BundleSimulationStore,
+    session_factory: Callable[[], PricingSession] | None = None,
+    store_config_loader: Callable[[], dict[str, Any]] = _store_config,
+) -> DraftBundlePricingSimulateResult:
+    """在内存副本上构造虚拟组合 SKU，复用正式核价引擎批量试算并持久化只读试算记录。"""
+    prepared = _prepare_bundle_simulation(request, product_store=product_store)
+    result = _execute_prepared_simulations(
+        [prepared],
+        simulation_store=simulation_store,
+        session_factory=session_factory,
+        store_config_loader=store_config_loader,
+    )[0]
+    if isinstance(result, BusinessCapabilityError):
+        raise result
     return result
 
 
-__all__ = ["simulate_bundle_pricing"]
+_BATCH_SIMULATION_SAFE_OUTPUT_BYTES = 210_000
+_BATCH_SIMULATION_OMITTED_HINT = (
+    "按各项 *_omitted 标记续读已保存的明细。用 business_data_read(resource='draft.bundle_simulations', "
+    "params={'draft_id': ..., 'simulation_id': ...}, path='candidates')，同卡组用 path='co_publish_groups'，"
+    "市场汇总用 path='market_summaries'，按 next_offset 翻页。"
+)
+
+
+def _to_batch_draft_result(
+    result: DraftBundlePricingSimulateResult,
+) -> DraftBundlePricingSimulateBatchDraftResult:
+    """投影为批量试算紧凑决策视图；BundleSimulationStore 仍完整持久化未裁剪明细。"""
+    return DraftBundlePricingSimulateBatchDraftResult(
+        simulation_id=result.simulation_id,
+        draft_id=result.draft_id,
+        product_id=result.product_id,
+        product_updated_at=result.product_updated_at,
+        draft_updated_at=result.draft_updated_at,
+        created_at=result.created_at,
+        target_keys=list(result.target_keys),
+        target_category_ids=dict(result.target_category_ids),
+        candidate_count=result.candidate_count,
+        feasible_count=result.feasible_count,
+        excluded_count=result.excluded_count,
+        market_summaries=list(result.market_summaries),
+        candidates=[
+            BundleSimulationBatchCandidateResult(
+                candidate_id=cand.candidate_id,
+                name=cand.name,
+                source_sku_id=cand.source_sku_id,
+                is_bundle=cand.is_bundle,
+                total_units=cand.total_units,
+                comparable_units=cand.comparable_units,
+                comparable_unit_label=cand.comparable_unit_label,
+                available_stock=cand.available_stock,
+                cost_cny=cand.cost_cny,
+                package_source=cand.package_source,
+                feasible=cand.feasible,
+                excluded_reason=cand.excluded_reason,
+                quotes=[
+                    BundleSimulationBatchQuoteResult(
+                        target_key=q.target_key,
+                        feasible=q.feasible,
+                        excluded_reason=q.excluded_reason,
+                        currency=q.currency,
+                        total_price=q.total_price,
+                        unit_price=q.unit_price,
+                        order_profit_cny=q.order_profit_cny,
+                        unit_profit_cny=q.unit_profit_cny,
+                        margin_percent=q.margin_percent,
+                        shipping_cost_cny=q.shipping_cost_cny,
+                        warehouse_id=q.warehouse_id,
+                        crosses_tier=q.crosses_tier,
+                        estimate_needs_review=q.estimate_needs_review,
+                        low_endpoint_unit_price=q.low_endpoint_unit_price,
+                        low_endpoint_unit_profit_cny=q.low_endpoint_unit_profit_cny,
+                        is_loss=q.is_loss,
+                    )
+                    for q in cand.quotes
+                ],
+            )
+            for cand in result.candidates
+        ],
+        co_publish_groups=[
+            BundleSimulationBatchCoPublishGroupResult(
+                group_id=group.group_id,
+                name=group.name,
+                candidate_ids=list(group.candidate_ids),
+                feasible=group.feasible,
+                excluded_reason=group.excluded_reason,
+                yandex_warehouse_id=group.yandex_warehouse_id,
+                displaced_skus=list(group.displaced_skus),
+                market_summaries=list(group.market_summaries),
+            )
+            for group in result.co_publish_groups
+        ],
+        candidates_omitted=False,
+    )
+
+
+def _batch_simulation_serialized_bytes(
+    items: list[DraftBundlePricingSimulateBatchItem],
+    *,
+    detail_hint: str = "",
+) -> int:
+    succeeded_count = sum(1 for item in items if item.ok)
+    payload = {
+        "total": len(items),
+        "succeeded_count": succeeded_count,
+        "failed_count": len(items) - succeeded_count,
+        "detail_hint": detail_hint,
+        "items": [item.model_dump(mode="json") for item in items],
+    }
+    return json_bytes(payload)
+
+
+def _fit_batch_simulation_items_to_budget(
+    items: list[DraftBundlePricingSimulateBatchItem],
+    *,
+    budget_bytes: int | None = None,
+) -> tuple[list[DraftBundlePricingSimulateBatchItem], str]:
+    """优先保留同卡结论与市场汇总，必要时只返回试算索引和候选统计。"""
+    limit = _BATCH_SIMULATION_SAFE_OUTPUT_BYTES if budget_bytes is None else budget_bytes
+    current = list(items)
+    excess = _batch_simulation_serialized_bytes(current) - limit
+    if excess <= 0:
+        return current, ""
+    hint = _BATCH_SIMULATION_OMITTED_HINT
+    excess += json_bytes(hint) - json_bytes("")
+
+    for flag, fields in (
+        ("candidates_omitted", {"candidates": []}),
+        ("co_publish_groups_omitted", {"co_publish_groups": []}),
+        ("summary_omitted", {"market_summaries": [], "target_keys": [], "target_category_ids": {}}),
+    ):
+        def project(item: DraftBundlePricingSimulateBatchItem) -> DraftBundlePricingSimulateBatchItem:
+            if item.result is None or not any(getattr(item.result, key) for key in fields):
+                return item
+            reduced = item.result.model_copy(update={**fields, flag: True})
+            return item.model_copy(update={"result": reduced})
+
+        excess = shrink_largest(current, excess, project)
+        if excess <= 0:
+            return current, hint
+
+    # 批次可能全部失败，超长错误文本也受同一工具预算约束。
+    shrink_largest(current, excess, lambda item: item.model_copy(
+        update={"error": item.error[:240] + "…"}
+    ) if len(item.error) > 240 else item)
+    return current, hint if any(item.ok for item in current) else ""
+
+
+def _failed_simulation(draft_id: str, exc: BusinessCapabilityError) -> DraftBundlePricingSimulateBatchItem:
+    return DraftBundlePricingSimulateBatchItem(
+        draft_id=draft_id, ok=False, error_code=exc.code[:120], error=str(exc)[:1000],
+    )
+
+
+def simulate_bundle_pricing_batch(
+    request: DraftBundlePricingSimulateBatchRequest,
+    *,
+    product_store: DraftPricingStore,
+    simulation_store: BundleSimulationStore,
+    session_factory: Callable[[], PricingSession] | None = None,
+    store_config_loader: Callable[[], dict[str, Any]] = _store_config,
+) -> DraftBundlePricingSimulateBatchResult:
+    """跨多份草稿共享单个 PricingSession 合批试算组合方案；单份准备异常隔离不影响其他草稿。"""
+    outcomes: dict[str, DraftBundlePricingSimulateBatchItem] = {}
+    prepared_list: list[dict[str, Any]] = []
+    for item_req in request.items:
+        check_cancellation()
+        try:
+            prepared_list.append(_prepare_bundle_simulation(item_req, product_store=product_store))
+        except RunCancelled:
+            raise
+        except BusinessCapabilityError as exc:
+            outcomes[item_req.draft_id] = _failed_simulation(item_req.draft_id, exc)
+        except Exception:
+            outcomes[item_req.draft_id] = _failed_simulation(
+                item_req.draft_id, BusinessCapabilityError("BUNDLE_SIMULATION_FAILED", "准备组合方案试算失败。")
+            )
+
+    if prepared_list:
+        executed = _execute_prepared_simulations(
+            prepared_list,
+            simulation_store=simulation_store,
+            session_factory=session_factory,
+            store_config_loader=store_config_loader,
+        )
+        for item, result in zip(prepared_list, executed, strict=True):
+            if isinstance(result, BusinessCapabilityError):
+                draft_id = item["request"].draft_id
+                outcomes[draft_id] = _failed_simulation(draft_id, result)
+                continue
+            outcomes[result.draft_id] = DraftBundlePricingSimulateBatchItem(
+                draft_id=result.draft_id,
+                ok=True,
+                result=_to_batch_draft_result(result),
+            )
+
+    ordered = [outcomes[item_req.draft_id] for item_req in request.items]
+    ordered, detail_hint = _fit_batch_simulation_items_to_budget(ordered)
+    succeeded_count = sum(1 for item in ordered if item.ok)
+    return DraftBundlePricingSimulateBatchResult(
+        total=len(ordered),
+        succeeded_count=succeeded_count,
+        failed_count=len(ordered) - succeeded_count,
+        detail_hint=detail_hint,
+        items=ordered,
+    )
+
+
+__all__ = ["simulate_bundle_pricing", "simulate_bundle_pricing_batch"]

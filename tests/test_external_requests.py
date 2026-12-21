@@ -20,7 +20,7 @@ from erp_web.schemas.external_requests import (
     RequestContext,
     RequestFailure,
 )
-from erp_web.services.external_request_context import credential_fingerprint, request_operation
+from erp_web.services.external_request_context import credential_fingerprint, request_context, request_operation
 from erp_web.services.external_request_limiter import ExternalRequestLimiter
 from erp_web.services.external_request_manager import ExternalRequestManager
 from erp_web.stores.external_request_store import ExternalRequestStore
@@ -396,6 +396,64 @@ def test_image_hosting_budget_is_isolated_from_third_party_ai_operation_budget()
                 manager,
                 context(platform="yandex", operation_id="ai-s3-isolated", interface="/api/overflow", max_operation_requests=3),
                 lambda *a, **k: pytest.fail("第三方平台仍应受单轮预算限制"),
+            )
+    assert err.value.code == "AI_EXTERNAL_REQUEST_BUDGET"
+
+
+def test_category_schema_budget_matches_platform_urls_and_only_read_operations():
+    path = "https://api.mercadolibre.com/categories/CBT455865"
+    with request_operation("test", operation_id="category", max_operation_requests=100):
+        for url, method in (
+            (path, "GET"), (path + "/attributes", "GET"),
+            (path + "/technical_specs/input?locale=es", "GET"),
+            ("https://api.mercadolibre.com/categories/MLB1234/attributes", "GET"),
+            ("https://api-seller.ozon.ru/v1/description-category/attribute/values/search", "POST"),
+        ):
+            ctx = request_context(url, method=method)
+            assert ExternalRequestLimiter._operation_budget(ctx) == ("category:category_schema", 150)
+        for ctx in (
+            request_context(path + "/attributes", method="POST"),
+            request_context(path + "/unrelated"),
+        ):
+            assert ExternalRequestLimiter._operation_budget(ctx) == ("category", 100)
+
+
+def test_category_schema_read_budget_is_isolated_from_pricing_and_write_budget():
+    from erp_web.runtime_units.category_providers import YandexCategoryProvider
+
+    assert YandexCategoryProvider.definition_fresh_ttl_seconds == 24 * 3600
+    manager = get_context().external_requests
+    with request_operation("ai_tool:category_attributes_query_batch", operation_id="ai-cat-isolated", trigger="agent_tool", max_operation_requests=3):
+        # 连续 10 次只读类目参数查询进入独立 :category_schema 预算桶，不挤占核价/写操作配额。
+        for i in range(10):
+            cat_ctx = context(
+                platform="yandex",
+                operation_id="ai-cat-isolated",
+                interface="/v2/category/:id/parameters",
+                semantics="read",
+                max_operation_requests=3,
+            )
+            request(manager, cat_ctx, lambda *a, **k: Response()).close()
+        for i in range(3):
+            tariff_ctx = context(
+                platform="yandex",
+                operation_id="ai-cat-isolated",
+                interface=f"/v2/tariffs/calculate/{i}",
+                semantics="read",
+                max_operation_requests=3,
+            )
+            request(manager, tariff_ctx, lambda *a, **k: Response()).close()
+        with pytest.raises(ExternalRequestBlocked) as err:
+            request(
+                manager,
+                context(
+                    platform="yandex",
+                    operation_id="ai-cat-isolated",
+                    interface="/v2/tariffs/calculate/overflow",
+                    semantics="read",
+                    max_operation_requests=3,
+                ),
+                lambda *a, **k: pytest.fail("非类目只读配额仍应受单轮预算上限约束"),
             )
     assert err.value.code == "AI_EXTERNAL_REQUEST_BUDGET"
 

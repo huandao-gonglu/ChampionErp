@@ -3,7 +3,10 @@ from dataclasses import dataclass
 import math
 from typing import Annotated, Any
 
-from erp_web.runtime_units.bundle_pricing_simulation import simulate_bundle_pricing
+from erp_web.runtime_units.bundle_pricing_simulation import (
+    simulate_bundle_pricing,
+    simulate_bundle_pricing_batch,
+)
 from erp_web.runtime_units.draft_pricing import (
     DraftPricingStore,
     apply_draft_pricing_batch,
@@ -12,6 +15,8 @@ from erp_web.runtime_units.draft_pricing import (
 )
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.bundle_simulation import (
+    DraftBundlePricingSimulateBatchRequest,
+    DraftBundlePricingSimulateBatchResult,
     DraftBundlePricingSimulateRequest,
     DraftBundlePricingSimulateResult,
 )
@@ -182,7 +187,8 @@ def draft_pricing_apply_batch(
 @ai_tool(
     name="draft_bundle_pricing_simulate",
     description=(
-        "在内存副本上对同商品候选方案（已有 SKU、原厂多件装或未创建的虚拟组合 SKU，1～50 个）批量模拟核价。"
+        "在内存副本上对单份草稿的候选方案（已有 SKU、原厂多件装或未创建的虚拟组合 SKU，1～50 个）批量模拟核价。"
+        "多份草稿优先改用 draft_bundle_pricing_simulate_batch，共享一次平台佣金合批查询。"
         "复用正式核价引擎并保存只读试算记录（不创建 SKU、不改草稿、不覆盖正式报价、不触发审批）。"
         "支持传入 comparable_units 统一换算可比单位（如 3 包×10 张传 30，互补套装按完整套数传 1）；"
         "支持传入 target_category_ids 在草稿尚未选类目或对比单品/套装类目时临时指定末级 category_id 查官方佣金（不修改草稿）；"
@@ -206,10 +212,37 @@ def draft_bundle_pricing_simulate(
     )
 
 
+@ai_tool(
+    name="draft_bundle_pricing_simulate_batch",
+    description=(
+        "跨多份草稿（最多 50 份）批量模拟组合方案核价；服务端共享单个 PricingSession 合批查询汇率、物流与官方佣金及统一选仓，大幅减少外部 API 次数。"
+        "多份草稿试算优先使用本工具，不要在脚本里循环并发调用单个 draft_bundle_pricing_simulate。"
+        "批量响应返回每份草稿的紧凑决策视图（市场汇总、逐候选均价/利润/可行性与跨档标记、同卡统一选仓与被挤占 SKU），"
+        "超大批次按需省略候选、同卡组或市场汇总，按 candidates_omitted、co_publish_groups_omitted、summary_omitted 和 detail_hint 续读。"
+        "全部完整明细均已持久化，可通过 business_data_read 读取 draft.bundle_simulations 查看。"
+        "单份草稿版本冲突或参数异常仅记录该项失败，不影响其他草稿完成试算与只读记录保存。"
+    ),
+    permission="pricing.read",
+    side_effect="none",
+    recovery_policy="retry_safe",
+    version="1",
+)
+def draft_bundle_pricing_simulate_batch(
+    request: DraftBundlePricingSimulateBatchRequest,
+    scope: Annotated[BundleSimulationCapabilityScope, Injected()],
+) -> DraftBundlePricingSimulateBatchResult:
+    return simulate_bundle_pricing_batch(
+        request,
+        product_store=scope.products,
+        simulation_store=scope.simulations,
+    )
+
+
 DRAFT_PRICING_AI_CAPABILITIES = (
     draft_pricing_preview,
     draft_pricing_preview_batch,
     draft_bundle_pricing_simulate,
+    draft_bundle_pricing_simulate_batch,
     draft_pricing_apply,
     draft_pricing_apply_batch,
 )
@@ -218,6 +251,7 @@ __all__ = [
     "DraftPricingCapabilityScope",
     "DRAFT_PRICING_AI_CAPABILITIES",
     "draft_bundle_pricing_simulate",
+    "draft_bundle_pricing_simulate_batch",
     "draft_pricing_preview",
     "draft_pricing_preview_batch",
     "draft_pricing_apply",

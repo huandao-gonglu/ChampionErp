@@ -66,7 +66,12 @@
   let store = null,
     digest = '',
     mode = 'live',
-    view = null
+    view = null,
+    hoveredMetric = null
+  function previewMetric(metric) {
+    hoveredMetric = metric
+    if (view?.series) chart(view.series, selected())
+  }
   for (const d of defs) {
     const label = element('label', null, 'metric')
     label.title = d.label + (d.direction === higher ? '越高越好' : '越低越好')
@@ -76,6 +81,8 @@
     input.id = 'm-' + d.key
     input.checked = defaults.has(d.key)
     input.onchange = render
+    label.onmouseenter = () => previewMetric(d)
+    label.onmouseleave = () => previewMetric(null)
     label.append(input, element('span', d.label), element('small', d.unit), swatch(d))
     $('metrics').append(label)
   }
@@ -91,6 +98,7 @@
   const versionOrder = (a, b) => a.localeCompare(b, 'en', { numeric: true })
   const batchType = (b) => (!b.complete ? '未完成' : b.full ? '全量' : '局部')
   const baseline = () => (tuning ? '首批' : '首版')
+  const baselineLabel = (first) => (tuning ? '基准批次' : '基准版本') + (first ? ' ' + first.label : '')
   function splitBatch(batch) {
     // 一次双版本实验可产生两列。每列保留该提交在本批的所有重复记录。
     const byCommit = new Map()
@@ -362,21 +370,26 @@
       }
     }
   }
-  function chart(series, metrics) {
+  const mixedScale = (list) => list.some((m) => m.unit !== list[0].unit || m.direction !== list[0].direction)
+  function chart(series, checked) {
     const host = $('graph'),
-      tip = $('tip')
+      tip = $('tip'),
+      scrollLeft = host.scrollLeft
     host.replaceChildren()
     tip.hidden = true
-    const available = metrics.filter((m) => series.some((s) => s.values[m.key] != null))
-    const mixed = available.some(
-      (m) => m.unit !== available[0].unit || m.direction !== available[0].direction,
-    )
+    const hasData = (m) => series.some((s) => s.values[m.key] != null)
+    // 只有勾选项能改变刻度选项。预览异单位指标时临时换算，移开后恢复原刻度。
+    const checkedMixed = mixedScale(checked.filter(hasData))
     const scale = $('scale')
-    scale.querySelector('[value=raw]').disabled = mixed
-    if (mixed && scale.value === 'raw') scale.value = 'change'
+    scale.querySelector('[value=raw]').disabled = checkedMixed
+    if (checkedMixed && scale.value === 'raw') scale.value = 'change'
+    const preview = hoveredMetric && hasData(hoveredMetric) ? hoveredMetric : null
+    const metrics = preview ? [...checked.filter((m) => m !== preview), preview] : checked
+    const available = metrics.filter(hasData)
+    const mixed = mixedScale(available)
     const baseZero = available.some((m) => !series[0]?.values[m.key])
     const relative = scale.value === 'change' && !baseZero && series.length > 1
-    const raw = scale.value === 'raw' || (scale.value === 'change' && !mixed && !relative)
+    const raw = !mixed && (scale.value === 'raw' || (scale.value === 'change' && !relative))
     const reverseAxis = raw && available[0]?.direction === lower
     const note = raw
       ? reverseAxis
@@ -449,6 +462,7 @@
     svg.setAttribute('aria-label', (tuning ? '批次' : '版本') + '折线图，向上改善，向下变差。' + note)
     svg.setAttribute('role', 'img')
     host.append(svg)
+    host.scrollLeft = scrollLeft
     function add(tag, attrs, text) {
       const n = document.createElementNS(svg.namespaceURI, tag)
       for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v)
@@ -504,9 +518,11 @@
           d,
           fill: 'none',
           stroke: m.color,
-          'stroke-width': 2.8,
+          'stroke-width': m === preview ? 3.4 : 2.8,
+          ...(m === preview ? { 'stroke-dasharray': '8 5', 'stroke-linecap': 'round' } : {}),
           'stroke-linejoin': 'round',
           'data-metric': m.key,
+          opacity: preview && m !== preview ? 0.3 : 1,
         })
     }
     const cursor = add('line', {
@@ -523,10 +539,11 @@
         add('circle', {
           cx: x(i),
           cy: y(p[i]),
-          r: 4 + overlap * 2.6,
+          r: m === preview ? 5 : 4 + overlap * 2.6,
           stroke: '#15202d',
           'stroke-width': 1.5,
           fill: m.color,
+          opacity: preview && m !== preview ? 0.3 : 1,
         })
       }
       const l = i ? (x(i - 1) + x(i)) / 2 : 0,
@@ -544,10 +561,12 @@
         cursor.setAttribute('visibility', 'visible')
         cursor.setAttribute('x1', x(i))
         cursor.setAttribute('x2', x(i))
-        tip.replaceChildren(
-          element('strong', s.label),
-          element('p', (tuning ? batchType(s.batch) : date(s.batch.id)) + ' · ' + s.batch.model),
-        )
+        const heading = element('div', null, 'tip-heading')
+        heading.append(element('strong', s.label))
+        if (series.length > 1)
+          heading.append(element('span', baselineLabel(i ? series[0] : null), 'tip-baseline'))
+        const meta = tuning ? s.release + ' · ' + batchType(s.batch) : date(s.batch.id)
+        tip.replaceChildren(heading, element('p', meta + ' · ' + s.batch.model))
         for (const m of metrics) {
           const row = element('div')
           row.append(swatch(m), m.label, element('b', valueText(m, s.values[m.key])))
@@ -593,6 +612,7 @@
       (k) => !exclude || !columns.some((v) => v.cases.get(k).rows.some((r) => r.status === '环境异常')),
     )
     const series = columns.map((v) => summarize(v, keys))
+    view.series = series
     const metrics = selected()
     notices(columns, all.length - common.length, matching.length - columns.length)
     $('trend').textContent =
@@ -606,7 +626,7 @@
       (columns.length === 1 ? ' · 尚无第二个' + (tuning ? '批次' : '版本') : '')
     $('summary').textContent =
       ($('aggregate').value === 'mean' ? '各例先取均值再等权汇总' : '所有实测任务合计') +
-      (columns.length > 1 ? ' · 改善幅度相对' + baseline() : '')
+      (series.length > 1 ? ' · ' + baselineLabel(series[0]) : '')
     chart(series, metrics)
     drawTables(series, metrics, keys)
   }

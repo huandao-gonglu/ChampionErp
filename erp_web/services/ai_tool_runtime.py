@@ -167,7 +167,7 @@ class AiToolRuntime:
             trigger="agent_tool",
             deadline_at=execution.deadline_at.timestamp() if execution.deadline_at is not None else None,
             cancellation_check=execution.cancellation_check,
-            max_operation_requests=40,
+            max_operation_requests=100,
         ):
             return self._execute(command, execution)
 

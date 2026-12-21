@@ -113,8 +113,10 @@ def sku_strategy_instructions(strategy: dict[str, Any] | None) -> str:
         "先核对平台合卡表达能力（Mercado 传统模式拦截多 SKU 合卡，User Products 可用自定义规格；Ozon/Yandex 须有合卡属性与变体字段，不编造差异值）。"
         "主动清除免审批试算前置阻塞：草稿缺类目或需对比单品/套装类目时，试算可传 target_category_ids 临时查佣金，确认方案后直接调用 category_match 落类目；"
         "若主档采集净重/本体尺寸明显粗糙统一且原图或 OCR 已有明确单件数值，在优化范围内直接先用 product_sku_facts_update 修正待组合子件本体事实（或试算时传 temp_package 注明依据），不得因缺类目或未核实采集净重停手。"
-        "调用 draft_bundle_pricing_simulate 在同一口径下比较候选（3包×10张按30张算，同类容量按每100ml/100g，功能互补按完整套比，临时尺寸区间仅留试算记录；"
+        "调用 draft_bundle_pricing_simulate_batch（多草稿务必合批，单草稿用 draft_bundle_pricing_simulate）在同一口径下比较候选（3包×10张按30张算，同类容量按每100ml/100g，功能互补按完整套比，临时尺寸区间仅留试算记录；"
         "先排除亏损、缺货、不可达方案，检查运费跳档前后；Yandex 同卡保留 2 个及以上 SKU 时须传入 co_publish_groups 校验统一选仓与运费变化）。"
+        "批量处理多份草稿时，若 draft_attributes_read_batch 返回 duplicate_product_groups（多份草稿指向同一商品 product_id），"
+        "须显式向用户确认是否重复或分开定位，不得静默按两套不一致方案分别修改；若多份草稿在首轮即确认缺可靠发货毛重等阻断事实，应尽早一次性经 request_user_input 询问，不要先空跑多轮文案/预检再提问。"
     )
     gradient_rule = (
         "同组通常保留 1～3 个有明确价值的梯度；取消单件装须有可验证依据（亏损、低于平台起售额、运费占比畸高或被同组更优梯度完全覆盖）。"
@@ -144,8 +146,8 @@ def sku_strategy_instructions(strategy: dict[str, Any] | None) -> str:
             lines.append("用户未填写具体自定义说明，当前按原样上架保守执行。")
     lines.append(
         "执行收尾：解读试算时须区分跨档与同档价差——仅 crosses_tier=true 表示估算区间跨运费渠道或发布仓；若 crosses_tier=false 但 estimate_needs_review=true，"
-        "表示仍在同一渠道内仅估算价差超过 1%，不得误说成跨运费档。若 draft_bundle_pricing_simulate 或 co_publish_groups 因外部请求上限（如 AI_EXTERNAL_REQUEST_BUDGET）"
-        "或其他错误失败，不得静默沿用旧试算结果继续落库，必须如实报告受阻项。新建组合 SKU 后若变体检查冲突，优先为组合补齐继承自子件的可区分字段（如颜色/款式名），"
+        "表示仍在同一渠道内仅估算价差超过 1%，不得误说成跨运费档。若 draft_bundle_pricing_simulate / draft_bundle_pricing_simulate_batch 或 co_publish_groups 因外部请求上限（如 AI_EXTERNAL_REQUEST_BUDGET）"
+        "或其他错误失败，不得静默沿用旧试算结果继续落库，必须如实报告受阻项。预检通过但仍存在 NEED_REVIEW_ATTRIBUTES 等属性待复核警告时，应优先核对清理或在最终汇报中明确列出。新建组合 SKU 后若变体检查冲突，优先为组合补齐继承自子件的可区分字段（如颜色/款式名），"
         "不要仅取消勾选把未使用的孤儿组合留在主档；确需放弃时向用户说明并通过 draft_bundle_sku_delete 审批清理。批处理多份草稿并在中途发起 request_user_input 后，"
         "恢复完成时必须在最终回复一次性汇总本任务修改过的全部草稿结果（各自保留/取消数量、新建组合、未处理项及待重做项），不得只汇报刚才提问的那一份。"
         "修改历史草稿勾选后明确列出需重做的正式报价、新组合尺寸、sku_titles/copy_warnings 文案与套装图。仅试算任务零写入。"

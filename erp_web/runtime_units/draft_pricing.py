@@ -41,7 +41,7 @@ from erp_web.services.pricing_basis import (
     pricing_target_key,
 )
 from erp_web.services.pricing_service import pricing_calculation_fingerprint
-from erp_web.services.yandex_pricing_selection import unify_yandex_warehouse
+from erp_web.services.yandex_pricing_selection import unify_yandex_warehouses_batch
 
 BatchCalculator = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -805,17 +805,32 @@ def price_drafts_batch(
             low_slices.append((l_start, len(flat_low_inputs)))
 
         session = (session_factory or PricingSession)()
-        all_calculated = session.calculate_many([item["input"] for item in flat_inputs])
-        all_low_calculated = (
-            session.calculate_many([item["input"] for item in flat_low_inputs])
-            if flat_low_inputs
-            else []
+        # 合并高/低端点一次送入 calculate_many，减少 Yandex 佣金批量请求次数。
+        combined_calculated = session.calculate_many(
+            [*(item["input"] for item in flat_inputs), *(item["input"] for item in flat_low_inputs)]
         )
+        all_calculated = combined_calculated[:len(flat_inputs)]
+        all_low_calculated = combined_calculated[len(flat_inputs):]
+        check_cancellation()
+
+        # 跨草稿按目标仓合批执行统一仓库重算，避免逐草稿串行发起碎片化 1 项佣金查询。
+        unify_groups: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
+        high_group_idx: list[int] = []
+        low_group_idx: list[int | None] = []
+        for entry, (start, end), (l_start, l_end) in zip(prepared, slices, low_slices, strict=True):
+            high_group_idx.append(len(unify_groups))
+            unify_groups.append((entry["inputs"], all_calculated[start:end]))
+            if entry["low_inputs"]:
+                low_group_idx.append(len(unify_groups))
+                unify_groups.append((entry["low_inputs"], all_low_calculated[l_start:l_end]))
+            else:
+                low_group_idx.append(None)
+        unified_groups = unify_yandex_warehouses_batch(session, unify_groups)
         check_cancellation()
 
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         batch_id = uuid4().hex[:12]
-        for entry, (start, end), (l_start, l_end) in zip(prepared, slices, low_slices, strict=True):
+        for entry, h_idx, l_idx in zip(prepared, high_group_idx, low_group_idx, strict=True):
             check_cancellation()
             draft_id = entry["draft_id"]
             inputs = entry["inputs"]
@@ -823,7 +838,7 @@ def price_drafts_batch(
             estimate_meta = entry["estimate_meta"]
             targets = entry["targets"]
             template = entry["template"]
-            draft_calculated = unify_yandex_warehouse(session, inputs, all_calculated[start:end])
+            draft_calculated = unified_groups[h_idx]
             batch_items = [
                 {"sku_id": item["sku_id"], "result": result}
                 for item, result in zip(inputs, draft_calculated, strict=True)
@@ -842,8 +857,8 @@ def price_drafts_batch(
                 },
             }
             low_batch = None
-            if low_inputs:
-                draft_low_calculated = unify_yandex_warehouse(session, low_inputs, all_low_calculated[l_start:l_end])
+            if l_idx is not None:
+                draft_low_calculated = unified_groups[l_idx]
                 low_batch = {
                     "ok": True,
                     "items": [

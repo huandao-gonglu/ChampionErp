@@ -1111,3 +1111,260 @@ def test_draft_attributes_read_reports_missing_stock_and_package_counts_across_a
     assert len(paged_res.skus) == 1
     assert paged_res.missing_stock_sku_count == 1
     assert paged_res.missing_package_sku_count == 2
+
+
+def test_draft_attributes_read_batch_detects_duplicate_products_and_trims_huge_payloads(monkeypatch):
+    """draft_attributes_read_batch 应识别同商品重复草稿分组，并在大批量超安全字节预算时自动按长列表分页。"""
+    from erp_web.schemas.product_capabilities import (
+        DraftAttributesReadBatchRequest,
+        DraftAttributesReadResult,
+        DraftAttributeTarget,
+        ProductFacts,
+    )
+
+    def fake_read(req, scope):
+        del scope
+        pid = "p-shared" if req.draft_id in {"d-a", "d-b"} else f"p-{req.draft_id}"
+        src_url = (
+            "https://detail.1688.com/offer/669278574607.html?spm=a"
+            if req.draft_id == "d-u1"
+            else (
+                "https://detail.1688.com/offer/669278574607.html"
+                if req.draft_id == "d-u2"
+                else ""
+            )
+        )
+        sku_total = 40 if req.draft_id == "d-a" else 4
+        skus = [
+            {
+                "sku_id": f"{req.draft_id}-s{i}",
+                "sku": f"SKU-{req.draft_id}-{i}",
+                "barcode": "",
+                "name": f"规格 {i} " + ("长属性描述" * 40),
+                "options": {},
+                "cost_cny": "10.0",
+                "cost_source": "sku",
+                "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "5", "weight_kg": "0.2"},
+                "stock": "99",
+                "attributes": {"desc": "X" * 400},
+            }
+            for i in range(sku_total)
+        ]
+        return DraftAttributesReadResult(
+            draft_id=req.draft_id,
+            updated_at="2026-12-20T00:00:00Z",
+            product=ProductFacts(product_id=pid, name="折叠水桶", source_url=src_url, updated_at="2026-12-20T00:00:00Z"),
+            targets=[DraftAttributeTarget(platform="yandex", site="global", category_id="100", attributes={})],
+            skus=skus,
+            sku_count=sku_total,
+            next_offset=None,
+        )
+
+    monkeypatch.setattr(prod_cap, "_read_draft_attributes", fake_read)
+    monkeypatch.setattr(prod_cap, "_BATCH_ATTRS_SAFE_OUTPUT_BYTES", 8000)
+
+    batch = prod_cap.draft_attributes_read_batch(
+        DraftAttributesReadBatchRequest(draft_ids=["d-a", "d-u1", "d-c", "d-b", "d-u2"], platform="yandex", site="global", scope="sku"),
+        scope=SimpleNamespace(),
+    )
+    assert batch.duplicate_product_groups == [["d-a", "d-b"], ["d-u1", "d-u2"]]
+    assert batch.ok_count == 5
+    # 长列表草稿 d-a 自动按预算裁剪并给出准确 next_offset，且总序列化字节数不超限。
+    by_id = {item.draft_id: item.result for item in batch.items}
+    assert len(by_id["d-a"].skus) < 40
+    assert by_id["d-a"].next_offset == len(by_id["d-a"].skus)
+    assert prod_cap._batch_read_serialized_bytes(batch.items, batch.duplicate_product_groups) <= 8000
+
+
+def test_duplicate_source_urls_keep_distinct_offers_and_merge_mobile_desktop():
+    from erp_web.schemas.product_capabilities import DraftAttributesReadBatchItem, DraftAttributesReadResult, ProductFacts
+
+    items = []
+    for draft_id, url in {
+        "a": "https://ma.m.1688.com/offer?offerId=111111111",
+        "b": "https://ma.m.1688.com/offer?offerId=222222222",
+        "c": "https://detail.1688.com/offer/111111111.html?spm=a",
+        "d": "https://other.example/offer?id=1",
+        "e": "https://other.example/offer?id=2",
+    }.items():
+        items.append(DraftAttributesReadBatchItem(
+            draft_id=draft_id, ok=True,
+            result=DraftAttributesReadResult(
+                draft_id=draft_id, updated_at="", product=ProductFacts(product_id=draft_id, source_url=url),
+                targets=[], sku_count=0,
+            ),
+        ))
+    assert prod_cap._detect_duplicate_product_groups(items) == [["a", "c"]]
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_product_publish_validate_batch_persists_precheck_sequentially_after_validation(monkeypatch, fail_second):
+    """validate_products_publish_batch 在线程池外顺序回写预检结果，避免多线程并发争抢 SQLite 写锁。"""
+    import threading
+
+    main_tid = threading.get_ident()
+    persist_tids: list[int] = []
+    persist_in_flight = 0
+    max_concurrent_persists = 0
+    eval_finished_count = 0
+
+    def fake_evaluate(req, *, context=None, validation_session=None):
+        nonlocal eval_finished_count
+        del context, validation_session
+        eval_finished_count += 1
+        res = ProductPublishValidationResult(
+            passed=True,
+            summary=ProductPublishSummary(
+                draft_id=req.draft_id,
+                platform="yandex",
+                site="global",
+                store_identity="yandex:test",
+                sku_items=(),
+            ),
+            errors=[],
+            warnings=[],
+        )
+        return SimpleNamespace(result=res, context={"draft": {"draft_id": req.draft_id}}, precheck={"ok": True})
+
+    def fake_persist(ctx, precheck, *, context=None):
+        nonlocal persist_in_flight, max_concurrent_persists
+        del ctx, precheck, context
+        assert eval_finished_count == 4  # 所有并发校验均完成后才开始写库
+        persist_in_flight += 1
+        max_concurrent_persists = max(max_concurrent_persists, persist_in_flight)
+        persist_tids.append(threading.get_ident())
+        persist_in_flight -= 1
+        if fail_second and len(persist_tids) == 2:
+            raise OSError("模拟预检写入失败")
+        return True
+
+    monkeypatch.setattr(pub_cap, "evaluate_publish_validation", fake_evaluate)
+    monkeypatch.setattr(pub_cap, "persist_draft_precheck_if_current", fake_persist)
+
+    res = pub_cap.validate_products_publish_batch(
+        ProductPublishValidateBatchRequest(draft_ids=["d-1", "d-2", "d-3", "d-4"], platform="yandex", site="global"),
+        context=SimpleNamespace(),
+        persist_precheck=True,
+    )
+    assert res.passed_count == (3 if fail_second else 4)
+    assert res.error_count == int(fail_second)
+    assert [item.draft_id for item in res.items if not item.ok] == (["d-2"] if fail_second else [])
+    assert len(persist_tids) == 4
+    assert all(tid == main_tid for tid in persist_tids)
+    assert max_concurrent_persists == 1
+
+
+def test_unify_yandex_warehouses_batch_batches_recalculation_across_drafts():
+    """跨草稿统一仓重算按目标仓合批调用 calculate_many，不再逐草稿发 1 项碎片请求。"""
+    from erp_web.services.yandex_pricing_selection import unify_yandex_warehouses_batch
+
+    class _FakeSession:
+        def __init__(self):
+            self.calls: list[tuple[list[str], list[dict]]] = []
+            self.shipping = SimpleNamespace(
+                yandex_plans=[
+                    {"publish_warehouse_id": "wh-eco"},
+                    {"publish_warehouse_id": "wh-exp"},
+                ]
+            )
+
+        def calculate_many(self, inputs: list[dict]) -> list[dict]:
+            allowed = [p["publish_warehouse_id"] for p in self.shipping.yandex_plans]
+            self.calls.append((allowed, list(inputs)))
+            wh = allowed[0]
+            return [
+                {
+                    "ok": True,
+                    "results": [
+                        {
+                            "platform": "yandex",
+                            "site": "global",
+                            "target_key": "yandex:global",
+                            "ok": True,
+                            "errors": [],
+                            "calculation_basis": {
+                                "shipping_evidence": {
+                                    "fulfillment_plan": {"publish_warehouse_id": wh},
+                                    "decision": {"source": "recalc"},
+                                }
+                            },
+                            "shipping_candidates": [],
+                        }
+                    ],
+                }
+                for _ in inputs
+            ]
+
+    def _make_group(prefix: str):
+        items = [
+            {"sku_id": f"{prefix}-light", "input": {"targets": [{"platform": "yandex", "site": "global"}]}},
+            {"sku_id": f"{prefix}-heavy", "input": {"targets": [{"platform": "yandex", "site": "global"}]}},
+        ]
+        results = [
+            {
+                "ok": True,
+                "results": [
+                    {
+                        "platform": "yandex",
+                        "site": "global",
+                        "target_key": "yandex:global",
+                        "ok": True,
+                        "errors": [],
+                        "calculation_basis": {
+                            "shipping_evidence": {
+                                "fulfillment_plan": {"publish_warehouse_id": "wh-eco"},
+                                "decision": {"source": "init"},
+                            }
+                        },
+                        "shipping_candidates": [
+                            {"fulfillment_plan": {"publish_warehouse_id": "wh-eco"}, "amount_cny": "10.0"},
+                            {"fulfillment_plan": {"publish_warehouse_id": "wh-exp"}, "amount_cny": "16.0"},
+                        ],
+                    }
+                ],
+            },
+            {
+                "ok": True,
+                "results": [
+                    {
+                        "platform": "yandex",
+                        "site": "global",
+                        "target_key": "yandex:global",
+                        "ok": True,
+                        "errors": [],
+                        "calculation_basis": {
+                            "shipping_evidence": {
+                                "fulfillment_plan": {"publish_warehouse_id": "wh-exp"},
+                                "decision": {"source": "init"},
+                            }
+                        },
+                        "shipping_candidates": [
+                            {"fulfillment_plan": {"publish_warehouse_id": "wh-exp"}, "amount_cny": "22.0"},
+                        ],
+                    }
+                ],
+            },
+        ]
+        return items, results
+
+    session = _FakeSession()
+    groups = [_make_group("d1"), _make_group("d2"), _make_group("d3")]
+    unified = unify_yandex_warehouses_batch(session, groups)
+
+    # 三份草稿均需将各自的轻件 SKU 切到 wh-exp，应合并为 1 次 3 项批查（而非 3 次 1 项）。
+    assert len(session.calls) == 1
+    assert session.calls[0][0] == ["wh-exp"]
+    assert len(session.calls[0][1]) == 3
+    for res_list in unified:
+        assert res_list[0]["results"][0]["calculation_basis"]["shipping_evidence"]["fulfillment_plan"]["publish_warehouse_id"] == "wh-exp"
+
+    class _PartialSession(_FakeSession):
+        def calculate_many(self, inputs):
+            results = super().calculate_many(inputs)
+            results[1] = {"ok": False, "error_code": "MISSING_RATE", "error": "无法读取汇率"}
+            return results
+
+    mixed = unify_yandex_warehouses_batch(_PartialSession(), [_make_group(f"d{i}") for i in range(3)])
+    assert mixed[0][0]["ok"] and mixed[2][0]["ok"]
+    assert mixed[1][0]["error_code"] == "MISSING_RATE"
+    assert mixed[1][0]["results"] == []

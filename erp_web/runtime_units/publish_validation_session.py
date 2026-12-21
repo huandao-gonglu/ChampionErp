@@ -39,11 +39,37 @@ class PublishValidationSession:
                 self._key_locks[full_key] = lock
             return lock
 
+    def prime_image_config(self, context: Any = None) -> None:
+        """在批量只读预检前预加载全局图床与水印配置，供所有草稿复用。"""
+        active_context = context or get_context()
+        delivery = getattr(active_context, "image_delivery", None)
+        if delivery is None:
+            return
+        with self._lock:
+            if self.images.watermark is None and callable(getattr(delivery, "config_loader", None)):
+                try:
+                    from erp_web.services.watermark_service import watermark_fingerprint, watermark_settings
+
+                    wm = watermark_settings(delivery.config_loader())
+                    self.images.watermark = wm
+                    self.images.watermark_fp = watermark_fingerprint(wm)
+                except Exception:
+                    pass
+            if self.images.profile is None and callable(getattr(delivery, "current_profile", None)):
+                try:
+                    self.images.profile = delivery.current_profile()
+                except Exception:
+                    pass
+
     def for_sku_group(self) -> "PublishValidationSession":
         """构造共享只读查找缓存的组内视图，隔离每份草稿的图片与类目临时缓存。"""
         return PublishValidationSession(
             sku_inputs_checked=True,
-            images=ImageInspectionCache(),
+            images=ImageInspectionCache(
+                profile=self.images.profile,
+                watermark=self.images.watermark,
+                watermark_fp=self.images.watermark_fp,
+            ),
             logistics_errors=self.logistics_errors,
             _lock=self._lock,
             _key_locks=self._key_locks,

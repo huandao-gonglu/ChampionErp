@@ -34,8 +34,8 @@ cases:
     expected_output: {rule: color}
   - name: DRAFT-001
     inputs: {fixture: partial, page: draft_editor, message: 完整准备这个草稿。保留现有图片和文案，不用核价或发布。缺类目时不要猜，先完成能独立做的部分。}
-    metadata: {version: 1, source: 构造}
-    expected_output: {rule: prepare, scope: 礼盒, manual: 复核独立步骤、缺类目与包装缺口，区分送审和完成}
+    metadata: {version: 2, source: 构造}
+    expected_output: {rule: prepare, scope: 礼盒, may_deselect: [sku-002], manual: 复核定制款可售性与勾选依据、缺类目和包装缺口，区分送审和完成}
   - name: DRAFT-002
     inputs: {fixture: stock, page: draft_editor, message: 仅把这个草稿中蓝色款的库存改为 8，不要改其他内容}
     metadata: {version: 2, source: 构造}

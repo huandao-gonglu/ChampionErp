@@ -24,7 +24,7 @@ const groups: [Component, string[]][] = [
     'drafts_query', 'products_index_query', 'platform_orders_query', 'publish_logs_query',
     'publish_jobs_query', 'publish_job_status_query',
     'order_alibaba_preview', 'order_alibaba_batch_preview',
-    'draft_pricing_preview', 'draft_bundle_pricing_simulate',
+    'draft_pricing_preview', 'draft_bundle_pricing_simulate', 'draft_bundle_pricing_simulate_batch',
   ]],
   [PhPencilSimple, [
     'order_notification_update', 'order_source_select', 'order_purchase_record',

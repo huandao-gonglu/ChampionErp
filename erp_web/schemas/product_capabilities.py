@@ -280,12 +280,28 @@ class DraftAttributesReadBatchRequest(BaseModel):
     )
 
 
+class DraftAttributesReadBatchSummary(BaseModel):
+    """公共资料也超过批量预算时保留版本和缺项统计，避免把省略的属性误读为空。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    product_id: str
+    product_updated_at: str
+    updated_at: str
+    sku_count: int
+    missing_stock_sku_count: int
+    missing_package_sku_count: int
+    suspicious_package_sku_count: int
+
+
 class DraftAttributesReadBatchItem(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
     ok: bool
     result: DraftAttributesReadResult | None = None
+    summary: DraftAttributesReadBatchSummary | None = Field(
+        default=None, description="成功但 result 省略时的摘要，详见批次 detail_hint。",
+    )
     error_code: Annotated[TrimmedText, StringConstraints(max_length=120)] = ""
     error: Annotated[TrimmedText, StringConstraints(max_length=1000)] = ""
 
@@ -296,6 +312,11 @@ class DraftAttributesReadBatchResult(BaseModel):
     total: int = Field(ge=0)
     ok_count: int = Field(ge=0)
     error_count: int = Field(ge=0)
+    detail_hint: str = ""
+    duplicate_product_groups: list[list[str]] = Field(
+        default_factory=list,
+        description="本次批量读取中指向同一商品（同 product_id 或同归一化 source_url）的草稿 ID 分组（每组 ≥ 2 份）；若非空须向用户确认避免重复铺货或按两套不一致方案分别修改。",
+    )
     items: list[DraftAttributesReadBatchItem] = Field(default_factory=list)
 
 
@@ -342,6 +363,7 @@ __all__ = [
     "DraftAttributesReadBatchItem",
     "DraftAttributesReadBatchRequest",
     "DraftAttributesReadBatchResult",
+    "DraftAttributesReadBatchSummary",
     "DraftAttributesReadRequest",
     "DraftAttributesReadResult",
     "DraftAttributeTarget",

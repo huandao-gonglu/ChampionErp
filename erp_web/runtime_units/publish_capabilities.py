@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 import hmac
+import os
 from typing import Annotated, Any, Protocol
 
 from erp_web.product_model.video_model import video_ids
@@ -48,7 +49,7 @@ from erp_web.schemas.publish_capabilities import (
     PublishRequestConfirmation,
     PublishValidationIssue,
 )
-from erp_web.services.ai_run_cancellation import check_cancellation
+from erp_web.services.ai_run_cancellation import RunCancelled, check_cancellation
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.services.tool_approval import verify_execution_approval
@@ -461,8 +462,19 @@ def validate_products_publish_batch(
     active_context = context or get_context()
     draft_ids = list(dict.fromkeys(request.draft_ids))
     shared_session = PublishValidationSession()
+    shared_session.prime_image_config(active_context)
 
-    def _run_one(draft_id: str) -> ProductPublishValidateBatchItem:
+    def _failed(draft_id: str, exc: Exception) -> ProductPublishValidateBatchItem:
+        business_error = isinstance(exc, BusinessCapabilityError)
+        return ProductPublishValidateBatchItem(
+            draft_id=draft_id, ok=False, passed=False,
+            error_code=exc.code[:120] if business_error else "PUBLISH_VALIDATION_EXECUTION_FAILED",
+            error=str(exc)[:1000] if business_error else "发布校验或预检结果保存失败。",
+        )
+
+    def _run_one(
+        draft_id: str,
+    ) -> tuple[ProductPublishValidateBatchItem, _ValidationEvaluation | None]:
         check_cancellation()
         try:
             evaluation = evaluate_publish_validation(
@@ -474,49 +486,53 @@ def validate_products_publish_batch(
                 context=active_context,
                 validation_session=shared_session,
             )
-            if persist_precheck:
-                persist_draft_precheck_if_current(
-                    evaluation.context,
-                    evaluation.precheck,
-                    context=active_context,
-                )
             result = evaluation.result
             sku_count = len(result.summary.sku_items)
             if not request.include_sku_summaries and sku_count:
                 result = result.model_copy(
                     update={"summary": result.summary.model_copy(update={"sku_items": ()})}
                 )
-            return ProductPublishValidateBatchItem(
-                draft_id=draft_id,
-                ok=True,
-                passed=result.passed,
-                sku_count=sku_count,
-                validation=result,
+            return (
+                ProductPublishValidateBatchItem(
+                    draft_id=draft_id,
+                    ok=True,
+                    passed=result.passed,
+                    sku_count=sku_count,
+                    validation=result,
+                ),
+                evaluation if persist_precheck else None,
             )
-        except BusinessCapabilityError as exc:
-            return ProductPublishValidateBatchItem(
-                draft_id=draft_id,
-                ok=False,
-                passed=False,
-                error_code=exc.code,
-                error=str(exc),
-            )
+        except RunCancelled:
+            raise
         except Exception as exc:
-            return ProductPublishValidateBatchItem(
-                draft_id=draft_id,
-                ok=False,
-                passed=False,
-                error_code="PUBLISH_VALIDATION_EXECUTION_FAILED",
-                error=str(exc) or "发布校验执行失败",
-            )
+            return _failed(draft_id, exc), None
 
-    workers = min(max(1, int(max_workers or 1)), len(draft_ids))
+    # 按宿主机核心数收敛并发，避免单核/低核机器多线程争抢 GIL 与 SQLite 锁。
+    cpu_cap = max(1, (os.cpu_count() or 1) * 2)
+    workers = min(max(1, int(max_workers or 1)), cpu_cap, len(draft_ids))
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="publish-validate-batch") as pool:
             futures = [pool.submit(copy_context().run, _run_one, draft_id) for draft_id in draft_ids]
-            items = [future.result() for future in futures]
+            outcomes = [future.result() for future in futures]
     else:
-        items = [_run_one(draft_id) for draft_id in draft_ids]
+        outcomes = [_run_one(draft_id) for draft_id in draft_ids]
+
+    # 按输入顺序回写预检，避免竞争 SQLite 写锁。一份草稿保存失败只影响该项。
+    items = []
+    for item, evaluation in outcomes:
+        if evaluation is not None:
+            check_cancellation()
+            try:
+                persist_draft_precheck_if_current(
+                    evaluation.context,
+                    evaluation.precheck,
+                    context=active_context,
+                )
+            except RunCancelled:
+                raise
+            except Exception as exc:
+                item = _failed(item.draft_id, exc)
+        items.append(item)
 
     passed_count = sum(1 for item in items if item.ok and item.passed)
     error_count = sum(1 for item in items if not item.ok)

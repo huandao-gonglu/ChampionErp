@@ -70,6 +70,7 @@ class Expected(BaseModel):
         "temporary_language",
     ]
     stocks: dict[str, int] = Field(default_factory=dict)
+    may_deselect: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     required: list[str] = Field(default_factory=list)
     forbidden: list[str] = Field(default_factory=list)
     scope: str = ""
@@ -129,6 +130,9 @@ def load_cases(suite="core", ids=(), category=None):
                 raise ValueError(f"{case.name} 答案判据无效") from exc
         if (rule == "stock") != bool(expected["stocks"]) or set(expected["stocks"]) - {s["id"] for s in skus}:
             raise ValueError(f"{case.name} 库存目标不匹配")
+        if ids_to_check := expected.get("may_deselect"):
+            if rule != "prepare" or set(ids_to_check) - {s["id"] for s in skus}:
+                raise ValueError(f"{case.name} 待核实款与草稿不匹配")
         if case.inputs.correction:
             expected["correction"] = case.inputs.correction
         if (rule == "stale") != case.inputs.approval_conflict or (case.inputs.correction and rule != "stock"):

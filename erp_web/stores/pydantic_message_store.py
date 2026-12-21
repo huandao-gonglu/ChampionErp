@@ -15,12 +15,10 @@ from datetime import datetime, timezone
 import threading
 from typing import Any, Iterator, Sequence
 
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelMessagesTypeAdapter,
-)
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 
 from erp_web.db import ErpDatabase
+from erp_web.stores.message_history_blob import InvalidMessageHistoryBlob
 
 
 class PydanticMessageStoreError(RuntimeError):
@@ -194,7 +192,13 @@ class PydanticMessageStore:
             messages_json,
             now=datetime.now(timezone.utc).isoformat(),
         )
-        history = _history_from_row(row)
+        history = PydanticMessageHistory(
+            conversation_id=_required_conversation_id(row["conversation_id"]),
+            messages_json=messages_json,
+            history_version=int(row.get("history_version") or 0),
+            created_at=str(row["created_at"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+        )
         self.notify_version_changed(normalized_id)
         return history
 
@@ -202,7 +206,10 @@ class PydanticMessageStore:
         """读取并验证一份消息历史。"""
 
         normalized_id = _required_conversation_id(conversation_id)
-        row = self.db.get_pydantic_message_history(normalized_id)
+        try:
+            row = self.db.get_pydantic_message_history(normalized_id)
+        except InvalidMessageHistoryBlob as exc:
+            raise PydanticMessageStoreError("PYDANTIC_MESSAGE_HISTORY_CORRUPT", str(exc)) from exc
         return _history_from_row(row) if row is not None else None
 
     def get_version(self, conversation_id: str) -> int:

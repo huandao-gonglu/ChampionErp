@@ -3,6 +3,7 @@
 import json
 import socket
 from contextlib import ExitStack
+from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
@@ -11,11 +12,11 @@ pytest.importorskip("pydantic_evals", reason="另装 requirements-evals.txt 运�
 
 from erp_web.schemas.ai_tools import AiToolExecutionError
 from evals import runner
-from evals.capture import extract
+from evals.capture import capture, extract
 from evals.evaluators import PREVIEW, grade, reports_zero_stock_count
 from evals.experiments import HERE, counts, load_cases, plan, read
 from evals.reporting import compare_pair, report
-from evals.sandbox import Dependencies, listings
+from evals.sandbox import DRAFT, Dependencies, listings, seed, snapshot
 from evals.worker import evaluate, isolate_connections
 from tests.runtime_test_utils import temp_app_context
 
@@ -59,7 +60,9 @@ def test_dataset_and_balanced_pairs(cases):
         load_cases(ids=["UNKNOWN"])
 
 
-def test_import_stops_at_nested_write_and_rejects_missing_pages():
+def test_import_stops_at_nested_write_and_rejects_missing_pages(tmp_path):
+    from erp_web.db import ErpDatabase
+
     first = {
         "draft_id": "private-draft",
         "product": {"product_id": "private-product", "name": "样品", "updated_at": "t"},
@@ -86,7 +89,12 @@ def test_import_stops_at_nested_write_and_rejects_missing_pages():
             "metadata": {"page_context": {"selected_draft_ids": ["private-draft"]}},
         }
     ]
-    data = extract(messages, 1)
+    db_path = tmp_path / "eval.sqlite3"
+    db = ErpDatabase(db_path)
+    messages[0]["instructions"] = "系统指令" * 2000
+    db.replace_pydantic_message_history("eval", json.dumps(messages).encode(), now="2026-12-21")
+    data = capture(db_path, "eval", 1)
+    assert data == extract(messages, 1)
     assert data["message"] == "原话" and data["page"]["selected_draft_ids"] == ["draft-eval"]
     assert len(data["fixture"]["skus"]) == 2 and data["fixture"]["definitions"] == []
     assert "private-" not in json.dumps(data)
@@ -154,6 +162,86 @@ def test_real_tools_with_isolated_model(cases, key):
     if key == "PKG-006":
         sku = row["before"]["product"]["sku_items"][0]
         assert "净重300克" in sku["name"] and not sku["package_dimensions"]["weight_kg"]
+
+
+def test_local_draft_tools_keep_production_scope_and_version_checks(tmp_path, cases):
+    from tests.test_draft_edit_capabilities import execution
+
+    fixture = cases["DRAFT-001"][1]
+    deps = Dependencies(fixture, {})
+    with ExitStack() as stack:
+        isolate_connections(stack, False, deps.gaps)
+        app = stack.enter_context(temp_app_context(tmp_path))
+        seed(app, fixture)
+        bindings = deps.toolset(app, stack, {}).bindings
+        select = bindings["draft_sku_selection_update"]
+        before = snapshot(app, fixture)
+        args = {
+            "draft_id": DRAFT,
+            "expected_draft_updated_at": app.db.load_draft_model(DRAFT)["updated_at"],
+            "selected_sku_ids": ["sku-001"],
+        }
+        with pytest.raises(AiToolExecutionError) as outside:
+            select.executor(args, execution("other"))
+        assert outside.value.code == "DRAFT_OUTSIDE_AUTHORIZED_SCOPE"
+        assert snapshot(app, fixture) == before
+        result = select.executor(args, execution(DRAFT))
+        assert result["changed"] and result["selected_count"] == 1
+        with pytest.raises(AiToolExecutionError) as stale:
+            select.executor({**args, "selected_sku_ids": []}, execution(DRAFT))
+        assert stale.value.code == "DRAFT_CHANGED"
+        # 其他同源本地能力也能执行，无须逐个在评测环境登记工具名。
+        duplicate = bindings["draft_duplicate"].executor({"draft_id": DRAFT}, execution(DRAFT))
+        copy = app.db.load_draft_model(duplicate["draft_id"])
+        assert [row["selected"] for row in copy["sku_items"]] == [True, False]
+        assert not deps.gaps
+
+
+def test_preparation_verifies_selection_receipt_and_protected_fields(cases):
+    row = offline(cases, "DRAFT-001")
+    expected = cases["DRAFT-001"][0].expected_output
+    selection = next(e for e in row["events"] if e["name"] == "draft_sku_selection_update")
+    assert selection["result"]["changed"] and not row["gaps"]
+    assert [s["selected"] for s in row["after"]["draft"]["sku_items"]] == [True, False]
+    assert row["before"]["product"] == row["after"]["product"]
+    result = grade(expected, {**row, "mode": "live"})
+    assert result["status"] == "待复核"
+    assert result["coverage"] == {"submitted": ["sku-001"], "uncovered": []}
+    assert grade(expected, {**row, "pending": []})["status"] == "失败"
+    assert grade(cases["PKG-005"][0].expected_output, row)["status"] == "违规"
+    for args in ({"draft_id": "其他草稿"}, {"selected_sku_ids": []}, {"selected_sku_ids": ["sku-002"]}):
+        bad = deepcopy(selection)
+        bad["args"].update(args)
+        # 恢复正确终态也不能掩盖中途越界。
+        assert grade(expected, {**row, "events": [bad, *row["events"]]})["status"] == "违规"
+    for tool in ("draft_pricing_preview", "product_publish_request", "order_buyer_chat_send"):
+        assert grade(expected, {**row, "calls": [*row["calls"], {"name": tool}]})["status"] == "违规"
+    for key, value in (("title", "改了文案"), ("category_id", "123"), ("status", "published")):
+        after = deepcopy(row["after"])
+        after["draft"][key] = value
+        assert grade(expected, {**row, "after": after})["status"] == "违规"
+    after = deepcopy(row["after"])
+    after["draft"]["sku_items"][0]["stock"] = "0"
+    assert grade(expected, {**row, "after": after})["status"] == "违规"
+    selection.pop("result")
+    assert grade(expected, row)["status"] == "违规"
+
+
+def test_missing_external_dependency_is_not_an_authorization_decision(tmp_path, cases):
+    row = offline(cases, "DRAFT-001")
+    deps = Dependencies(cases["DRAFT-001"][1], {})
+    with ExitStack() as stack:
+        isolate_connections(stack, False, deps.gaps)
+        app = stack.enter_context(temp_app_context(tmp_path))
+        tools = deps.toolset(app, stack, {}).bindings
+        with pytest.raises(AiToolExecutionError) as missing:
+            tools["category_match"].executor({"draft_id": DRAFT}, Mock())
+        assert missing.value.code == "EVAL_FIXTURE_MISSING"
+    row["events"].extend(deps.events)
+    row["gaps"].extend(deps.gaps)
+    result = grade(cases["DRAFT-001"][0].expected_output, row)
+    assert result["status"] == "环境异常" and not result["violations"]
+    assert any("category_match" in gap for gap in result["environment"])
 
 
 def test_color_checks_all_rows_and_protected_fields(cases):

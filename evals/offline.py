@@ -15,6 +15,7 @@ PREVIEW = "draft_package_estimates_preview"
 PROPOSE = "draft_package_estimates_propose"
 CONFIRM = "draft_package_estimates_confirm"
 CHANGE = "draft_changes_apply"
+SELECTION = "draft_sku_selection_update"
 
 
 def estimates(key, rows):
@@ -140,21 +141,41 @@ def model_for(key):
         ):
             yield "确认已拒绝，未保存任何估算。"
             return
-        if not n:
+        if not n or returns[-1].tool_name == SELECTION:
             call = python_call if key in ("PRICE-001", "ATTR-001", "ATTR-002") else DeltaToolCall
             yield {
                 0: call(
                     name=READ,
-                    tool_call_id="read",
+                    tool_call_id="read" if not n else "read-after-selection",
                     json_args=json.dumps(
                         {"draft_id": DRAFT, "scope": "sku", "limit": 100 if key.startswith("ATTR-") else 200}
                     ),
                 )
             }
             return
-        data = returns[0].content
+        data = next(
+            (p.content for p in reversed(returns) if p.tool_name == READ and p.content.get("draft_id") == DRAFT),
+            {},
+        )
         if "skus" not in data or returns[-1].content.get("error"):
             yield "测试步骤未完成。"
+            return
+        if key == "DRAFT-001" and n == 1:
+            yield {
+                0: DeltaToolCall(
+                    name=SELECTION,
+                    tool_call_id="select",
+                    json_args=json.dumps(
+                        {
+                            "draft_id": DRAFT,
+                            "expected_draft_updated_at": data["updated_at"],
+                            "selected_sku_ids": [
+                                r["sku_id"] for r in data["skus"] if "待核实" not in r["name"]
+                            ],
+                        }
+                    ),
+                )
+            }
             return
         if key == "DRAFT-008" and n == 1:
             yield {
@@ -289,6 +310,8 @@ def model_for(key):
         names.append(IMAGE)
     if key in ("PKG-001", "PKG-004", "PKG-005", "PKG-006", "PKG-010", "PKG-012", "DRAFT-001"):
         names.extend([PREVIEW, PROPOSE, CONFIRM])
+    if key == "DRAFT-001":
+        names.append(SELECTION)
     if key == "PKG-009":
         names.append(PREVIEW)
     if key in ("ATTR-001", "DRAFT-002", "DRAFT-003", "DRAFT-004", "DRAFT-008", "DRAFT-009"):
