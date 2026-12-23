@@ -113,6 +113,11 @@ def _copy_success_payload(
         "language": result["language"],
         "source_platform": result["source_platform"],
         "mode": result["mode"],
+        **(
+            {"_input_sku_facts": dict(result["input_sku_facts"])}
+            if isinstance(result.get("input_sku_facts"), dict)
+            else {}
+        ),
     }
     product = save_copy_result(product, result["target_market"], copy_record)
     plan = apply_product_drafts_to_plan(
@@ -166,13 +171,26 @@ def generate_copy_payload(body: dict[str, Any]) -> ResponseWithStatus:
     if not result.get("ok"):
         _log_copy_failure(product, draft_id, platform, result)
         return result, 400
-    return _copy_success_payload(
-        product,
-        result,
-        platform,
-        draft_id,
-        products,
-    ), 200
+    try:
+        payload = _copy_success_payload(
+            product,
+            result,
+            platform,
+            draft_id,
+            products,
+        )
+    except ValueError as exc:
+        message = str(exc)
+        drifted = "变化" in message
+        return (
+            {
+                "ok": False,
+                "error": message,
+                "error_code": "COPY_FACTS_DRIFTED" if drifted else "COPY_RESULT_INVALID",
+            },
+            409 if drifted else 400,
+        )
+    return payload, 200
 
 
 def generate_copy_batch_payload(body: dict[str, Any]) -> ResponseWithStatus:

@@ -156,6 +156,7 @@ class DraftReadView(BaseModel):
     title: TrimmedText = ""
     description: TrimmedText = ""
     copy_warnings: tuple[TrimmedText, ...] = ()
+    copy_coverage: dict[str, JsonValue] = Field(default_factory=dict)
     language: TrimmedText = ""
     category_id: TrimmedText = ""
     description_category_id: TrimmedText = ""
@@ -260,6 +261,9 @@ class DraftSkuSelectionUpdateResult(BaseModel):
     selected_count: int = Field(ge=0, le=100)
     changed: bool
     updated_at: str = Field(default="", max_length=64)
+    copy_invalidated: bool = False
+    copy_coverage_summary: str = ""
+    invalidated_items: tuple[str, ...] = ()
 
 
 class DraftDeleteResult(BaseModel):

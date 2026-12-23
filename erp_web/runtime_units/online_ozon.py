@@ -45,6 +45,14 @@ class OzonOnlineAdapter:
             raise ValueError(batch.errors[remote_id])
         return batch.listings[0]
 
+    def read_many(self, remote_ids: list[str]):
+        """按 Ozon 批量详情与价格接口读取，不逐件循环下载。"""
+        from erp_web.schemas.online_products import OnlineSyncBatch
+        targets = list(dict.fromkeys(str(sku) for sku in remote_ids if sku))
+        if not targets:
+            return OnlineSyncBatch("details")
+        return read_batch(self, targets, phase="details")
+
     def write(self, *_args, **_kwargs):
         raise ValueError(CONTRACT_BLOCK)
 

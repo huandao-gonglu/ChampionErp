@@ -857,10 +857,6 @@ def test_copy_generation_persists_warnings_and_yandex_per_sku_titles(
                     "sku_id": "b6",
                     "title": "Набор контейнеров для сыпучих продуктов и круп, пластиковые, 2,5 л и 1,75 л, 6 шт.",
                 },
-                {
-                    "sku_id": "unknown-id",
-                    "title": "应该被忽略的未知 SKU 标题",
-                },
             ],
         },
     )
@@ -906,10 +902,12 @@ def test_copy_generation_persists_warnings_and_yandex_per_sku_titles(
             "warnings": [],
         },
     )
+    draft = context.db.load_draft_model("draft-grain-ydx")
     for row in draft["sku_items"]:
         if row["sku_id"] == "b6":
             row["selected"] = False
-    context.products.save_draft_content(draft)
+    _, save_err, save_status = context.products.save_draft_content(draft)
+    assert save_err is None and save_status == 200
     resp_single, status_single = generate_copy_payload(
         {"product_id": saved["product_id"], "draft_id": "draft-grain-ydx", "platform": "yandex"}
     )
@@ -1031,3 +1029,172 @@ def test_copy_prompt_and_schema_require_front_loaded_bundle_unit_count(
         defn for name, defn in schema.get("$defs", {}).items() if name.startswith("SkuLocalizedTitle")
     )
     assert "前 50–60 字符" in sku_title_schema["properties"]["title"]["description"]
+
+
+@pytest.mark.parametrize(
+    "bad_sku_titles",
+    [
+        None,
+        [],
+        [{"sku_id": "s1", "title": "Контейнер 1,75 л"}],
+        [
+            {"sku_id": "s1", "title": "Контейнер 1,75 л"},
+            {"sku_id": "s1", "title": "Контейнер 1,75 л повтор"},
+        ],
+        [
+            {"sku_id": "s1", "title": "Контейнер 1,75 л"},
+            {"sku_id": "s2", "title": "Контейнер 2,5 л"},
+            {"sku_id": "unknown-sku", "title": "Неизвестный SKU"},
+        ],
+        [
+            {"sku_id": "s1", "title": "Контейнер 1,75 л"},
+            {"sku_id": "s2", "title": "   "},
+        ],
+    ],
+    ids=("omitted", "empty", "partial", "duplicate", "unknown", "blank-title"),
+)
+def test_multi_sku_copy_rejects_invalid_sku_titles_without_clearing_existing(
+    app_dir: Path,
+    monkeypatch,
+    bad_sku_titles,
+) -> None:
+    from erp_web.facades.copy_facade import generate_copy_payload
+    from erp_web.product_model.merge_model import apply_copy_payload_to_draft
+
+    context = get_context()
+    saved = context.products.save_product(
+        {
+            "product_id": "prod-strict-sku-titles",
+            "name": "储粮桶",
+            "sku_items": [
+                {"id": "s1", "name": "1.75L", "options": {"容量": "1.75L"}, "active": True},
+                {"id": "s2", "name": "2.5L", "options": {"容量": "2.5L"}, "active": True},
+            ],
+            "drafts": {
+                "yandex": {
+                    "draft_id": "draft-strict-sku-titles",
+                    "platform": "yandex",
+                    "site": "global",
+                    "language": "ru-RU",
+                    "title": "Старый заголовок",
+                    "description": "Старое описание",
+                    "sku_items": [
+                        {"sku_id": "s1", "selected": True, "sku": "S1", "title": "Исходный заголовок S1"},
+                        {"sku_id": "s2", "selected": True, "sku": "S2", "title": "Исходный заголовок S2"},
+                    ],
+                }
+            },
+        }
+    )
+
+    payload: dict[str, object] = {
+        "title": "Набор контейнеров для сыпучих продуктов",
+        "description": "Описание контейнеров.",
+    }
+    if bad_sku_titles is not None:
+        payload["sku_titles"] = bad_sku_titles
+    _patch_structured_copy(monkeypatch, payload)
+
+    resp, status = generate_copy_payload(
+        {"product_id": saved["product_id"], "draft_id": "draft-strict-sku-titles", "platform": "yandex"}
+    )
+    assert status == 400
+    assert resp["ok"] is False
+
+    # 数据库中已有 sku_title 与 copy_basis 保持原样，未被清空或误盖章。
+    after = context.db.load_draft_model("draft-strict-sku-titles")
+    assert after["title"] == "Старый заголовок"
+    assert after.get("copy_basis") == {}
+    assert {r["sku_id"]: r.get("title") for r in after["sku_items"]} == {
+        "s1": "Исходный заголовок S1",
+        "s2": "Исходный заголовок S2",
+    }
+
+    # merge_model 层同样拒绝不完整/非法 sku_titles，不破坏草稿原内容。
+    draft_copy = context.db.load_draft_model("draft-strict-sku-titles")
+    with pytest.raises(ValueError):
+        apply_copy_payload_to_draft(
+            draft_copy,
+            "yandex",
+            dict(payload),
+            product=saved,
+        )
+    assert {r["sku_id"]: r.get("title") for r in draft_copy["sku_items"]} == {
+        "s1": "Исходный заголовок S1",
+        "s2": "Исходный заголовок S2",
+    }
+
+
+def test_copy_save_rejects_mid_generation_sku_drift_but_allows_price_and_stock_edits(
+    app_dir: Path,
+    monkeypatch,
+) -> None:
+    from erp_web.facades.copy_facade import generate_copy_payload
+
+    context = get_context()
+    saved = context.products.save_product(
+        {
+            "product_id": "prod-drift-check",
+            "name": "密封罐",
+            "sku_items": [
+                {"id": "s1", "name": "500ml", "options": {"容量": "500ml"}, "active": True},
+                {"id": "s2", "name": "1000ml", "options": {"容量": "1000ml"}, "active": True},
+            ],
+            "drafts": {
+                "yandex": {
+                    "draft_id": "draft-drift-check",
+                    "platform": "yandex",
+                    "site": "global",
+                    "language": "ru-RU",
+                    "title": "Исходный заголовок",
+                    "description": "Исходное описание",
+                    "sku_items": [
+                        {"sku_id": "s1", "selected": True, "sku": "S1", "stock": "10"},
+                        {"sku_id": "s2", "selected": False, "sku": "S2", "stock": "10"},
+                    ],
+                }
+            },
+        }
+    )
+
+    # 1. 模型生成期间用户仅修改库存（无关文案事实）-> 允许安全合并
+    def writer_stock_edit(_messages, _info):
+        cur = context.db.load_draft_model("draft-drift-check")
+        cur["sku_items"][0]["stock"] = "99"
+        context.products.save_draft_content(cur)
+        return {
+            "title": "Банка для хранения 500 мл",
+            "description": "Герметичная банка объёмом 500 мл.",
+        }
+
+    _patch_structured_copy(monkeypatch, {}, writer=writer_stock_edit)
+    resp_ok, status_ok = generate_copy_payload(
+        {"product_id": saved["product_id"], "draft_id": "draft-drift-check", "platform": "yandex"}
+    )
+    assert status_ok == 200 and resp_ok["ok"] is True
+    after_ok = context.db.load_draft_model("draft-drift-check")
+    assert after_ok["title"] == "Банка для хранения 500 мл"
+    assert after_ok["sku_items"][0]["stock"] == "99"
+    assert list(after_ok["copy_basis"]["sku_facts"].keys()) == ["s1"]
+
+    # 2. 模型生成期间用户扩选 s2 -> 落盘前校验事实漂移，拒绝旧结果覆盖
+    def writer_sku_expand(_messages, _info):
+        cur = context.db.load_draft_model("draft-drift-check")
+        cur["sku_items"][1]["selected"] = True
+        context.products.save_draft_content(cur)
+        return {
+            "title": "Устаревший заголовок только для 500 мл",
+            "description": "Устаревшее описание.",
+        }
+
+    _patch_structured_copy(monkeypatch, {}, writer=writer_sku_expand)
+    resp_drift, status_drift = generate_copy_payload(
+        {"product_id": saved["product_id"], "draft_id": "draft-drift-check", "platform": "yandex"}
+    )
+    assert status_drift == 409
+    assert resp_drift["ok"] is False
+    assert resp_drift["error_code"] == "COPY_FACTS_DRIFTED"
+    after_drift = context.db.load_draft_model("draft-drift-check")
+    assert after_drift["title"] == "Банка для хранения 500 мл"
+    # copy_basis 仍保持旧的 ["s1"]，未误把新扩选的 s2 标为已覆盖
+    assert list(after_drift["copy_basis"]["sku_facts"].keys()) == ["s1"]

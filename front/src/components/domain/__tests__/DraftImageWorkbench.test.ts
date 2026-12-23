@@ -618,4 +618,75 @@ describe('Yandex 图片和视频混排', () => {
       post.mockRestore()
     }
   })
+
+  it('未导入的采集源视频直接与图片混排在 Yandex 共用区，导入后原地替换为正式视频卡不重复', async () => {
+    const { wrapper, draft, product } = await videoFixture([])
+    const sourceUrl = 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/4001.mp4'
+    product.sourceVideos = [{ url: sourceUrl, cover_url: 'https://img.alicdn.com/s4001.jpg', title: '实拍演示', position: 'main' }]
+    await flushPromises()
+    const area = wrapper.get('[data-region="common"]')
+    const sourceCard = area.get(`[data-source-video-url="${sourceUrl}"]`)
+    expect(sourceCard.element.parentElement).toBe(area.get('[data-image-id="common"]').element.parentElement)
+    expect(area.text()).toContain('1 个采集视频待导入')
+    expect(sourceCard.text()).toContain('采集视频 · 待导入')
+
+    const importedAsset = {
+      id: 'c'.repeat(64), filename: '实拍演示.mp4', width: 1080, height: 1080,
+      size_bytes: 512000, duration: 18, fps: 25, codec: 'h264', source_url: sourceUrl,
+    }
+    let resolveImport!: (value: unknown) => void
+    const post = vi.spyOn(apiClient, 'post').mockImplementationOnce(
+      () => new Promise(resolve => { resolveImport = resolve }),
+    )
+    try {
+      await sourceCard.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
+      await flushPromises()
+      // 导入进行中时不弹出阻塞弹窗，仅在卡片上展示蒙层进度条，其他图片操作仍可正常勾选
+      expect(document.querySelector('dialog[open]')).toBeNull()
+      const overlay = sourceCard.get('[data-testid="video-progress-overlay"]')
+      expect(overlay.text()).toContain('正在下载源视频')
+      expect(overlay.text()).toContain('%')
+      await button(area, '全选图片').trigger('click')
+      expect(wrapper.text()).toContain('处理图片（1）')
+
+      resolveImport({ data: { video_id: importedAsset.id, video_pool: [importedAsset], updated_at: '10' } })
+      await flushPromises()
+      expect(post).toHaveBeenCalledWith('/api/video-pool/import-source', {
+        product_id: 'p',
+        source_url: sourceUrl,
+        audio_mode: 'keep',
+      })
+      product.videoPool = [importedAsset]
+      await flushPromises()
+      expect(area.find(`[data-source-video-url="${sourceUrl}"]`).exists()).toBe(false)
+      expect(area.get(`[data-video-id="${importedAsset.id}"]`).text()).toContain('随商品发布')
+    } finally {
+      post.mockRestore()
+    }
+
+    // 切换到非 Yandex 平台时隐藏待导入采集视频卡
+    product.videoPool = []
+    draft.platform = 'ozon'
+    await flushPromises()
+    expect(wrapper.find(`[data-source-video-url="${sourceUrl}"]`).exists()).toBe(false)
+  })
+
+  it('Yandex 草稿共用区源视频导入失败时，错误直接显示在对应视频卡片上', async () => {
+    const { wrapper, product } = await videoFixture([])
+    const sourceUrl = 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/4002.mp4'
+    product.sourceVideos = [{ url: sourceUrl, cover_url: 'https://img.alicdn.com/s4002.jpg', title: '草稿源视频', position: 'main' }]
+    await flushPromises()
+    const post = vi.spyOn(apiClient, 'post').mockRejectedValueOnce(new Error('源视频下载失败（HTTP 403）'))
+    try {
+      const area = wrapper.get('[data-region="common"]')
+      const sourceCard = area.get(`[data-source-video-url="${sourceUrl}"]`)
+      await sourceCard.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
+      await flushPromises()
+      expect(sourceCard.get('[data-testid="video-card-error"]').text()).toContain('HTTP 403')
+      expect(sourceCard.text()).toContain('重试导入')
+      expect(wrapper.findAll('[role="alert"]')).toHaveLength(1)
+    } finally {
+      post.mockRestore()
+    }
+  })
 })

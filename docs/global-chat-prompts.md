@@ -1,6 +1,6 @@
 # 主对话提示词维护与回归
 
-2026-12-18 · `global.chat` · 候选版 1.2.410
+2026-12-22 · `global.chat` · 候选版 1.2.440
 
 [主对话服务](../erp_web/services/global_agent_chat_service.py)每轮读取当前账号偏好，将[装配器](../erp_web/services/agent_instructions.py)返回的五段内容按顺序用一个空行连接，空段跳过。项目使用 Pydantic AI 2.44.0 的[原生 instructions](https://pydantic.dev/docs/ai/core-concepts/agent/#instructions)传入本轮指令。项目只负责发布资源、顺序和引用校验。工具发现、预算、审批和历史恢复仍走原有执行路径。
 
@@ -34,6 +34,7 @@
 | 部分款式缺资料时容易提前追问 | 先完成不依赖答复的工作。允许估算时逐款说明参考资料的适用性、影响发货尺寸或毛重的差异以及区间假设。仅确无合理区间或存在未解冲突时用 `require_full_coverage=false` 留空受阻项并逐组说明原因。剩余决定交给[问题卡片](../erp_web/services/chat_user_input.py)，纯查询与排除项不调用 |
 | 缺包装的核价报错引导直接写入和送审 | [核价错误](../erp_web/runtime_units/draft_pricing_capabilities.py)说明受阻字段和核查方向。估算、试算、送审和正式核价分别遵守任务范围。缺费率要披露，不能绕过用户的停止条件 |
 | 生成提议、进入审批和最终保存可能混淆 | [包装工具](../erp_web/runtime_units/package_estimate_capabilities.py)说明参数、校验与写入条件。拒绝或审批期间资料变化后停止，报告已送审但未生效，避免重复提交 |
+| 失败后机械停步、盲目高并发耗尽预算、调整 SKU 擅自重生成文案、未引导在线 `ids` 合批 | 6 处定向改写：[global_chat.json](../erp_web/assets/prompts/global_chat.json)确立结果所有权与受阻交接；`execution.md` 合并并行读取规则（优先批量、并发上限不等于可用请求预算、预算耗尽即停）；`drafts.md` 核对当前 `copy_basis` 文案覆盖并补充 `product_publish_request_batch`；`sku_strategy.md` 收窄仅调 SKU 时的授权边界（仅说明受影响资料、不擅自生成或发布）；`online.md` 引导按账号用 `online_products_read` 的 `ids` 合批读取所需字段；`response.md` 区分已完成与受阻未完成的交接说明并省略例行邀请 |
 
 ## 修改与检查
 

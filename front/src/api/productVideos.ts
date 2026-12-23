@@ -1,7 +1,81 @@
 import type { BackendVideoAsset } from '@/types/workflow'
 import { apiClient } from './client'
 
-export type VideoAudioMode = 'keep' | 'mute' | 'replace_bgm'
+export type VideoAudioMode = 'keep' | 'mute' | 'replace_bgm' | 'mix_bgm'
+export type VideoMaskStyle = 'inpaint' | 'blur' | 'mosaic' | 'solid' | 'delogo'
+export type VideoSubtitleEraseMode = 'blur' | 'inpaint' | 'mosaic' | 'solid' | 'delogo' | 'none'
+export type VideoSubtitlePosition = 'bottom' | 'center' | 'top'
+export type VideoSubtitleFontSize = 'small' | 'medium' | 'large'
+export type VideoSubtitleBgStyle = 'bar' | 'solid_bar' | 'outline'
+export type ComposeAspectRatio = '1:1' | '9:16' | '16:9'
+export type ComposeTransition = 'fade' | 'slideleft' | 'wipeleft' | 'none'
+export type ComposeMotion = 'ken_burns' | 'zoom_in' | 'static'
+export type ComposeFitMode = 'blur_fill' | 'white_pad' | 'cover'
+
+export interface VideoMaskItem {
+  x: number
+  y: number
+  w: number
+  h: number
+  style: VideoMaskStyle
+  strength?: number
+  color?: string
+  opacity?: number
+  start_sec?: number | null
+  end_sec?: number | null
+}
+
+export interface VideoCropConfig {
+  top?: number
+  bottom?: number
+  left?: number
+  right?: number
+}
+
+export interface VideoSubtitleItem {
+  text: string
+  position?: VideoSubtitlePosition
+  x?: number
+  y?: number | null
+  w?: number
+  h?: number
+  font_size?: VideoSubtitleFontSize
+  bg_style?: VideoSubtitleBgStyle
+  erase_mode?: VideoSubtitleEraseMode
+  text_color?: string
+  bg_color?: string
+  bg_opacity?: number
+  start_sec?: number | null
+  end_sec?: number | null
+}
+
+/** 原视频中保留的帧，含起点、不含终点。 */
+export interface VideoSegment {
+  start_frame: number
+  end_frame: number
+}
+
+export interface VideoReprocessVisualOptions {
+  segments?: VideoSegment[]
+  masks?: VideoMaskItem[]
+  crop?: VideoCropConfig | null
+  subtitles?: VideoSubtitleItem[]
+}
+
+export interface ComposeImagesVideoRequest {
+  product_id: string
+  image_ids: string[]
+  aspect_ratio?: ComposeAspectRatio
+  seconds_per_image?: number
+  transition?: ComposeTransition
+  motion?: ComposeMotion
+  fit_mode?: ComposeFitMode
+  audio_mode?: 'mute' | 'replace_bgm'
+  bgm_id?: string
+  title_overlay?: string
+  subtitles?: VideoSubtitleItem[]
+  filename?: string
+}
 
 export interface VideoPoolResult {
   video_pool: BackendVideoAsset[]
@@ -31,9 +105,13 @@ const chunkBytes = 5 * 1024 * 1024
 const maxBgmBytes = 20 * 1024 * 1024
 const allowedBgmPattern = /\.(mp3|m4a|wav|aac|ogg|flac)$/i
 
+function usesBgm(mode?: VideoAudioMode) {
+  return mode === 'replace_bgm' || mode === 'mix_bgm'
+}
+
 export function videoUpload(file: File, productId: string, audioMode: VideoAudioMode = 'keep', bgmId = '') {
   if (!/\.mp4$/i.test(file.name) || !file.size || file.size > 100_000_000) throw new Error('请选择不超过 100 MB 的 MP4 视频')
-  if (audioMode === 'replace_bgm' && !bgmId.trim()) throw new Error('请先选择背景音乐')
+  if (usesBgm(audioMode) && !bgmId.trim()) throw new Error('请先选择背景音乐')
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
   let offset = 0
   return async (signal: AbortSignal, progress: (n: number) => void): Promise<VideoPoolResult> => {
@@ -49,7 +127,7 @@ export function videoUpload(file: File, productId: string, audioMode: VideoAudio
         'X-Video-Offset': String(offset),
         'X-Video-Audio-Mode': audioMode,
       }
-      if (audioMode === 'replace_bgm' && bgmId.trim()) {
+      if (usesBgm(audioMode) && bgmId.trim()) {
         headers['X-Video-Bgm-Id'] = encodeURIComponent(bgmId.trim())
       }
       const result = await apiClient.post<VideoPoolResult & { offset?: number }>(
@@ -78,25 +156,71 @@ export function videoUpload(file: File, productId: string, audioMode: VideoAudio
 }
 
 export async function importSourceVideo(productId: string, sourceUrl: string, audioMode: VideoAudioMode = 'keep', bgmId = '') {
-  if (audioMode === 'replace_bgm' && !bgmId.trim()) throw new Error('请先选择背景音乐')
+  if (usesBgm(audioMode) && !bgmId.trim()) throw new Error('请先选择背景音乐')
   const payload: Record<string, string> = {
     product_id: productId,
     source_url: sourceUrl,
     audio_mode: audioMode,
   }
-  if (audioMode === 'replace_bgm' && bgmId.trim()) payload.bgm_id = bgmId.trim()
+  if (usesBgm(audioMode) && bgmId.trim()) payload.bgm_id = bgmId.trim()
   return (await apiClient.post<VideoPoolResult>('/api/video-pool/import-source', payload)).data
 }
 
-export async function reprocessPoolVideo(productId: string, videoId: string, audioMode: 'mute' | 'replace_bgm', bgmId = '') {
-  if (audioMode === 'replace_bgm' && !bgmId.trim()) throw new Error('请先选择背景音乐')
-  const payload: Record<string, string> = {
+function hasEffectiveCrop(crop?: VideoCropConfig | null): boolean {
+  if (!crop) return false
+  return Math.max(crop.top ?? 0, crop.bottom ?? 0, crop.left ?? 0, crop.right ?? 0) >= 0.001
+}
+
+export async function reprocessPoolVideo(
+  productId: string,
+  videoId: string,
+  audioMode: VideoAudioMode,
+  bgmId = '',
+  visual?: VideoReprocessVisualOptions,
+) {
+  if (usesBgm(audioMode) && !bgmId.trim()) throw new Error('请先选择背景音乐')
+  const masks = (visual?.masks || []).filter(m => m.w >= 0.01 && m.h >= 0.01)
+  const crop = hasEffectiveCrop(visual?.crop) ? visual?.crop : undefined
+  const subtitles = (visual?.subtitles || []).filter(s => s.text.trim().length > 0)
+  if (audioMode === 'keep' && !visual?.segments?.length && !masks.length && !crop && !subtitles.length) {
+    throw new Error('请至少选择一项音频或画面处理（剪辑、打码、裁剪或字幕）')
+  }
+  const payload: Record<string, unknown> = {
     product_id: productId,
     video_id: videoId,
     audio_mode: audioMode,
   }
-  if (audioMode === 'replace_bgm' && bgmId.trim()) payload.bgm_id = bgmId.trim()
+  if (usesBgm(audioMode) && bgmId.trim()) payload.bgm_id = bgmId.trim()
+  if (masks.length) payload.masks = masks
+  if (visual?.segments?.length) payload.segments = visual.segments
+  if (crop) payload.crop = crop
+  if (subtitles.length) payload.subtitles = subtitles
   return (await apiClient.post<VideoPoolResult>('/api/video-pool/reprocess', payload)).data
+}
+
+export async function composeImagesVideo(request: ComposeImagesVideoRequest) {
+  if (!request.image_ids.length) throw new Error('请至少选择 1 张商品图片')
+  if (request.audio_mode === 'replace_bgm' && !request.bgm_id?.trim()) {
+    throw new Error('请先选择背景音乐')
+  }
+  const payload: Record<string, unknown> = {
+    product_id: request.product_id,
+    image_ids: request.image_ids,
+  }
+  if (request.aspect_ratio) payload.aspect_ratio = request.aspect_ratio
+  if (request.seconds_per_image !== undefined) payload.seconds_per_image = request.seconds_per_image
+  if (request.transition) payload.transition = request.transition
+  if (request.motion) payload.motion = request.motion
+  if (request.fit_mode) payload.fit_mode = request.fit_mode
+  if (request.audio_mode) payload.audio_mode = request.audio_mode
+  if (request.audio_mode === 'replace_bgm' && request.bgm_id?.trim()) payload.bgm_id = request.bgm_id.trim()
+  if (request.title_overlay?.trim()) payload.title_overlay = request.title_overlay.trim()
+  if (request.subtitles?.length) {
+    const cleaned = request.subtitles.filter(item => item.text.trim().length > 0)
+    if (cleaned.length) payload.subtitles = cleaned
+  }
+  if (request.filename?.trim()) payload.filename = request.filename.trim()
+  return (await apiClient.post<VideoPoolResult>('/api/video-pool/compose-images', payload)).data
 }
 
 export async function removeVideo(productId: string, id: string) {

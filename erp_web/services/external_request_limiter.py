@@ -211,20 +211,29 @@ class ExternalRequestLimiter:
             self._adaptive[key] = next_state
 
     @staticmethod
-    def _operation_budget(ctx: RequestContext) -> tuple[str, int] | None:
+    def _operation_budget_bucket(ctx: RequestContext) -> tuple[str, int, str] | None:
         if ctx.max_operation_requests is None:
             return None
         if ctx.platform in IMAGE_HOSTING_PLATFORMS:
             return (
                 f"{ctx.operation_id}:image_hosting",
                 max(ctx.max_operation_requests, IMAGE_HOSTING_OPERATION_REQUEST_LIMIT),
+                "image_hosting",
             )
         if ctx.semantics == "read" and ctx.interface in CATEGORY_SCHEMA_READ_INTERFACES:
             return (
                 f"{ctx.operation_id}:category_schema",
                 max(ctx.max_operation_requests, CATEGORY_SCHEMA_OPERATION_REQUEST_LIMIT),
+                "category_schema",
             )
-        return (ctx.operation_id, ctx.max_operation_requests)
+        return (ctx.operation_id, ctx.max_operation_requests, "default")
+
+    @classmethod
+    def _operation_budget(cls, ctx: RequestContext) -> tuple[str, int] | None:
+        resolved = cls._operation_budget_bucket(ctx)
+        if resolved is None:
+            return None
+        return (resolved[0], resolved[1])
 
     def _matching_scopes(self, ctx: RequestContext) -> tuple[tuple[str, str, str, str], ...]:
         return (
@@ -326,16 +335,24 @@ class ExternalRequestLimiter:
                             raise ExternalRequestBlocked(persisted)
 
                 # 3. 单轮外部请求硬上限（防止 AI 循环意外打爆平台；自有图床使用独立高上限桶）。
-                budget = self._operation_budget(ctx)
+                budget = self._operation_budget_bucket(ctx)
                 if budget is not None:
-                    budget_key, budget_limit = budget
+                    budget_key, budget_limit, bucket_name = budget
                     used = self._operation_counts.get(budget_key, 0)
                     if used >= budget_limit:
+                        remaining = max(0, budget_limit - used)
                         raise ExternalRequestBlocked(
                             RequestFailure(
                                 "AI_EXTERNAL_REQUEST_BUDGET",
-                                f"单轮 AI 外部请求次数已达上限（{budget_limit} 次），已停止继续调用",
+                                f"单轮 AI 外部请求次数已达上限（{used}/{budget_limit} 次，桶 {bucket_name}），已在本地拒绝继续调用；请改用批量接口或在新任务中继续剩余目标",
                                 "operation",
+                                details={
+                                    "bucket": bucket_name,
+                                    "used": used,
+                                    "limit": budget_limit,
+                                    "remaining": remaining,
+                                    "recovery": "new_task_budget",
+                                },
                             )
                         )
 
@@ -402,7 +419,7 @@ class ExternalRequestLimiter:
                     cd.probe_id = request_id
                     cd.probe_until = deadline
                 if budget is not None:
-                    budget_key, _ = budget
+                    budget_key = budget[0]
                     self._operation_counts[budget_key] = self._operation_counts.get(budget_key, 0) + 1
                     self._operation_counts.move_to_end(budget_key)
                     while len(self._operation_counts) > 2000:

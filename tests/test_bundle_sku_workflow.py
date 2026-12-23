@@ -563,6 +563,7 @@ def test_bundle_only_publish_yandex_manual_and_ai_flows(tmp_path, monkeypatch):
                             "sku_id": "bundle-mix-2",
                             "selected": True,
                             "sku": "YDX-B2",
+                            "title": "Насадки Oral-B iO, набор 2 шт.",
                             "stock": "30",
                             "overrides": {"image_asset_id": "img-b2"},
                             "attributes_by_target": {"yandex:global": {"14871214": "набор 2 шт", "14805583": {"value": "2", "unit": "шт"}}},
@@ -575,6 +576,7 @@ def test_bundle_only_publish_yandex_manual_and_ai_flows(tmp_path, monkeypatch):
                             "sku_id": "bundle-mix-4",
                             "selected": True,
                             "sku": "YDX-B4",
+                            "title": "Насадки Oral-B iO, набор 4 шт.",
                             "stock": "15",
                             "overrides": {"image_asset_id": "img-b4"},
                             "attributes_by_target": {"yandex:global": {"14871214": "набор 4 шт", "14805583": {"value": "4", "unit": "шт"}}},
@@ -617,6 +619,10 @@ def test_bundle_only_publish_yandex_manual_and_ai_flows(tmp_path, monkeypatch):
         assert ai_val.passed is True, ai_val.errors
         assert ai_val.validation_digest
         assert [item.sku_id for item in ai_val.summary.sku_items] == ["bundle-mix-2", "bundle-mix-4"]
+        assert [(item.title, item.title_source) for item in ai_val.summary.sku_items] == [
+            ("Насадки Oral-B iO, набор 2 шт.", "sku_title"),
+            ("Насадки Oral-B iO, набор 4 шт.", "sku_title"),
+        ]
 
         batch_val = publish_capabilities.validate_products_publish_batch(
             ProductPublishValidateBatchRequest(draft_ids=["draft-bundle-only-ydx"], platform="yandex", site="global"),
@@ -1575,3 +1581,78 @@ def test_bundle_unit_count_mismatch_respects_multi_unit_child_skus(tmp_path):
     assert _check_warnings(100, 150, mixed=True) == []
     assert _check_warnings(100, 2, mixed=True) == []
     assert "150" in _check_warnings(100, 101, mixed=True)[0]["message"]
+
+
+def test_bundle_save_receipt_reports_copy_invalidation_on_component_quantity_change(tmp_path) -> None:
+    from erp_web.product_model.merge_model import apply_copy_payload_to_draft
+    from erp_web.runtime_units.product_write_capabilities import (
+        ProductWriteCapabilityScope,
+        draft_read,
+    )
+    from erp_web.schemas.product_write_capabilities import DraftReadRequest
+
+    with temp_app_context(tmp_path) as app:
+        product = app.products.save_product(
+            {
+                "product_id": "prod-bundle-copy-inv",
+                "name": "棉签",
+                "sku_items": [
+                    {"id": "a1", "name": "单盒100支", "options": {"规格": "100支"}, "cost_cny": "5", "active": True},
+                    {
+                        "id": "b1",
+                        "name": "2盒装",
+                        "options": {"规格": "2盒"},
+                        "bundle_components": [{"sku_id": "a1", "quantity": 2}],
+                        "active": True,
+                    },
+                ],
+                "drafts": {
+                    "yandex": {
+                        "draft_id": "draft-bundle-copy-inv",
+                        "platform": "yandex",
+                        "site": "global",
+                        "language": "ru-RU",
+                        "sku_items": [
+                            {"sku_id": "a1", "selected": False, "sku": "A1"},
+                            {"sku_id": "b1", "selected": True, "sku": "B1"},
+                        ],
+                    }
+                },
+            }
+        )
+        draft = app.db.load_draft_model("draft-bundle-copy-inv")
+        apply_copy_payload_to_draft(
+            draft,
+            "yandex",
+            {"title": "Ватные палочки, набор 2 шт.", "description": "Набор из 2 коробок."},
+            product=product,
+        )
+        _, err, _ = app.products.save_draft_content(draft)
+        assert err is None
+
+        # 同 ID 组合 b1 从 2 件改成 8 件 -> 保存回执显式返回 copy_invalidated 与 invalidated_items=["copy", ...]
+        latest_product = app.products.find_indexed_product("prod-bundle-copy-inv", include_drafts=False)
+        latest_draft = app.db.load_draft_model("draft-bundle-copy-inv")
+        res, save_err, status = app.products.save_draft_bundle_sku(
+            {
+                "draft_id": "draft-bundle-copy-inv",
+                "expected_product_updated_at": latest_product["updated_at"],
+                "expected_draft_updated_at": latest_draft["updated_at"],
+                "sku_id": "b1",
+                "name": "8盒装",
+                "options": {"规格": "8盒"},
+                "bundle_components": [{"sku_id": "a1", "quantity": 8}],
+            }
+        )
+        assert status == 200 and save_err is None
+        assert res["copy_invalidated"] is True
+        assert "copy" in res["invalidated_items"]
+
+        # draft_read 同步返回 copy_coverage 指出 changed_fact_sku_ids=["b1"]
+        read_res = draft_read(
+            DraftReadRequest(draft_id="draft-bundle-copy-inv"),
+            scope=ProductWriteCapabilityScope(products=app.products),
+        )
+        assert read_res.draft.copy_coverage["blocking"] is True
+        assert read_res.draft.copy_coverage["changed_fact_sku_ids"] == ["b1"]
+        assert "COPY_SKU_FACTS_CHANGED" in read_res.draft.copy_coverage["error_codes"]

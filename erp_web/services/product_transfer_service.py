@@ -33,7 +33,12 @@ except Exception:  # pragma: no cover
 
 from erp_web.product_model import validate_product_root_fields
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
-from erp_web.services.video_transfer import check_archive_videos, export_video_paths, restore_archive_videos
+from erp_web.services.video_transfer import (
+    check_archive_videos,
+    export_video_paths,
+    restore_archive_videos,
+    restored_video_asset,
+)
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.services import export_archive_store, image_service
 from erp_web.services.workspace_files import owned_path
@@ -928,8 +933,12 @@ def import_products_archive(
             )
             saved = products_store.save_product(prepared, preserve_platform_facts=False)
             product_id = str(saved.get("product_id") or prepared["product_id"])
+            saved_source = saved.get("source") if isinstance(saved.get("source"), dict) else {}
             for item in raw_product.get("source", {}).get("video_pool", []):
-                products_store.update_video_pool(product_id, asset=videos[item["id"]][0])
+                products_store.update_video_pool(
+                    product_id,
+                    asset=restored_video_asset(videos[item["id"]][0], item, saved_source),
+                )
             imported_ids.append(product_id)
         except RequestValidationError as exc:
             raise RequestValidationError(f"第 {index} 个商品导入失败：{exc}") from None

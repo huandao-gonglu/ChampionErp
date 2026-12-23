@@ -63,11 +63,13 @@ describe('账号路由及传输边界', () => {
     localStorage.setItem('ai-chat-selected-conversation', 'old')
     localStorage.setItem('champion-erp.collect-queue.v1', 'old')
     localStorage.setItem('draft-image-request:old', 'old')
+    localStorage.setItem('video-edit-draft:v1:account:a:p1:original', 'old')
     localStorage.setItem('theme', 'dark')
     clearBusinessStorage()
     expect(localStorage.getItem('ai-chat-selected-conversation')).toBeNull()
     expect(localStorage.getItem('champion-erp.collect-queue.v1')).toBeNull()
     expect(localStorage.getItem('draft-image-request:old')).toBeNull()
+    expect(localStorage.getItem('video-edit-draft:v1:account:a:p1:original')).toBeNull()
     expect(localStorage.getItem('theme')).toBe('dark')
   })
   it('不同账号使用不同的业务缓存键', () => {

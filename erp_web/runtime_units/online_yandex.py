@@ -16,12 +16,19 @@ from erp_web.runtime_units.online_yandex_read import catalog_pages, hidden_ids, 
 from erp_web.runtime_units.online_product_status import yandex_status
 from erp_web.runtime_units.category_catalog import get_category_catalog
 from erp_web.product_model.online_attribute_model import merge_yandex_attributes, yandex_category_id
+from erp_web.product_model.online_operation_model import (
+    YANDEX_TEXT_CONTENT_BATCH_LIMIT,
+    is_pure_text_content_changes,
+)
 from erp_web.product_model.online_scope_model import yandex_campaign_id
+from erp_web.runtime_units.publish_yandex import map_yandex_publish_error
 
 
 class YandexOnlineAdapter:
     platform = "yandex"
+    # 严禁将 content 加入共享 changes 的 batch_limits；纯文本内容使用独立 per-SKU 合批入口 write_text_content_batch。
     batch_limits = {"sale_state": 500, "archive": 200}
+    text_content_batch_limit = YANDEX_TEXT_CONTENT_BATCH_LIMIT
 
     def __init__(self, config: dict[str, Any]):
         self.config = config[self.platform]
@@ -34,14 +41,30 @@ class YandexOnlineAdapter:
         self.mode = str(self.config.get("stock_update_mode") or "none")
         if self.mode == "none" and str(self.config.get("placement_type") or "").upper() == "FBY":
             self.mode = "platform_warehouses"
+        self._settings_loader = None
+        self._warehouses_loader = None
+
+    def _fetch_settings_raw(self):
+        return api.fetch_yandex_business_settings(self.token, self.business)
+
+    def _fetch_warehouses_raw(self):
+        return api.fetch_yandex_partner_warehouses(self.token, self.business) if self.mode == "business" else []
 
     @cached_property
     def settings(self):
-        return api.fetch_yandex_business_settings(self.token, self.business)
+        loader = getattr(self, "_settings_loader", None)
+        if callable(loader):
+            return loader()
+        return self._fetch_settings_raw()
 
     @cached_property
     def warehouses(self):
-        return api.fetch_yandex_partner_warehouses(self.token, self.business) if self.mode == "business" else []
+        if self.mode != "business":
+            return []
+        loader = getattr(self, "_warehouses_loader", None)
+        if callable(loader):
+            return loader()
+        return self._fetch_warehouses_raw()
 
     def request(self, path: str, body=None, *, query=None, method="POST"):
         return api.request_yandex_json(method, path, self.token, body, query=query)
@@ -112,8 +135,11 @@ class YandexOnlineAdapter:
     def read_many(self, remote_ids):
         """目标目录和详情按平台批量接口校验，不逐个 SKU 重复下载。"""
         from erp_web.schemas.online_products import OnlineSyncBatch
+        targets = list(dict.fromkeys(str(sku) for sku in remote_ids if sku))
         result = OnlineSyncBatch("details")
-        for batch in sync_yandex(self, remote_ids, catalog=None, full=True):
+        if not targets:
+            return result
+        for batch in sync_yandex(self, targets, catalog=None, full=True):
             if batch.phase == "details":
                 result.listings.extend(batch.listings)
                 result.errors.update(batch.errors)
@@ -157,6 +183,115 @@ class YandexOnlineAdapter:
             if exc.http_status == 200:
                 exc.details["definitively_rejected"] = True
             raise
+
+    def write_text_content_batch(
+        self,
+        items: list[tuple[OnlineListing, dict[str, Any]]],
+    ) -> dict[str, dict[str, Any]]:
+        """同一账号下按 offerId 绑定各自独立的 title/description 合批提交 offer-mappings/update。
+
+        不共用单份 changes，绝不覆盖其他 SKU 文本；图片、属性与保修期仍走独立单件路径。
+        """
+        if not 1 <= len(items) <= self.text_content_batch_limit:
+            raise ValueError(f"Yandex 纯文本批量写入数量必须在 1–{self.text_content_batch_limit} 之间")
+        ids: list[str] = []
+        offer_mappings: list[dict[str, Any]] = []
+        for listing, changes in items:
+            if not is_pure_text_content_changes(changes):
+                raise ValueError("Yandex 纯文本批量写入仅允许独立 title/description 字段，图片与属性须走单件校验路径")
+            sku = listing.remote_id
+            ids.append(sku)
+            offer: dict[str, Any] = {"offerId": sku}
+            if "title" in changes:
+                offer["name"] = changes["title"]
+            if "description" in changes:
+                offer["description"] = changes["description"]
+            offer_mappings.append({"offer": offer})
+        if len(set(ids)) != len(ids):
+            raise ValueError("Yandex 纯文本批量写入不能包含重复 SKU")
+
+        def _error_receipt_for_sku(sku: str, exc: api.YandexApiError) -> dict[str, Any]:
+            mapped = map_yandex_publish_error(exc, offer_id=sku)
+            entry: dict[str, Any] = {
+                "code": mapped.get("error_code") or exc.code,
+                "message": mapped.get("summary") or str(exc),
+                "offer_id": sku,
+            }
+            if "batch_rejected_by_offer_ids" in mapped:
+                entry["batch_rejected_by_offer_ids"] = list(mapped["batch_rejected_by_offer_ids"])
+            receipt_row: dict[str, Any] = {
+                "status": "ERROR",
+                "errors": [entry],
+                "error_code": entry["code"],
+                "summary": entry["message"],
+                "field_errors": mapped.get("field_errors") or {},
+            }
+            if "batch_rejected_by_offer_ids" in mapped:
+                receipt_row["batch_rejected_by_offer_ids"] = list(mapped["batch_rejected_by_offer_ids"])
+            return receipt_row
+
+        try:
+            receipt = self.request(
+                f"/v2/businesses/{self.business}/offer-mappings/update",
+                {"offerMappings": offer_mappings},
+            )
+        except api.YandexApiError as exc:
+            if exc.http_status == 200:
+                exc.details["definitively_rejected"] = True
+            definite_validation_reject = (
+                exc.http_status == 200
+                or (exc.http_status in (400, 422) and bool(exc.errors))
+            )
+            if definite_validation_reject:
+                return {sku: _error_receipt_for_sku(sku, exc) for sku in ids}
+            raise
+
+        if not isinstance(receipt, dict):
+            raise ValueError("Yandex 批量内容更新回执格式无效，结果需核对")
+
+        results_raw = receipt.get("results") if isinstance(receipt.get("results"), list) else []
+        by_offer: dict[str, dict[str, Any]] = {}
+        for row in results_raw:
+            if not isinstance(row, dict):
+                continue
+            oid = str(row.get("offerId") or row.get("offer_id") or "").strip()
+            if oid and oid in ids:
+                by_offer[oid] = row
+
+        if receipt.get("status") == "OK":
+            per_sku: dict[str, dict[str, Any]] = {}
+            for sku in ids:
+                row = by_offer.get(sku)
+                if row is None:
+                    per_sku[sku] = {"status": "OK", "results": []}
+                else:
+                    row_errors = [item for item in (row.get("errors") or []) if item]
+                    per_sku[sku] = {
+                        "status": "ERROR" if row_errors else "OK",
+                        "results": [deepcopy(row)],
+                        **({"errors": deepcopy(row_errors)} if row_errors else {}),
+                    }
+            return per_sku
+
+        # 兼容测试替身或非抛出路径返回的 status=ERROR 顶层响应，按同一归属规则拆分逐 SKU 回执。
+        normalized_errors: list[dict[str, Any]] = []
+        for row in results_raw:
+            if not isinstance(row, dict):
+                continue
+            oid = str(row.get("offerId") or row.get("offer_id") or "").strip()
+            for err in row.get("errors") or []:
+                if isinstance(err, dict):
+                    normalized_errors.append({**err, **({"offer_id": oid} if oid else {})})
+        for err in receipt.get("errors") or []:
+            if isinstance(err, dict):
+                normalized_errors.append(dict(err))
+        synthetic_exc = api.YandexApiError(
+            "YANDEX_BUSINESS_ERROR",
+            "Yandex 批量内容更新被拒绝",
+            http_status=200,
+            errors=normalized_errors,
+        )
+        return {sku: _error_receipt_for_sku(sku, synthetic_exc) for sku in ids}
 
     def write(self, listing: OnlineListing, operation: str, scope: str, changes: dict[str, Any]) -> dict[str, Any]:
         try:

@@ -2,6 +2,7 @@
 import WorkspacePage from '@/components/layout/WorkspacePage.vue'
 import { focusTab, tabState } from '@/utils/tabNavigation'
 import { draftContextTitle } from '@/utils/draftDisplayTitle'
+import { pendingSourceVideos } from '@/utils/draftVideos'
 import { modelOperationReason } from '@/utils/desktop'
 import { vDesktop } from '@/utils/desktopHandoffDirective'
 import { useDesktopHandoffContext, receivedDesktopHandoff, acknowledgeDesktopHandoff, type DesktopWorkflowState } from '@/utils/desktopHandoff'
@@ -1116,7 +1117,7 @@ watch(activeNav, key => {
                   @click="productEditorTab = 'images'"
                 >
                   图片与视频
-                  <span class="tab-badge tabular-nums">{{ imagePool.length + (product.source.videoPool?.length || 0) }}</span>
+                  <span class="tab-badge tabular-nums">{{ imagePool.length + (product.source.videoPool?.length || 0) + pendingSourceVideos(product.source.sourceVideos, product.source.videoPool).length }}</span>
                 </button>
               </nav>
             </template>

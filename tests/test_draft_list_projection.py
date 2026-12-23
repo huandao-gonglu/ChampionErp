@@ -117,7 +117,7 @@ def test_list_summary_written_on_mutations_and_lazy_backfilled_with_equivalence(
         ).fetchone()
     assert row["list_summary_json"]
     summary = json_loads(row["list_summary_json"], {})
-    assert summary["v"] == 1
+    assert summary["v"] == 2
     assert summary["title"] == "Умный термос"
     assert summary["image_asset_ids"] == ["img-ai-1", "img-src-1"]
     assert "sku_items" not in summary
@@ -158,7 +158,7 @@ def test_list_summary_written_on_mutations_and_lazy_backfilled_with_equivalence(
             (draft_id,),
         ).fetchone()
     assert after_row["updated_at"] == original_updated_at
-    assert json_loads(after_row["list_summary_json"], {}).get("v") == 1
+    assert json_loads(after_row["list_summary_json"], {}).get("v") == 2
 
     # 4) update_sku_publication 写点也同步维护 list_summary_json
     ctx.db.update_sku_publication(
@@ -172,7 +172,7 @@ def test_list_summary_written_on_mutations_and_lazy_backfilled_with_equivalence(
             "SELECT list_summary_json FROM platform_drafts WHERE draft_id = ?",
             (draft_id,),
         ).fetchone()["list_summary_json"]
-    assert json_loads(pub_summary, {}).get("v") == 1
+    assert json_loads(pub_summary, {}).get("v") == 2
 
 
 def test_v17_migration_adds_list_summary_column_without_data_loss(tmp_path: Path) -> None:
@@ -694,7 +694,7 @@ def test_publish_validate_tool_persists_precheck_with_cas_and_busts_draft_list_e
         def build_payload(self, _prepared, _cfg):
             return {"offer_id": "SKU-001", "price": "1990"}
 
-        def validate_payload(self, _payload, _cfg, allow_pending_images=False):
+        def validate_payload(self, _payload, _cfg, *, allow_pending_images=False, session=None):
             return []
 
     from types import SimpleNamespace

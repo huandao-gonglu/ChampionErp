@@ -11,6 +11,7 @@ from erp_web.stores.product_store import normalize_product_fields
 from erp_web.marketplaces.publisher import PlatformPublisher, PublishAdapterError
 from erp_web.product_model.sku_model import record, selected_skus, sku_fingerprint, text
 from erp_web.product_model.sku_image_model import sku_image_asset
+from erp_web.product_model.copy_coverage import evaluate_copy_coverage
 from erp_web.product_model.precheck_model import PrecheckIssues
 from .collect_helpers import collect_time_iso
 from .publish_context import PreparedPublishContext
@@ -92,8 +93,11 @@ class SkuGroupPublishingAdapter:
             else PublishValidationSession(sku_inputs_checked=True)
         )
         context = replace(context, validation_session=session)
-        if self.platform == "yandex":
-            context = context.with_product(normalize_product_fields(context.product))
+        if self.platform == "yandex" and not context.product_normalized:
+            context = context.with_product(
+                normalize_product_fields(context.product),
+                product_normalized=True,
+            )
         errors, warnings = PrecheckIssues(), PrecheckIssues()
         parent_errors, parent_warnings = PrecheckIssues(), PrecheckIssues()
         has_parent, parent_blocked = False, False
@@ -171,6 +175,16 @@ class SkuGroupPublishingAdapter:
                     for r in (context.draft.get("sku_items") or [])
                     if isinstance(r, dict) and text(r.get("sku_id"))
                 }
+                # 文案事实覆盖证明（copy_basis）与逐 SKU 标题护栏：统一由纯逻辑模块评估 error/warning 边界。
+                copy_coverage = evaluate_copy_coverage(
+                    context.product,
+                    context.draft,
+                    platform=self.platform,
+                )
+                for cov_error in copy_coverage["errors"]:
+                    errors.add(cov_error)
+                for cov_warning in copy_coverage["warnings"]:
+                    warnings.add(cov_warning, severity="warning")
 
                 for fact, row in selected:
                     sku_id = row["sku_id"]
@@ -440,6 +454,17 @@ class SkuGroupPublishingAdapter:
                 item["related_issues"] = deepcopy(related)
 
     def build_payload(self, context: PreparedPublishContext, config: dict[str, Any]) -> dict[str, Any]:
+        session = (
+            context.validation_session
+            if context.validation_session is not None
+            else PublishValidationSession(sku_inputs_checked=True)
+        )
+        context = replace(context, validation_session=session)
+        if self.platform == "yandex" and not context.product_normalized:
+            context = context.with_product(
+                normalize_product_fields(context.product),
+                product_normalized=True,
+            )
         grouping = grouping_contract(context)
         selected = selected_skus(context.product, context.draft)
         if not selected:
@@ -466,12 +491,14 @@ class SkuGroupPublishingAdapter:
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: PublishValidationSession | None = None,
     ) -> list[dict[str, Any]]:
         payload = record(payload)
         issues = PrecheckIssues()
         if payload.get("kind") != "sku_group" or not payload.get("items") or not payload.get("draft_id"):
             issues.add(self._issue("PUBLISH_PAYLOAD_INVALID", "payload", "发布清单缺少草稿身份或 SKU", "重新执行发布预检后重试"))
             return issues.values()
+        active_session = session if session is not None else PublishValidationSession(sku_inputs_checked=True)
         ids: set[str] = set()
         code_owner: dict[str, str] = {}
         for row in payload["items"]:
@@ -491,14 +518,11 @@ class SkuGroupPublishingAdapter:
                 ids.add(sku_id)
             if sku_code and sku_code not in code_owner:
                 code_owner[sku_code] = sku_id
-            item_errors = (
-                self.item_adapter.validate_payload(
-                    row.get("payload"),
-                    config,
-                    allow_pending_images=allow_pending_images,
-                )
-                if allow_pending_images
-                else self.item_adapter.validate_payload(row.get("payload"), config)
+            item_errors = self.item_adapter.validate_payload(
+                row.get("payload"),
+                config,
+                allow_pending_images=allow_pending_images,
+                session=active_session,
             )
             for error in item_errors:
                 if isinstance(error, dict):

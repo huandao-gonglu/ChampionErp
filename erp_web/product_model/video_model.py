@@ -8,7 +8,7 @@ MAX_SOURCE_VIDEOS = 20
 MAX_VIDEO_BYTES = 100_000_000
 VIDEO_ID = re.compile(r"[a-f0-9]{64}")
 PENDING_VIDEO = "pending-video:"
-VIDEO_AUDIO_MODES = ("keep", "mute", "replace_bgm")
+VIDEO_AUDIO_MODES = ("keep", "mute", "replace_bgm", "mix_bgm")
 
 
 def normalize_source_videos(raw: Any) -> list[dict[str, str]]:

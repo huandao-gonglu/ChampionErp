@@ -22,6 +22,7 @@ const emit = defineEmits<{
   select: [id: string]
   upload: [files: File[]]
   remove: [item: VideoBgmItem]
+  previewStart: [id: string]
 }>()
 
 const fileInput = ref<HTMLInputElement>()
@@ -47,6 +48,7 @@ function togglePreview(item: VideoBgmItem) {
     return
   }
   stopPreview()
+  emit('previewStart', item.id)
   const audio = new Audio('/file?bgm=' + encodeURIComponent(item.id))
   audio.onended = () => {
     if (playingId.value === item.id) playingId.value = ''
@@ -60,6 +62,8 @@ function togglePreview(item: VideoBgmItem) {
     if (playingId.value === item.id) playingId.value = ''
   })
 }
+
+defineExpose({ stopPreview })
 
 function handleFileChange(event: Event) {
   const input = event.target as HTMLInputElement

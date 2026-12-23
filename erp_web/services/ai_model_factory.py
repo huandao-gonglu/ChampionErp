@@ -308,6 +308,9 @@ def _build_pydantic_model_binding(
             )
             if explicit_thinking:
                 profile_payload.setdefault("supports_thinking", True)
+            # 合并前置多段 system 指令为单条 system 消息，既保持静态前缀稳定，
+            # 又避免只认最后一条 system 或拒绝多条 system 的 OpenAI 兼容网关丢失基础业务指令。
+            profile_payload.setdefault("openai_chat_supports_multiple_system_messages", False)
             override_profile = OpenAIModelProfile(**profile_payload) if profile_payload else None
             profile = (
                 merge_profile(upstream_profile, override_profile)

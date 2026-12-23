@@ -11,7 +11,14 @@ from uuid import uuid4
 
 from erp_web.db import ErpDatabase, utc_now
 from erp_web.product_model.online_listing_summary import summarize_yandex_status, yandex_issues
-from erp_web.product_model.online_operation_model import UNRESOLVED_STATUSES, blocks_modification, effective_job_status, submission_status
+from erp_web.product_model.online_operation_model import (
+    UNRESOLVED_STATUSES,
+    YANDEX_TEXT_CONTENT_BATCH_LIMIT,
+    blocks_modification,
+    effective_job_status,
+    is_pure_text_content_changes,
+    submission_status,
+)
 from erp_web.product_model.online_published_at import (
     PublishedAtSource,
     hydrate_listing_published_at,
@@ -36,6 +43,7 @@ class OnlineConflict(ValueError):
 class OnlineProductStore:
     def __init__(self, db: ErpDatabase):
         self.db = db
+        self.text_content_batch_limit = YANDEX_TEXT_CONTENT_BATCH_LIMIT
 
     def save(self, listing: OnlineListing, *, lease: dict[str, Any] | None = None, full_snapshot: bool = True) -> OnlineListing:
         if full_snapshot:
@@ -974,15 +982,47 @@ class OnlineProductStore:
                 return None
             metadata = json.loads(row["result_json"])
             rows = [row]
-            if metadata.get("batch_id"):
+            batch_claimed = bool(metadata.get("batch_id"))
+            if batch_claimed:
                 rows = conn.execute("""SELECT * FROM online_jobs WHERE status='queued' AND platform=? AND account_id=?
                     AND operation=? AND json_extract(result_json,'$.batch_id')=? ORDER BY idempotency_key LIMIT ?""",
                     (row["platform"], row["account_id"], row["operation"], metadata["batch_id"], metadata["batch_limit"])).fetchall()
+            elif row["platform"] == "yandex" and row["operation"] == "content":
+                head_req = json.loads(row["request_json"])
+                if is_pure_text_content_changes(head_req.get("changes")):
+                    head_scope = str(head_req.get("scope_id") or "")
+                    limit = max(1, int(self.text_content_batch_limit))
+                    candidates = conn.execute(
+                        """SELECT * FROM online_jobs
+                           WHERE status='queued' AND platform='yandex' AND account_id=? AND operation='content'
+                           AND COALESCE(json_extract(result_json,'$.batch_id'),'')=''
+                           ORDER BY created_at,id LIMIT ?""",
+                        (row["account_id"], limit * 2),
+                    ).fetchall()
+                    selected = [row]
+                    seen_targets = {row["target_id"]}
+                    for candidate in candidates:
+                        if candidate["id"] == row["id"]:
+                            continue
+                        if len(selected) >= limit:
+                            break
+                        if candidate["target_id"] in seen_targets:
+                            continue
+                        cand_req = json.loads(candidate["request_json"])
+                        if str(cand_req.get("scope_id") or "") != head_scope:
+                            continue
+                        if not is_pure_text_content_changes(cand_req.get("changes")):
+                            continue
+                        selected.append(candidate)
+                        seen_targets.add(candidate["target_id"])
+                    if len(selected) > 1:
+                        rows = selected
+                        batch_claimed = True
             for claimed in rows:
                 conn.execute("UPDATE online_jobs SET status='running',owner=?,lease_until=?,updated_at=? WHERE id=?", (token, time.time()+900, utc_now(), claimed["id"]))
             conn.commit()
         jobs = [{**self._job(claimed), "lease_token": token} for claimed in rows]
-        return {**jobs[0], "batch_jobs": jobs} if metadata.get("batch_id") else jobs[0]
+        return {**jobs[0], "batch_jobs": jobs} if batch_claimed else jobs[0]
 
     @staticmethod
     def _assert_lease(conn, job):

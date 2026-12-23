@@ -83,6 +83,7 @@ class VideoAsset(TypedDict):
     height: int
     fps: float
     codec: str
+    source_url: NotRequired[str]
 
 
 class ProductSource(TypedDict, total=False):
@@ -137,6 +138,18 @@ class DraftCategoryBlock(TypedDict, total=False):
     matched_category_ids: list[str]
     matched_forbidden_ids: list[str]
     checked_at: str
+
+
+class CopyBasis(TypedDict, total=False):
+    """草稿文案对已选 SKU 与商品事实的覆盖证明。"""
+
+    version: int
+    platform: str
+    language: str
+    sku_facts: dict[str, str]
+    shared_copy_digest: str
+    sku_title_digests: dict[str, str]
+    review_mode: Literal["generated", "manual_confirmed"]
 
 
 class DraftTargetSite(TypedDict, total=False):
@@ -204,6 +217,8 @@ class PlatformDraft(TypedDict, total=False):
     copy_generated_at: str
     copy_source: str
     copy_operation_key: str
+    copy_sku_ids: list[str]
+    copy_basis: CopyBasis
     created_at: str
     updated_at: str
 
@@ -247,6 +262,7 @@ __all__ = [
     "PackageEstimateOrigin",
     "PackageMode",
     "PackagingProfile",
+    "CopyBasis",
     "DraftCategoryBlock",
     "DraftTargetSite",
     "MercadoLibreSiteToSell",

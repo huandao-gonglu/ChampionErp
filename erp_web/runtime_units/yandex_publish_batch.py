@@ -83,7 +83,7 @@ def submit_many(results, config, *, on_dispatch, on_result):
                     value = leaf._execute_mutation(step, plan, checkpoint, token, config, response=None if skip else received)
                     value = value if value is not None else leaf._pending_result(plan, checkpoint)
                 except Exception as exc:
-                    mapped = leaf.map_yandex_publish_error(exc)
+                    mapped = leaf.map_yandex_publish_error(exc, offer_id=checkpoint.offer_id)
                     unknown = not isinstance(exc, PublishAdapterError) or exc.details.get('outcome_unknown') or exc.details.get('remote_write_dispatched')
                     value = {**values[index], 'ok': False, 'status': 'outcome_unknown' if unknown else 'failed',
                              'error': mapped.get('summary') or str(exc), 'error_map': mapped}

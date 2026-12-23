@@ -177,13 +177,13 @@ def request_results(requests):
     return responses, errors
 
 
-def _all_hidden_ids(adapter, campaign_ids: set[str]) -> dict[str, set[str]]:
+def _all_hidden_ids(adapter, campaign_ids: set[str], *, remote_id: str = "") -> dict[str, set[str]]:
     """多仓店铺并发读取隐藏清单，沿用有限并发与访问受阻停止边界。"""
     ordered = sorted(campaign_ids)
     if len(ordered) <= 1:
-        return {cid: hidden_ids(adapter, campaign_id=cid) for cid in ordered}
+        return {cid: hidden_ids(adapter, remote_id, campaign_id=cid) for cid in ordered}
     responses, errors = request_results({
-        "hidden:" + cid: (lambda cid=cid: hidden_ids(adapter, campaign_id=cid))
+        "hidden:" + cid: (lambda cid=cid: hidden_ids(adapter, remote_id, campaign_id=cid))
         for cid in ordered
     })
     if errors:
@@ -486,7 +486,8 @@ def sync_yandex(adapter, ids=None, *, catalog="current", full=False) -> Iterator
         warehouses = adapter.warehouses if adapter.mode == "business" else []
         campaigns = {str(model["campaignId"]) for warehouse in warehouses
                      for model in warehouse.get("models", []) if model.get("placementType") == "FBS" and model.get("campaignId")} | {adapter.campaign}
-        hidden = _all_hidden_ids(adapter, campaigns)
+        single_remote = ids[0] if ids is not None and len(ids) == 1 else ""
+        hidden = _all_hidden_ids(adapter, campaigns, remote_id=single_remote)
         if scope == "list" and adapter.mode == "business" and warehouses:
             stock_acc = _BusinessStockAccumulator(adapter, warehouses)
 

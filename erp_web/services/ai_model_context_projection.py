@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from copy import copy
 from collections.abc import Awaitable, Callable
@@ -40,9 +41,140 @@ from pydantic_ai.tools import RunContext
 
 from .ai_context_compaction import apply_tiered_context_compaction
 from .ai_tool_result_projection import project_draft_sku_rows, script_receipt_summary, share_repeated_json_values
+from erp_web.schemas.ai_page_context import page_context_instructions
 
 
-__all__ = ["project_model_context_for_model", "strip_stale_thinking", "project_model_request"]
+__all__ = [
+    "project_model_context_for_model",
+    "strip_stale_thinking",
+    "project_model_request",
+    "user_prompt_part_signature",
+]
+
+
+def user_prompt_part_signature(part: UserPromptPart) -> tuple[Any, ...]:
+    """生成 UserPromptPart 的稳定内容指纹（支持文本与多模态附件，不依赖对象 ID 或时间戳）。"""
+    content = part.content
+    if isinstance(content, str):
+        return ("str", content)
+    items: list[tuple[Any, ...]] = []
+    for item in content:
+        if isinstance(item, str):
+            items.append(("str", item))
+        elif isinstance(item, BinaryContent):
+            digest = hashlib.sha256(item.data).hexdigest()[:16]
+            items.append(("binary", str(item.media_type or ""), str(item.identifier or ""), digest))
+        else:
+            items.append(("other", type(item).__name__, repr(item)))
+    return ("seq", tuple(items))
+
+
+def _canonical_user_prompt_entries(ctx: RunContext[Any], support: Any) -> list[dict[str, Any]]:
+    if support is not None and callable(getattr(support, "user_prompt_entries", None)):
+        return list(support.user_prompt_entries())
+    entries: list[dict[str, Any]] = []
+    for raw_msg in getattr(ctx, "messages", ()) or ():
+        if not isinstance(raw_msg, ModelRequest) or not isinstance(raw_msg.metadata, dict):
+            continue
+        user_parts = [p for p in raw_msg.parts if isinstance(p, UserPromptPart)]
+        if not user_parts:
+            continue
+        msg_id = str(raw_msg.metadata.get("user_message_id") or "")
+        copied_meta = dict(raw_msg.metadata)
+        for part_index, raw_part in enumerate(user_parts):
+            entries.append({
+                "user_message_id": msg_id,
+                "part_index": part_index,
+                "signature": user_prompt_part_signature(raw_part),
+                "metadata": copied_meta,
+            })
+    return entries
+
+
+def _entry_matches_outgoing(
+    entry: dict[str, Any],
+    *,
+    message: ModelRequest,
+    signature: tuple[Any, ...],
+) -> bool:
+    if entry.get("signature") != signature:
+        return False
+    msg_meta = message.metadata if isinstance(message.metadata, dict) else {}
+    msg_id = str(msg_meta.get("user_message_id") or "")
+    entry_id = str(entry.get("user_message_id") or "")
+    if msg_id and entry_id and msg_id != entry_id:
+        return False
+    return True
+
+
+def _resolve_user_prompt_metadata_map(
+    messages: Sequence[ModelMessage],
+    canonical: Sequence[dict[str, Any]],
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """按稳定用户消息 ID 与有序 UserPromptPart 位置建立归属映射；歧义时省略而非错挂。"""
+    outgoing: list[tuple[int, int, ModelRequest, tuple[Any, ...]]] = []
+    for msg_index, message in enumerate(messages):
+        if not isinstance(message, ModelRequest):
+            continue
+        for part_index, part in enumerate(message.parts):
+            if isinstance(part, UserPromptPart):
+                outgoing.append((msg_index, part_index, message, user_prompt_part_signature(part)))
+
+    if not outgoing:
+        return {}
+
+    resolved: dict[tuple[int, int], dict[str, Any]] = {}
+
+    if canonical:
+        n_out = len(outgoing)
+        n_can = len(canonical)
+        if n_out == n_can and all(
+            _entry_matches_outgoing(canonical[i], message=outgoing[i][2], signature=outgoing[i][3])
+            for i in range(n_out)
+        ):
+            for i, (msg_idx, part_idx, _, _) in enumerate(outgoing):
+                resolved[(msg_idx, part_idx)] = canonical[i]["metadata"]
+            return resolved
+        if n_out > n_can and all(
+            _entry_matches_outgoing(canonical[i], message=outgoing[i][2], signature=outgoing[i][3])
+            for i in range(n_can)
+        ):
+            for i in range(n_can):
+                msg_idx, part_idx, _, _ = outgoing[i]
+                resolved[(msg_idx, part_idx)] = canonical[i]["metadata"]
+            # 多出的尾部部分无规范记录，仅在自身显式携带 user_message_id 时才采用。
+            for msg_idx, part_idx, message, _ in outgoing[n_can:]:
+                if isinstance(message.metadata, dict) and message.metadata.get("user_message_id"):
+                    resolved[(msg_idx, part_idx)] = message.metadata
+            return resolved
+        if n_out < n_can:
+            matching_starts = [
+                start
+                for start in range(n_can - n_out + 1)
+                if all(
+                    _entry_matches_outgoing(
+                        canonical[start + i],
+                        message=outgoing[i][2],
+                        signature=outgoing[i][3],
+                    )
+                    for i in range(n_out)
+                )
+            ]
+            if len(matching_starts) == 1:
+                start = matching_starts[0]
+                for i, (msg_idx, part_idx, _, _) in enumerate(outgoing):
+                    resolved[(msg_idx, part_idx)] = canonical[start + i]["metadata"]
+                return resolved
+
+    # 无法通过有序规范序列唯一对齐时，只采信仍保留显式 user_message_id 的未合并消息，
+    # 或在无规范来源时采信单 UserPromptPart 消息自身的 metadata；绝不按时间戳兜底错挂。
+    for msg_idx, part_idx, message, _ in outgoing:
+        msg_meta = message.metadata if isinstance(message.metadata, dict) else {}
+        if msg_meta.get("user_message_id"):
+            resolved[(msg_idx, part_idx)] = msg_meta
+        elif not canonical and msg_meta and sum(isinstance(p, UserPromptPart) for p in message.parts) == 1:
+            resolved[(msg_idx, part_idx)] = msg_meta
+    return resolved
 
 
 def _run_id(message: ModelMessage) -> str:
@@ -228,11 +360,32 @@ def _script_result_with_failures(part: ToolReturnPart) -> Any:
             return part.content
         failures += 1
         if len(samples) < 5:
-            sample = {"tool": name}
+            sample: dict[str, Any] = {"tool": name}
             error = result.get("error")
             if isinstance(error, dict):
                 sample["code"] = str(error.get("code") or "")[:80]
                 sample["message"] = str(error.get("message") or "")[:240]
+                details = error.get("details")
+                if isinstance(details, dict):
+                    kept_details = {
+                        key: details[key]
+                        for key in (
+                            "scope",
+                            "bucket",
+                            "used",
+                            "limit",
+                            "remaining",
+                            "local_rejection",
+                            "recovery",
+                            "resume_at",
+                            "outcome_unknown",
+                            "timeout",
+                            "network_error",
+                        )
+                        if key in details and details[key] is not None
+                    }
+                    if kept_details:
+                        sample["details"] = kept_details
             if sample not in samples:
                 samples.append(sample)
     if not failures and not returned:
@@ -282,26 +435,54 @@ async def project_model_request(
     shared_messages = []
     # Harness 的 Python 环境属于单次 run。只在新运行的输入处提醒一次，
     # 同一次运行内的追加消息仍可使用已有变量，不修改系统前缀或历史原文。
+    # 页面背景按各用户消息发送时的原始 metadata 附着到对应 UserPromptPart 投影中
+    # （_clean_message_history 合并连续 ModelRequest 时会丢弃后续消息的 metadata，
+    #  故基于稳定 user_message_id 与有序 UserPromptPart 位置 + 内容指纹建立归属映射；
+    #  无法唯一确定归属时宁可省略也不错挂），
+    # 避免切换页面或回答 request_user_input 时改写系统提示词前缀并击穿 KV Cache。
+    deps = getattr(ctx, "deps", None)
+    tool_runtime = getattr(deps, "tool_runtime", None)
+    support = getattr(tool_runtime, "run_support", None)
+    canonical_entries = _canonical_user_prompt_entries(ctx, support)
+    resolved_user_metadata = _resolve_user_prompt_metadata_map(messages, canonical_entries)
+    business_scope = getattr(deps, "business_scope", None) or {}
     previous_python_run = None
-    for message in messages:
+    seen_page_context = False
+    for msg_index, message in enumerate(messages):
         if not isinstance(message, ModelRequest):
             if any(isinstance(p, ToolCallPart) and p.tool_name == "run_code" for p in message.parts):
                 previous_python_run = message.run_id
             shared_messages.append(message)
             continue
         parts = []
-        for part in message.parts:
-            snapshot = (message.metadata or {}).get("immediate_context")
-            if isinstance(part, UserPromptPart) and snapshot:
-                context = "同一对话其他任务的已保存记录，仅作背景。只处理下方新消息。\n" + json.dumps(snapshot, ensure_ascii=False)
-                content = [part.content] if isinstance(part.content, str) else list(part.content)
-                part = dataclasses.replace(part, content=[context, *content])
+        for part_index, part in enumerate(message.parts):
+            if isinstance(part, UserPromptPart):
+                part_meta = resolved_user_metadata.get((msg_index, part_index))
+                prefixes = []
+                if part_meta is not None:
+                    snapshot = part_meta.get("immediate_context")
+                    if snapshot:
+                        prefixes.append("同一对话其他任务的已保存记录，仅作背景。只处理下方新消息。\n" + json.dumps(snapshot, ensure_ascii=False))
+                    page_ctx = part_meta.get("page_context")
+                    if page_ctx is not None:
+                        prefixes.append(page_context_instructions(page_ctx))
+                        seen_page_context = True
+                    elif (
+                        seen_page_context
+                        and "answer_to" not in part_meta
+                        and not _is_user_input_answer_request(messages, msg_index)
+                    ):
+                        prefixes.append("页面背景（本条用户消息发送时的界面位置）：未附带当前页面背景，不要把前序回合的历史页面位置当作当前页面。")
+                        seen_page_context = False
+                if prefixes:
+                    content = [part.content] if isinstance(part.content, str) else list(part.content)
+                    part = dataclasses.replace(part, content=[*prefixes, *content])
             if isinstance(part, UserPromptPart) and isinstance(part.content, (list, tuple)):
                 content = []
                 for item in part.content:
                     if isinstance(item, BinaryContent) and item.identifier.startswith("chat_"):
                         content.append(f"对话图片 ID：{item.identifier}")
-                        if ctx.deps.business_scope.get("chat_image_input") == "disabled":
+                        if business_scope.get("chat_image_input") == "disabled":
                             content.append("当前模型不支持识图，无法查看该附件内容。")
                             continue
                     content.append(item)

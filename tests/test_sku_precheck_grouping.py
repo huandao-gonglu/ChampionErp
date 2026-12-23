@@ -454,7 +454,7 @@ def test_validate_payload_merges_per_sku_errors_with_affected_sku_ids(monkeypatc
     monkeypatch.setattr(
         leaf,
         "validate_payload",
-        lambda payload, _config: (
+        lambda payload, _config, **_kwargs: (
             ["店铺身份已变化，请重新预检", "缺少包装尺寸"]
             if payload.get("offer_id") == "SELL-1"
             else ["店铺身份已变化，请重新预检"]

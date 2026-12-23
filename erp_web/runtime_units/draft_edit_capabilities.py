@@ -91,6 +91,9 @@ def draft_sku_selection_update(
         selected_count=len(request.selected_sku_ids),
         changed=result["changed"],
         updated_at=str(result.get("updated_at") or ""),
+        copy_invalidated=bool(result.get("copy_invalidated", False)),
+        copy_coverage_summary=str(result.get("copy_coverage_summary") or ""),
+        invalidated_items=tuple(result.get("invalidated_items") or ()),
     )
 
 

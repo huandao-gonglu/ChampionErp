@@ -1,6 +1,10 @@
 """所选商品的批量操作：本地范围预览、原子入队与平台原生批量写入。"""
 from erp_web.marketplaces.publisher import PublishAdapterError
-from erp_web.product_model.online_operation_model import receipt_errors, submission_status
+from erp_web.product_model.online_operation_model import (
+    is_pure_text_content_changes,
+    receipt_errors,
+    submission_status,
+)
 from erp_web.schemas.online_products import BatchChangePreviewRequest, BatchChangeRequest, ChangeRequest, digest, snapshot_version
 from erp_web.services.online_product_changes import validate_changes
 from erp_web.services.online_product_listing import _matching_groups
@@ -78,6 +82,8 @@ def submit_batch(service, body):
 def run_batch(service, jobs):
     entries = []
     dispatched = False
+    adapter = None
+    is_text_content = jobs[0]["operation"] == "content"
     try:
         adapter = service._adapter(jobs[0]["platform"], jobs[0]["account_id"])
         before = {job["id"]: service.store.get(job["target_id"]) for job in jobs}
@@ -85,8 +91,13 @@ def run_batch(service, jobs):
         fresh = {row.remote_id: row for row in batch.listings}
         for job in jobs:
             listing = before[job["id"]]
-            result = {**job["result"], "before": listing.model_dump(exclude={"snapshot"}),
-                      "changes": job["request"]["changes"], "scope_id": job["request"]["scope_id"], "request_job_id": jobs[0]["id"]}
+            result = {
+                **job["result"],
+                "before": listing.model_dump(exclude={"snapshot"}),
+                "changes": job["request"]["changes"],
+                "scope_id": job["request"]["scope_id"],
+                "request_job_id": jobs[0]["id"],
+            }
             try:
                 current = fresh.get(listing.remote_id)
                 if current is None or current.errors or listing.remote_id in batch.errors:
@@ -95,7 +106,11 @@ def run_batch(service, jobs):
                 if snapshot_version(current) != job["request"]["version"]:
                     service.store.save(current, lease=job)
                     raise OnlineConflict("平台商品已变化，未提交修改；请重新预览")
+                if is_text_content and not is_pure_text_content_changes(job["request"]["changes"]):
+                    raise ValueError("批量内容提交仅支持独立的纯文本 title/description 修改")
                 validate_changes(current, ChangeRequest.model_validate(job["request"]))
+                result["receipt_target"] = current.snapshot.get("siteless_id") or current.remote_id
+                result["prepared_changes"] = dict(job["request"]["changes"])
                 entries.append((job, current, result))
             except ValueError as exc:
                 service._update(job, "failed", {**result, "error": str(exc)})
@@ -104,8 +119,18 @@ def run_batch(service, jobs):
         service._config(jobs[0]["platform"], jobs[0]["account_id"])
         service.store.dispatch_batch(entries)
         dispatched = True
-        command = entries[0][0]["request"]
-        receipts = adapter.write_batch([row for _, row, _ in entries], command["operation"], command["scope_id"], command["changes"])
+        if is_text_content:
+            receipts = adapter.write_text_content_batch(
+                [(row, job["request"]["changes"]) for job, row, _ in entries]
+            )
+        else:
+            command = entries[0][0]["request"]
+            receipts = adapter.write_batch(
+                [row for _, row, _ in entries],
+                command["operation"],
+                command["scope_id"],
+                command["changes"],
+            )
         if set(receipts) != {row.remote_id for _, row, _ in entries}:
             raise ValueError("批量回执未覆盖全部目标，结果需核对")
         for job, listing, result in entries:
@@ -114,17 +139,34 @@ def run_batch(service, jobs):
         for job, _, result in entries:
             service._update(job, "running", result, dispatched=True)
         for job, listing, result in entries:
-            status = submission_status(job["platform"], job["operation"], result["receipt"])
+            receipt = result["receipt"]
+            status = submission_status(
+                job["platform"],
+                job["operation"],
+                receipt,
+                model=listing.model,
+                target_id=result.get("receipt_target", ""),
+                scope_id=job["request"]["scope_id"],
+            )
             if status in ("failed", "partial"):
-                result["platform_errors"] = receipt_errors(result["receipt"])
+                result["platform_errors"] = receipt_errors(receipt)
+                if isinstance(receipt, dict):
+                    if receipt.get("error_code"):
+                        result["error_code"] = receipt["error_code"]
+                    if receipt.get("summary"):
+                        result["error"] = receipt["summary"]
+                    if receipt.get("field_errors"):
+                        result["field_errors"] = receipt["field_errors"]
+                    if receipt.get("batch_rejected_by_offer_ids"):
+                        result["batch_rejected_by_offer_ids"] = receipt["batch_rejected_by_offer_ids"]
             if status == "confirmed" and job["operation"] == "archive":
-                service.store.archive_state(listing.id, command["changes"]["archived"], lease=job)
+                service.store.archive_state(listing.id, job["request"]["changes"]["archived"], lease=job)
                 result["platform_confirmation"] = {"note": "平台已确认归档操作成功；买家端展示更新可能稍有延迟"}
             if job["operation"] == "sale_state":
                 if status == "failed":
                     service.store.sale_intent(listing.id, before[job["id"]].desired_sale_state, lease=job)
                 elif status in {"submitted", "confirmed"}:
-                    service.store.sale_intent(listing.id, command["changes"]["state"], lease=job)
+                    service.store.sale_intent(listing.id, job["request"]["changes"]["state"], lease=job)
             service._update(job, status, result, dispatched=True)
         return True
     except Exception as exc:
@@ -142,3 +184,6 @@ def run_batch(service, jobs):
             service._update(job, "outcome_unknown" if sent and not rejected else "failed",
                             {**result, "error": str(exc)}, dispatched=sent)
         return True
+    finally:
+        if adapter is not None:
+            service._remember_yandex_metadata(adapter)

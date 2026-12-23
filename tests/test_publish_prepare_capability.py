@@ -51,7 +51,7 @@ class _ImageAdapter(YandexPublishingAdapter):
             "catalog": {"offer": {"pictures": _draft_images(context.product, "yandex", context.draft)}},
         }
 
-    def validate_payload(self, payload, config, *, allow_pending_images: bool = False):
+    def validate_payload(self, payload, config, *, allow_pending_images: bool = False, session=None):
         pics = ((payload.get("catalog") or {}).get("offer") or {}).get("pictures") or []
         if not pics:
             return ["图片"]
@@ -337,7 +337,7 @@ def test_publishing_bus_materializes_mercado_pictures_with_watermark(tmp_path, m
         assert is_pending_asset_ref(ref)
 
         adapter = MercadoLibrePublishingAdapter()
-        monkeypatch.setattr(adapter, "validate_payload", lambda payload, config, *, allow_pending_images=False: (
+        monkeypatch.setattr(adapter, "validate_payload", lambda payload, config, *, allow_pending_images=False, session=None: (
             ["Mercado 图片必须先上传并只使用 picture ID"]
             if (not allow_pending_images and any(is_pending_asset_ref(p.get("id")) for p in payload.get("pictures", [])))
             else []

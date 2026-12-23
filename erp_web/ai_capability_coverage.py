@@ -868,7 +868,14 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         path="/api/video-pool/reprocess",
         business_domain="视频",
         disposition="internal_only",
-        reason="用户在视频池对已有视频执行静音或无损替换背景音乐，生成新视频入池。",
+        reason="用户在视频池对已有视频执行画面打码、边缘裁剪、字幕叠加、静音或替换背景音乐，生成新视频入池。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST",
+        path="/api/video-pool/compose-images",
+        business_domain="视频",
+        disposition="internal_only",
+        reason="用户在商品素材池或草稿图片工作台选择多张商品图，按画幅、动效、转场与配乐一键合成动态展示视频入池。",
     ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/video-pool/remove", business_domain="视频",
@@ -961,7 +968,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         path="/api/publish-bus/enqueue",
         business_domain="发布",
         disposition="capability",
-        capability_names=("product_publish_request",),
+        capability_names=("product_publish_request", "product_publish_request_batch"),
     ),
     AiCapabilityCoverageEntry(
         method="POST",

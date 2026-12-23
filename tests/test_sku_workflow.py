@@ -54,7 +54,7 @@ class ItemBoundary:
         draft = single_sku_publish_draft(context.product, {**context.draft, "platform": "ozon", "site": "global"})
         return {"offer_id": draft["sku"], "cost": context.product["cost"], "weight": draft["package_dimensions"]["weight_kg"], "attributes": draft["attributes"]}
 
-    def validate_payload(self, payload, config):
+    def validate_payload(self, payload, config, *, allow_pending_images: bool = False, session=None):
         return [] if payload.get("offer_id") else ["缺少卖家编码"]
 
     def publish_payload(self, payload, config):
@@ -531,3 +531,47 @@ def test_sku_publications_mark_remote_listing():
 
     assert draft_has_remote_listing({"sku_items": [{"publications": {"ozon:global": {"status": "pending_confirmation"}}}]})
     assert not draft_has_remote_listing({"sku_items": [{"publications": {}}]})
+
+
+def test_copy_basis_detects_single_sku_spec_change_and_ignores_stock_price(tmp_path):
+    from erp_web.product_model.copy_coverage import evaluate_copy_coverage
+    from erp_web.product_model.merge_model import apply_copy_payload_to_draft
+
+    with temp_app_context(tmp_path) as app:
+        product = product_fixture()
+        product["sku_items"][0]["options"] = {"容量": "500ml"}
+        product["sku_items"][1]["options"] = {"容量": "1000ml"}
+        draft = product["drafts"]["ozon"]
+        draft["sku_items"][1]["selected"] = False
+        saved = app.products.save_product(product)
+
+        loaded = app.db.load_draft_model("sku-draft")
+        apply_copy_payload_to_draft(
+            loaded,
+            "ozon",
+            {"title": "Бутылка 500 мл", "description": "Герметичная бутылка 500 мл."},
+            product=saved,
+        )
+        _, err, _ = app.products.save_draft_content(loaded)
+        assert err is None
+
+        # 单 SKU 改库存与价格 -> copy_basis 仍有效
+        cur = app.db.load_draft_model("sku-draft")
+        cur["sku_items"][0]["stock"] = "88"
+        _, err2, _ = app.products.save_draft_content(cur)
+        assert err2 is None
+        cov_ok = evaluate_copy_coverage(saved, app.db.load_draft_model("sku-draft"), platform="ozon")
+        assert cov_ok["valid"] is True and cov_ok["blocking"] is False
+
+        # 同 SKU 改容量规格 -> copy_basis 失效并阻断
+        profile = app.products.find_indexed_product(saved["product_id"], include_drafts=False)
+        profile["sku_items"][0]["options"] = {"容量": "750ml"}
+        updated_product = app.products.save_product_profile(profile)
+        cov_stale = evaluate_copy_coverage(
+            updated_product,
+            app.db.load_draft_model("sku-draft"),
+            platform="ozon",
+        )
+        assert cov_stale["blocking"] is True
+        assert cov_stale["changed_fact_sku_ids"] == ["fact-0"]
+        assert [e["code"] for e in cov_stale["errors"]] == ["COPY_SKU_FACTS_CHANGED"]

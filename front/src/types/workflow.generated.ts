@@ -1177,6 +1177,7 @@ export interface BackendVideoAsset {
   height: number
   fps: number
   codec: string
+  source_url?: string
 }
 
 export interface BackendProductSource {
@@ -1227,6 +1228,16 @@ export interface BackendDraftCategoryBlock {
   matched_category_ids?: Array<string>
   matched_forbidden_ids?: Array<string>
   checked_at?: string
+}
+
+export interface BackendCopyBasis {
+  version?: number
+  platform?: string
+  language?: string
+  sku_facts?: Record<string, string>
+  shared_copy_digest?: string
+  sku_title_digests?: Record<string, string>
+  review_mode?: "generated" | "manual_confirmed"
 }
 
 export interface BackendDraftTargetSite {
@@ -1293,6 +1304,8 @@ export interface BackendPlatformDraft {
   copy_generated_at?: string
   copy_source?: string
   copy_operation_key?: string
+  copy_sku_ids?: Array<string>
+  copy_basis?: BackendCopyBasis
   created_at?: string
   updated_at?: string
 }

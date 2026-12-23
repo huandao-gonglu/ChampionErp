@@ -16,6 +16,14 @@ from erp_web.schemas.product import (
 from .precheck_model import normalize_validation_errors, normalize_precheck
 from .attribute_matching import infer_source_attribute_matches
 from .common import PLATFORMS, SOURCE_IMAGE_ORIGINS, normalize_list, parse_dimensions_text, text_or_empty
+from .copy_coverage import (
+    PER_SKU_TITLE_PLATFORMS,
+    build_copy_basis,
+    build_sku_copy_facts,
+    normalize_copy_basis,
+    selected_active_sku_pairs,
+    validate_generated_sku_titles,
+)
 from .defaults import default_collect_diagnostics, default_draft, default_pricing, default_product_model, default_source
 from .draft_image_model import normalize_draft_image_refs
 from .image_pool_model import image_pool_refs, normalize_image_pool
@@ -884,6 +892,24 @@ def _merge_platform_draft(
             or current.get(alias)
             or ""
         ).strip()
+    raw_copy_sku_ids = (
+        current.get("copy_sku_ids")
+        if isinstance(current.get("copy_sku_ids"), list)
+        else current.get("copySkuIds")
+    )
+    current["copy_sku_ids"] = list(
+        dict.fromkeys(
+            str(item or "").strip()
+            for item in (raw_copy_sku_ids if isinstance(raw_copy_sku_ids, list) else [])
+            if str(item or "").strip()
+        )
+    )
+    raw_copy_basis = (
+        current.get("copy_basis")
+        if isinstance(current.get("copy_basis"), dict)
+        else current.get("copyBasis")
+    )
+    current["copy_basis"] = normalize_copy_basis(raw_copy_basis)
     current["sku_items"] = normalize_draft_skus(
         current.get("sku_items"),
         product.get("sku_items", []),
@@ -1155,34 +1181,101 @@ def apply_copy_payload_to_draft(
     target_market: str,
     copy: dict[str, Any],
     *,
+    product: dict[str, Any] | None = None,
     generated_at: str = "",
     operation_key: str = "",
+    expected_sku_facts: dict[str, str] | None = None,
+    title_limit: int | None = None,
 ) -> None:
-    """将本地化文案结果、运营告警与 Yandex/Ozon 逐 SKU 标题应用到草稿。"""
+    """将本地化文案结果、运营告警与 Yandex/Ozon 逐 SKU 标题应用到草稿，并写入 copy_basis。
+
+    在写前严格校验：
+    1. 若提供 expected_sku_facts 且当前影响文案的 SKU 事实发生漂移，拒绝用旧结果覆盖；
+    2. 逐 SKU 标题平台（Yandex/Ozon）多 SKU 场景下若 sku_titles 缺漏、为空、重复、含未知 ID 或超长，
+       拒绝写入，且不得清空已有 sku_title 或打上覆盖标记。
+    """
     target_key = str(target_market or draft.get("platform") or "").strip().lower()
+    language = str(copy.get("language") or draft.get("language") or "").strip()
+    title = str(copy.get("title") or "").strip()
+    description = str(copy.get("description") or "").strip()
+    if not title or not description:
+        raise ValueError("文案结果缺少有效标题或描述，拒绝写入。")
+
+    if product is not None:
+        selected_sku_ids = [
+            str(fact.get("id") or "").strip()
+            for fact, _row in selected_active_sku_pairs(product, draft)
+            if str(fact.get("id") or "").strip()
+        ]
+    else:
+        selected_sku_ids = [
+            str(row.get("sku_id") or "").strip()
+            for row in (draft.get("sku_items") if isinstance(draft.get("sku_items"), list) else [])
+            if isinstance(row, dict) and row.get("selected") and str(row.get("sku_id") or "").strip()
+        ]
+    selected_sku_ids = list(dict.fromkeys(selected_sku_ids))
+
+    current_sku_facts: dict[str, str] | None = None
+    if product is not None:
+        # 漂移核对使用草稿原有语言（不把生成结果细化后的语言如 es -> es-MX 误判为草稿漂移）。
+        current_sku_facts = build_sku_copy_facts(
+            product,
+            draft,
+            platform=target_key,
+            language=str(draft.get("language") or language).strip(),
+        )
+    if expected_sku_facts is not None:
+        comparable_current = (
+            current_sku_facts
+            if current_sku_facts is not None
+            else build_sku_copy_facts(
+                product,
+                draft,
+                platform=target_key,
+                language=str(draft.get("language") or language).strip(),
+            )
+        )
+        if comparable_current != dict(expected_sku_facts):
+            raise ValueError(
+                "文案生成期间草稿 SKU 选择或影响文案的规格/组合事实已变化，已拒绝旧结果覆盖，请重新生成文案。"
+            )
+
+    sku_titles: dict[str, str] = {}
+    if target_key in PER_SKU_TITLE_PLATFORMS:
+        require_all = len(selected_sku_ids) >= 2
+        sku_titles = validate_generated_sku_titles(
+            copy.get("sku_titles"),
+            selected_sku_ids,
+            require_all=require_all,
+            title_limit=title_limit,
+        )
+
     draft.update(
         {
-            "title": str(copy.get("title") or "").strip(),
-            "description": str(copy.get("description") or "").strip(),
+            "title": title,
+            "description": description,
             "search_terms": normalize_list(copy.get("search_keywords")),
             "copy_warnings": normalize_list(copy.get("warnings")),
-            "language": str(copy.get("language") or draft.get("language") or "").strip(),
+            "language": language,
             "copy_source": "ai",
             "copy_generated_at": generated_at or datetime.now(timezone.utc).isoformat(),
+            "copy_sku_ids": list(selected_sku_ids),
             **({"copy_operation_key": operation_key} if operation_key else {}),
         }
     )
     if "global_title" in copy:
         draft["global_title"] = str(copy.get("global_title") or "").strip()
-    if target_key in {"yandex", "ozon"} and isinstance(draft.get("sku_items"), list):
-        raw_sku_titles = copy.get("sku_titles") if isinstance(copy.get("sku_titles"), dict) else {}
-        sku_titles = {
-            str(key or "").strip(): str(value or "").strip()
-            for key, value in raw_sku_titles.items()
-            if str(key or "").strip() and str(value or "").strip()
-        }
+    if target_key in PER_SKU_TITLE_PLATFORMS and isinstance(draft.get("sku_items"), list):
         for row in draft["sku_items"]:
             if not isinstance(row, dict) or not row.get("selected"):
                 continue
             sku_id = str(row.get("sku_id") or "").strip()
             row["title"] = sku_titles.get(sku_id, "")
+    if product is not None:
+        draft["copy_basis"] = build_copy_basis(
+            product,
+            draft,
+            platform=target_key,
+            language=language,
+            review_mode="generated",
+        )

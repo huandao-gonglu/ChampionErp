@@ -36,16 +36,20 @@ from erp_web.schemas.product_facts import (
     ProductSkuFactsUpdateRequest,
 )
 from erp_web.stores.product_mutation import product_mutation, product_resource_locks
-from erp_web.marketplace_registry import marketplace_site
+from erp_web.marketplace_registry import marketplace_site, platform_title_limit
 from erp_web.product_model import (
     PLATFORMS,
     apply_copy_payload_to_draft,
     apply_created_image_refs_to_draft,
+    build_copy_basis,
     build_forbidden_categories_map,
+    build_sku_copy_facts,
     compute_draft_progress,
     default_product_model,
     draft_progress_facts_from_raw,
+    evaluate_copy_coverage,
     mercadolibre_sales_condition_basis,
+    normalize_copy_basis,
     normalize_draft_target_site,
     normalize_draft_image_refs,
     normalize_mercadolibre_sites_to_sell,
@@ -2272,7 +2276,18 @@ class ProductStore:
             for row in rows
         )
         if not changed:
-            return {"changed": False, "updated_at": str(existing.get("updated_at") or "")}, None, 200
+            existing_cov = evaluate_copy_coverage(
+                product,
+                existing,
+                platform=str(existing.get("platform") or ""),
+            )
+            return {
+                "changed": False,
+                "updated_at": str(existing.get("updated_at") or ""),
+                "copy_invalidated": bool(existing_cov["blocking"]),
+                "copy_coverage_summary": str(existing_cov["summary"]),
+                "invalidated_items": ["copy"] if existing_cov["blocking"] else [],
+            }, None, 200
         for row in rows:
             row["selected"] = row["sku_id"] in selected
         # 复用编辑器保存的归一化和预检失效规则，不在能力层读改写整份草稿。
@@ -2286,7 +2301,34 @@ class ProductStore:
         )
         saved_draft = saved_result.get("draft") if isinstance(saved_result, dict) else None
         updated_at = str((saved_draft or {}).get("updated_at") or "")
-        return {"changed": error is None, "updated_at": updated_at}, error, status
+        invalidated_items: list[str] = []
+        copy_invalidated = False
+        copy_coverage_summary = ""
+        if error is None and isinstance(saved_draft, dict):
+            cov = evaluate_copy_coverage(
+                product,
+                saved_draft,
+                platform=str(saved_draft.get("platform") or ""),
+            )
+            copy_invalidated = bool(cov["blocking"])
+            copy_coverage_summary = str(cov["summary"])
+            if copy_invalidated:
+                invalidated_items.append("copy")
+            if existing.get("last_precheck") and not saved_draft.get("last_precheck"):
+                invalidated_items.append("precheck")
+            if any(
+                row.get("selected") and not (row.get("pricing") or {}).get("applied")
+                for row in saved_draft.get("sku_items") or []
+                if isinstance(row, dict)
+            ):
+                invalidated_items.append("pricing")
+        return {
+            "changed": error is None,
+            "updated_at": updated_at,
+            "copy_invalidated": copy_invalidated,
+            "copy_coverage_summary": copy_coverage_summary,
+            "invalidated_items": invalidated_items,
+        }, error, status
 
     @product_mutation("product")
     def update_product_sku_facts(
@@ -2792,6 +2834,27 @@ class ProductStore:
                 "draft_sku_row": saved_draft_row,
             })
 
+        copy_cov = evaluate_copy_coverage(
+            saved_product,
+            saved_draft,
+            platform=str(saved_draft.get("platform") or ""),
+        )
+        copy_invalidated = bool(copy_cov["blocking"])
+        copy_coverage_summary = str(copy_cov["summary"])
+        invalidated_items: list[str] = []
+        if copy_invalidated:
+            invalidated_items.append("copy")
+        if any(item["dimensions_cleared"] for item in result_items):
+            invalidated_items.append("dimensions")
+        if any(
+            item["pricing_invalidated"]
+            or (item["selected"] and not (item["draft_sku_row"].get("pricing") or {}).get("applied"))
+            for item in result_items
+        ):
+            invalidated_items.append("pricing")
+        if refreshed_draft.get("last_precheck") and not saved_draft.get("last_precheck"):
+            invalidated_items.append("precheck")
+
         return {
             "ok": True,
             "product_id": product_id,
@@ -2804,6 +2867,9 @@ class ProductStore:
             "items": result_items,
             "sku_items": saved_product.get("sku_items") or [],
             "draft_validation_errors": saved_draft.get("validation_errors") or [],
+            "copy_invalidated": copy_invalidated,
+            "copy_coverage_summary": copy_coverage_summary,
+            "invalidated_items": invalidated_items,
         }, None, 200
 
     @product_mutation("draft")
@@ -2965,6 +3031,9 @@ class ProductStore:
             "pricing_invalidated": item["pricing_invalidated"],
             "active": item["active"],
             "selected": item["selected"],
+            "copy_invalidated": batch_result["copy_invalidated"],
+            "copy_coverage_summary": batch_result["copy_coverage_summary"],
+            "invalidated_items": batch_result["invalidated_items"],
             "sku_items": batch_result["sku_items"],
             "draft_sku_row": item["draft_sku_row"],
             "draft_validation_errors": batch_result["draft_validation_errors"],
@@ -2997,6 +3066,12 @@ class ProductStore:
         include_product_drafts: bool = True,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
         """草稿保存唯一实现；保留互斥、版本检查和发布状态失效规则。"""
+        incoming_payload = dict(draft_payload)
+        confirm_copy_coverage = bool(
+            incoming_payload.pop("confirm_copy_coverage", False)
+            or incoming_payload.pop("confirmCopyCoverage", False)
+        )
+        draft_payload = incoming_payload
         draft_id = str(
             draft_payload.get("draft_id") or draft_payload.get("draftId") or ""
         ).strip()
@@ -3207,6 +3282,47 @@ class ProductStore:
             image_product,
         )
         normalized_existing = existing
+        # 文案覆盖证明（copy_basis）严禁通过局部改字/改标点自动扩张为全组核对；
+        # 仅在显式人工确认（confirm_copy_coverage=True 或 review_mode="manual_confirmed"）时按当前完整事实重建，
+        # 或保留生成链路写入的合法 copy_basis；其余普通编辑保持既有 copy_basis 不变。
+        incoming_basis_raw = (
+            draft_payload.get("copy_basis")
+            if isinstance(draft_payload.get("copy_basis"), dict)
+            else draft_payload.get("copyBasis")
+            if isinstance(draft_payload.get("copyBasis"), dict)
+            else None
+        )
+        explicit_manual_confirm = confirm_copy_coverage or (
+            isinstance(incoming_basis_raw, dict)
+            and str(incoming_basis_raw.get("review_mode") or "").strip().lower() == "manual_confirmed"
+        )
+        if explicit_manual_confirm:
+            if not (
+                str(merged.get("title") or "").strip()
+                and str(merged.get("description") or "").strip()
+            ):
+                return (
+                    {},
+                    {
+                        "ok": False,
+                        "error": "请先填写完整标题和描述后再确认文案覆盖。",
+                        "error_code": "COPY_CONFIRM_INCOMPLETE",
+                        "draft_id": draft_id,
+                    },
+                    400,
+                )
+            merged["copy_basis"] = build_copy_basis(
+                image_product,
+                merged,
+                platform=platform,
+                language=str(merged.get("language") or ""),
+                review_mode="manual_confirmed",
+            )
+            merged["copy_sku_ids"] = list(merged["copy_basis"]["sku_facts"].keys())
+        elif incoming_basis_raw is not None:
+            merged["copy_basis"] = normalize_copy_basis(incoming_basis_raw)
+        else:
+            merged["copy_basis"] = normalize_copy_basis(normalized_existing.get("copy_basis"))
         incoming_validation_errors = deepcopy(
             merged.get("validation_errors")
             if isinstance(merged.get("validation_errors"), list)
@@ -3658,18 +3774,47 @@ class ProductStore:
 
     @product_mutation("product")
     def save_draft_copy_result(
-        self, product: dict[str, Any], target_market: str, copy: dict[str, Any]
+        self,
+        product: dict[str, Any],
+        target_market: str,
+        copy: dict[str, Any],
+        *,
+        expected_sku_facts: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         # 当前草稿是本次操作的目标，不属于商品持久化字段；须在归一化前保留。
-        draft_id = str((product or {}).get("current_draft_id") or "").strip()
-        product = normalize_product_fields(product or {})
-        product_id = str(product.get("product_id") or "").strip()
+        raw_product = product if isinstance(product, dict) else {}
+        draft_id = str(raw_product.get("current_draft_id") or "").strip()
         target_key = str(target_market or "").strip().lower() or "mercadolibre"
+        incoming_copy = dict(copy or {})
+        embedded_facts = incoming_copy.pop("_input_sku_facts", None)
+        pre_product = normalize_product_fields(raw_product)
+        product_id = str(pre_product.get("product_id") or "").strip()
         if not product_id:
             raise RuntimeError("product_id 不能为空")
         if target_key not in PLATFORMS:
             raise RuntimeError("不支持的平台")
-        # 模型生成期间其他字段可能已更新；只把本次文案补丁合入最新草稿。
+        pre_drafts = pre_product.get("drafts") if isinstance(pre_product.get("drafts"), dict) else {}
+        pre_draft = pre_drafts.get(target_key) if isinstance(pre_drafts.get(target_key), dict) else {}
+        pre_draft_language = str(
+            pre_draft.get("language") or incoming_copy.get("language") or ""
+        ).strip()
+        frozen_sku_facts: dict[str, str]
+        if expected_sku_facts is not None:
+            frozen_sku_facts = dict(expected_sku_facts)
+        elif isinstance(embedded_facts, dict):
+            frozen_sku_facts = {
+                str(k).strip(): str(v).strip()
+                for k, v in embedded_facts.items()
+                if str(k).strip() and str(v).strip()
+            }
+        else:
+            frozen_sku_facts = build_sku_copy_facts(
+                pre_product,
+                pre_draft,
+                platform=target_key,
+                language=pre_draft_language,
+            )
+        # 模型生成期间其他字段（价格/库存等）可能已更新；仅在影响文案的 SKU 事实未漂移时安全合入最新草稿。
         latest = self.load_product_from_index(product_id, "")
         drafts = latest.get("drafts") if isinstance(latest.get("drafts"), dict) else {}
         draft = (
@@ -3679,10 +3824,17 @@ class ProductStore:
         )
         if draft_id and not draft:
             raise ValueError("当前草稿已不存在，本次文案未保存。")
-        apply_copy_payload_to_draft(draft, target_key, copy)
+        apply_copy_payload_to_draft(
+            draft,
+            target_key,
+            incoming_copy,
+            product=latest,
+            expected_sku_facts=frozen_sku_facts,
+            title_limit=platform_title_limit(target_key),
+        )
         draft.setdefault("platform", target_key)
         draft.setdefault("platforms", [target_key])
-        product_for_status = dict(product)
+        product_for_status = dict(latest)
         merged_drafts = dict(drafts)
         merged_drafts[target_key] = draft
         product_for_status["drafts"] = merged_drafts

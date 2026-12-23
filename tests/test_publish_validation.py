@@ -1414,3 +1414,276 @@ def test_old_rounded_weight_basis_remains_stale(monkeypatch) -> None:
 
     assert errors[0]["code"] == "PRICING_STALE"
     assert "重量或包装尺寸已变化" in errors[0]["message"]
+
+
+def test_sku_group_precheck_blocks_partial_sku_titles_stale_copy_scope_and_untitled_legacy_bundle() -> None:
+    from copy import deepcopy
+    from erp_web.product_model.merge_model import apply_copy_payload_to_draft
+    from erp_web.runtime_units.publish_context import PreparedPublishContext
+    from erp_web.runtime_units.sku_publish_adapter import SkuGroupPublishingAdapter
+
+    class _LeafAdapter:
+        platform = "yandex"
+
+        def validate_draft(self, _ctx, _cfg):
+            return {"ok": True, "errors": [], "warnings": []}
+
+    adapter = SkuGroupPublishingAdapter(_LeafAdapter())  # type: ignore[arg-type]
+
+    def _run_validate(product: dict, draft: dict) -> dict:
+        full_product = {**product, "drafts": {"yandex": draft}}
+        ctx = PreparedPublishContext(
+            product=full_product,
+            draft=draft,
+            target={"platform": "yandex", "site": "global"},
+            platform="yandex",
+            product_normalized=True,
+        )
+        return adapter.validate_draft(ctx, {})
+
+    product = {
+        "product_id": "prod-1",
+        "name": "测试碗盘",
+        "source": {"image_pool": [{"id": "img-1", "url": "https://cdn.example/1.jpg"}]},
+        "sku_items": [
+            {"id": "s1", "name": "4件套", "active": True, "cost_cny": "20", "package_dimensions": {"length_cm": "20", "width_cm": "20", "height_cm": "10", "weight_kg": "1.2"}},
+            {"id": "s2", "name": "2件套", "active": True, "cost_cny": "10", "bundle_components": [{"sku_id": "s1", "quantity": 1}, {"sku_id": "s1", "quantity": 1}], "package_dimensions": {"length_cm": "20", "width_cm": "15", "height_cm": "10", "weight_kg": "0.6"}},
+        ],
+    }
+
+    # 场景 1：仅给部分 SKU 填了独立标题，新增 SKU 标题为空 -> 阻断 SKU_TITLE_INCOMPLETE
+    draft_partial = {
+        "draft_id": "d-1",
+        "platform": "yandex",
+        "site": "global",
+        "title": "Набор посуды",
+        "description": "Описание",
+        "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+        "sku_items": [
+            {"sku_id": "s1", "sku": "SKU-1", "selected": True, "stock": "10", "title": "Набор посуды, 4 шт."},
+            {"sku_id": "s2", "sku": "SKU-2", "selected": True, "stock": "10", "title": ""},
+        ],
+    }
+    res_partial = _run_validate(product, draft_partial)
+    assert res_partial["ok"] is False
+    partial_err = next(e for e in res_partial["errors"] if e["code"] == "SKU_TITLE_INCOMPLETE")
+    assert partial_err["affected_sku_ids"] == ["s2"]
+
+    # 场景 2：原有 1 个 SKU 生成文案后（记录 copy_sku_ids=["s1"]），又新增/扩选 s2 -> 阻断 COPY_SKU_SCOPE_STALE
+    draft_stale = {
+        "draft_id": "d-2",
+        "platform": "yandex",
+        "site": "global",
+        "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+        "sku_items": [
+            {"sku_id": "s1", "sku": "SKU-1", "selected": True, "stock": "10", "title": ""},
+            {"sku_id": "s2", "sku": "SKU-2", "selected": False, "stock": "10", "title": ""},
+        ],
+    }
+    apply_copy_payload_to_draft(
+        draft_stale,
+        "yandex",
+        {"title": "Набор посуды 4 шт.", "description": "На двоих"},
+        product=product,
+    )
+    assert draft_stale["copy_sku_ids"] == ["s1"]
+    assert list(draft_stale["copy_basis"]["sku_facts"].keys()) == ["s1"]
+    draft_stale["sku_items"][1]["selected"] = True
+    res_stale = _run_validate(product, draft_stale)
+    assert res_stale["ok"] is False
+    stale_err = next(e for e in res_stale["errors"] if e["code"] == "COPY_SKU_SCOPE_STALE")
+    assert stale_err["affected_sku_ids"] == ["s2"]
+
+    # 重新为全部已选 SKU 生成文案后，copy_basis 与 copy_sku_ids 覆盖 s1/s2 且独立标题补齐 -> 不再报错
+    apply_copy_payload_to_draft(
+        draft_stale,
+        "yandex",
+        {
+            "title": "Набор фарфоровой посуды",
+            "description": "Описание вариантов",
+            "sku_titles": {"s1": "Набор посуды, 4 шт.", "s2": "Набор посуды, 2 шт."},
+        },
+        product=product,
+    )
+    assert draft_stale["copy_sku_ids"] == ["s1", "s2"]
+    assert set(draft_stale["copy_basis"]["sku_facts"].keys()) == {"s1", "s2"}
+    res_fixed = _run_validate(product, draft_stale)
+    assert not any(
+        e["code"] in {"SKU_TITLE_INCOMPLETE", "COPY_SKU_SCOPE_STALE", "COPY_SKU_FACTS_CHANGED", "BUNDLE_SKU_TITLE_MISSING"}
+        for e in res_fixed["errors"]
+    )
+
+    # 场景 2b：同一组合 SKU ID s2 组件从 2 件改成 8 件 -> copy_basis 识别事实漂移，阻断 COPY_SKU_FACTS_CHANGED
+    product_changed = deepcopy(product)
+    product_changed["sku_items"][1]["bundle_components"] = [{"sku_id": "s1", "quantity": 8}]
+    res_changed = _run_validate(product_changed, draft_stale)
+    assert res_changed["ok"] is False
+    changed_err = next(e for e in res_changed["errors"] if e["code"] == "COPY_SKU_FACTS_CHANGED")
+    assert changed_err["affected_sku_ids"] == ["s2"]
+
+    # 场景 2c：仅改库存/售价不使 copy_basis 失效
+    draft_stock_only = deepcopy(draft_stale)
+    draft_stock_only["sku_items"][0]["stock"] = "999"
+    res_stock = _run_validate(product, draft_stock_only)
+    assert not any(
+        e["code"] in {"SKU_TITLE_INCOMPLETE", "COPY_SKU_SCOPE_STALE", "COPY_SKU_FACTS_CHANGED", "BUNDLE_SKU_TITLE_MISSING"}
+        for e in res_stock["errors"]
+    )
+
+    # 场景 2d：仅取消勾选部分 SKU 且剩余事实未变 -> 仅 warning（COPY_SKU_SCOPE_REDUCED），不阻断
+    draft_reduced = deepcopy(draft_stale)
+    draft_reduced["sku_items"][1]["selected"] = False
+    res_reduced = _run_validate(product, draft_reduced)
+    assert not any(
+        e["code"] in {"SKU_TITLE_INCOMPLETE", "COPY_SKU_SCOPE_STALE", "COPY_SKU_FACTS_CHANGED", "BUNDLE_SKU_TITLE_MISSING"}
+        for e in res_reduced["errors"]
+    )
+    assert any(w["code"] == "COPY_SKU_SCOPE_REDUCED" for w in res_reduced["warnings"])
+
+    # 场景 3：历史旧草稿没有 copy_basis/copy_sku_ids，但已有 copy_generated_at 且包含无独立标题的组合 SKU -> 阻断 BUNDLE_SKU_TITLE_MISSING
+    draft_legacy = {
+        "draft_id": "d-3",
+        "platform": "yandex",
+        "site": "global",
+        "title": "Набор посуды 4 шт.",
+        "description": "На двоих",
+        "copy_generated_at": "2026-12-20T16:10:25Z",
+        "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+        "sku_items": [
+            {"sku_id": "s1", "sku": "SKU-1", "selected": True, "stock": "10", "title": ""},
+            {"sku_id": "s2", "sku": "SKU-2", "selected": True, "stock": "10", "title": ""},
+        ],
+    }
+    res_legacy = _run_validate(product, draft_legacy)
+    assert res_legacy["ok"] is False
+    legacy_err = next(e for e in res_legacy["errors"] if e["code"] == "BUNDLE_SKU_TITLE_MISSING")
+    assert legacy_err["affected_sku_ids"] == ["s2"]
+
+    # 场景 4：2/4/8 件套组合共用未经核对主标题 -> 阻断 BUNDLE_SKU_TITLE_MISSING；手工明确核对完整 copy_basis -> 放行
+    from erp_web.product_model.copy_coverage import build_copy_basis
+
+    bundle_product = {
+        **product,
+        "sku_items": [
+            {"id": "s1", "name": "单支", "active": True, "cost_cny": "10", "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "5", "weight_kg": "0.2"}},
+            {"id": "b2", "name": "2件套", "active": True, "bundle_components": [{"sku_id": "s1", "quantity": 2}], "package_dimensions": {"length_cm": "15", "width_cm": "10", "height_cm": "5", "weight_kg": "0.4"}},
+            {"id": "b4", "name": "4件套", "active": True, "bundle_components": [{"sku_id": "s1", "quantity": 4}], "package_dimensions": {"length_cm": "20", "width_cm": "15", "height_cm": "5", "weight_kg": "0.8"}},
+            {"id": "b8", "name": "8件套", "active": True, "bundle_components": [{"sku_id": "s1", "quantity": 8}], "package_dimensions": {"length_cm": "25", "width_cm": "20", "height_cm": "10", "weight_kg": "1.6"}},
+        ],
+    }
+    draft_bundles = {
+        "draft_id": "d-bundles",
+        "platform": "yandex",
+        "site": "global",
+        "language": "ru-RU",
+        "title": "Набор посуды",
+        "description": "Комплекты 2/4/8 шт.",
+        "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+        "sku_items": [
+            {"sku_id": "b2", "sku": "B2", "selected": True, "stock": "10", "title": ""},
+            {"sku_id": "b4", "sku": "B4", "selected": True, "stock": "10", "title": ""},
+            {"sku_id": "b8", "sku": "B8", "selected": True, "stock": "10", "title": ""},
+        ],
+    }
+    res_bundles = _run_validate(bundle_product, draft_bundles)
+    assert res_bundles["ok"] is False
+    b_err = next(e for e in res_bundles["errors"] if e["code"] == "BUNDLE_SKU_TITLE_MISSING")
+    assert b_err["affected_sku_ids"] == ["b2", "b4", "b8"]
+
+    draft_manual_ok = deepcopy(draft_bundles)
+    draft_manual_ok["copy_basis"] = build_copy_basis(
+        bundle_product,
+        draft_manual_ok,
+        platform="yandex",
+        language="ru-RU",
+        review_mode="manual_confirmed",
+    )
+    res_manual_ok = _run_validate(bundle_product, draft_manual_ok)
+    assert not any(
+        e["code"] in {"SKU_TITLE_INCOMPLETE", "COPY_SKU_SCOPE_STALE", "COPY_SKU_FACTS_CHANGED", "BUNDLE_SKU_TITLE_MISSING"}
+        for e in res_manual_ok["errors"]
+    )
+
+    # 场景 5：历史普通多 SKU（无组合）无 copy_basis 共用主标题 -> 仅 warning，不阻断
+    plain_product = {
+        **product,
+        "sku_items": [
+            {"id": "c1", "name": "红", "options": {"颜色": "红"}, "active": True, "cost_cny": "10", "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "5", "weight_kg": "0.2"}},
+            {"id": "c2", "name": "蓝", "options": {"颜色": "蓝"}, "active": True, "cost_cny": "10", "package_dimensions": {"length_cm": "10", "width_cm": "10", "height_cm": "5", "weight_kg": "0.2"}},
+        ],
+    }
+    draft_plain = {
+        "draft_id": "d-plain",
+        "platform": "yandex",
+        "site": "global",
+        "title": "Кружка керамическая",
+        "description": "Описание кружки",
+        "images": [{"asset_id": "img-1", "role": "main", "order": 0}],
+        "sku_items": [
+            {"sku_id": "c1", "sku": "C1", "selected": True, "stock": "10", "title": ""},
+            {"sku_id": "c2", "sku": "C2", "selected": True, "stock": "10", "title": ""},
+        ],
+    }
+    res_plain = _run_validate(plain_product, draft_plain)
+    assert not any(
+        e["code"] in {"SKU_TITLE_INCOMPLETE", "COPY_SKU_SCOPE_STALE", "COPY_SKU_FACTS_CHANGED", "BUNDLE_SKU_TITLE_MISSING"}
+        for e in res_plain["errors"]
+    )
+    assert any(w["code"] == "COPY_MULTI_SKU_SHARED_TITLE" for w in res_plain["warnings"])
+
+
+def test_yandex_adapter_uses_explicit_product_normalized_flag_instead_of_session_presence(
+    monkeypatch,
+) -> None:
+    from erp_web.runtime_units import publish_adapter
+    from erp_web.runtime_units.publish_context import PreparedPublishContext
+    from erp_web.runtime_units.publish_validation_session import PublishValidationSession
+
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        publish_adapter,
+        "validate_yandex_draft",
+        lambda *_a, **_k: calls.append(("validate_yandex_draft", False)) or {"ok": True, "errors": [], "warnings": []},
+    )
+    monkeypatch.setattr(
+        publish_adapter,
+        "validate_prepared_yandex_draft",
+        lambda *_a, **_k: calls.append(("validate_prepared_yandex_draft", True)) or {"ok": True, "errors": [], "warnings": []},
+    )
+    monkeypatch.setattr(
+        publish_adapter,
+        "build_yandex_publish_payload",
+        lambda *_a, **kw: calls.append(("build_yandex_publish_payload", bool(kw.get("product_normalized")))) or {},
+    )
+
+    adapter = publish_adapter.YandexPublishingAdapter()
+    session = PublishValidationSession()
+    # 即使传入了 validation_session，只要 product_normalized=False 也不得隐式跳过规范化。
+    ctx_unnormalized = PreparedPublishContext(
+        product={"product_id": "p1", "drafts": {"yandex": {}}},
+        draft={},
+        target={"platform": "yandex", "site": "global"},
+        platform="yandex",
+        validation_session=session,
+        product_normalized=False,
+    )
+    adapter.validate_draft(ctx_unnormalized, {})
+    adapter.build_payload(ctx_unnormalized, {})
+
+    ctx_normalized = PreparedPublishContext(
+        product={"product_id": "p1", "drafts": {"yandex": {}}},
+        draft={},
+        target={"platform": "yandex", "site": "global"},
+        platform="yandex",
+        validation_session=None,
+        product_normalized=True,
+    )
+    adapter.validate_draft(ctx_normalized, {})
+    adapter.build_payload(ctx_normalized, {})
+
+    assert calls == [
+        ("validate_yandex_draft", False),
+        ("build_yandex_publish_payload", False),
+        ("validate_prepared_yandex_draft", True),
+        ("build_yandex_publish_payload", True),
+    ]

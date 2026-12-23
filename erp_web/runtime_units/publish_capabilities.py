@@ -5,21 +5,24 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass, replace
+import hashlib
 import hmac
+import logging
 import os
+import time
 from typing import Annotated, Any, Protocol
 
 from erp_web.product_model.video_model import video_ids
 from erp_web.product_model.precheck_model import PrecheckIssues, normalize_precheck
 from erp_web.context import AppContext, get_context
 from erp_web.product_model import (
+    effective_sku_title_entries,
     normalize_draft_image_refs,
     mercadolibre_sales_condition_basis,
 )
 from erp_web.runtime_units.draft_publish_context import (
     load_required_draft_publish_context,
     persist_draft_precheck_if_current,
-    save_draft_precheck_result,
 )
 from erp_web.runtime_units.publish_adapter import (
     publishing_adapter_for,
@@ -35,6 +38,9 @@ from erp_web.schemas.ai_tools import (
 )
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.publish_capabilities import (
+    ProductPublishBatchCapabilityRequest,
+    ProductPublishBatchItemResult,
+    ProductPublishBatchResult,
     ProductPublishCapabilityRequest,
     ProductPublishDestination,
     ProductPublishRequest,
@@ -53,6 +59,8 @@ from erp_web.services.ai_run_cancellation import RunCancelled, check_cancellatio
 from erp_web.services.ai_tool_declaration import Injected, ai_tool
 from erp_web.services.capability_errors import BusinessCapabilityError
 from erp_web.services.tool_approval import verify_execution_approval
+
+logger = logging.getLogger(__name__)
 
 
 class PublishingBusLike(Protocol):
@@ -180,16 +188,20 @@ def _summary(
     videos = {item["id"]: item.get("filename") or item["id"]
               for item in prepared_product.get("source", {}).get("video_pool", [])}
     sku_summaries = []
+    title_entries = effective_sku_title_entries(prepared_product, draft, platform=platform)
     key = f"{platform}:{context.get('site', '')}".lower()
     for row in draft.get("sku_items", []):
         if not row.get("selected"):
             continue
         quote = row.get("pricing", {}).get("targets", {}).get(key, {})
         price = quote.get("applied_price", {})
+        title_info = title_entries.get(str(row.get("sku_id") or "").strip(), {})
         sku_summaries.append(
             ProductPublishSkuSummary(
                 sku_id=row["sku_id"],
                 sku=row["sku"],
+                title=_text(title_info.get("title")) or _text(draft.get("title")),
+                title_source=_text(title_info.get("title_source")) or "draft_title",
                 stock=_text(row.get("stock")),
                 video_names=tuple(videos.get(key, "视频缺失") for key in video_ids(draft, row)) if platform == "yandex" else (),
                 price=_text(price.get("amount")),
@@ -252,11 +264,18 @@ def _validate_adapter_payload(
     adapter: Any,
     payload: dict[str, Any],
     config: dict[str, Any],
+    *,
+    session: PublishValidationSession | None = None,
 ) -> list[Any]:
-    try:
-        return list(adapter.validate_payload(payload, config, allow_pending_images=True) or [])
-    except TypeError:
-        return list(adapter.validate_payload(payload, config) or [])
+    return list(
+        adapter.validate_payload(
+            payload,
+            config,
+            allow_pending_images=True,
+            session=session,
+        )
+        or []
+    )
 
 
 def evaluate_prepared_publish_context(
@@ -287,7 +306,12 @@ def evaluate_prepared_publish_context(
             if not isinstance(built, dict):
                 raise TypeError("payload 不是对象")
             payload = built
-            payload_errors = _validate_adapter_payload(adapter, payload, config)
+            payload_errors = _validate_adapter_payload(
+                adapter,
+                payload,
+                config,
+                session=getattr(prepared_context, "validation_session", None),
+            )
             merged_payload_errors = PrecheckIssues()
             for item in payload_errors:
                 if isinstance(item, dict):
@@ -387,7 +411,9 @@ def evaluate_publish_validation(
     """
 
     active_context = context or get_context()
+    load_started = time.perf_counter()
     publish_context = _load_context(request, context=active_context)
+    context_load_ms = (time.perf_counter() - load_started) * 1000.0
     platform = _text(publish_context.get("platform")).lower()
     adapter = publishing_adapter_for(platform)
     if adapter is None:
@@ -396,19 +422,35 @@ def evaluate_publish_validation(
             f"平台 {platform or request.platform} 尚未接入发布能力。",
         )
     try:
-        config = (
-            validation_session.store_config
+        active_session = (
+            validation_session
             if validation_session is not None
-            else active_context.config.load_store_config()
+            else PublishValidationSession()
         )
+        active_session.record_stage_timing("context_load_ms", context_load_ms)
+        if validation_session is None:
+            active_session.prime_image_config(active_context)
+        config = active_session.get_store_config(active_context)
         prepared_product = publish_context["product"]
         if not isinstance(prepared_product, dict):
             raise TypeError("发布上下文中的商品不是对象")
-        # 一次评估只加载一次类目定义；预检与 payload 编译共享该上下文。
-        prepared_context = prepare_publish_context(prepared_product, platform)
-        if validation_session is not None:
-            prepared_context = replace(prepared_context, validation_session=validation_session)
+        # 一次评估只加载一次类目定义；预检与 payload 编译/校验共享同一个只读会话。
+        prep_started = time.perf_counter()
+        prepared_context = replace(
+            prepare_publish_context(prepared_product, platform),
+            validation_session=active_session,
+        )
+        if platform == "yandex":
+            from erp_web.stores.product_store import normalize_product_fields
+
+            prepared_context = prepared_context.with_product(
+                normalize_product_fields(prepared_context.product),
+                product_normalized=True,
+            )
+        active_session.record_stage_timing("prepare_context_ms", (time.perf_counter() - prep_started) * 1000.0)
+        draft_validate_started = time.perf_counter()
         precheck = adapter.validate_draft(prepared_context, config)
+        active_session.record_stage_timing("validate_draft_ms", (time.perf_counter() - draft_validate_started) * 1000.0)
         if not isinstance(precheck, dict):
             raise TypeError("平台 adapter 返回的校验结果不是对象")
     except Exception as exc:
@@ -418,7 +460,8 @@ def evaluate_publish_validation(
             retryable=True,
         ) from exc
 
-    return evaluate_prepared_publish_context(
+    payload_started = time.perf_counter()
+    evaluation = evaluate_prepared_publish_context(
         publish_context,
         platform=platform,
         adapter=adapter,
@@ -426,6 +469,8 @@ def evaluate_publish_validation(
         prepared_context=prepared_context,
         precheck=precheck,
     )
+    active_session.record_stage_timing("payload_build_validate_ms", (time.perf_counter() - payload_started) * 1000.0)
+    return evaluation
 
 
 _BATCH_VALIDATE_MAX_WORKERS = 8
@@ -564,6 +609,7 @@ def request_product_publish(
     *,
     publishing_bus: PublishingBusLike | None = None,
     context: AppContext | None = None,
+    precomputed_evaluation: _ValidationEvaluation | None = None,
 ) -> ProductPublishRequestResult:
     """重校验确认 digest 后，以可信幂等键提交 PublishingBus。"""
 
@@ -573,11 +619,16 @@ def request_product_publish(
         site=request.site,
     )
     active_context = context or get_context()
-    _ensure_draft_images_not_pending(active_context, request.draft_id)
+    if precomputed_evaluation is None:
+        _ensure_draft_images_not_pending(active_context, request.draft_id)
     bus = publishing_bus or active_context.publishing_bus
-    recovery_context = _load_context(
-        validation_request,
-        context=active_context,
+    recovery_context = (
+        precomputed_evaluation.context
+        if precomputed_evaluation is not None
+        else _load_context(
+            validation_request,
+            context=active_context,
+        )
     )
     recovery_product = (
         recovery_context.get("product")
@@ -614,9 +665,13 @@ def request_product_publish(
             idempotent_replay=True,
         )
 
-    evaluation = evaluate_publish_validation(
-        validation_request,
-        context=active_context,
+    evaluation = (
+        precomputed_evaluation
+        if precomputed_evaluation is not None
+        else evaluate_publish_validation(
+            validation_request,
+            context=active_context,
+        )
     )
     if not evaluation.result.passed:
         raise BusinessCapabilityError(
@@ -637,14 +692,30 @@ def request_product_publish(
             "PUBLISH_PAYLOAD_MISSING",
             "发布校验未生成可绑定的 payload。",
         )
+    req_started = time.perf_counter()
+    cas_writeback_ms = 0.0
+    queue_check_ms = 0.0
+    enqueue_ms = 0.0
     try:
-        # 只读校验不落盘；写入口合并当前草稿的派生预检状态，避免覆盖新编辑。
+        # 短锁按版本 CAS 回写派生预检投影，不重建全库商品/草稿索引，避免覆盖并发编辑。
+        cas_started = time.perf_counter()
         try:
-            save_draft_precheck_result(evaluation.context, evaluation.precheck, context=active_context)
+            persisted = persist_draft_precheck_if_current(
+                evaluation.context,
+                evaluation.precheck,
+                context=active_context,
+            )
         except Exception as exc:
             raise BusinessCapabilityError(
                 "PUBLISH_PRECHECK_PERSIST_FAILED", f"发布预检落盘失败：{exc}", retryable=True,
             ) from exc
+        cas_writeback_ms = (time.perf_counter() - cas_started) * 1000.0
+        if not persisted:
+            raise BusinessCapabilityError(
+                "PUBLISH_CONFIRMATION_STALE",
+                "草稿在发布提交期间已被修改或已不存在，原发布确认已失效，请重新预检并确认。",
+            )
+        check_started = time.perf_counter()
         refreshed = _load_context(validation_request, context=active_context)
         product = refreshed["product"]
         try:
@@ -653,8 +724,10 @@ def request_product_publish(
             raise BusinessCapabilityError(
                 "PUBLISH_QUEUE_CHECK_FAILED", f"发布队列准入检查失败：{exc}", retryable=True,
             ) from exc
+        queue_check_ms = (time.perf_counter() - check_started) * 1000.0
         if evaluation.platform not in eligible:
             raise BusinessCapabilityError("PUBLISH_QUEUE_NOT_READY", "当前草稿未通过发布队列准入。")
+        enqueue_started = time.perf_counter()
         result = bus.enqueue(
             product,
             [evaluation.platform],
@@ -674,6 +747,7 @@ def request_product_publish(
                 }
             },
         )
+        enqueue_ms = (time.perf_counter() - enqueue_started) * 1000.0
     except BusinessCapabilityError:
         raise
     except Exception as exc:
@@ -688,6 +762,15 @@ def request_product_publish(
             "PUBLISH_JOB_ID_MISSING",
             "PublishingBus 未返回 job_id。",
         )
+    logger.info(
+        "publish_stage_timing op=request_enqueue draft_id=%s platform=%s cas_writeback_ms=%.2f queue_check_ms=%.2f enqueue_ms=%.2f total_ms=%.2f",
+        request.draft_id,
+        evaluation.platform,
+        cas_writeback_ms,
+        queue_check_ms,
+        enqueue_ms,
+        (time.perf_counter() - req_started) * 1000.0,
+    )
     return ProductPublishRequestResult(
         job_id=job_id,
         draft_id=request.draft_id,
@@ -708,6 +791,7 @@ class PublishCapabilityScope:
 PRODUCT_PUBLISH_VALIDATE_TOOL = "product_publish_validate"
 PRODUCT_PUBLISH_VALIDATE_BATCH_TOOL = "product_publish_validate_batch"
 PRODUCT_PUBLISH_REQUEST_TOOL = "product_publish_request"
+PRODUCT_PUBLISH_REQUEST_BATCH_TOOL = "product_publish_request_batch"
 
 
 @ai_tool(
@@ -758,25 +842,9 @@ def product_publish_validate_batch(
     )
 
 
-def _publish_request_approval_snapshot(
-    request: ProductPublishCapabilityRequest,
-    scope: PublishCapabilityScope,
+def _approval_snapshot_from_evaluation(
+    evaluation: _ValidationEvaluation,
 ) -> ToolApprovalSnapshot:
-    """服务端生成的发布审批快照：冻结发布校验摘要与 validation_digest。
-
-    审批页面展示它与执行真正提交的内容同源；任务创建与执行复核两个时点
-    都重算它，任何草稿/配置/payload 变化都会使旧审批失效。
-    """
-
-    _ensure_draft_images_not_pending(scope.context, request.draft_id)
-    evaluation = evaluate_publish_validation(
-        ProductPublishValidateRequest(
-            draft_id=request.draft_id,
-            platform=request.platform,
-            site=request.site,
-        ),
-        context=scope.context,
-    )
     if not evaluation.result.passed:
         raise BusinessCapabilityError(
             "PUBLISH_VALIDATION_FAILED",
@@ -816,28 +884,138 @@ def _publish_request_approval_snapshot(
     )
 
 
-@ai_tool(
-    name=PRODUCT_PUBLISH_REQUEST_TOOL,
-    description=(
-        "将发布任务提交到后台队列；按服务端审批模式批准后执行，"
-        "执行时会重新校验并核对冻结的审批快照。"
-        "返回 job_id 即表示提交成功，本次发布操作到此结束；"
-        "向用户汇报已提交，不等待或主动轮询平台发布结果。"
-    ),
-    permission="product.publish",
-    side_effect="write",
-    approval_required=True,
-    approval_snapshot=_publish_request_approval_snapshot,
-    idempotency="required",
-    idempotency_keys=("operation_key",),
-    recovery_policy="idempotent",
-    version="1",
-)
-def product_publish_request(
+def _publish_request_approval_snapshot(
     request: ProductPublishCapabilityRequest,
-    scope: Annotated[PublishCapabilityScope, Injected()],
-    execution: Annotated[AiExecutionContext, Injected()],
-) -> ProductPublishRequestResult:
+    scope: PublishCapabilityScope,
+) -> ToolApprovalSnapshot:
+    """服务端生成的发布审批快照：冻结发布校验摘要与 validation_digest。
+
+    审批页面展示它与执行真正提交的内容同源；任务创建与执行复核两个时点
+    都重算它，任何草稿/配置/payload 变化都会使旧审批失效。
+    """
+
+    started = time.perf_counter()
+    _ensure_draft_images_not_pending(scope.context, request.draft_id)
+    session = PublishValidationSession()
+    session.prime_image_config(scope.context)
+    evaluation = evaluate_publish_validation(
+        ProductPublishValidateRequest(
+            draft_id=request.draft_id,
+            platform=request.platform,
+            site=request.site,
+        ),
+        context=scope.context,
+        validation_session=session,
+    )
+    snapshot = _approval_snapshot_from_evaluation(evaluation)
+    logger.info(
+        "publish_stage_timing op=approval_snapshot draft_count=1 total_ms=%.2f session=%s",
+        (time.perf_counter() - started) * 1000.0,
+        session.timing_snapshot(),
+    )
+    return snapshot
+
+
+def _evaluate_publish_batch(
+    request: ProductPublishBatchCapabilityRequest,
+    scope: PublishCapabilityScope,
+) -> tuple[list[_ValidationEvaluation], ToolApprovalSnapshot, PublishValidationSession]:
+    """在单次批量审批准备或获批执行期共用一个 PublishValidationSession 评估全部显式目标。"""
+    session = PublishValidationSession()
+    session.prime_image_config(scope.context)
+    evaluations: list[_ValidationEvaluation] = []
+    item_snapshots: list[ToolApprovalSnapshot] = []
+    failed_items: list[dict[str, Any]] = []
+    resolved_targets: set[tuple[str, str, str]] = set()
+
+    for item in request.items:
+        check_cancellation()
+        try:
+            _ensure_draft_images_not_pending(scope.context, item.draft_id)
+            evaluation = evaluate_publish_validation(
+                ProductPublishValidateRequest(
+                    draft_id=item.draft_id,
+                    platform=item.platform,
+                    site=item.site,
+                ),
+                context=scope.context,
+                validation_session=session,
+            )
+            resolved_key = (
+                evaluation.result.summary.draft_id,
+                evaluation.platform,
+                evaluation.site.upper(),
+            )
+            if resolved_key in resolved_targets:
+                raise BusinessCapabilityError(
+                    "PUBLISH_BATCH_DUPLICATE_TARGET",
+                    f"批量发布目标重复：{evaluation.result.summary.draft_id}（{evaluation.platform}/{evaluation.site}）。",
+                )
+            resolved_targets.add(resolved_key)
+            snap = _approval_snapshot_from_evaluation(evaluation)
+            evaluations.append(evaluation)
+            item_snapshots.append(snap)
+        except BusinessCapabilityError as exc:
+            failed_items.append({
+                "draft_id": item.draft_id,
+                "platform": item.platform,
+                "site": item.site,
+                "error_code": exc.code,
+                "error": str(exc),
+                **({"validation": exc.details["validation"]} if isinstance(exc.details, dict) and "validation" in exc.details else {}),
+            })
+
+    if failed_items:
+        # 绝不偷偷剔除失败项后放行其余项；任何一项未通过校验则整批拒绝生成审批快照或执行。
+        raise BusinessCapabilityError(
+            "PUBLISH_VALIDATION_FAILED",
+            f"批量发布校验未全部通过（{len(failed_items)}/{len(request.items)} 份草稿未满足发布条件），未提交任何发布任务。",
+            details={
+                "total": len(request.items),
+                "failed_count": len(failed_items),
+                "failed_items": failed_items,
+            },
+        )
+
+    header = f"批量发布 {len(item_snapshots)} 份草稿到后台队列：\n"
+    body_lines = "\n".join(snap.summary for snap in item_snapshots)
+    summary_text = (header + body_lines)[:2000]
+    snapshot = ToolApprovalSnapshot(
+        summary=summary_text,
+        canonical_payload={
+            "items": [snap.canonical_payload for snap in item_snapshots],
+        },
+    )
+    return evaluations, snapshot, session
+
+
+def _publish_batch_approval_snapshot(
+    request: ProductPublishBatchCapabilityRequest,
+    scope: PublishCapabilityScope,
+) -> ToolApprovalSnapshot:
+    started = time.perf_counter()
+    _, snapshot, session = _evaluate_publish_batch(request, scope)
+    logger.info(
+        "publish_stage_timing op=batch_approval_snapshot draft_count=%d total_ms=%.2f session=%s",
+        len(request.items),
+        (time.perf_counter() - started) * 1000.0,
+        session.timing_snapshot(),
+    )
+    return snapshot
+
+
+def _batch_item_idempotency_key(
+    operation_key: str,
+    *,
+    draft_id: str,
+    platform: str,
+    site: str,
+) -> str:
+    raw = f"{operation_key}|{draft_id}|{platform}|{site}".encode("utf-8")
+    return "publish-batch:" + hashlib.sha256(raw).hexdigest()
+
+
+def _extract_trusted_approval_context(execution: AiExecutionContext) -> tuple[str, str, str, Any]:
     from datetime import datetime
 
     operation_key = str(
@@ -865,7 +1043,47 @@ def product_publish_request(
             "PUBLISH_APPROVAL_CONTEXT_INVALID",
             "发布审批确认时间无效。",
         ) from exc
-    snapshot = _publish_request_approval_snapshot(request, scope)
+    return operation_key, conversation_id, tool_call_id, confirmed_at
+
+
+@ai_tool(
+    name=PRODUCT_PUBLISH_REQUEST_TOOL,
+    description=(
+        "将发布任务提交到后台队列；按服务端审批模式批准后执行，"
+        "执行时会重新校验并核对冻结的审批快照。"
+        "返回 job_id 即表示提交成功，本次发布操作到此结束；"
+        "向用户汇报已提交，不等待或主动轮询平台发布结果。"
+    ),
+    permission="product.publish",
+    side_effect="write",
+    approval_required=True,
+    approval_snapshot=_publish_request_approval_snapshot,
+    idempotency="required",
+    idempotency_keys=("operation_key",),
+    recovery_policy="idempotent",
+    version="1",
+)
+def product_publish_request(
+    request: ProductPublishCapabilityRequest,
+    scope: Annotated[PublishCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> ProductPublishRequestResult:
+    started = time.perf_counter()
+    operation_key, conversation_id, tool_call_id, confirmed_at = _extract_trusted_approval_context(execution)
+    _ensure_draft_images_not_pending(scope.context, request.draft_id)
+    session = PublishValidationSession()
+    session.prime_image_config(scope.context)
+    evaluation = evaluate_publish_validation(
+        ProductPublishValidateRequest(
+            draft_id=request.draft_id,
+            platform=request.platform,
+            site=request.site,
+        ),
+        context=scope.context,
+        validation_session=session,
+    )
+    snapshot = _approval_snapshot_from_evaluation(evaluation)
+    verify_started = time.perf_counter()
     verify_execution_approval(
         execution,
         snapshot=snapshot,
@@ -873,8 +1091,9 @@ def product_publish_request(
         capability_version="1",
         stale_code="PUBLISH_CONFIRMATION_STALE",
     )
+    verify_ms = (time.perf_counter() - verify_started) * 1000.0
     validation_digest = str(snapshot.canonical_payload.get("validation_digest") or "")
-    return request_product_publish(
+    result = request_product_publish(
         ProductPublishRequest(
             draft_id=request.draft_id,
             platform=request.platform,
@@ -889,6 +1108,120 @@ def product_publish_request(
         ),
         publishing_bus=scope.publishing_bus,
         context=scope.context,
+        precomputed_evaluation=evaluation,
+    )
+    logger.info(
+        "publish_stage_timing op=product_publish_request draft_count=1 verify_ms=%.2f total_ms=%.2f session=%s",
+        verify_ms,
+        (time.perf_counter() - started) * 1000.0,
+        session.timing_snapshot(),
+    )
+    return result
+
+
+@ai_tool(
+    name=PRODUCT_PUBLISH_REQUEST_BATCH_TOOL,
+    description=(
+        "将多份显式草稿通过单份原生审批批量提交到发布队列；审批准备期与获批执行期各共用一次只读校验会话，"
+        "逐项保留独立摘要、validation_digest、幂等键与逐草稿 Job 回执。"
+        "任何一项未通过校验或审批后发生漂移均拒绝整批提交，不会跳过失败项发布其余草稿。"
+        "返回逐项 job_id 即表示对应草稿已入队，不等待或主动轮询平台发布终态。"
+    ),
+    permission="product.publish",
+    side_effect="write",
+    approval_required=True,
+    approval_snapshot=_publish_batch_approval_snapshot,
+    idempotency="required",
+    idempotency_keys=("operation_key",),
+    recovery_policy="idempotent",
+    version="1",
+)
+def product_publish_request_batch(
+    request: ProductPublishBatchCapabilityRequest,
+    scope: Annotated[PublishCapabilityScope, Injected()],
+    execution: Annotated[AiExecutionContext, Injected()],
+) -> ProductPublishBatchResult:
+    started = time.perf_counter()
+    operation_key, conversation_id, tool_call_id, confirmed_at = _extract_trusted_approval_context(execution)
+    evaluations, snapshot, session = _evaluate_publish_batch(request, scope)
+    verify_started = time.perf_counter()
+    verify_execution_approval(
+        execution,
+        snapshot=snapshot,
+        capability_name=PRODUCT_PUBLISH_REQUEST_BATCH_TOOL,
+        capability_version="1",
+        stale_code="PUBLISH_CONFIRMATION_STALE",
+    )
+    verify_ms = (time.perf_counter() - verify_started) * 1000.0
+
+    receipts: list[ProductPublishBatchItemResult] = []
+    for item, evaluation in zip(request.items, evaluations, strict=True):
+        check_cancellation()
+        summary = evaluation.result.summary
+        item_key = _batch_item_idempotency_key(
+            operation_key,
+            draft_id=summary.draft_id,
+            platform=evaluation.platform,
+            site=evaluation.site,
+        )
+        try:
+            enqueued = request_product_publish(
+                ProductPublishRequest(
+                    draft_id=item.draft_id,
+                    platform=item.platform,
+                    site=item.site,
+                    idempotency_key=item_key,
+                    confirmation=PublishRequestConfirmation(
+                        conversation_id=conversation_id,
+                        tool_call_id=tool_call_id,
+                        validation_digest=evaluation.result.validation_digest,
+                        confirmed_at=confirmed_at,
+                    ),
+                ),
+                publishing_bus=scope.publishing_bus,
+                context=scope.context,
+                precomputed_evaluation=evaluation,
+            )
+            receipts.append(
+                ProductPublishBatchItemResult(
+                    draft_id=enqueued.draft_id,
+                    platform=enqueued.platform,
+                    site=evaluation.site,
+                    accepted=True,
+                    job_id=enqueued.job_id,
+                    status=enqueued.status,
+                    idempotent_replay=enqueued.idempotent_replay,
+                )
+            )
+        except BusinessCapabilityError as exc:
+            receipts.append(
+                ProductPublishBatchItemResult(
+                    draft_id=summary.draft_id,
+                    platform=evaluation.platform,
+                    site=evaluation.site,
+                    accepted=False,
+                    error_code=exc.code[:120],
+                    error=str(exc)[:1000],
+                )
+            )
+
+    accepted_count = sum(1 for row in receipts if row.accepted)
+    failed_count = len(receipts) - accepted_count
+    logger.info(
+        "publish_stage_timing op=product_publish_request_batch draft_count=%d accepted=%d failed=%d verify_ms=%.2f total_ms=%.2f session=%s",
+        len(receipts),
+        accepted_count,
+        failed_count,
+        verify_ms,
+        (time.perf_counter() - started) * 1000.0,
+        session.timing_snapshot(),
+    )
+    return ProductPublishBatchResult(
+        total=len(receipts),
+        accepted_count=accepted_count,
+        failed_count=failed_count,
+        items=receipts,
+        summary=f"批量发布共 {len(receipts)} 份草稿，已入队 {accepted_count} 份，未入队 {failed_count} 份；入队不代表平台已发布生效。",
     )
 
 
@@ -896,10 +1229,12 @@ PUBLISH_AI_CAPABILITIES = (
     product_publish_validate,
     product_publish_validate_batch,
     product_publish_request,
+    product_publish_request_batch,
 )
 
 
 __all__ = [
+    "PRODUCT_PUBLISH_REQUEST_BATCH_TOOL",
     "PRODUCT_PUBLISH_REQUEST_TOOL",
     "PRODUCT_PUBLISH_VALIDATE_BATCH_TOOL",
     "PRODUCT_PUBLISH_VALIDATE_TOOL",
@@ -909,6 +1244,7 @@ __all__ = [
     "evaluate_prepared_publish_context",
     "evaluate_publish_validation",
     "product_publish_request",
+    "product_publish_request_batch",
     "product_publish_validate",
     "product_publish_validate_batch",
     "request_product_publish",

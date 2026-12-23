@@ -23,6 +23,21 @@ from erp_web.schemas.image_hosting import ImageHostingError
 from erp_web.schemas.product import VideoAsset
 from erp_web.services.image_hosting_config import validate_public_url
 from erp_web.services.image_hosting_transport import public_addresses
+from erp_web.services.video_edit_service import (
+    VideoCut,
+    build_video_edit_filter_graph,
+    has_visual_edits,
+    normalize_compose_options,
+    normalize_video_crop,
+    normalize_video_masks,
+    normalize_video_segments,
+    normalize_video_subtitles,
+    render_composed_images_mp4,
+)
+from erp_web.services.video_inpaint_service import (
+    collect_inpaint_jobs,
+    inpaint_video_regions,
+)
 
 CHUNK_BYTES = 5 * 1024 * 1024
 _HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
@@ -39,29 +54,42 @@ def video_path(root: Path, digest: str, *, poster: bool = False) -> Path:
     return root / digest[:2] / (digest + (".jpg" if poster else ".mp4"))
 
 
+def _uses_bgm(audio_mode: str) -> bool:
+    return audio_mode in {"replace_bgm", "mix_bgm"}
+
+
 def _normalize_audio_mode(audio_mode: str | None) -> str:
     mode = str(audio_mode or "keep").strip().lower() or "keep"
     if mode not in VIDEO_AUDIO_MODES:
-        raise ValueError("音频处理方式仅支持保留原声、静音或替换背景音乐")
+        raise ValueError("音频处理方式仅支持保留原声、静音、替换背景音乐或原声与配乐混音")
     return mode
 
 
-def _safe_mp4_filename(raw_name: str, *, audio_mode: str = "keep", bgm_name: str = "") -> str:
+def _safe_mp4_filename(
+    raw_name: str,
+    *,
+    audio_mode: str = "keep",
+    bgm_name: str = "",
+    edit_tags: list[str] | None = None,
+) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", Path(str(raw_name or "")).name).strip(" .")
     if cleaned.lower().endswith(".mp4"):
         stem = cleaned[:-4].strip(" .")
     else:
         stem = cleaned
-    if audio_mode in {"mute", "replace_bgm"}:
-        stem = re.sub(r"（(?:静音|配乐(?:-[^（）]*)?)）$", "", stem).strip(" .")
-    stem = stem or "采集视频"
+    tags: list[str] = [tag for tag in (edit_tags or []) if tag]
     if audio_mode == "mute":
-        suffix = "（静音）.mp4"
+        tags.append("静音")
     elif audio_mode == "replace_bgm":
         clean_bgm = re.sub(r'[\\/:*?"<>|\x00-\x1f（）]+', " ", str(bgm_name or "")).strip()[:40]
-        suffix = f"（配乐-{clean_bgm}）.mp4" if clean_bgm else "（配乐）.mp4"
-    else:
-        suffix = ".mp4"
+        tags.append(f"配乐-{clean_bgm}" if clean_bgm else "配乐")
+    elif audio_mode == "mix_bgm":
+        clean_bgm = re.sub(r'[\\/:*?"<>|\x00-\x1f（）]+', " ", str(bgm_name or "")).strip()[:40]
+        tags.append(f"混音-{clean_bgm}" if clean_bgm else "混音")
+    if tags:
+        stem = re.sub(r"（(?:(?:去字幕|打码|裁剪|字幕|静音|(?:配乐|混音)(?:-[^（）]*)?)(?:-)?)+）$", "", stem).strip(" .")
+    stem = stem or "采集视频"
+    suffix = f"（{'-'.join(tags)}）.mp4" if tags else ".mp4"
     return stem[: max(1, 240 - len(suffix))] + suffix
 
 
@@ -177,6 +205,15 @@ def _bgm_audio_filter(duration: float) -> str:
     return f"afade=t=in:st=0:d={fade_in:.3f},afade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f}"
 
 
+def _mix_bgm_audio_filter_graph(orig_source: str, bgm_idx: int, duration: float) -> str:
+    bgm_fade = _bgm_audio_filter(duration)
+    return (
+        f"[{orig_source}]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=0.92[aorig];"
+        f"[{bgm_idx}:a:0]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,{bgm_fade},volume=0.25[abgm];"
+        f"[aorig][abgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+    )
+
+
 def _transcode_video(
     source_path: Path,
     dest_path: Path,
@@ -185,26 +222,42 @@ def _transcode_video(
     audio_mode: str,
     crf: int = 23,
     bgm_path: Path | None = None,
+    cut: VideoCut | None = None,
+    masks: list[dict] | None = None,
+    crop: dict[str, float] | None = None,
+    subtitles: list[dict] | None = None,
 ) -> None:
     input_args = ["-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source_path)]
-    video_compliant = _is_video_compliant(info, source_path.stat().st_size)
-    if audio_mode == "replace_bgm":
+    norm_masks = masks or []
+    norm_subtitles = subtitles or []
+    visual_edited = cut is not None or has_visual_edits(norm_masks, crop, norm_subtitles)
+    duration = cut.duration if cut else info["duration"]
+    video_compliant = (not visual_edited) and _is_video_compliant(info, source_path.stat().st_size)
+    # 源视频本身无音轨时，混音模式自动退化为纯配乐输出，避免 amix 缺少 0:a:0 失败。
+    effective_audio_mode = "replace_bgm" if (audio_mode == "mix_bgm" and not info["has_audio"]) else audio_mode
+    if _uses_bgm(effective_audio_mode):
         if bgm_path is None or not bgm_path.is_file():
             raise ValueError("请选择有效的背景音乐")
         bgm_inputs = ["-stream_loop", "-1", "-protocol_whitelist", "file", "-i", str(bgm_path)]
         bgm_audio_args = [
             "-map", "1:a:0",
-            "-af", _bgm_audio_filter(info["duration"]),
+            "-af", _bgm_audio_filter(duration),
             "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-            "-t", f"{info['duration']:.3f}",
+            "-t", f"{duration:.6f}",
+        ]
+        mix_audio_out_args = [
+            "-map", "[aout]",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+            "-t", f"{duration:.6f}",
         ]
     else:
         bgm_inputs = []
         bgm_audio_args = []
+        mix_audio_out_args = []
 
     try:
         with _transcode_slots:
-            if video_compliant and audio_mode == "mute" and info["has_audio"]:
+            if video_compliant and effective_audio_mode == "mute" and info["has_audio"]:
                 cmd = [
                     "ffmpeg",
                     *input_args,
@@ -217,7 +270,7 @@ def _transcode_video(
                 subprocess.run(cmd, check=True, capture_output=True, timeout=120)
                 return
 
-            if video_compliant and audio_mode == "replace_bgm":
+            if video_compliant and effective_audio_mode == "replace_bgm":
                 cmd = [
                     "ffmpeg",
                     *input_args,
@@ -231,13 +284,20 @@ def _transcode_video(
                 subprocess.run(cmd, check=True, capture_output=True, timeout=180)
                 return
 
-            tw, th = _target_dimensions(info["width"], info["height"])
-            filters: list[str] = []
-            if (tw, th) != (info["width"], info["height"]):
-                filters.append(f"scale={tw}:{th}:flags=lanczos")
-            if info["color_transfer"] in _HDR_TRANSFERS:
-                filters.append("colorspace=all=bt709:iall=bt2020:fast=1")
-            filters.append("format=yuv420p")
+            if video_compliant and effective_audio_mode == "mix_bgm":
+                cmd = [
+                    "ffmpeg",
+                    *input_args,
+                    *bgm_inputs,
+                    "-filter_complex", _mix_bgm_audio_filter_graph("0:a:0", 1, duration),
+                    "-map", "0:v:0",
+                    "-c:v", "copy",
+                    *mix_audio_out_args,
+                    "-movflags", "+faststart",
+                    "-y", str(dest_path),
+                ]
+                subprocess.run(cmd, check=True, capture_output=True, timeout=180)
+                return
 
             fps = info["fps"]
             fps_args: list[str] = []
@@ -248,43 +308,157 @@ def _transcode_video(
             elif fps > 30:
                 fps_args = ["-r", "30"]
 
-            if audio_mode == "mute":
+            if effective_audio_mode == "mute":
                 audio_args = ["-an"]
-            elif audio_mode == "replace_bgm":
+            elif effective_audio_mode == "replace_bgm":
                 audio_args = bgm_audio_args
+            elif effective_audio_mode == "mix_bgm":
+                audio_args = mix_audio_out_args
             else:
                 audio_args = ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k"]
-            cmd = [
-                "ffmpeg",
-                *input_args,
-                *bgm_inputs,
-                "-map", "0:v:0",
-                "-vf", ",".join(filters),
-                *fps_args,
-                "-c:v", "libx264",
-                "-pix_fmt", "yuv420p",
-                "-preset", "veryfast",
-                "-crf", str(crf),
-                "-color_primaries", "bt709",
-                "-color_trc", "bt709",
-                "-colorspace", "bt709",
-                *audio_args,
-                "-movflags", "+faststart",
-                "-y", str(dest_path),
-            ]
-            try:
-                subprocess.run(cmd, check=True, capture_output=True, timeout=300)
-            except subprocess.SubprocessError:
-                if info["color_transfer"] not in _HDR_TRANSFERS:
-                    raise
-                # 某些非常规 HDR 流缺少输入色彩矩阵元数据，colorspace 滤镜可能报错，回退直接转 yuv420p + bt709 标签。
-                fallback_filters = [f for f in filters if not f.startswith("colorspace=")]
-                fallback_cmd = [
+
+            if visual_edited:
+                inpaint_jobs = collect_inpaint_jobs(norm_masks, norm_subtitles)
+                with tempfile.TemporaryDirectory(prefix="video_edit_") as edit_tmp:
+                    edit_tmp_dir = Path(edit_tmp)
+                    is_hdr = info["color_transfer"] in _HDR_TRANSFERS
+                    stage_video_inputs = input_args
+                    stage_audio_inputs = bgm_inputs
+                    stage_audio_args = audio_args
+                    mix_bgm_index = 1 if effective_audio_mode == "mix_bgm" else None
+                    first_sub_index = 2 if _uses_bgm(effective_audio_mode) else 1
+                    stage_fps_args = fps_args
+                    stage_hdr = is_hdr
+
+                    if inpaint_jobs:
+                        inpaint_fps = 25.0 if fps <= 0 else (24.0 if fps < 20 else (30.0 if fps > 30 else fps))
+                        inpainted_path = edit_tmp_dir / "inpainted_base.mp4"
+                        inpaint_video_regions(
+                            source_path,
+                            inpainted_path,
+                            width=info["width"],
+                            height=info["height"],
+                            fps=inpaint_fps,
+                            jobs=inpaint_jobs,
+                            tmp_dir=edit_tmp_dir,
+                            input_filter=cut.video_filter() if cut else "",
+                            joins=cut.joins if cut else frozenset(),
+                        )
+                        stage_video_inputs = [
+                            "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", str(inpainted_path),
+                        ]
+                        stage_fps_args = []
+                        stage_hdr = False
+                        if effective_audio_mode == "replace_bgm":
+                            stage_audio_inputs = bgm_inputs
+                            stage_audio_args = bgm_audio_args
+                            first_sub_index = 2
+                        elif effective_audio_mode == "mix_bgm":
+                            stage_audio_inputs = [
+                                "-protocol_whitelist", "file", "-f", "mov", "-i", str(source_path),
+                                *bgm_inputs,
+                            ]
+                            stage_audio_args = mix_audio_out_args
+                            mix_bgm_index = 2
+                            first_sub_index = 3
+                        elif effective_audio_mode == "keep" and info["has_audio"]:
+                            stage_audio_inputs = ["-protocol_whitelist", "file", "-f", "mov", "-i", str(source_path)]
+                            stage_audio_args = ["-map", "1:a:0?", "-c:a", "aac", "-b:a", "128k", "-shortest"]
+                            first_sub_index = 2
+                        else:
+                            stage_audio_inputs = []
+                            stage_audio_args = ["-an"]
+                            first_sub_index = 1
+
+                    def _run_visual(use_hdr: bool) -> None:
+                        filter_graph, extra_inputs, _, _ = build_video_edit_filter_graph(
+                            in_width=info["width"],
+                            in_height=info["height"],
+                            target_dimensions_fn=_target_dimensions,
+                            masks=norm_masks,
+                            crop=crop,
+                            subtitles=norm_subtitles,
+                            tmp_dir=edit_tmp_dir,
+                            hdr=use_hdr,
+                            first_subtitle_input_index=first_sub_index,
+                            cut=None if inpaint_jobs else cut,
+                        )
+                        orig_source = "1:a:0" if inpaint_jobs else "0:a:0"
+                        output_audio = stage_audio_args
+                        if cut and info["has_audio"] and effective_audio_mode in {"keep", "mix_bgm"}:
+                            filter_graph += ";" + cut.audio_filter(orig_source)
+                            orig_source = "cut_audio"
+                            if effective_audio_mode == "keep":
+                                output_audio = ["-map", "[cut_audio]", "-c:a", "aac", "-b:a", "128k"]
+                        if mix_bgm_index is not None:
+                            filter_graph += ";" + _mix_bgm_audio_filter_graph(orig_source, mix_bgm_index, duration)
+                        cmd = [
+                            "ffmpeg",
+                            *stage_video_inputs,
+                            *stage_audio_inputs,
+                            *extra_inputs,
+                            "-filter_complex", filter_graph,
+                            "-map", "[vout]",
+                            *stage_fps_args,
+                            "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p",
+                            "-preset", "veryfast",
+                            "-crf", str(crf),
+                            "-color_primaries", "bt709",
+                            "-color_trc", "bt709",
+                            "-colorspace", "bt709",
+                            *output_audio,
+                            "-movflags", "+faststart",
+                            "-y", str(dest_path),
+                        ]
+                        subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+
+                    try:
+                        _run_visual(stage_hdr)
+                    except subprocess.SubprocessError:
+                        if not stage_hdr:
+                            raise
+                        _run_visual(False)
+                return
+
+            tw, th = _target_dimensions(info["width"], info["height"])
+            filters: list[str] = []
+            if (tw, th) != (info["width"], info["height"]):
+                filters.append(f"scale={tw}:{th}:flags=lanczos")
+            if info["color_transfer"] in _HDR_TRANSFERS:
+                filters.append("colorspace=all=bt709:iall=bt2020:fast=1")
+            filters.append("format=yuv420p")
+
+            def _build_plain_cmd(v_filters: list[str]) -> list[str]:
+                if effective_audio_mode == "mix_bgm":
+                    fc = (
+                        f"[0:v:0]{','.join(v_filters)}[vout];"
+                        f"{_mix_bgm_audio_filter_graph('0:a:0', 1, duration)}"
+                    )
+                    return [
+                        "ffmpeg",
+                        *input_args,
+                        *bgm_inputs,
+                        "-filter_complex", fc,
+                        "-map", "[vout]",
+                        *fps_args,
+                        "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p",
+                        "-preset", "veryfast",
+                        "-crf", str(crf),
+                        "-color_primaries", "bt709",
+                        "-color_trc", "bt709",
+                        "-colorspace", "bt709",
+                        *audio_args,
+                        "-movflags", "+faststart",
+                        "-y", str(dest_path),
+                    ]
+                return [
                     "ffmpeg",
                     *input_args,
                     *bgm_inputs,
                     "-map", "0:v:0",
-                    "-vf", ",".join(fallback_filters),
+                    "-vf", ",".join(v_filters),
                     *fps_args,
                     "-c:v", "libx264",
                     "-pix_fmt", "yuv420p",
@@ -297,7 +471,15 @@ def _transcode_video(
                     "-movflags", "+faststart",
                     "-y", str(dest_path),
                 ]
-                subprocess.run(fallback_cmd, check=True, capture_output=True, timeout=300)
+
+            try:
+                subprocess.run(_build_plain_cmd(filters), check=True, capture_output=True, timeout=300)
+            except subprocess.SubprocessError:
+                if info["color_transfer"] not in _HDR_TRANSFERS:
+                    raise
+                # 某些非常规 HDR 流缺少输入色彩矩阵元数据，colorspace 滤镜可能报错，回退直接转 yuv420p + bt709 标签。
+                fallback_filters = [f for f in filters if not f.startswith("colorspace=")]
+                subprocess.run(_build_plain_cmd(fallback_filters), check=True, capture_output=True, timeout=300)
     except FileNotFoundError as exc:
         raise ValueError("视频服务缺少 FFmpeg 或 ffprobe，请联系管理员安装") from exc
     except (subprocess.SubprocessError, OSError) as exc:
@@ -348,30 +530,59 @@ def finalize_video_file(
     audio_mode: str = "keep",
     bgm_path: Path | None = None,
     bgm_name: str = "",
+    masks: list[dict] | None = None,
+    crop: dict[str, float] | None = None,
+    subtitles: list[dict] | None = None,
+    edit_tags: list[str] | None = None,
+    segments: list[dict] | None = None,
 ) -> VideoAsset:
     """将本地 MP4 文件按 Yandex 标准自动检测/转码，生成封面并原子写入视频池存储。"""
     mode = _normalize_audio_mode(audio_mode)
-    if mode == "replace_bgm" and (bgm_path is None or not bgm_path.is_file()):
+    if _uses_bgm(mode) and (bgm_path is None or not bgm_path.is_file()):
         raise ValueError("请选择有效的背景音乐")
-    final_name = _safe_mp4_filename(filename, audio_mode=mode, bgm_name=bgm_name)
+    final_name = _safe_mp4_filename(filename, audio_mode=mode, bgm_name=bgm_name, edit_tags=edit_tags)
     staging = root / ".uploads"
     staging.mkdir(parents=True, exist_ok=True)
     info = _inspect_media(source_path)
     source_size = source_path.stat().st_size
+    cut = normalize_video_segments(segments, duration=info["duration"], fps=info["fps"])
+    visual_edited = cut is not None or has_visual_edits(masks or [], crop, subtitles or [])
 
     with tempfile.TemporaryDirectory(dir=staging) as tmp:
         tmp_dir = Path(tmp)
         candidate = source_path
-        need_process = not (
+        need_process = visual_edited or not (
             _is_video_compliant(info, source_size)
             and ((mode == "keep") or (mode == "mute" and not info["has_audio"]))
         )
         if need_process:
             transcoded = tmp_dir / "normalized.mp4"
-            _transcode_video(source_path, transcoded, info, audio_mode=mode, crf=23, bgm_path=bgm_path)
+            _transcode_video(
+                source_path,
+                transcoded,
+                info,
+                audio_mode=mode,
+                crf=23,
+                cut=cut,
+                bgm_path=bgm_path,
+                masks=masks,
+                crop=crop,
+                subtitles=subtitles,
+            )
             if transcoded.stat().st_size > MAX_VIDEO_BYTES:
                 compressed = tmp_dir / "compressed.mp4"
-                _transcode_video(source_path, compressed, info, audio_mode=mode, crf=28, bgm_path=bgm_path)
+                _transcode_video(
+                    source_path,
+                    compressed,
+                    info,
+                    audio_mode=mode,
+                    crf=28,
+                    cut=cut,
+                    bgm_path=bgm_path,
+                    masks=masks,
+                    crop=crop,
+                    subtitles=subtitles,
+                )
                 if compressed.stat().st_size > MAX_VIDEO_BYTES:
                     raise ValueError("转码后视频仍超过 100 MB 上限，请先裁剪或压缩后再导入")
                 transcoded = compressed
@@ -516,21 +727,25 @@ def import_source_video(
 ) -> VideoAsset:
     """下载源商品视频并按标准自动转码入视频池。"""
     mode = _normalize_audio_mode(audio_mode)
-    if mode == "replace_bgm" and (bgm_path is None or not bgm_path.is_file()):
+    if _uses_bgm(mode) and (bgm_path is None or not bgm_path.is_file()):
         raise ValueError("请选择有效的背景音乐")
+    normalized_url = str(source_url or "").strip()
     staging = root / ".uploads"
     staging.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=staging) as tmp:
         downloaded = Path(tmp) / "source.mp4"
-        download_source_video(source_url, downloaded)
-        return finalize_video_file(
+        download_source_video(normalized_url, downloaded)
+        asset = finalize_video_file(
             root,
             downloaded,
-            _filename_from_source(source_url, title),
+            _filename_from_source(normalized_url, title),
             audio_mode=mode,
             bgm_path=bgm_path,
             bgm_name=bgm_name,
         )
+        if normalized_url:
+            asset["source_url"] = normalized_url
+        return asset
 
 
 def reprocess_pool_video(
@@ -538,32 +753,94 @@ def reprocess_pool_video(
     source_video_id: str,
     filename: str,
     *,
-    audio_mode: str,
+    audio_mode: str = "keep",
     bgm_path: Path | None = None,
     bgm_name: str = "",
+    source_url: str = "",
+    segments: list[dict] | None = None,
+    masks: list[dict] | None = None,
+    crop: dict[str, float] | None = None,
+    subtitles: list[dict] | None = None,
 ) -> VideoAsset:
-    """对视频池已有视频执行静音或无损替换背景音乐，生成新文件入库而不破坏原件。"""
+    """对视频池已有视频执行画面打码/裁剪/字幕叠加与音频处理，生成新文件入库而不破坏原件。"""
     mode = _normalize_audio_mode(audio_mode)
-    if mode not in {"mute", "replace_bgm"}:
-        raise ValueError("二次处理仅支持静音或替换背景音乐")
-    if mode == "replace_bgm" and (bgm_path is None or not bgm_path.is_file()):
+    norm_masks = normalize_video_masks(masks)
+    norm_crop = normalize_video_crop(crop)
+    norm_subtitles = normalize_video_subtitles(subtitles)
+    visual_edited = has_visual_edits(norm_masks, norm_crop, norm_subtitles)
+    if mode == "keep" and not visual_edited and segments is None:
+        raise ValueError("请至少选择一项音频或画面处理（剪辑、打码、裁剪或字幕）")
+    if _uses_bgm(mode) and (bgm_path is None or not bgm_path.is_file()):
         raise ValueError("请选择有效的背景音乐")
     src = video_path(root, source_video_id)
     if not src.is_file():
         raise ValueError("原视频文件不存在，请刷新后重试")
+    edit_tags: list[str] = []
+    if segments is not None:
+        edit_tags.append("剪辑")
+    if norm_masks:
+        only_inpaint = all(m.get("style") == "inpaint" for m in norm_masks)
+        edit_tags.append("去字幕" if (only_inpaint and not norm_subtitles) else "打码")
+    if norm_crop:
+        edit_tags.append("裁剪")
+    if norm_subtitles:
+        edit_tags.append("字幕")
     staging = root / ".uploads"
     staging.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=staging) as tmp:
         work_copy = Path(tmp) / "source.mp4"
         shutil.copy2(src, work_copy)
-        return finalize_video_file(
+        asset = finalize_video_file(
             root,
             work_copy,
             filename,
             audio_mode=mode,
             bgm_path=bgm_path,
             bgm_name=bgm_name,
+            masks=norm_masks,
+            crop=norm_crop,
+            subtitles=norm_subtitles,
+            segments=segments,
+            edit_tags=edit_tags,
         )
+        normalized_url = str(source_url or "").strip()
+        if normalized_url:
+            asset["source_url"] = normalized_url
+        return asset
+
+
+def compose_images_video(
+    root: Path,
+    image_bytes_list: list[bytes],
+    options_raw: dict,
+    *,
+    default_title: str = "商品图集视频",
+    bgm_path: Path | None = None,
+    bgm_name: str = "",
+) -> VideoAsset:
+    """将多张商品图片合成为合规 MP4 展示视频并原子写入视频池。"""
+    options = normalize_compose_options(options_raw)
+    audio_mode = options["audio_mode"]
+    if audio_mode == "replace_bgm" and (bgm_path is None or not bgm_path.is_file()):
+        raise ValueError("请选择有效的背景音乐")
+
+    base_name = options["filename"] or f"{default_title or '商品'}-图集展示"
+    final_name = _safe_mp4_filename(base_name, audio_mode=audio_mode, bgm_name=bgm_name)
+    staging = root / ".uploads"
+    staging.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=staging) as tmp:
+        tmp_dir = Path(tmp)
+        composed = tmp_dir / "composed.mp4"
+        render_composed_images_mp4(
+            image_bytes_list,
+            composed,
+            options,
+            bgm_path=bgm_path,
+            bgm_audio_filter_fn=_bgm_audio_filter,
+            transcode_slots=_transcode_slots,
+        )
+        # 合成输出已带最终音轨，通过 finalize_video_file(audio_mode="keep") 复核体积、生成封面并原子入库。
+        return finalize_video_file(root, composed, final_name, audio_mode="keep")
 
 
 def receive_chunk(
@@ -576,7 +853,7 @@ def receive_chunk(
 ) -> VideoAsset | None:
     upload_id, offset, size = body["upload_id"], body["offset"], body["size_bytes"]
     audio_mode = _normalize_audio_mode(body.get("audio_mode") or "keep")
-    if audio_mode == "replace_bgm" and (bgm_path is None or not bgm_path.is_file()):
+    if _uses_bgm(audio_mode) and (bgm_path is None or not bgm_path.is_file()):
         raise ValueError("请选择有效的背景音乐")
     filename = Path(body["filename"]).name
     if not re.fullmatch(r"[0-9a-f]{32}", upload_id) or not filename.lower().endswith(".mp4") or len(filename) > 240:

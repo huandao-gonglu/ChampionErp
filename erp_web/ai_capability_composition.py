@@ -221,6 +221,7 @@ _WRITE_CAPABILITIES = frozenset(
         "product_publish_validate",
         "product_publish_validate_batch",
         "product_publish_request",
+        "product_publish_request_batch",
         "copy_generate",
         "copy_generate_batch",
         "image_prompts_generate",

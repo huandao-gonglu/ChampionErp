@@ -6,10 +6,17 @@ import type { BackendVideoAsset } from '@/types/workflow'
 import ProductVideoCard from './ProductVideoCard.vue'
 import VideoOrderButtons from './VideoOrderButtons.vue'
 
-const props = defineProps<{ videos: DraftVideoState; region: 'common' | 'sku'; disabled: boolean }>()
+const props = defineProps<{
+  videos: DraftVideoState
+  region: 'common' | 'sku'
+  disabled: boolean
+  reprocessTask?: (id: string) => { progress: number; label: string } | undefined
+  videoError?: (id: string) => string
+}>()
 const emit = defineEmits<{
   preview: [asset: BackendVideoAsset]
   editAudio: [asset: BackendVideoAsset]
+  clearError: [id: string]
   changeShared: [ids: string[]]
   editSkus: [ids: string[]]
 }>()
@@ -33,7 +40,11 @@ function toggle(id: string, checked: boolean) {
   <ProductVideoCard
     v-for="{ item, shared, owners, owner } in cards" :key="item.id"
     :asset="item" :selected="shared || region === 'sku'" :disabled="disabled"
-    @preview="emit('preview', item)" @edit-audio="emit('editAudio', item)"
+    :processing="Boolean(reprocessTask?.(item.id))"
+    :progress="reprocessTask?.(item.id)?.progress"
+    :progress-label="reprocessTask?.(item.id)?.label"
+    :error="videoError?.(item.id)"
+    @preview="emit('preview', item)" @edit-audio="emit('editAudio', item)" @clear-error="emit('clearError', item.id)"
   >
     <div v-if="region === 'common'" class="flex flex-wrap items-center justify-between gap-1">
       <label class="flex min-h-6 cursor-pointer items-center gap-1.5" :class="shared ? 'font-semibold text-primary-700 dark:text-primary-300' : 'muted text-xs'">

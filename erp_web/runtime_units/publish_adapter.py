@@ -199,7 +199,9 @@ class MercadoLibrePublishingAdapter:
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[str]:
+        del session
         return validate_mercadolibre_publish_payload(
             payload,
             config,
@@ -314,7 +316,9 @@ class OzonPublishingAdapter:
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[str]:
+        del session
         return validate_ozon_publish_payload(
             payload,
             config,
@@ -436,7 +440,7 @@ class YandexPublishingAdapter:
         context: "PreparedPublishContext",
         config: dict[str, Any],
     ) -> dict[str, Any]:
-        validate = validate_prepared_yandex_draft if context.validation_session is not None else validate_yandex_draft
+        validate = validate_prepared_yandex_draft if context.product_normalized else validate_yandex_draft
         result = validate(
             context.product, config, context.category_record,
             session=context.validation_session
@@ -449,7 +453,11 @@ class YandexPublishingAdapter:
         config: dict[str, Any],
     ) -> dict[str, Any]:
         return build_yandex_publish_payload(
-            context.product, config, context.category_record
+            context.product,
+            config,
+            context.category_record,
+            session=context.validation_session,
+            product_normalized=context.product_normalized,
         )
 
     def validate_payload(
@@ -458,11 +466,13 @@ class YandexPublishingAdapter:
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[str]:
         return validate_yandex_publish_payload(
             payload,
             config,
             allow_pending_images=allow_pending_images,
+            session=session,
         )
 
     def publish_payload(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:

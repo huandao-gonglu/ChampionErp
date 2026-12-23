@@ -9,8 +9,11 @@ from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from erp_web.context import get_context
+from erp_web.marketplace_registry import platform_title_limit
 from erp_web.product_model import (
     apply_copy_payload_to_draft,
+    build_sku_copy_facts,
+    evaluate_copy_coverage,
     normalize_draft_image_refs,
     normalize_list,
 )
@@ -155,7 +158,12 @@ def _resolve_target_draft_id(
     )
 
 
-def _copy_ready(draft: dict[str, Any]) -> bool:
+def _copy_ready(
+    draft: dict[str, Any],
+    *,
+    product: dict[str, Any] | None = None,
+    platform: str = "",
+) -> bool:
     status = text(draft.get("status")).lower()
     has_copy_marker = bool(
         draft.get("copy_generated_at")
@@ -164,9 +172,14 @@ def _copy_ready(draft: dict[str, Any]) -> bool:
         in {"ai", "deepseek", "openai", "fallback_ai"}
         or status in {"copy_ready", "images_ready", "ready_to_publish"}
     )
-    return has_copy_marker and bool(
-        text(draft.get("title")) and text(draft.get("description"))
+    if not (has_copy_marker and bool(text(draft.get("title")) and text(draft.get("description")))):
+        return False
+    coverage = evaluate_copy_coverage(
+        product,
+        draft,
+        platform=platform or text(draft.get("platform")),
     )
+    return not coverage["blocking"]
 
 
 def _prepare_copy(
@@ -187,20 +200,27 @@ def _prepare_copy(
         request.regenerate_copy
         and operation_key
         and text(projection.get("copy_operation_key")) == operation_key
-        and _copy_ready(projection)
+        and _copy_ready(projection, product=product, platform=platform)
     ):
         return
-    if _copy_ready(projection) and not request.regenerate_copy:
+    if _copy_ready(projection, product=product, platform=platform) and not request.regenerate_copy:
         return
     projected_product = product_with_target(product, platform, projection)
     source = product.get("source") if isinstance(product.get("source"), dict) else {}
     source_platform = text(source.get("source_platform")) or platform
+    target_language = text(target.get("language")) or text(projection.get("language"))
+    pre_sku_facts = build_sku_copy_facts(
+        projected_product,
+        projection,
+        platform=platform,
+        language=text(projection.get("language")) or target_language,
+    )
     try:
         response = copy_generator(
             projected_product,
             source_platform,
             platform,
-            text(target.get("language")),
+            target_language,
             "rewrite",
             app_config_loader(),
         )
@@ -235,23 +255,49 @@ def _prepare_copy(
             "DRAFT_COPY_RESULT_INVALID",
             "文案生成结果缺少完整标题或描述。",
         )
-    updated = deepcopy(draft)
-    apply_copy_payload_to_draft(
-        updated,
-        platform,
-        {
-            **copy_payload,
-            "title": title,
-            "description": description,
-            "language": text(response.get("language")) or text(target.get("language")),
-        },
-        operation_key=operation_key,
+    latest_draft, latest_product = load_draft(product_store, target_draft_id)
+    latest_target = select_target(latest_draft, platform=platform, site=text(target.get("site")))
+    updated = deepcopy(latest_draft)
+    expected_sku_facts = (
+        dict(response["input_sku_facts"])
+        if isinstance(response.get("input_sku_facts"), dict)
+        else pre_sku_facts
     )
+    resolved_language = text(response.get("language")) or target_language
+    try:
+        apply_copy_payload_to_draft(
+            updated,
+            platform,
+            {
+                **copy_payload,
+                "title": title,
+                "description": description,
+                "language": resolved_language,
+            },
+            product=latest_product,
+            operation_key=operation_key,
+            expected_sku_facts=expected_sku_facts,
+            title_limit=platform_title_limit(platform),
+        )
+    except ValueError as exc:
+        message = str(exc)
+        code = "DRAFT_COPY_FACTS_DRIFTED" if "变化" in message else "DRAFT_COPY_RESULT_INVALID"
+        raise BusinessCapabilityError(code, message, retryable=True) from exc
+    if resolved_language and isinstance(updated.get("target_sites"), list):
+        target_site_code = text(latest_target.get("site")).upper()
+        for site_row in updated["target_sites"]:
+            if (
+                isinstance(site_row, dict)
+                and text(site_row.get("platform")).lower() == platform
+                and text(site_row.get("site")).upper() == target_site_code
+            ):
+                site_row["language"] = resolved_language
+        latest_target = {**latest_target, "language": resolved_language}
     updated = invalidate_target_publish_preparation(
         product_store=product_store,
-        product=product,
+        product=latest_product,
         draft=updated,
-        target=target,
+        target=latest_target,
     )
     saved_result, error, _status = product_store.save_draft_content(updated)
     raise_store_error(

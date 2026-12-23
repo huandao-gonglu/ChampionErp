@@ -319,14 +319,21 @@ def test_ai_receiving_query_counts_only_two_active_rebinding_orders(fulfillment_
 
 @pytest.mark.parametrize('entry', ['direct', 'python'])
 def test_native_main_agent_reads_current_order_through_real_toolset(setup_purchase, tmp_path, entry):
+    from pydantic_ai.messages import UserPromptPart
+
     purchase, _, _, (order, _) = setup_purchase
     app = get_context()
     app._order_procurement = purchase.procurement
     instructions = []
+    prompts = []
     outputs = []
     @discovering_tools('order_detail_read')
     async def model(messages, info):
         instructions.append(info.instructions)
+        prompts.append("\n".join(
+            part.content if isinstance(part.content, str) else "\n".join(str(x) for x in part.content)
+            for message in messages for part in message.parts if isinstance(part, UserPromptPart)
+        ))
         outputs.extend(part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart) and part.tool_name != "search_tools")
         if len(instructions) == 1:
             if entry == 'direct':
@@ -339,7 +346,7 @@ def test_native_main_agent_reads_current_order_through_real_toolset(setup_purcha
     ui = chat_service(tmp_path, FunctionModel(stream_function=model), build_global_chat_toolset(app))
     chunks = []
     asyncio.run(ui.prepare_run(body('查看这笔订单', page_context={'page': 'orders', 'order_id': order.identity})).stream(chunks.append))
-    assert len(instructions) == 2 and order.identity in instructions[0]
+    assert len(instructions) == 2 and order.identity not in instructions[0] and order.identity in prompts[0]
     assert 'TOOL_OUTPUT_SCHEMA_INVALID' not in b''.join(chunks).decode()
     assert outputs and (outputs[-1]['data']['order']['order_id'] if entry == 'direct' else outputs[-1]) == order.order_id
 

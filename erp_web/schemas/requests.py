@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -29,8 +30,8 @@ class FieldRule:
 
     kind: str
     choices: frozenset[str] = field(default_factory=frozenset)
-    minimum: int | None = None
-    maximum: int | None = None
+    minimum: int | float | None = None
+    maximum: int | float | None = None
     allow_empty: bool = False
 
 
@@ -62,8 +63,12 @@ DRAFT_IMAGE_STRATEGY = FieldRule(
     "enum",
     choices=frozenset({"pool_only", "append", "replace_selected", "replace_all"}),
 )
-VIDEO_AUDIO_MODE = FieldRule("enum", choices=frozenset({"keep", "mute", "replace_bgm"}))
-VIDEO_REPROCESS_AUDIO_MODE = FieldRule("enum", choices=frozenset({"mute", "replace_bgm"}))
+VIDEO_AUDIO_MODE = FieldRule("enum", choices=frozenset({"keep", "mute", "replace_bgm", "mix_bgm"}))
+VIDEO_COMPOSE_AUDIO_MODE = FieldRule("enum", choices=frozenset({"mute", "replace_bgm"}))
+VIDEO_COMPOSE_ASPECT_RATIO = FieldRule("enum", choices=frozenset({"1:1", "9:16", "16:9"}))
+VIDEO_COMPOSE_TRANSITION = FieldRule("enum", choices=frozenset({"fade", "slideleft", "wipeleft", "none"}))
+VIDEO_COMPOSE_MOTION = FieldRule("enum", choices=frozenset({"ken_burns", "zoom_in", "static"}))
+VIDEO_COMPOSE_FIT_MODE = FieldRule("enum", choices=frozenset({"blur_fill", "white_pad", "cover"}))
 
 
 # 这些字段跨多个端点共享相同 JSON 形状。只在调用方实际传入字段时校验，
@@ -463,8 +468,32 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         fields={"source_url": STRING, "audio_mode": VIDEO_AUDIO_MODE, "bgm_id": STRING},
     ),
     "/api/video-pool/reprocess": _contract(
-        required=("product_id", "video_id", "audio_mode"),
-        fields={"video_id": STRING, "audio_mode": VIDEO_REPROCESS_AUDIO_MODE, "bgm_id": STRING},
+        required=("product_id", "video_id"),
+        fields={
+            "video_id": STRING,
+            "audio_mode": VIDEO_AUDIO_MODE,
+            "bgm_id": STRING,
+            "segments": ARRAY,
+            "masks": ARRAY,
+            "crop": OBJECT,
+            "subtitles": ARRAY,
+        },
+    ),
+    "/api/video-pool/compose-images": _contract(
+        required=("product_id", "image_ids"),
+        fields={
+            "image_ids": STRING_ARRAY,
+            "aspect_ratio": VIDEO_COMPOSE_ASPECT_RATIO,
+            "seconds_per_image": FieldRule("number", minimum=1.5, maximum=8.0),
+            "transition": VIDEO_COMPOSE_TRANSITION,
+            "motion": VIDEO_COMPOSE_MOTION,
+            "fit_mode": VIDEO_COMPOSE_FIT_MODE,
+            "audio_mode": VIDEO_COMPOSE_AUDIO_MODE,
+            "bgm_id": STRING,
+            "title_overlay": FieldRule("string", allow_empty=True),
+            "subtitles": ARRAY,
+            "filename": FieldRule("string", allow_empty=True),
+        },
     ),
     "/api/video-pool/remove": _contract(required=("product_id", "video_id"), fields={"video_id": STRING}),
     "/api/video-bgm/upload": RequestContract(fields={"filename": STRING}, required=("filename",)),
@@ -702,6 +731,33 @@ def _normalize_integer(field_name: str, value: Any, rule: FieldRule) -> int:
     return normalized
 
 
+def _normalize_number(field_name: str, value: Any, rule: FieldRule) -> float:
+    if isinstance(value, bool):
+        raise _type_error(field_name, "数字")
+    if isinstance(value, (int, float)):
+        normalized = float(value)
+    elif isinstance(value, str):
+        try:
+            normalized = float(value.strip())
+        except ValueError as exc:
+            raise _type_error(field_name, "数字") from exc
+    else:
+        raise _type_error(field_name, "数字")
+    if not math.isfinite(normalized):
+        raise _type_error(field_name, "有效数字")
+    if rule.minimum is not None and normalized < rule.minimum:
+        raise RequestValidationError(
+            f"{field_name} 不能小于 {rule.minimum}",
+            error_code="INVALID_FIELD_VALUE",
+        )
+    if rule.maximum is not None and normalized > rule.maximum:
+        raise RequestValidationError(
+            f"{field_name} 不能大于 {rule.maximum}",
+            error_code="INVALID_FIELD_VALUE",
+        )
+    return normalized
+
+
 def _normalize_boolean(field_name: str, value: Any) -> bool:
     if isinstance(value, bool):
         return value
@@ -750,6 +806,8 @@ def _normalize_field(field_name: str, value: Any, rule: FieldRule) -> Any:
         return value
     if rule.kind == "integer":
         return _normalize_integer(field_name, value, rule)
+    if rule.kind == "number":
+        return _normalize_number(field_name, value, rule)
     if rule.kind == "boolean":
         return _normalize_boolean(field_name, value)
     if rule.kind == "enum":

@@ -48,6 +48,7 @@ class PreparedPublishContext:
     )
 
     validation_session: PublishValidationSession | None = field(default=None, repr=False, compare=False)
+    product_normalized: bool = field(default=False, repr=False, compare=False)
     #: 当次评估按 CategoryDefinition 身份缓存派生视图，避免多 SKU 重复投影。
     _definition_cache: dict[str, tuple[CategoryDefinition, Any]] = field(
         default_factory=dict, repr=False, compare=False,
@@ -57,7 +58,12 @@ class PreparedPublishContext:
     def category_id(self) -> str:
         return str(self.draft.get("category_id") or "").strip()
 
-    def with_product(self, product: dict[str, Any]) -> "PreparedPublishContext":
+    def with_product(
+        self,
+        product: dict[str, Any],
+        *,
+        product_normalized: bool | None = None,
+    ) -> "PreparedPublishContext":
         """复用同一次加载的定义，切换到更新后的商品/草稿视图。"""
 
         from .publish_helpers import _draft_for_platform
@@ -78,6 +84,11 @@ class PreparedPublishContext:
             definition_error=self.definition_error,
             category_currency_cache=self.category_currency_cache,
             validation_session=self.validation_session,
+            product_normalized=(
+                self.product_normalized
+                if product_normalized is None
+                else bool(product_normalized)
+            ),
             _definition_cache=self._definition_cache,
         )
 

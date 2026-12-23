@@ -218,3 +218,179 @@ def test_http_preview_and_submission_use_shared_validation_and_return_before_rem
     body["items"][0]["version"] = "stale"
     handle_change_batch(handler)
     assert output[-1][1] == 409
+
+
+def _setup_text_content_batch(count=6):
+    """构造支持 /offer-mappings/update 批量记录的 Yandex 测试环境。"""
+    service, remote, client = setup_batch(count)
+    text_writes = []
+    orig_request = client.request
+
+    def tracked_request(path, body=None, *, query=None, method="POST"):
+        if path.endswith("/offer-mappings/update"):
+            text_writes.append((path, body))
+            if getattr(remote, "text_error", None) is not None:
+                raise remote.text_error
+            if getattr(remote, "text_receipt", None) is not None:
+                return remote.text_receipt
+            return {"status": "OK", "results": []}
+        return orig_request(path, body, query=query, method=method)
+
+    client.request = tracked_request
+    return service, remote, client, text_writes
+
+
+def test_yandex_text_content_batch_binds_independent_titles_and_descriptions_without_overwrite(monkeypatch):
+    """纯文本 content 后台合批为每个 offerId 绑定各自独立的 title/description，绝不互相覆盖。"""
+    service, _, client, text_writes = _setup_text_content_batch(6)
+    assert "content" not in client.batch_limits
+    assert client.text_content_batch_limit == 100
+    monkeypatch.setattr(service.store, "text_content_batch_limit", 4)
+
+    rows = sorted(service.store.listings("yandex", "1:2"), key=lambda r: r.remote_id)
+    expected_payloads = {}
+    jobs = []
+    for index, row in enumerate(rows):
+        if index % 3 == 0:
+            changes = {"title": f"独立标题-{row.remote_id}"}
+        elif index % 3 == 1:
+            changes = {"description": f"独立描述-{row.remote_id}"}
+        else:
+            changes = {"title": f"独立标题-{row.remote_id}", "description": f"独立描述-{row.remote_id}"}
+        expected_payloads[row.remote_id] = changes
+        job = service.change({
+            "listing_id": row.id,
+            "version": row.version,
+            "operation": "content",
+            "scope_id": "",
+            "changes": changes,
+            "idempotency_key": f"text-batch-{row.remote_id}-{uuid4().hex[:8]}",
+        })["job"]
+        jobs.append(job)
+
+    runs = 0
+    while service.run_once():
+        runs += 1
+    assert runs == 2
+    assert [len(body["offerMappings"]) for _, body in text_writes] == [4, 2]
+
+    submitted = {}
+    for _, body in text_writes:
+        for entry in body["offerMappings"]:
+            offer = entry["offer"]
+            submitted[offer["offerId"]] = offer
+    assert set(submitted) == set(expected_payloads)
+    for sku, changes in expected_payloads.items():
+        offer = submitted[sku]
+        assert offer.get("name") == changes.get("title")
+        assert offer.get("description") == changes.get("description")
+
+    for job in jobs:
+        saved = service.store.job(job["id"])
+        assert saved["status"] == "waiting_confirmation"
+        assert saved["result"]["receipt"]["status"] == "OK"
+
+
+def test_yandex_text_content_batch_skips_version_conflict_and_attributes_errors_vs_innocent_neighbors():
+    """写前批量版本校验剔除漂移项；平台报错时仅报错 SKU 挂字段错误，无辜邻居标 YANDEX_BATCH_REJECTED。"""
+    from erp_web.marketplaces.yandex_http import YandexApiError
+
+    service, remote, _, text_writes = _setup_text_content_batch(4)
+    rows = sorted(service.store.listings("yandex", "1:2"), key=lambda r: r.remote_id)
+    jobs = {}
+    for row in rows:
+        jobs[row.remote_id] = service.change({
+            "listing_id": row.id,
+            "version": row.version,
+            "operation": "content",
+            "scope_id": "",
+            "changes": {"title": f"新标题-{row.remote_id}"},
+            "idempotency_key": f"err-attr-{row.remote_id}-{uuid4().hex[:8]}",
+        })["job"]
+
+    # sku-0 写前版本漂移 -> 剔出本次提交，其余 3 个合批提交。
+    remote.rows[0]["offer"]["name"] = "平台侧被别人改过"
+    # sku-2 直接触发平台字段错误，sku-1 与 sku-3 为同批无辜被拒收邻居。
+    remote.text_error = YandexApiError(
+        "YANDEX_BUSINESS_ERROR",
+        "offer-mappings/update 拒绝",
+        http_status=200,
+        errors=[
+            {
+                "offer_id": "sku-2",
+                "code": "INVALID_NAME",
+                "field": "name",
+                "message": "标题包含违禁词",
+                "severity": "error",
+            }
+        ],
+    )
+    assert service.run_once()
+    assert len(text_writes) == 1
+    sent_ids = [item["offer"]["offerId"] for item in text_writes[0][1]["offerMappings"]]
+    assert sent_ids == ["sku-1", "sku-2", "sku-3"]
+
+    j0 = service.store.job(jobs["sku-0"]["id"])
+    assert j0["status"] == "failed" and not j0["dispatched"] and "已变化" in j0["result"]["error"]
+
+    j2 = service.store.job(jobs["sku-2"]["id"])
+    assert j2["status"] == "failed"
+    assert j2["result"]["error_code"] == "INVALID_NAME"
+    assert "标题包含违禁词" in j2["result"]["error"]
+
+    for innocent in ("sku-1", "sku-3"):
+        ji = service.store.job(jobs[innocent]["id"])
+        assert ji["status"] == "failed"
+        assert ji["result"]["error_code"] == "YANDEX_BATCH_REJECTED"
+        assert ji["result"]["batch_rejected_by_offer_ids"] == ["sku-2"]
+        assert "标题包含违禁词" not in ji["result"]["error"]
+
+
+def test_yandex_picture_content_stays_on_single_sku_secondary_verification_path(monkeypatch):
+    """图片修改不进入纯文本合批，保持现有单件图片二次校验路径，且 write_text_content_batch 拒绝图片字段。"""
+    service, _, client, text_writes = _setup_text_content_batch(3)
+    rows = sorted(service.store.listings("yandex", "1:2"), key=lambda r: r.remote_id)
+    single_writes = []
+
+    monkeypatch.setattr(service.images, "validate", lambda listing, pics: None)
+    monkeypatch.setattr(service.images, "prepare", lambda listing, pics, adapter: pics)
+    orig_write = client.write
+
+    def tracked_write(listing, op, scope, changes):
+        single_writes.append((listing.remote_id, op, changes))
+        return {"status": "OK"}
+
+    client.write = tracked_write
+
+    # 队列顺序：sku-0（纯文本）、sku-1（含 pictures）、sku-2（纯文本）
+    j0 = service.change({
+        "listing_id": rows[0].id, "version": rows[0].version, "operation": "content", "scope_id": "",
+        "changes": {"title": "纯文本-0"}, "idempotency_key": f"mix-0-{uuid4().hex[:8]}",
+    })["job"]
+    j1 = service.change({
+        "listing_id": rows[1].id, "version": rows[1].version, "operation": "content", "scope_id": "",
+        "changes": {"pictures": [{"asset_id": "asset-1", "fingerprint": "a" * 64}]}, "idempotency_key": f"mix-1-{uuid4().hex[:8]}",
+    })["job"]
+    j2 = service.change({
+        "listing_id": rows[2].id, "version": rows[2].version, "operation": "content", "scope_id": "",
+        "changes": {"description": "纯文本描述-2"}, "idempotency_key": f"mix-2-{uuid4().hex[:8]}",
+    })["job"]
+
+    # 第 1 次 run_once 仅合批 sku-0 与 sku-2，跳过图片任务 sku-1。
+    assert service.run_once()
+    assert len(text_writes) == 1
+    assert [item["offer"]["offerId"] for item in text_writes[0][1]["offerMappings"]] == ["sku-0", "sku-2"]
+    assert single_writes == []
+    assert service.store.job(j1["id"])["status"] == "queued"
+
+    # 第 2 次 run_once 单独执行图片任务 sku-1，走单件路径。
+    assert service.run_once()
+    assert len(single_writes) == 1 and single_writes[0][0] == "sku-1"
+    assert service.store.job(j0["id"])["status"] == "waiting_confirmation"
+    assert service.store.job(j1["id"])["status"] == "waiting_confirmation"
+    assert service.store.job(j2["id"])["status"] == "waiting_confirmation"
+
+    # 防御契约：直接传 pictures 给 write_text_content_batch 必须拒绝。
+    with pytest.raises(ValueError, match="仅允许独立 title/description"):
+        client.write_text_content_batch([(rows[1], {"pictures": ["https://example.com/p1.jpg"]})])
+    del orig_write

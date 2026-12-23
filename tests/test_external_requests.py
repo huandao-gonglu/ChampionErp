@@ -1026,3 +1026,111 @@ def test_low_quota_pacing_spaces_next_requests_until_reset():
     with pytest.raises(ExternalRequestBlocked) as err:
         request(manager, replace(yandex_ctx, deadline_at=time.time() + 0.3), lambda *a, **k: Response())
     assert err.value.code == "EXTERNAL_REQUEST_DEADLINE"
+
+
+def test_ai_external_request_budget_100_101_propagates_structured_details_and_codemode_summary():
+    from pydantic_ai.messages import ToolReturnPart
+    from erp_web.runtime_units.online_product_capabilities import _call
+    from erp_web.services.ai_model_context_projection import _script_result_with_failures
+    from erp_web.services.capability_errors import BusinessCapabilityError
+
+    manager = get_context().external_requests
+    with request_operation(
+        "ai_tool:online_batch",
+        operation_id="ai-budget-100",
+        trigger="agent_tool",
+        max_operation_requests=100,
+    ):
+        for i in range(100):
+            ctx = context(
+                operation_id="ai-budget-100",
+                interface=f"/v2/ep/{i}",
+                max_operation_requests=100,
+            )
+            request(manager, ctx, lambda *a, **k: Response()).close()
+
+        # 第 101 次本地拒绝，保留精确结构化诊断字段。
+        with pytest.raises(ExternalRequestBlocked) as blocked:
+            request(
+                manager,
+                context(
+                    operation_id="ai-budget-100",
+                    interface="/v2/ep/101",
+                    max_operation_requests=100,
+                ),
+                lambda *a, **k: pytest.fail("第 101 次请求不得外发"),
+            )
+
+    exc = blocked.value
+    assert exc.code == "AI_EXTERNAL_REQUEST_BUDGET"
+    assert exc.details["scope"] == "operation"
+    assert exc.details["bucket"] == "default"
+    assert exc.details["used"] == 100
+    assert exc.details["limit"] == 100
+    assert exc.details["remaining"] == 0
+    assert exc.details["local_rejection"] is True
+    assert exc.details["recovery"] == "new_task_budget"
+
+    # online_product_capabilities._call 透传 AI_EXTERNAL_REQUEST_BUDGET 与白名单 details，不吞为 ONLINE_PLATFORM_ERROR。
+    with pytest.raises(BusinessCapabilityError) as cap_err:
+        _call(lambda: (_ for _ in ()).throw(exc))
+    assert cap_err.value.code == "AI_EXTERNAL_REQUEST_BUDGET"
+    assert cap_err.value.details == {
+        "scope": "operation",
+        "bucket": "default",
+        "used": 100,
+        "limit": 100,
+        "remaining": 0,
+        "local_rejection": True,
+        "definitively_rejected": True,
+        "http_status": 0,
+        "recovery": "new_task_budget",
+    }
+
+    # 明确区分平台 429 / 凭据阻断 / 超时 / 结果未知
+    rate_exc = ExternalRequestBlocked(
+        RequestFailure("YANDEX_RATE_LIMITED", "Yandex 接口被限流", "account", resume_at=1234.0, status=429)
+    )
+    with pytest.raises(BusinessCapabilityError) as rate_cap:
+        _call(lambda: (_ for _ in ()).throw(rate_exc))
+    assert rate_cap.value.code == "YANDEX_RATE_LIMITED"
+    assert rate_cap.value.details["recovery"] == "wait_cooldown"
+
+    auth_exc = ExternalRequestBlocked(
+        RequestFailure("OZON_ACCOUNT_DISABLED", "Ozon 凭据失效", "account", status=403)
+    )
+    with pytest.raises(BusinessCapabilityError) as auth_cap:
+        _call(lambda: (_ for _ in ()).throw(auth_exc))
+    assert auth_cap.value.code == "OZON_ACCOUNT_DISABLED"
+    assert auth_cap.value.details["recovery"] == "check_authorization"
+
+    # CodeMode 失败摘要保留 recovery / used / limit / remaining
+    part = ToolReturnPart(
+        tool_name="run_code",
+        tool_call_id="tc-budget",
+        content={"done": 0},
+        metadata={
+            "code_mode": True,
+            "tool_returns": {
+                "c1": {
+                    "tool_name": "online_products_read",
+                    "content": {
+                        "ok": False,
+                        "error": {
+                            "code": "AI_EXTERNAL_REQUEST_BUDGET",
+                            "message": str(cap_err.value),
+                            "details": dict(cap_err.value.details or {}),
+                        },
+                    },
+                }
+            },
+        },
+    )
+    projected = _script_result_with_failures(part)
+    sample = projected["failure_samples"][0]
+    assert sample["code"] == "AI_EXTERNAL_REQUEST_BUDGET"
+    assert sample["details"]["recovery"] == "new_task_budget"
+    assert sample["details"]["used"] == 100
+    assert sample["details"]["limit"] == 100
+    assert sample["details"]["remaining"] == 0
+    assert sample["details"]["local_rejection"] is True

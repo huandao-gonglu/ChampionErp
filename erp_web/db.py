@@ -35,6 +35,8 @@ from erp_web.product_model.sku_model import (
 )
 from erp_web.product_model.source_facts import migrate_source_facts, invalidate_source_changes
 from erp_web.marketplace_registry import PLATFORMS, marketplace_site
+from erp_web.product_model.copy_coverage import evaluate_copy_coverage
+from erp_web.product_model.draft_progress import draft_progress_facts_from_raw
 from erp_web.product_model.merge_model import (
     normalize_platform_draft,
     normalize_product_model,
@@ -651,7 +653,7 @@ _DRAFT_COLUMN_FIELDS = {
     "list_summary_json",
 }
 
-_DRAFT_LIST_SUMMARY_VERSION = 1
+_DRAFT_LIST_SUMMARY_VERSION = 2
 _PROCESSED_IMAGE_ORIGINS = (
     "ai_translated",
     "ai_generated",
@@ -735,6 +737,7 @@ def build_draft_list_summary(
     primary_platform: str = "",
     primary_site: str = "",
     raw_status: str = "",
+    product: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """从草稿内容构建轻量列表投影摘要（~0.5–1 KB，不含完整 sku_items 核价/属性明细）。"""
     data = _dict(draft)
@@ -841,6 +844,8 @@ def build_draft_list_summary(
             precheck_timestamps.append(top_ts)
     precheck_checked_at = max(precheck_timestamps) if precheck_timestamps else ""
 
+    copy_cov = evaluate_copy_coverage(product, data, platform=platform_default)
+
     return {
         "v": _DRAFT_LIST_SUMMARY_VERSION,
         "source_product_id": str(data.get("source_product_id") or "").strip(),
@@ -848,6 +853,9 @@ def build_draft_list_summary(
         "has_description": bool(str(data.get("description") or "").strip()),
         "copy_generated_at": str(data.get("copy_generated_at") or data.get("copyGeneratedAt") or "").strip(),
         "copy_source": str(data.get("copy_source") or data.get("copySource") or "").strip(),
+        "copy_coverage_status": str(copy_cov.get("status") or ""),
+        "copy_coverage_blocking": bool(copy_cov.get("blocking")),
+        "copy_coverage_summary": str(copy_cov.get("summary") or ""),
         "image_count": len(images),
         "image_asset_ids": _extract_image_asset_ids(images),
         "image_preparation_mode": str(image_prep.get("mode") or "").strip(),
@@ -865,6 +873,7 @@ def _draft_list_summary_json(
     primary_platform: str = "",
     primary_site: str = "",
     raw_status: str = "",
+    product: dict[str, Any] | None = None,
 ) -> str:
     return json_dumps(
         build_draft_list_summary(
@@ -872,6 +881,7 @@ def _draft_list_summary_json(
             primary_platform=primary_platform,
             primary_site=primary_site,
             raw_status=raw_status,
+            product=product,
         )
     )
 
@@ -1318,7 +1328,7 @@ class ErpDatabase:
         self._upsert_media(conn, product_id, product, now)
         if previous is not None:
             for record in conn.execute(
-                "SELECT draft_id, platform, site, status, draft_json FROM platform_drafts WHERE product_id = ?",
+                "SELECT draft_id, platform, site, status, draft_json, list_summary_json FROM platform_drafts WHERE product_id = ?",
                 (product_id,),
             ).fetchall():
                 before = json_loads(record["draft_json"], {})
@@ -1328,16 +1338,23 @@ class ErpDatabase:
                     before,
                     copy_if_unchanged=False,
                 )
+                summary_json = _draft_list_summary_json(
+                    after,
+                    primary_platform=str(record["platform"] or ""),
+                    primary_site=str(record["site"] or ""),
+                    raw_status=str(record["status"] or ""),
+                    product=stored_product,
+                )
                 if after is not before and after != before:
-                    summary_json = _draft_list_summary_json(
-                        after,
-                        primary_platform=str(record["platform"] or ""),
-                        primary_site=str(record["site"] or ""),
-                        raw_status=str(record["status"] or ""),
-                    )
                     conn.execute(
                         "UPDATE platform_drafts SET draft_json = ?, list_summary_json = ?, updated_at = ? WHERE draft_id = ?",
                         (json_dumps(after), summary_json, now, record["draft_id"]),
+                    )
+                elif summary_json != str(record["list_summary_json"] or ""):
+                    # 商品 SKU 规格/组合变动令文案覆盖投影变化时，同步刷新 list_summary_json 而不改 draft.updated_at。
+                    conn.execute(
+                        "UPDATE platform_drafts SET list_summary_json = ? WHERE draft_id = ?",
+                        (summary_json, record["draft_id"]),
                     )
         return product_id
 
@@ -1402,6 +1419,7 @@ class ErpDatabase:
                 primary_platform=platform,
                 primary_site=site,
                 raw_status=status_val,
+                product=product,
             )
             conn.execute(
                 """
@@ -1533,8 +1551,14 @@ class ErpDatabase:
                 if any(references_video(json_loads(item[0], {}), remove_id) for item in rows):
                     raise ValueError("视频仍被草稿引用，请先移出草稿并保存")
                 pool = [item for item in pool if item["id"] != remove_id]
-            elif asset and not any(item["id"] == asset["id"] for item in pool):
-                pool.append(asset)
+            elif asset:
+                existing = next((item for item in pool if item["id"] == asset["id"]), None)
+                if existing is None:
+                    pool.append(asset)
+                elif asset.get("source_url") and not existing.get("source_url"):
+                    existing["source_url"] = asset["source_url"]
+                else:
+                    return {"video_pool": pool, "updated_at": updated_at}
             else:
                 return {"video_pool": pool, "updated_at": updated_at}
             updated_at = utc_now()
@@ -1903,7 +1927,7 @@ class ErpDatabase:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             stored = conn.execute(
-                "SELECT platform, site, status, draft_json FROM platform_drafts WHERE draft_id = ?",
+                "SELECT product_id, platform, site, status, draft_json FROM platform_drafts WHERE draft_id = ?",
                 (draft_id,),
             ).fetchone()
             if not stored:
@@ -1937,11 +1961,17 @@ class ErpDatabase:
                 }:
                     raise ValueError("SKU 已有未确认的发布操作，必须先确认远端结果")
             row.setdefault("publications", {})[target_key] = publication
+            product_row = conn.execute(
+                "SELECT json_extract(product_json, '$.sku_items') AS sku_items_json FROM products WHERE product_id = ?",
+                (str(stored["product_id"] or ""),),
+            ).fetchone()
+            sku_items = _list(json_loads(product_row["sku_items_json"], [])) if product_row else []
             summary_json = _draft_list_summary_json(
                 draft,
                 primary_platform=str(stored["platform"] or ""),
                 primary_site=str(stored["site"] or ""),
                 raw_status=str(stored["status"] or ""),
+                product={"product_id": str(stored["product_id"] or ""), "sku_items": sku_items},
             )
             conn.execute(
                 "UPDATE platform_drafts SET draft_json = ?, list_summary_json = ?, updated_at = ? WHERE draft_id = ?",
@@ -2079,6 +2109,7 @@ class ErpDatabase:
                 primary_platform=platform,
                 primary_site=site,
                 raw_status=status_val,
+                product={"product_id": product_id, "sku_items": product_sku_items},
             )
             conn.execute(
                 """
@@ -2165,6 +2196,7 @@ class ErpDatabase:
                 primary_platform=platform,
                 primary_site=site,
                 raw_status=status_val,
+                product={"product_id": product_id, "sku_items": product_sku_items},
             )
             cursor = conn.execute(
                 """
@@ -2663,7 +2695,13 @@ class ErpDatabase:
         }
         placeholders = ",".join("?" for _ in meta_by_id)
         raw_records = conn.execute(
-            f"SELECT draft_id, draft_json FROM platform_drafts WHERE draft_id IN ({placeholders})",
+            f"""
+            SELECT d.draft_id, d.product_id, d.draft_json,
+                   json_extract(p.product_json, '$.sku_items') AS sku_items_json
+            FROM platform_drafts d
+            LEFT JOIN products p ON p.product_id = d.product_id
+            WHERE d.draft_id IN ({placeholders})
+            """,
             tuple(meta_by_id.keys()),
         ).fetchall()
         summaries: dict[str, dict[str, Any]] = {}
@@ -2672,11 +2710,13 @@ class ErpDatabase:
             draft_id = str(record["draft_id"] or "")
             platform, site, raw_status = meta_by_id[draft_id]
             draft_obj = json_loads(record["draft_json"], {})
+            sku_items = _list(json_loads(record["sku_items_json"], []))
             summary = build_draft_list_summary(
                 draft_obj,
                 primary_platform=platform,
                 primary_site=site,
                 raw_status=raw_status,
+                product={"product_id": str(record["product_id"] or ""), "sku_items": sku_items},
             )
             summaries[draft_id] = summary
             updates.append((json_dumps(summary), draft_id))
@@ -2858,6 +2898,9 @@ class ErpDatabase:
                     "has_description": bool(summary.get("has_description")),
                     "copy_generated_at": str(summary.get("copy_generated_at") or ""),
                     "copy_source": str(summary.get("copy_source") or ""),
+                    "copy_coverage_status": str(summary.get("copy_coverage_status") or ""),
+                    "copy_coverage_blocking": bool(summary.get("copy_coverage_blocking")),
+                    "copy_coverage_summary": str(summary.get("copy_coverage_summary") or ""),
                     "image_count": int(summary.get("image_count") or 0),
                     "processed_image_count": processed_image_count,
                     "image_preparation_mode": str(summary.get("image_preparation_mode") or ""),
@@ -3030,6 +3073,13 @@ class ErpDatabase:
             ),
             "product_file_path": f"sqlite://products/{row['product_id']}",
             "_processed_image_count": processed_image_count,
+            "_progress_facts": draft_progress_facts_from_raw(
+                draft,
+                primary_platform=str(row["platform"] or ""),
+                primary_site=str(row["site"] or ""),
+                processed_image_count=processed_image_count,
+                product=_dict(product),
+            ),
             "raw": draft,
         }
 

@@ -25,6 +25,16 @@ from .package_facts import (
     sku_missing_unresolvable_package,
     sku_package_states,
 )
+from .copy_coverage import (
+    COPY_BASIS_VERSION,
+    PER_SKU_TITLE_PLATFORMS,
+    build_copy_basis,
+    build_sku_copy_facts,
+    effective_sku_title_entries,
+    evaluate_copy_coverage,
+    normalize_copy_basis,
+    validate_generated_sku_titles,
+)
 from .defaults import (
     default_collect_diagnostics,
     default_draft,
@@ -80,14 +90,18 @@ from .platform_sku import (
 from .sku_model import compact_persisted_exchange_rates
 
 __all__ = [
+    "COPY_BASIS_VERSION",
     "IMAGE_ORIGINS",
     "IMAGE_USAGES",
+    "PER_SKU_TITLE_PLATFORMS",
     "PLATFORMS",
     "SOURCE_IMAGE_ORIGINS",
     "apply_category_target_updates",
     "apply_category_selection",
     "apply_copy_payload_to_draft",
+    "build_copy_basis",
     "build_forbidden_categories_map",
+    "build_sku_copy_facts",
     "canonicalize_mercadolibre_siteless_user_product_id",
     "compact_persisted_exchange_rates",
     "compute_draft_progress",
@@ -104,6 +118,8 @@ __all__ = [
     "draft_image_refs_from_pool",
     "draft_has_remote_listing",
     "draft_progress_facts_from_raw",
+    "effective_sku_title_entries",
+    "evaluate_copy_coverage",
     "image_pool_refs",
     "merge_source_partial_result",
     "mercadolibre_sales_condition_basis",
@@ -111,6 +127,7 @@ __all__ = [
     "mercadolibre_publication_from_response",
     "mercadolibre_publication_has_failures",
     "normalize_category_block",
+    "normalize_copy_basis",
     "normalize_draft_image_ref",
     "normalize_draft_image_refs",
     "normalize_draft_image_role",
@@ -139,6 +156,7 @@ __all__ = [
     "text_or_empty",
     "unresolved_required_category_attributes",
     "validate_category_precheck",
+    "validate_generated_sku_titles",
     "validate_platform_draft_root_fields",
     "validate_product_root_fields",
 ]

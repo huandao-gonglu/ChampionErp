@@ -56,6 +56,7 @@ class PublishingAdapter(Protocol):
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[Any]:
         ...
 
@@ -1209,20 +1210,17 @@ class PublishingBus:
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[Any]:
-        if allow_pending_images:
-            try:
-                return list(
-                    adapter.validate_payload(
-                        payload,
-                        config,
-                        allow_pending_images=True,
-                    )
-                    or []
-                )
-            except TypeError:
-                pass
-        return list(adapter.validate_payload(payload, config) or [])
+        return list(
+            adapter.validate_payload(
+                payload,
+                config,
+                allow_pending_images=allow_pending_images,
+                session=session,
+            )
+            or []
+        )
 
     @staticmethod
     def _format_payload_errors(errors: list[Any]) -> str:

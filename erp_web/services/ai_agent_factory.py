@@ -775,13 +775,12 @@ class AiAgentFactory:
                 "TOOL_APPROVAL_REQUIRED", "当前 focused Agent 不提供人工审批入口。"
             )
 
-        def run_instructions(ctx: RunContext[AiAgentDependencies]) -> str:
-            # 业务要求与动态额度是同一组指令；统一交给原生 instructions 编码。
-            # 部分兼容服务只保留最后一条 system 消息，拆开发送会丢失业务约束。
-            # 脚本异常回执改在 project_model_request 附加到尾部 RetryPromptPart，避免动态改写系统前缀击穿缓存。
+        def run_dynamic_instructions(ctx: RunContext[AiAgentDependencies]) -> str | None:
+            # 静态业务规则以字面量指令段前置（dynamic=False），本函数仅提供会话级动态背景与预算提示，
+            # 避免每轮页面切换或工具发现改写系统前缀。脚本异常回执与页面背景在 project_model_request 投影。
             support = ctx.deps.tool_runtime.run_support
             background = support.context_instructions() if support is not None else ""
-            return "\n\n".join(filter(None, (instructions, background, agent_budget_instructions(ctx))))
+            return "\n\n".join(filter(None, (background, agent_budget_instructions(ctx)))) or None
 
         allow_text_output = profile.output_type is str or str in get_args(profile.output_type)
         configured_window, window_resolved = resolve_model_context_window(
@@ -802,7 +801,7 @@ class AiAgentFactory:
         agent: Agent[AiAgentDependencies, OutputT] = Agent(
             model_override or binding.model,
             output_type=profile.output_type,
-            instructions=run_instructions,
+            instructions=[instructions, run_dynamic_instructions] if instructions else run_dynamic_instructions,
             deps_type=AiAgentDependencies,
             model_settings=self._bounded_model_settings(
                 binding.model_settings,

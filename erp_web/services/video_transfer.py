@@ -74,6 +74,21 @@ def check_archive_videos(products: list[dict], zf: ZipFile, total: list[int], li
     return checked
 
 
+def restored_video_asset(base_asset: dict, raw_item: dict, source: dict | None) -> dict:
+    """基于探测结果构造入库元数据，仅当来源链接仍属于当前商品源视频时保留关联。"""
+    asset = dict(base_asset)
+    raw_url = str(raw_item.get("source_url") or "").strip() if isinstance(raw_item, dict) else ""
+    if raw_url and isinstance(source, dict):
+        known = {
+            str(entry.get("url") or "").strip()
+            for entry in (source.get("source_videos") or [])
+            if isinstance(entry, dict)
+        }
+        if raw_url in known:
+            asset["source_url"] = raw_url
+    return asset
+
+
 def restore_archive_videos(app_dir: Path, checked: dict) -> None:
     if not checked:
         return

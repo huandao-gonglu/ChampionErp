@@ -242,9 +242,9 @@ def test_campaign_403_forbidden_is_not_scope_error(harness) -> None:
     assert "不属于当前 API-Key 所在柜台" in message
     assert "Campaign ID" in message and "Business ID" in message
     assert "权限不足" not in message
-    # HTTPError 响应体中的平台 errors[] 必须被保留。
+    # HTTPError 响应体中的平台 errors[] 必须被保留并统一规范化。
     assert exc_info.value.errors == [
-        {"code": "FORBIDDEN", "message": "Access denied"}
+        {"code": "FORBIDDEN", "message": "Access denied", "severity": "error"}
     ]
     assert exc_info.value.details.get("next_action")
     assert API_TOKEN not in message
@@ -1378,3 +1378,129 @@ def test_offer_cards_read_preserves_content_warnings(monkeypatch):
     assert request.get_header('Api-key') == API_TOKEN
     assert harness.body(request) == {'offerIds': ['SKU-1']}
     assert harness.query(request) == {}
+
+
+def test_business_error_extracts_results_offer_errors_and_comments(monkeypatch):
+    from erp_web.runtime_units.publish_yandex import map_yandex_publish_error
+
+    harness = _YandexHarness()
+    harness.install(monkeypatch)
+    harness.route(
+        "POST /v2/businesses/216920295/offer-mappings/update",
+        {
+            "status": "ERROR",
+            "results": [
+                {
+                    "offerId": "SKU-1",
+                    "errors": [
+                        {
+                            "message": "Invalid parameter value",
+                            "comment": "Parameter 73979751 must be a valid shoe size",
+                        }
+                    ],
+                },
+                {
+                    "offerId": "SKU-2",
+                    "errors": [
+                        {
+                            "message": "Invalid description",
+                            "comment": "Description exceeds allowed limit",
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+
+    with pytest.raises(yandex_http.YandexApiError) as exc_info:
+        yandex_http.request_yandex_json(
+            "POST",
+            "/v2/businesses/216920295/offer-mappings/update",
+            API_TOKEN,
+            {"offerMappings": []},
+        )
+
+    err = exc_info.value
+    assert "Yandex 返回业务错误" not in str(err)
+    assert "Invalid parameter value" in str(err)
+    assert "Parameter 73979751 must be a valid shoe size" in str(err)
+    assert len(err.errors) == 2
+
+    mapped_sku2 = map_yandex_publish_error(err, offer_id="SKU-2")
+    assert "Invalid description" in mapped_sku2["summary"]
+    assert "Description exceeds allowed limit" in mapped_sku2["summary"]
+    assert "73979751" not in mapped_sku2["summary"]
+
+    # 规范化字段：SKU-1 保留 parameter_id、field=parameterValues.<id>、offer_id、severity
+    sku1_row = next(row for row in err.errors if row.get("offer_id") == "SKU-1")
+    assert sku1_row["parameter_id"] == "73979751"
+    assert sku1_row["field"] == "parameterValues.73979751"
+    assert sku1_row["severity"] == "error"
+
+    mapped_sku1 = map_yandex_publish_error(err, offer_id="SKU-1")
+    assert "parameterValues.73979751" in mapped_sku1["field_errors"]
+    assert "Invalid description" not in mapped_sku1["summary"]
+
+    # 无辜同批 SKU-3 禁止 fallback 到 all_rows，映射为 YANDEX_BATCH_REJECTED
+    mapped_sku3 = map_yandex_publish_error(err, offer_id="SKU-3")
+    assert mapped_sku3["error_code"] == "YANDEX_BATCH_REJECTED"
+    assert mapped_sku3["batch_rejected_by_offer_ids"] == ["SKU-1", "SKU-2"]
+    assert "73979751" not in mapped_sku3["summary"]
+    assert "Invalid description" not in mapped_sku3["summary"]
+    assert "SKU-1" in mapped_sku3["summary"] and "SKU-2" in mapped_sku3["summary"]
+    assert mapped_sku3["raw"] == ""
+
+
+def test_http_200_business_error_masks_token_before_truncation_and_omits_raw_body(monkeypatch):
+    harness = _YandexHarness()
+    harness.install(monkeypatch)
+    long_leak = ("x" * 390) + API_TOKEN + ("y" * 80)
+    harness.route(
+        "POST /v2/businesses/216920295/offer-mappings/update",
+        {
+            "status": "ERROR",
+            "results": [
+                {
+                    "offerId": "SKU-MASK",
+                    "errors": [
+                        {
+                            "type": "INVALID_PARAMETER",
+                            "message": long_leak,
+                            "comment": f"token={API_TOKEN} parameterId=12345",
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+
+    with pytest.raises(yandex_http.YandexApiError) as exc_info:
+        yandex_http.request_yandex_json(
+            "POST",
+            "/v2/businesses/216920295/offer-mappings/update",
+            API_TOKEN,
+            {"offerMappings": []},
+        )
+    err = exc_info.value
+    assert API_TOKEN not in str(err)
+    assert API_TOKEN not in json.dumps(err.errors, ensure_ascii=False)
+    assert err.errors[0]["type"] == "INVALID_PARAMETER"
+    assert err.errors[0]["code"] == "INVALID_PARAMETER"
+    assert err.errors[0]["parameter_id"] == "12345"
+    assert err.errors[0]["field"] == "parameterValues.12345"
+    assert "***" in err.errors[0]["comment"]
+
+    # 空 errors 的 HTTP 200 status=ERROR 不向模型倾倒未过滤 raw 响应体
+    harness.route(
+        "POST /v2/businesses/216920295/offer-mappings/update",
+        {"status": "ERROR", "secretEcho": API_TOKEN},
+    )
+    with pytest.raises(yandex_http.YandexApiError) as empty_exc:
+        yandex_http.request_yandex_json(
+            "POST",
+            "/v2/businesses/216920295/offer-mappings/update",
+            API_TOKEN,
+            {"offerMappings": []},
+        )
+    assert API_TOKEN not in str(empty_exc.value)
+    assert "secretEcho" not in str(empty_exc.value)

@@ -5,22 +5,35 @@ from __future__ import annotations
 import dataclasses
 import asyncio
 import json
+import logging
 import threading
+import time
 from typing import Any
 from collections.abc import Callable
 
 from pydantic_ai import CallToolsNode, ModelRequestNode, ModelRetry, RunContext, UserPromptNode
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, ModelResponse, RetryPromptPart, TextPart, ToolCallPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
 
 from pydantic_ai.models import ModelRequestContext
 
 from erp_web.stores.agent_call_store import AgentCallStore
-from erp_web.schemas.ai_page_context import page_context_instructions
 from erp_web.schemas.ai_sku_strategy import sku_strategy_instructions
 from erp_web.schemas.ai_approval import AiToolApprovalMode
+from erp_web.services.ai_model_context_projection import user_prompt_part_signature
 from erp_web.services.ai_run_cancellation import check_cancellation
 from erp_web.services.manual_ai_action import manual_action_with_progress, read_manual_ai_action
 from erp_web.services.operation_availability import operation_availability
+
+logger = logging.getLogger(__name__)
 
 
 def _inbox_input(row):
@@ -94,6 +107,8 @@ class AgentRunStorage:
         self.sku_strategy: dict[str, Any] | None = None
         self._strategy_locked = False
         self.immediate_context = []
+        self._user_prompt_entries: list[dict[str, Any]] = []
+        self._recorded_user_message_ids: set[str] = set()
         for message in history:
             metadata = message.metadata or {}
             if "user_message_id" in metadata:
@@ -104,6 +119,28 @@ class AgentRunStorage:
                 self.sku_strategy = metadata["sku_strategy"]
             if "immediate_context" in metadata:
                 self.immediate_context = metadata["immediate_context"]
+            self._record_user_prompt_metadata(message)
+
+    def _record_user_prompt_metadata(self, message: ModelMessage) -> None:
+        if not isinstance(message, ModelRequest):
+            return
+        user_parts = [part for part in message.parts if isinstance(part, UserPromptPart)]
+        if not user_parts:
+            return
+        metadata = dict(message.metadata or {})
+        msg_id = str(metadata.get("user_message_id") or "")
+        for part_index, part in enumerate(user_parts):
+            self._user_prompt_entries.append({
+                "user_message_id": msg_id,
+                "part_index": part_index,
+                "signature": user_prompt_part_signature(part),
+                "metadata": metadata,
+            })
+
+    def user_prompt_entries(self) -> list[dict[str, Any]]:
+        """返回按发送顺序记录的用户消息元数据，在原生合并前保留逐条关联。"""
+        with self.lock:
+            return list(self._user_prompt_entries)
 
     def resume_deferred(self, requests) -> None:
         self._strategy_locked = True
@@ -144,7 +181,6 @@ class AgentRunStorage:
         return "\n".join(filter(None, (
             background,
             action_context,
-            page_context_instructions(self.page_context),
             sku_strategy_instructions(self.sku_strategy),
             *other_model_limits,
         )))
@@ -245,6 +281,8 @@ class AgentRunStorage:
                 if self.desktop_connection:
                     # 历史只记该批输入允许引用来源；连接密钥留在服务端收件箱。
                     received[-1].metadata["desktop_input"] = True
+                for message in received:
+                    self._record_user_prompt_metadata(message)
                 ctx.enqueue(*received)
 
     def checkpoint_inputs(self, ctx: RunContext) -> None:
@@ -266,14 +304,26 @@ class AgentRunStorage:
                 "用户已提交更新。请先读取下一次模型请求中的新用户消息，再决定操作。"
             )
         if writing:
+            wait_started = time.perf_counter()
             with self.lock:
+                lock_wait_ms = round((time.perf_counter() - wait_started) * 1000.0, 2)
+                commit_started = time.perf_counter()
+                canonical = self.canonical(ctx)
                 self.version = self.store.commit(
                     self.conversation_id,
-                    self.canonical(ctx),
+                    canonical,
                     expected_version=self.version,
                     consumed_sequences=tuple(self.consumed),
                     replace_deferred=False,
                 )
+                commit_ms = round((time.perf_counter() - commit_started) * 1000.0, 2)
+            logger.info(
+                "agent_before_tool_timing conversation_id=%s writing=true message_count=%d lock_wait_ms=%.2f commit_ms=%.2f",
+                self.conversation_id,
+                len(canonical),
+                lock_wait_ms,
+                commit_ms,
+            )
 
     def execution(self, ctx: RunContext, arguments: dict[str, Any]) -> Any:
         base = ctx.deps.execution_context

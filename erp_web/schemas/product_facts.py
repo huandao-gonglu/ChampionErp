@@ -192,6 +192,9 @@ class DraftBundleSkuSaveResult(BaseModel):
     pricing_invalidated: bool
     active: bool
     selected: bool
+    copy_invalidated: bool = False
+    copy_coverage_summary: str = ""
+    invalidated_items: tuple[str, ...] = ()
 
 
 class DraftBundleSkuBatchItemResult(BaseModel):
@@ -220,6 +223,9 @@ class DraftBundleSkuBatchSaveResult(BaseModel):
     created_count: int = Field(ge=0)
     updated_count: int = Field(ge=0)
     items: list[DraftBundleSkuBatchItemResult]
+    copy_invalidated: bool = False
+    copy_coverage_summary: str = ""
+    invalidated_items: tuple[str, ...] = ()
 
 
 class DraftBundleSkuDeleteRequest(BaseModel):

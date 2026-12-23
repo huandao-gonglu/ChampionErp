@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from threading import Event
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 import math
 from uuid import uuid4
 
@@ -51,6 +51,7 @@ class RequestFailure:
     resume_at: float | None = None
     status: int = 0
     retryable: bool = False
+    details: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class QuotaPace:
 class ExternalRequestBlocked(PublishAdapterError):
     def __init__(self, failure: RequestFailure, *, sent: bool = False):
         unknown = failure.code == "EXTERNAL_WRITE_OUTCOME_UNKNOWN"
+        extra_details = dict(failure.details) if isinstance(failure.details, dict) else {}
         super().__init__(failure.code, failure.message, retryable=False, details={
             "http_status": failure.status,
             "scope": failure.scope,
@@ -72,6 +74,7 @@ class ExternalRequestBlocked(PublishAdapterError):
             "local_rejection": not sent,
             "definitively_rejected": not sent and not unknown,
             **({"outcome_unknown": True, "remote_write_dispatched": True} if unknown else {}),
+            **extra_details,
         })
 
 

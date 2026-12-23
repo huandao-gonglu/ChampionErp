@@ -78,7 +78,14 @@ class _FakeAdapter:
     def publish_payload(self, payload: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         return self.publish({}, "mercadolibre", {})
 
-    def validate_payload(self, payload: Any, config: dict[str, Any]) -> list[str]:
+    def validate_payload(
+        self,
+        payload: Any,
+        config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+        session: Any = None,
+    ) -> list[str]:
         return []
 
 

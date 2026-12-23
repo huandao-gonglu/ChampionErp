@@ -119,6 +119,7 @@ export {
   type BackendProductSource,
   type BackendMercadoLibreSiteToSell,
   type BackendDraftCategoryBlock,
+  type BackendCopyBasis,
   type BackendDraftTargetSite,
   type BackendPlatformDraft,
   type BackendProduct,

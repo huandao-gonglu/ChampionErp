@@ -257,6 +257,11 @@ def batch_generate_copy_for_products(
                 "language": result.get("language", item_language),
                 "source_platform": result.get("source_platform", source_platform),
                 "mode": result.get("mode", mode),
+                **(
+                    {"_input_sku_facts": dict(result["input_sku_facts"])}
+                    if isinstance(result.get("input_sku_facts"), dict)
+                    else {}
+                ),
             }
             saved = save_copy_result(product, result.get("target_market") or item_platform, copy_payload)
             draft = ((saved.get("drafts") or {}).get(item_platform) or {}) if isinstance(saved.get("drafts"), dict) else {}

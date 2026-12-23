@@ -9,6 +9,7 @@ from erp_web.services.forbidden_category_service import (
     forbidden_category_match,
     forbidden_category_reason,
 )
+from .copy_coverage import evaluate_copy_coverage
 
 _FORBIDDEN_BLOCK_CODES = frozenset(
     {"CATEGORY_FORBIDDEN", "CATEGORY_FORBIDDEN_NO_ALTERNATIVE"}
@@ -129,6 +130,7 @@ def draft_progress_facts_from_raw(
     primary_platform: str = "",
     primary_site: str = "",
     processed_image_count: int = 0,
+    product: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """从完整草稿字典提取供 compute_draft_progress 使用的轻量事实。"""
     platform_default = _text(raw.get("platform") or primary_platform).lower()
@@ -243,11 +245,15 @@ def draft_progress_facts_from_raw(
         if isinstance(raw.get("image_preparation"), Mapping)
         else {}
     )
+    copy_cov = evaluate_copy_coverage(product, raw, platform=platform_default)
     return {
         "title": _text(raw.get("title")),
         "has_description": bool(_text(raw.get("description"))),
         "copy_generated_at": _text(raw.get("copy_generated_at")),
         "copy_source": _text(raw.get("copy_source")),
+        "copy_coverage_status": _text(copy_cov.get("status")),
+        "copy_coverage_blocking": bool(copy_cov.get("blocking")),
+        "copy_coverage_summary": _text(copy_cov.get("summary")),
         "image_count": len(images),
         "processed_image_count": max(0, int(processed_image_count or 0)),
         "image_preparation_mode": _text(image_prep.get("mode")).lower(),
@@ -575,13 +581,23 @@ def compute_draft_progress(
     # 2. 文案
     has_title = bool(_text(facts.get("title")))
     has_description = bool(facts.get("has_description"))
+    copy_cov_blocking = bool(facts.get("copy_coverage_blocking"))
+    copy_cov_status = _text(facts.get("copy_coverage_status")).lower()
+    copy_cov_summary = _text(facts.get("copy_coverage_summary"))
     if has_title and has_description:
-        copy_state = "done"
-        copy_summary = (
-            "目标语言文案已生成"
-            if _text(facts.get("copy_generated_at")) or _text(facts.get("copy_source"))
-            else "标题与描述已填写"
-        )
+        if copy_cov_blocking:
+            copy_state = "attention"
+            copy_summary = copy_cov_summary or "文案未覆盖当前已选 SKU 或规格事实，请重新生成或核对确认"
+        elif copy_cov_status == "warning" and copy_cov_summary:
+            copy_state = "done"
+            copy_summary = copy_cov_summary
+        else:
+            copy_state = "done"
+            copy_summary = (
+                "目标语言文案已生成"
+                if _text(facts.get("copy_generated_at")) or _text(facts.get("copy_source"))
+                else "标题与描述已填写"
+            )
     elif has_title or has_description:
         copy_state = "partial"
         copy_summary = "仅填写标题，缺少商品描述" if has_title else "仅填写描述，缺少标题"

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, create_model
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, create_model, model_validator
 
 
 CopyText = Annotated[
@@ -71,18 +71,22 @@ class MercadoLibreCbtLocalizedCopyOutput(LocalizedCopyOutput):
     )
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=64)
 def localized_copy_output_type(
     title_limit: int,
     require_global_title: bool = False,
     include_sku_titles: bool = False,
+    required_sku_ids: tuple[str, ...] = (),
 ) -> type[LocalizedCopyOutput]:
-    """将平台标题上限写入原生输出校验，供模型按错误反馈改写。"""
+    """将平台标题上限与逐 SKU 覆盖约束写入原生输出校验，供模型按错误反馈改写。"""
     base = MercadoLibreCbtLocalizedCopyOutput if require_global_title else LocalizedCopyOutput
     title_type = Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=title_limit),
     ]
+    normalized_required = tuple(
+        dict.fromkeys(str(sid or "").strip() for sid in required_sku_ids if str(sid or "").strip())
+    )
     fields: dict[str, object] = {
         "title": (title_type, Field(description="目标市场语言的商品公共主干标题")),
         "alt_titles": (
@@ -95,6 +99,7 @@ def localized_copy_output_type(
         ),
     }
     suffix = f"{title_limit}Sku" if include_sku_titles else str(title_limit)
+    validators: dict[str, Any] | None = None
     if include_sku_titles:
         sku_title_model = create_model(
             f"SkuLocalizedTitle{title_limit}",
@@ -110,19 +115,51 @@ def localized_copy_output_type(
                 ),
             ),
         )
+        min_items = len(normalized_required) if normalized_required else 1
         fields["sku_titles"] = (
             list[sku_title_model],
             Field(
-                default_factory=list,
+                min_length=min_items,
                 description=(
-                    "为输入 SKU options 中每个所选 sku_id 生成一条独立完整标题；"
-                    "sku_id 必须与输入完全一致，每条标题均须遵守平台字符上限且仅描述该 SKU 的真实事实"
+                    "必填：为输入 SKU options 中每个所选 sku_id 生成一条独立完整标题；"
+                    "不得省略、重复或编造未知 sku_id，每条标题均须遵守平台字符上限且仅描述该 SKU 的真实事实"
                 ),
             ),
         )
+        expected_ids = normalized_required
+        expected_set = set(expected_ids)
+
+        def _validate_sku_titles(self: Any) -> Any:
+            seen: set[str] = set()
+            duplicates: list[str] = []
+            unknown: list[str] = []
+            for item in getattr(self, "sku_titles", []) or []:
+                sid = str(getattr(item, "sku_id", "") or "").strip()
+                if sid in seen:
+                    duplicates.append(sid)
+                else:
+                    seen.add(sid)
+                if expected_set and sid not in expected_set:
+                    unknown.append(sid)
+            missing = [sid for sid in expected_ids if sid not in seen] if expected_ids else []
+            reasons: list[str] = []
+            if duplicates:
+                reasons.append("sku_titles 包含重复 sku_id：" + "、".join(dict.fromkeys(duplicates)))
+            if unknown:
+                reasons.append("sku_titles 包含未知 sku_id：" + "、".join(dict.fromkeys(unknown)))
+            if missing:
+                reasons.append("sku_titles 缺少以下已选 sku_id：" + "、".join(missing))
+            if reasons:
+                raise ValueError("；".join(reasons))
+            return self
+
+        validators = {"validate_sku_titles": model_validator(mode="after")(_validate_sku_titles)}
+        if normalized_required:
+            suffix = f"{suffix}{len(normalized_required)}"
     return create_model(
         f"{base.__name__}{suffix}",
         __base__=base,
+        __validators__=validators,
         **fields,
     )
 

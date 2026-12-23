@@ -528,3 +528,95 @@ def test_reset_draft_images_restores_original_images_clears_state_and_dismisses_
     assert prep["manually_modified"] is False
     reset_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-reset-img")
     assert {s["key"]: s["state"] for s in reset_row["progress"]["steps"]}["images"] == "partial"
+
+
+def test_draft_progress_tracks_copy_basis_staleness_and_manual_confirmation() -> None:
+    app = get_context()
+    from erp_web.product_model.merge_model import apply_copy_payload_to_draft
+
+    product_payload = {
+        "product_id": "prod-copy-cov",
+        "name": "密封盒",
+        "source": {"source_platform": "1688", "title": "密封盒"},
+        "sku_items": [
+            {"id": "s1", "name": "500ml", "options": {"容量": "500ml"}, "cost_cny": "10", "active": True},
+            {"id": "s2", "name": "1000ml", "options": {"容量": "1000ml"}, "cost_cny": "15", "active": True},
+        ],
+        "drafts": {
+            "yandex": {
+                "draft_id": "draft-copy-cov",
+                "enabled": True,
+                "platform": "yandex",
+                "site": "global",
+                "language": "ru-RU",
+                "target_sites": [{"platform": "yandex", "site": "global", "language": "ru-RU"}],
+                "sku_items": [
+                    {"sku_id": "s1", "selected": True, "sku": "S1"},
+                    {"sku_id": "s2", "selected": False, "sku": "S2"},
+                ],
+            }
+        },
+    }
+    saved = app.products.save_product(product_payload)
+    draft = app.db.load_draft_model("draft-copy-cov")
+    apply_copy_payload_to_draft(
+        draft,
+        "yandex",
+        {"title": "Контейнер 500 мл", "description": "Герметичный контейнер 500 мл."},
+        product=saved,
+    )
+    _, err, status = app.products.save_draft_content(draft)
+    assert err is None and status == 200
+
+    # 1. 初始有效 copy_basis -> 文案步骤为 done
+    row_ok = _row_by_id(app.products.load_draft_list_rows("all"), "draft-copy-cov")
+    assert {s["key"]: s["state"] for s in row_ok["progress"]["steps"]}["copy"] == "done"
+
+    # 2. 扩选 s2 后，SKU 勾选回执显式标明 copy_invalidated，且草稿列表与完整索引均把文案标为 attention
+    cur = app.db.load_draft_model("draft-copy-cov")
+    sel_res, sel_err, sel_status = app.products.update_draft_sku_selection(
+        "draft-copy-cov",
+        ["s1", "s2"],
+        expected_draft_updated_at=cur["updated_at"],
+    )
+    assert sel_status == 200 and sel_err is None
+    assert sel_res["copy_invalidated"] is True
+    assert "copy" in sel_res["invalidated_items"]
+
+    list_stale = _row_by_id(app.products.load_draft_list_rows("all"), "draft-copy-cov")
+    full_stale = _row_by_id(app.products.load_drafts_index("all"), "draft-copy-cov")
+    for row in (list_stale, full_stale):
+        assert {s["key"]: s["state"] for s in row["progress"]["steps"]}["copy"] == "attention"
+
+    # 3. 局部微调一处标点不自动宣告全组已核对 -> 仍为 attention
+    cur2 = app.db.load_draft_model("draft-copy-cov")
+    _, err2, status2 = app.products.save_draft_content(
+        {
+            "draft_id": "draft-copy-cov",
+            "updated_at": cur2["updated_at"],
+            "title": "Контейнер 500 мл!",
+        }
+    )
+    assert err2 is None and status2 == 200
+    still_stale = _row_by_id(app.products.load_draft_list_rows("all"), "draft-copy-cov")
+    assert {s["key"]: s["state"] for s in still_stale["progress"]["steps"]}["copy"] == "attention"
+
+    # 4. 显式人工核对（confirm_copy_coverage=True）后 -> 恢复 done
+    cur3 = app.db.load_draft_model("draft-copy-cov")
+    _, err3, status3 = app.products.save_draft_content(
+        {
+            "draft_id": "draft-copy-cov",
+            "updated_at": cur3["updated_at"],
+            "confirm_copy_coverage": True,
+        }
+    )
+    assert err3 is None and status3 == 200
+    confirmed_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-copy-cov")
+    assert {s["key"]: s["state"] for s in confirmed_row["progress"]["steps"]}["copy"] == "done"
+
+    # 5. 同 SKU ID 修改规格（500ml -> 750ml）同步刷新列表投影 -> 再次变为 attention
+    profile = app.products.find_indexed_product("prod-copy-cov", include_drafts=False)
+    profile["sku_items"][0]["options"] = {"容量": "750ml"}
+    app.products.save_product_profile(profile)
+    fact_changed_row = _row_by_id(app.products.load_draft_list_rows("all"), "draft-copy-cov")
+    assert {s["key"]: s["state"] for s in fact_changed_row["progress"]["steps"]}["copy"] == "attention"

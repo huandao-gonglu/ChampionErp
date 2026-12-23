@@ -228,9 +228,18 @@ def test_package_workflow_tool_references_are_scoped_and_ordered():
 
 def test_memory_reloads_between_runs_and_is_independent_of_page_background(tmp_path):
     observed = []
+    observed_prompts = []
 
     async def model(messages, info):
         observed.append(info.instructions)
+        observed_prompts.append(
+            "\n".join(
+                part.content if isinstance(part.content, str) else "\n".join(str(x) for x in part.content)
+                for msg in messages
+                for part in getattr(msg, "parts", ())
+                if isinstance(part, UserPromptPart)
+            )
+        )
         yield "已读取本轮要求"
 
     ui = service(tmp_path, FunctionModel(stream_function=model))
@@ -253,10 +262,12 @@ def test_memory_reloads_between_runs_and_is_independent_of_page_background(tmp_p
     asyncio.run(ui.prepare_run(body("查看情况", "u3")).stream(lambda _: None))
 
     assert "长期规则甲" in observed[0]
-    assert "当前草稿 ID：draft-a" in observed[0]
+    assert "当前草稿 ID：draft-a" not in observed[0]
+    assert "当前草稿 ID：draft-a" in observed_prompts[0]
     assert "长期规则乙" in observed[1]
     assert "长期规则甲" not in observed[1]
     assert "当前草稿 ID：draft-a" not in observed[1]
+    assert "未附带当前页面背景" in observed_prompts[1]
     assert "用户自定义全局偏好（userAgents.md）" not in observed[2]
     history = ui.chat_service.trusted_history(CONVERSATION)
     assert [
@@ -299,3 +310,17 @@ def test_invalid_memory_is_not_silently_truncated_or_ignored(tmp_path, raw, mess
     path.write_bytes(raw)
     with pytest.raises(ValueError, match=message):
         load_user_agent_instructions(tmp_path)
+
+
+def test_global_chat_prompt_guards_ownership_budget_copy_and_online_batch():
+    """验证 6 处核心提示词边界：结果所有权、预算停止、SKU 调整授权边界、在线 ids 合批与受阻交接。"""
+    sections = sections_for_test()
+    assert "对用户授权的结果负责" in sections["business"]
+    assert "预算已耗尽时停止该预算下的调用" in sections["execution"]
+    assert "并发上限不代表可用请求预算" in sections["execution"]
+    assert "当前文案覆盖范围" in sections["system"]
+    assert "仅要求调整 SKU 时，完成指定修改并说明后续受影响的资料，不擅自生成或发布" in sections["system"]
+    assert "online_products_read 的 ids 合批读取所需字段" in sections["system"]
+    assert "未完成时主动说明已查明的原因" in sections["response"]
+    total = sum(len(sections[k]) for k in ("business", "execution", "system", "response"))
+    assert total < 8000, f"global chat prompt grew too large: {total}"

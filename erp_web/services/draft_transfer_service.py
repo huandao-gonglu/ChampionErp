@@ -42,7 +42,12 @@ from erp_web.product_model import (
 from erp_web.product_model.source_facts import validate_draft_facts
 from erp_web.schemas.image_hosting import DELIVERY_FIELDS
 from erp_web.schemas.product import PRODUCT_SCHEMA_VERSION
-from erp_web.services.video_transfer import check_archive_videos, export_video_paths, restore_archive_videos
+from erp_web.services.video_transfer import (
+    check_archive_videos,
+    export_video_paths,
+    restore_archive_videos,
+    restored_video_asset,
+)
 from erp_web.schemas.requests import RequestValidationError
 from erp_web.services import export_archive_store, image_service
 from erp_web.services.workspace_files import owned_path
@@ -1080,8 +1085,12 @@ def import_drafts_archive(
             )
             saved_product_id = str(saved_product.get("product_id") or target_product_id)
 
+            saved_source = saved_product.get("source") if isinstance(saved_product.get("source"), dict) else {}
             for item in raw_item["product"].get("source", {}).get("video_pool", []):
-                products_store.update_video_pool(saved_product_id, asset=videos[item["id"]][0])
+                products_store.update_video_pool(
+                    saved_product_id,
+                    asset=restored_video_asset(videos[item["id"]][0], item, saved_source),
+                )
             for raw_draft in raw_item["drafts"]:
                 prepared_draft = _prepare_draft_for_export(raw_draft)
                 platform = str(prepared_draft.get("platform") or "").strip().lower()

@@ -6,6 +6,17 @@ from typing import Any
 
 UNRESOLVED_STATUSES = frozenset({"waiting_confirmation", "outcome_unknown", "needs_attention"})
 NONBLOCKING_STATUSES = frozenset({"submitted", "confirmed", "partial", "failed", "closed_unconfirmed"})
+YANDEX_TEXT_CONTENT_FIELDS = frozenset({"title", "description"})
+YANDEX_TEXT_CONTENT_BATCH_LIMIT = 100
+
+
+def is_pure_text_content_changes(changes: Any) -> bool:
+    """仅含 title / description 的纯文本内容修改；图片、属性与保修期维持独立校验路径。"""
+    return (
+        isinstance(changes, dict)
+        and bool(changes)
+        and set(changes).issubset(YANDEX_TEXT_CONTENT_FIELDS)
+    )
 
 
 def receipt_errors(value: Any) -> list[Any]:

@@ -612,6 +612,7 @@ def draft_read(
         default_code="DRAFT_NOT_FOUND",
         default_message="草稿不存在。",
     )
+    from erp_web.product_model.copy_coverage import evaluate_copy_coverage
     from erp_web.product_model.image_preparation import image_preparation_status
     draft = result.get("draft") or {}
     product = result.get("product") or {}
@@ -621,8 +622,27 @@ def draft_read(
         pending_set = pending_image_set_summary(scope.image_batches, product, draft)
         if pending_set is not None:
             image_prep = {**image_prep, "pending_image_set": pending_set}
+    cov = evaluate_copy_coverage(product, draft, platform=str(draft.get("platform") or ""))
+    copy_coverage_view = {
+        "status": cov["status"],
+        "valid": cov["valid"],
+        "blocking": cov["blocking"],
+        "proof_level": cov["proof_level"],
+        "review_mode": cov["review_mode"],
+        "covered_sku_ids": cov["covered_sku_ids"][:100],
+        "added_sku_ids": cov["added_sku_ids"][:100],
+        "removed_sku_ids": cov["removed_sku_ids"][:100],
+        "changed_fact_sku_ids": cov["changed_fact_sku_ids"][:100],
+        "missing_title_sku_ids": cov["missing_title_sku_ids"][:100],
+        "untitled_bundle_sku_ids": cov["untitled_bundle_sku_ids"][:100],
+        "error_codes": [err["code"] for err in cov["errors"]],
+        "warning_codes": [warn["code"] for warn in cov["warnings"]],
+        "summary": cov["summary"],
+    }
     return DraftReadResult(
-        draft=_ai_draft_read_view(draft).model_copy(update={"image_preparation": image_prep}),
+        draft=_ai_draft_read_view(draft).model_copy(
+            update={"image_preparation": image_prep, "copy_coverage": copy_coverage_view}
+        ),
         product_context=_ai_draft_product_context(scope.products.draft_product_context(product)),
     )
 
@@ -809,6 +829,7 @@ def draft_bundle_sku_save(
     return DraftBundleSkuSaveResult.model_validate({
         key: result[key]
         for key in DraftBundleSkuSaveResult.model_fields
+        if key in result
     })
 
 
@@ -840,6 +861,9 @@ def draft_bundle_sku_save_batch(
         "saved_count": result["saved_count"],
         "created_count": result["created_count"],
         "updated_count": result["updated_count"],
+        "copy_invalidated": bool(result.get("copy_invalidated", False)),
+        "copy_coverage_summary": str(result.get("copy_coverage_summary") or ""),
+        "invalidated_items": tuple(result.get("invalidated_items") or ()),
         "items": [
             {key: row[key] for key in DraftBundleSkuBatchItemResult.model_fields}
             for row in result["items"]

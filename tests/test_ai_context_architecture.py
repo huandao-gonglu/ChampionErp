@@ -1148,6 +1148,10 @@ def test_publish_submission_ends_ai_operation_without_terminal_job_wait():
     assert request.approval_required
     assert "job_type" not in request.output_schema.get("properties", {})
     assert "job_id" in request.output_schema["required"]
+    batch_request = APPLICATION_CAPABILITY_CATALOG.tools["product_publish_request_batch"].definition
+    assert batch_request.execution_mode == "sync"
+    assert batch_request.approval_required
+    assert "job_type" not in batch_request.output_schema.get("properties", {})
     assert "publish" not in build_job_status_readers()
     reader_source = (ROOT / "erp_web/runtime_units/domain_job_readers.py").read_text()
     assert "class PublishJobStatusReader" not in reader_source

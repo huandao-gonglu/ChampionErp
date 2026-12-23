@@ -304,3 +304,145 @@ def test_request_user_input_answer_preserves_prior_tool_returns_for_prefix_cache
         return ModelResponse(parts=[TextPart("好的")])
 
     asyncio.run(project_model_request(_Ctx({"run_code"}), request_context=context_new, handler=handler_new_turn))
+
+
+def test_same_timestamp_and_cloned_user_parts_map_by_position_without_cross_talk():
+    """同时间戳、同文本、不同对象身份且被原生合并的连续用户消息，按有序位置准确归属页面背景。"""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+    from pydantic_ai.models.function import FunctionModel
+    from erp_web.services.ai_model_context_projection import user_prompt_part_signature
+
+    ts = datetime(2026, 12, 22, 10, 0, 0, tzinfo=timezone.utc)
+    page_a = {"page": "draft_editor", "draft_id": "draft-a", "platform": "yandex", "site": "global"}
+    page_b = {"page": "draft_editor", "draft_id": "draft-b", "platform": "yandex", "site": "global"}
+
+    p1_orig = UserPromptPart("继续", timestamp=ts)
+    p2_orig = UserPromptPart("继续", timestamp=ts)
+    canonical_entries = [
+        {"user_message_id": "u1", "part_index": 0, "signature": user_prompt_part_signature(p1_orig),
+         "metadata": {"user_message_id": "u1", "page_context": page_a}},
+        {"user_message_id": "u2", "part_index": 0, "signature": user_prompt_part_signature(p2_orig),
+         "metadata": {"user_message_id": "u2", "page_context": page_b}},
+    ]
+    support = SimpleNamespace(user_prompt_entries=lambda: list(canonical_entries), code_failure_instructions=lambda _: "")
+    ctx = SimpleNamespace(
+        available_tool_names={"run_code"},
+        run_id="r2",
+        messages=[],
+        deps=SimpleNamespace(tool_runtime=SimpleNamespace(run_support=support, compaction_enabled=False, max_tool_calls=None), business_scope={}),
+    )
+    # 模拟 _merge_consecutive_messages 合并且克隆后，对象 id 变化、metadata 清空、timestamp 相同。
+    merged = ModelRequest(parts=[UserPromptPart("继续", timestamp=ts), UserPromptPart("继续", timestamp=ts)], metadata=None)
+    req_ctx = ModelRequestContext(
+        model=FunctionModel(lambda *_: ModelResponse(parts=[TextPart("ok")])),
+        messages=[merged],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    )
+
+    seen = []
+
+    async def handler(projected):
+        seen.extend(projected.messages[0].parts)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    asyncio.run(project_model_request(ctx, request_context=req_ctx, handler=handler))
+    assert len(seen) == 2
+    assert "当前草稿 ID：draft-a" in "\n".join(seen[0].content) and "draft-b" not in "\n".join(seen[0].content)
+    assert "当前草稿 ID：draft-b" in "\n".join(seen[1].content) and "draft-a" not in "\n".join(seen[1].content)
+
+
+def test_ambiguous_user_prompt_attribution_omits_page_context_instead_of_misattaching():
+    """规范历史存在多条相同内容且无法确定当前部分归属哪条时，宁可省略也不错挂页面背景。"""
+    from types import SimpleNamespace
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+    from pydantic_ai.models.function import FunctionModel
+    from erp_web.services.ai_model_context_projection import user_prompt_part_signature
+
+    page_a = {"page": "draft_editor", "draft_id": "draft-a"}
+    page_b = {"page": "draft_editor", "draft_id": "draft-b"}
+    sig = user_prompt_part_signature(UserPromptPart("继续"))
+    canonical_entries = [
+        {"user_message_id": "u1", "part_index": 0, "signature": sig, "metadata": {"user_message_id": "u1", "page_context": page_a}},
+        {"user_message_id": "u2", "part_index": 0, "signature": sig, "metadata": {"user_message_id": "u2", "page_context": page_b}},
+    ]
+    support = SimpleNamespace(user_prompt_entries=lambda: list(canonical_entries), code_failure_instructions=lambda _: "")
+    ctx = SimpleNamespace(
+        available_tool_names={"run_code"},
+        run_id="r2",
+        messages=[],
+        deps=SimpleNamespace(tool_runtime=SimpleNamespace(run_support=support, compaction_enabled=False, max_tool_calls=None), business_scope={}),
+    )
+    # 仅保留 1 条无 metadata 的 "继续"，无法唯一判定属于 u1 还是 u2。
+    req_ctx = ModelRequestContext(
+        model=FunctionModel(lambda *_: ModelResponse(parts=[TextPart("ok")])),
+        messages=[ModelRequest(parts=[UserPromptPart("继续")], metadata=None)],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    )
+
+    seen = []
+
+    async def handler(projected):
+        seen.append(projected.messages[0].parts[0].content)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    asyncio.run(project_model_request(ctx, request_context=req_ctx, handler=handler))
+    assert seen == ["继续"]
+
+
+def test_split_static_and_dynamic_instructions_serialize_safely_for_chat_and_responses():
+    """拆分静态/动态 instructions 后，Chat Completions 合并为单条 system 消息，Responses 保留完整静态前缀。"""
+    from pydantic_ai.messages import InstructionPart
+    from pydantic_ai.models import ModelRequestParameters
+    from erp_web.services.ai_model_factory import _build_pydantic_model_binding
+
+    static_prompt = "STATIC_BASE_ERP_INSTRUCTIONS_DO_NOT_DROP"
+    dynamic_prompt = "DYNAMIC_TURN_BUDGET_AND_SKU_STRATEGY"
+    params = ModelRequestParameters(
+        instruction_parts=[
+            InstructionPart(content=static_prompt, dynamic=False),
+            InstructionPart(content=dynamic_prompt, dynamic=True),
+        ]
+    )
+    messages = [ModelRequest(parts=[UserPromptPart("请处理草稿")])]
+
+    chat_binding = _build_pydantic_model_binding(
+        {
+            "id": "m-chat",
+            "name": "compat-chat",
+            "provider_id": "openai",
+            "api_style": "openai_compatible",
+            "base_url": "https://compat.example.com/v1",
+            "api_key": "sk-test",
+            "model": "gpt-4o-mini",
+            "capabilities": ["chat", "tool_calling"],
+        }
+    )
+    chat_wire = asyncio.run(chat_binding.model._map_messages(messages, params))
+    system_msgs = [m for m in chat_wire if m.get("role") in ("system", "developer")]
+    assert len(system_msgs) == 1, chat_wire
+    assert system_msgs[0]["content"].startswith(static_prompt)
+    assert dynamic_prompt in system_msgs[0]["content"]
+
+    responses_binding = _build_pydantic_model_binding(
+        {
+            "id": "m-resp",
+            "name": "compat-responses",
+            "provider_id": "openai",
+            "api_style": "openai_responses",
+            "base_url": "https://compat.example.com/v1",
+            "api_key": "sk-test",
+            "model": "gpt-5.2",
+            "capabilities": ["chat", "tool_calling"],
+        }
+    )
+    resp_instructions, resp_items = asyncio.run(
+        responses_binding.model._map_messages(messages, {}, params)
+    )
+    assert isinstance(resp_instructions, str)
+    assert resp_instructions.startswith(static_prompt)
+    assert dynamic_prompt in resp_instructions
+    assert not any(item.get("role") == "system" for item in resp_items if isinstance(item, dict))

@@ -664,3 +664,60 @@ def test_publish_result_save_reuses_one_explicit_app_context(
     )
 
     assert seen_contexts == [explicit_context, explicit_context]
+
+
+def test_persist_draft_precheck_if_current_respects_version_cas(tmp_path) -> None:
+    from tests.runtime_test_utils import temp_app_context
+
+    with temp_app_context(tmp_path) as app:
+        app.products.save_product(
+            {
+                "product_id": "prod-dpc-cas",
+                "name": "CAS 测试品",
+                "sku_items": [{"id": "s1", "name": "默认", "cost_cny": "10", "active": True}],
+                "drafts": {
+                    "ozon": {
+                        "draft_id": "draft-dpc-cas",
+                        "enabled": True,
+                        "platform": "ozon",
+                        "site": "global",
+                        "language": "ru-RU",
+                        "title": "Исходный",
+                        "description": "Описание",
+                        "target_sites": [{"platform": "ozon", "site": "global", "language": "ru-RU"}],
+                        "sku_items": [{"sku_id": "s1", "sku": "S1", "selected": True, "stock": "5"}],
+                    }
+                },
+            }
+        )
+        draft_v1 = app.db.load_draft_model("draft-dpc-cas")
+        publish_ctx = {
+            "draft": draft_v1,
+            "target": {"platform": "ozon", "site": "global"},
+        }
+        assert draft_publish_context.persist_draft_precheck_if_current(
+            publish_ctx,
+            {"ok": True, "errors": [], "warnings": []},
+            context=app,
+        ) is True
+        after_ok = app.db.load_draft_model("draft-dpc-cas")
+        assert after_ok["updated_at"] == draft_v1["updated_at"]
+        assert after_ok["last_precheck"]["ok"] is True
+
+        # 并发修改推进 updated_at 后，使用旧版本快照做 CAS 回写必须返回 False 且不覆盖新标题
+        _, err, _ = app.products.save_draft_content(
+            {
+                "draft_id": "draft-dpc-cas",
+                "updated_at": after_ok["updated_at"],
+                "title": "并发修改后的新标题",
+            }
+        )
+        assert err is None
+        assert draft_publish_context.persist_draft_precheck_if_current(
+            publish_ctx,
+            {"ok": False, "errors": [{"code": "STALE", "message": "旧预检"}], "warnings": []},
+            context=app,
+        ) is False
+        latest = app.db.load_draft_model("draft-dpc-cas")
+        assert latest["title"] == "并发修改后的新标题"
+        assert latest["last_precheck"] == {}

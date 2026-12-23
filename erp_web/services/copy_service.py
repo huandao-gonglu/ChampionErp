@@ -7,6 +7,11 @@ import json
 
 from pydantic_ai import PromptedOutput
 
+from erp_web.product_model.copy_coverage import (
+    PER_SKU_TITLE_PLATFORMS,
+    build_sku_copy_facts,
+    validate_generated_sku_titles,
+)
 from erp_web.schemas.category_grouping import is_listing_grouping_attribute
 from erp_web.schemas.copy import (
     LocalizedCopyOutput,
@@ -30,7 +35,6 @@ from .ai_tool_registry import AiToolSet
 COPY_TOOLSET = AiToolSet.bind("copy.generate.internal", [], {})
 COPY_SCHEMA_RETRIES = 2
 COPY_TIMEOUT_SECONDS = 240
-PER_SKU_TITLE_PLATFORMS = frozenset({"yandex", "ozon"})
 
 
 def service_status() -> dict[str, str]:
@@ -437,6 +441,8 @@ def _normalized_generated_copy(
     parsed: LocalizedCopyOutput,
     *,
     allowed_sku_ids: tuple[str, ...] = (),
+    require_sku_titles: bool = False,
+    title_limit: int | None = None,
 ) -> dict[str, Any]:
     values = parsed.model_dump(mode="json")
     title = str(values.get("title") or "").strip()
@@ -449,10 +455,12 @@ def _normalized_generated_copy(
     }
     if isinstance(parsed, MercadoLibreCbtLocalizedCopyOutput):
         result["global_title"] = parsed.global_title
-    if "sku_titles" in values:
-        result["sku_titles"] = _normalize_sku_titles(
+    if require_sku_titles or "sku_titles" in values:
+        result["sku_titles"] = validate_generated_sku_titles(
             values.get("sku_titles"),
-            allowed_sku_ids=allowed_sku_ids,
+            allowed_sku_ids,
+            require_all=require_sku_titles,
+            title_limit=title_limit,
         )
     return result
 
@@ -470,8 +478,20 @@ def generate_copy(
     target = str(target_market or "mercadolibre").strip().lower()
     language = language or _default_language(target)
     require_global_title = _requires_cbt_global_title(product, target)
-    selected_ids = _selected_sku_ids(product, target)
-    include_sku_titles = _requires_sku_titles(product, target)
+    draft_for_facts = _resolve_copy_draft(product, target)
+    draft_language = str(
+        (draft_for_facts.get("language") if isinstance(draft_for_facts, dict) else "")
+        or language
+    ).strip()
+    input_sku_facts = build_sku_copy_facts(
+        product,
+        draft_for_facts,
+        platform=target,
+        language=draft_language,
+    )
+    selected_ids = tuple(input_sku_facts.keys()) or _selected_sku_ids(product, target)
+    include_sku_titles = target in PER_SKU_TITLE_PLATFORMS and len(selected_ids) >= 2
+    title_limit = platform_title_limit(target)
     model = {}
     try:
         prompt_pair = build_copy_prompt_from_config(
@@ -492,9 +512,10 @@ def generate_copy(
             "provider": binding.model_config.get("provider") or binding.provider_id,
         }
         output_type = localized_copy_output_type(
-            platform_title_limit(target),
+            title_limit,
             require_global_title=require_global_title,
             include_sku_titles=include_sku_titles,
+            required_sku_ids=selected_ids if include_sku_titles else (),
         )
         factory = AiAgentFactory(
             app_dir=app_dir,
@@ -524,7 +545,12 @@ def generate_copy(
                 "platform": target,
             },
         )
-        result = _normalized_generated_copy(outcome.output, allowed_sku_ids=selected_ids)
+        result = _normalized_generated_copy(
+            outcome.output,
+            allowed_sku_ids=selected_ids,
+            require_sku_titles=include_sku_titles,
+            title_limit=title_limit,
+        )
     except Exception as exc:
         from .ai_agent_factory import AiAgentExecutionError
         from .ai_model_errors import direct_model_error_payload
@@ -571,4 +597,5 @@ def generate_copy(
         "language": language,
         "mode": mode,
         "copy": result,
+        "input_sku_facts": input_sku_facts,
     }

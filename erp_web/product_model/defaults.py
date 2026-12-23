@@ -126,6 +126,8 @@ def default_draft(platform: str) -> dict[str, Any]:
         "status": "collected",
         "publish_status": "",
         "copy_operation_key": "",
+        "copy_sku_ids": [],
+        "copy_basis": {},
     }
 
 

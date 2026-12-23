@@ -53,6 +53,7 @@ class PlatformPublisher(Protocol):
         config: dict[str, Any],
         *,
         allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[Any]:
         ...
 

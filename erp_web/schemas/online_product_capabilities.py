@@ -15,6 +15,7 @@ class OnlineRequest(BaseModel):
 
 class OnlineReadRequest(OnlineRequest):
     id: str = Field(default="", description="列表返回的在线商品 id；提供时自动读取该 SKU 当前完整详情，包含最新内容，再按 fields 投影。同轮与主动刷新共用读取结果；列表筛选参数不生效。不是本地商品或草稿 ID。")
+    ids: list[str] = Field(default_factory=list, max_length=100, description="批量读取同一平台、同一账号下 1–100 个真实在线商品 id 的当前详情；必须指定 fields，与 id、group_id、分页/筛选和 include_source_images 互斥。底层复用平台批量接口，返回 records、failures 与 unattempted_ids。")
     platform: Platform = "mercadolibre"
     q: str = ""
     status: str = ""
@@ -46,6 +47,30 @@ class OnlineReadRequest(OnlineRequest):
     @classmethod
     def validate_fields(cls, fields: list[str]) -> list[str]:
         return validate_online_fields(fields)
+
+    @model_validator(mode="after")
+    def validate_read_mode(self):
+        if not self.ids:
+            return self
+        if any(not item or item != item.strip() for item in self.ids):
+            raise ValueError("批量 ids 不能包含空白商品 ID")
+        if len(set(self.ids)) != len(self.ids):
+            raise ValueError("批量 ids 不能包含重复的商品 ID")
+        if not self.fields:
+            raise ValueError("批量读取 ids 时必须显式指定 fields，避免返回完整图文或全部属性")
+        if self.id:
+            raise ValueError("批量 ids 与单件 id 不能同时提供")
+        if self.group_id:
+            raise ValueError("批量 ids 与 group_id 不能同时提供")
+        if self.include_source_images:
+            raise ValueError("批量 ids 不支持 include_source_images；如需源草稿图片请按单件 id 读取")
+        if (any((self.q, self.status, self.market, self.warehouse_id))
+                or self.catalog != "current"
+                or self.page != 1
+                or self.limit != 25
+                or self.view != "groups"):
+            raise ValueError("批量 ids 与列表筛选、目录或分页参数互斥，请仅提供 ids、fields（及可选 platform）")
+        return self
 
 
 def validate_online_fields(fields: list[str]) -> list[str]:
@@ -166,6 +191,15 @@ class OnlineSyncSummary(BaseModel):
     error_code: str = ""
 
 
+class OnlineReadFailure(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    code: str
+    message: str
+    retryable: bool = False
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
 class OnlineReadResult(BaseModel):
     """默认列表/详情使用 items/item，按需字段使用 records；不返回历史任务明细。"""
     model_config = ConfigDict(extra="forbid")
@@ -191,6 +225,15 @@ class OnlineReadResult(BaseModel):
     latest_sync: OnlineSyncSummary | None = None
     state: str = ""
     store_name: str = ""
+    requested_count: int = 0
+    succeeded_count: int = 0
+    failed_count: int = 0
+    failures: list[OnlineReadFailure] = Field(default_factory=list)
+    unattempted_ids: list[str] = Field(default_factory=list)
+    truncated: bool = False
+    truncation_reason: str = ""
+    error_code: str = ""
+    error_details: dict[str, Any] = Field(default_factory=dict)
 
 
 class OnlineJobResult(BaseModel):

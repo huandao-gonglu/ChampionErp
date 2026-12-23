@@ -46,7 +46,14 @@ class _Adapter:
             "price": {"level": "campaign", "offers": [{"offerId": draft["sku_items"][0]["sku"], "price": {"value": "1299", "currencyId": "RUB"}}]},
         }
 
-    def validate_payload(self, payload: dict, config: dict) -> list[str]:
+    def validate_payload(
+        self,
+        payload: dict,
+        config: dict,
+        *,
+        allow_pending_images: bool = False,
+        session=None,
+    ) -> list[str]:
         return []
 
 
@@ -150,14 +157,12 @@ def workflow_boundary(monkeypatch):
     )
     monkeypatch.setattr(publish_capabilities, "get_context", lambda: context)
     monkeypatch.setattr(publish_workflows, "get_context", lambda: context)
-    # 提交发布（enqueue → request_product_publish）是写路径：允许预检落盘；
+    # 提交发布（enqueue → request_product_publish）是写路径：按版本 CAS 回写派生预检；
     # 测试用轻量 stub 代替真实 DB 写入。
     monkeypatch.setattr(
         publish_capabilities,
-        "save_draft_precheck_result",
-        lambda publish_context, precheck, **_kwargs: deepcopy(
-            publish_context.get("draft") or {}
-        ),
+        "persist_draft_precheck_if_current",
+        lambda publish_context, precheck, **_kwargs: True,
     )
     monkeypatch.setattr(
         publish_workflows,

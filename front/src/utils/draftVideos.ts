@@ -1,6 +1,32 @@
-import type { BackendVideoAsset, DraftDetail, DraftProductContext, DraftSku } from '@/types/workflow'
+import type { BackendSourceVideoAsset, BackendVideoAsset, DraftDetail, DraftProductContext, DraftSku } from '@/types/workflow'
 
 export const maxVideos = 6
+
+export function sourceVideoPositionLabel(position?: string) {
+  if (position === 'main') return '主图视频'
+  if (position === 'detail') return '详情视频'
+  return '源视频'
+}
+
+export function pendingSourceVideos(
+  sourceVideos?: BackendSourceVideoAsset[],
+  videoPool?: BackendVideoAsset[],
+): BackendSourceVideoAsset[] {
+  const imported = new Set(
+    (videoPool ?? [])
+      .map(item => String(item.source_url || '').trim())
+      .filter(Boolean),
+  )
+  const seen = new Set<string>()
+  const result: BackendSourceVideoAsset[] = []
+  for (const item of sourceVideos ?? []) {
+    const url = String(item?.url || '').trim()
+    if (!url || imported.has(url) || seen.has(url)) continue
+    seen.add(url)
+    result.push(item)
+  }
+  return result
+}
 
 export function videoDuration(seconds: number) {
   const total = Math.ceil(seconds)

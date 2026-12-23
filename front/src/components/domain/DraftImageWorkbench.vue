@@ -13,6 +13,7 @@ import {
   PhCheckCircle,
   PhDotsSixVertical,
   PhEye,
+  PhFilmStrip,
   PhImageSquare,
   PhMagicWand,
   PhMagnifyingGlassPlus,
@@ -29,7 +30,8 @@ import ToolbarPopover from '@/components/layout/ToolbarPopover.vue'
 import ProductVideoPanel from './ProductVideoPanel.vue'
 import DraftRegionVideos from './DraftRegionVideos.vue'
 import DraftSkuVideoDialog from './DraftSkuVideoDialog.vue'
-import { draftVideoState, maxVideos } from '@/utils/draftVideos'
+import SourceVideoCard from './SourceVideoCard.vue'
+import { draftVideoState, maxVideos, pendingSourceVideos } from '@/utils/draftVideos'
 import type { VideoPoolResult } from '@/api/productVideos'
 import DraftSkuImagePreview from './DraftSkuImagePreview.vue'
 import DraftImageSetDialog, { type ImageSetDialogScope } from './DraftImageSetDialog.vue'
@@ -42,6 +44,10 @@ const emit = defineEmits<{ poolChange: [result: VideoPoolResult] }>()
 const videoPanel = ref<InstanceType<typeof ProductVideoPanel>>()
 const videoSkuIds = ref<string[]>([])
 const videos = computed(() => props.draft.platform === 'yandex' ? draftVideoState(props.draft, props.productContext) : undefined)
+const unimportedSourceVideos = computed(() =>
+  videos.value ? pendingSourceVideos(props.productContext.sourceVideos, props.productContext.videoPool) : [],
+)
+const videoActionBusy = computed(() => busy.value || Boolean(videoPanel.value?.uploadControlBusy) || Boolean(videoPanel.value?.canResume))
 const videoSummary = computed(() => {
   if (!videos.value) return ''
   const { following, individual, selected } = videos.value
@@ -348,7 +354,15 @@ watch(busy, value => { if (value) dragging.value = '' })
             <button type="button" class="btn btn-ghost btn-sm w-full !justify-start" @click="close(); videoPanel?.openAdd()">
               <PhVideoCamera :size="16" />上传或导入视频
             </button>
-            <p v-if="productContext.sourceVideos?.length" class="muted px-2 pt-1 text-xs">有 {{ productContext.sourceVideos.length }} 个采集视频可导入</p>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm w-full !justify-start"
+              :disabled="!productContext.imagePool.length"
+              @click="close(); videoPanel?.openComposeImages(selected.length ? selected : commonIds)"
+            >
+              <PhFilmStrip :size="16" />图集合成视频
+            </button>
+            <p v-if="unimportedSourceVideos.length" class="muted px-2 pt-1 text-xs">有 {{ unimportedSourceVideos.length }} 个采集视频待导入</p>
           </template>
         </ToolbarPopover>
         <ToolbarPopover v-if="videos" label="批量处理图片" :width="216">
@@ -514,7 +528,8 @@ watch(busy, value => { if (value) dragging.value = '' })
 
     <ProductVideoPanel
       v-if="videos" :key="draft.draftId" ref="videoPanel" :product-id="productContext.productId"
-      :source-videos="productContext.sourceVideos" :loading="busy" @pool-change="emit('poolChange', $event)"
+      :source-videos="productContext.sourceVideos" :images="productContext.imagePool"
+      :product-title="productContext.title" :loading="busy" @pool-change="emit('poolChange', $event)"
     />
     <DraftSkuVideoDialog
       v-if="videos && videoSkuIds.length" :videos="videos" :sku-ids="videoSkuIds" :disabled="busy"
@@ -533,6 +548,7 @@ watch(busy, value => { if (value) dragging.value = '' })
         <p class="text-xs text-accent-500 dark:text-accent-400">
           <template v-if="videos && region.id === 'common'">
             {{ region.ids.length }} 张图片 · 已选 {{ videos.shared.length }} / {{ maxVideos }} 个视频
+            <span v-if="unimportedSourceVideos.length"> · {{ unimportedSourceVideos.length }} 个采集视频待导入</span>
             <span v-if="videos.shared.length && !videos.following" class="text-warning-700 dark:text-warning-300"> · 当前没有 SKU 跟随共用视频</span>
           </template>
           <template v-else-if="region.id === 'common'">{{ region.ids.length }} 张 · 每个 SKU 都携带 · 悬停可快捷调序或设为首图</template>
@@ -787,10 +803,30 @@ watch(busy, value => { if (value) dragging.value = '' })
 
         <DraftRegionVideos
           v-if="videos && (region.id === 'common' || skuFilter === 'all')"
-          :videos="videos" :region="region.id" :disabled="busy"
+          :videos="videos" :region="region.id" :disabled="videoActionBusy"
+          :reprocess-task="id => videoPanel?.reprocessTask(id)"
+          :video-error="id => videoPanel?.videoError(id) || ''"
           @preview="videoPanel?.play($event)" @edit-audio="videoPanel?.openAudioEditor($event)"
+          @clear-error="videoPanel?.clearVideoError($event)"
           @change-shared="draft.videoAssetIds = $event" @edit-skus="videoSkuIds = $event"
         />
+        <template v-if="videos && region.id === 'common'">
+          <SourceVideoCard
+            v-for="(item, idx) in unimportedSourceVideos"
+            :key="item.url"
+            :item="item"
+            :index="idx"
+            :importing="Boolean(videoPanel?.sourceImportTask(item.url))"
+            :progress="videoPanel?.sourceImportTask(item.url)?.progress"
+            :progress-label="videoPanel?.sourceImportTask(item.url)?.label"
+            :error="videoPanel?.sourceImportError(item.url)"
+            :disabled="busy"
+            @preview="videoPanel?.playSource(item)"
+            @import="videoPanel?.importSource(item)"
+            @import-options="videoPanel?.openSourceImporter(item)"
+            @clear-error="videoPanel?.clearSourceImportError(item.url)"
+          />
+        </template>
 
         <!-- 缺图 SKU 卡片（与图片卡同构对齐） -->
         <template v-if="region.id === 'sku' && showMissingCards">
@@ -849,7 +885,7 @@ watch(busy, value => { if (value) dragging.value = '' })
       </div>
 
       <p
-        v-if="region.id === 'common' ? !region.ids.length && !videos?.common.length : (!visibleBoundSkuIds.length && !showMissingCards && !(skuFilter === 'all' && videos?.exclusive.length))"
+        v-if="region.id === 'common' ? !region.ids.length && !videos?.common.length && !unimportedSourceVideos.length : (!visibleBoundSkuIds.length && !showMissingCards && !(skuFilter === 'all' && videos?.exclusive.length))"
         class="muted py-6 text-xs"
       >
         {{ region.id === 'common' ? '暂无共用图片，可从上方添加。' : '暂无独立的 SKU 图片。' }}

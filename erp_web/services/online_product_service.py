@@ -1,9 +1,11 @@
 """在线商品领域任务：持久化队列、有限只读确认与人工对账。"""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 import threading
 import time
@@ -36,6 +38,8 @@ from erp_web.stores.online_product_store import OnlineConflict, OnlineProductSto
 logger = logging.getLogger(__name__)
 SHOP_NAMES_TTL_SECONDS = 900.0
 WAREHOUSES_TTL_SECONDS = 900.0
+SETTINGS_TTL_SECONDS = 900.0
+BATCH_DETAIL_MAX_OUTPUT_BYTES = 62 * 1024
 
 
 def account_identity(platform: str, config: dict[str, Any]) -> str:
@@ -55,8 +59,8 @@ class OnlineProductService:
         self.adapter_factories = adapter_factories
         self.store = OnlineProductStore(context.db)
         self.images = OnlineProductImages(context)
-        self.sales = OnlineProductSalesReader(self.store, self._config, self._adapter, on_adapter_done=self._remember_yandex_warehouses)
-        self.details = OnlineProductDetailReader(self.store, self._config, self._adapter)
+        self.sales = OnlineProductSalesReader(self.store, self._config, self._adapter, on_adapter_done=self._remember_yandex_metadata)
+        self.detail_reader = OnlineProductDetailReader(self.store, self._config, self._adapter, on_adapter_done=self._remember_yandex_metadata)
         self.ozon_export = OnlineOzonExportService(
             self.store,
             lambda: self._config("yandex")[1],
@@ -68,6 +72,10 @@ class OnlineProductService:
         self._shop_names_cache: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
         self._warehouses_lock = threading.Lock()
         self._warehouses_cache: dict[tuple[str, str, str], tuple[float, list[dict[str, Any]]]] = {}
+        self._warehouses_pending: dict[tuple[str, str, str], Future] = {}
+        self._settings_lock = threading.Lock()
+        self._settings_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._settings_pending: dict[tuple[str, str], Future] = {}
         self._yandex_published_lock = threading.Lock()
         self._yandex_published_cache: dict[str, tuple[tuple[int, str], dict[str, str]]] = {}
         self._stop = threading.Event()
@@ -106,6 +114,41 @@ class OnlineProductService:
         token_key = hashlib.sha256(str(getattr(adapter, "token", "")).encode("utf-8")).hexdigest()
         return (str(getattr(adapter, "account_id", "")), token_key, "business")
 
+    def _settings_cache_key(self, adapter) -> tuple[str, str] | None:
+        if getattr(adapter, "platform", "") != "yandex":
+            return None
+        token_key = hashlib.sha256(str(getattr(adapter, "token", "")).encode("utf-8")).hexdigest()
+        return (str(getattr(adapter, "account_id", "")), token_key)
+
+    def _singleflight_cache(self, lock, cache, pending_map, key, ttl: float, fetcher):
+        with lock:
+            now = time.monotonic()
+            cached = cache.get(key)
+            if cached is not None and now < cached[0]:
+                return deepcopy(cached[1])
+            fut = pending_map.get(key)
+            owner = fut is None
+            if owner:
+                fut = pending_map[key] = Future()
+        if owner:
+            try:
+                value = fetcher()
+            except BaseException as exc:
+                with lock:
+                    if pending_map.get(key) is fut:
+                        del pending_map[key]
+                    if not fut.done():
+                        fut.set_exception(exc)
+                raise
+            with lock:
+                cache[key] = (time.monotonic() + ttl, deepcopy(value))
+                if pending_map.get(key) is fut:
+                    del pending_map[key]
+                if not fut.done():
+                    fut.set_result(value)
+            return deepcopy(value)
+        return deepcopy(fut.result())
+
     def _remember_yandex_warehouses(self, adapter) -> None:
         key = self._warehouses_cache_key(adapter)
         if key is None or "warehouses" not in getattr(adapter, "__dict__", {}):
@@ -115,7 +158,20 @@ class OnlineProductService:
             with self._warehouses_lock:
                 self._warehouses_cache[key] = (time.monotonic() + WAREHOUSES_TTL_SECONDS, deepcopy(warehouses))
 
-    def _adapter(self, platform: str, account: str, *, refresh_warehouses: bool = False):
+    def _remember_yandex_settings(self, adapter) -> None:
+        key = self._settings_cache_key(adapter)
+        if key is None or "settings" not in getattr(adapter, "__dict__", {}):
+            return
+        settings = adapter.__dict__["settings"]
+        if isinstance(settings, dict):
+            with self._settings_lock:
+                self._settings_cache[key] = (time.monotonic() + SETTINGS_TTL_SECONDS, deepcopy(settings))
+
+    def _remember_yandex_metadata(self, adapter) -> None:
+        self._remember_yandex_warehouses(adapter)
+        self._remember_yandex_settings(adapter)
+
+    def _adapter(self, platform: str, account: str, *, refresh_warehouses: bool = False, refresh_settings: bool = False):
         config, _ = self._config(platform, account)
         adapter_type = self.adapter_factories.get(platform)
         if adapter_type is None:
@@ -131,6 +187,32 @@ class OnlineProductService:
                     cached = self._warehouses_cache.get(key)
                 if cached is not None and now < cached[0]:
                     adapter.__dict__["warehouses"] = deepcopy(cached[1])
+                elif callable(getattr(adapter, "_fetch_warehouses_raw", None)):
+                    adapter._warehouses_loader = lambda k=key, a=adapter: self._singleflight_cache(
+                        self._warehouses_lock,
+                        self._warehouses_cache,
+                        self._warehouses_pending,
+                        k,
+                        WAREHOUSES_TTL_SECONDS,
+                        a._fetch_warehouses_raw,
+                    )
+        if not refresh_settings and "settings" not in getattr(adapter, "__dict__", {}):
+            key = self._settings_cache_key(adapter)
+            if key is not None:
+                now = time.monotonic()
+                with self._settings_lock:
+                    cached = self._settings_cache.get(key)
+                if cached is not None and now < cached[0]:
+                    adapter.__dict__["settings"] = deepcopy(cached[1])
+                elif callable(getattr(adapter, "_fetch_settings_raw", None)):
+                    adapter._settings_loader = lambda k=key, a=adapter: self._singleflight_cache(
+                        self._settings_lock,
+                        self._settings_cache,
+                        self._settings_pending,
+                        k,
+                        SETTINGS_TTL_SECONDS,
+                        a._fetch_settings_raw,
+                    )
         return adapter
 
     def yandex_shop_names(self, account: str) -> dict[str, str]:
@@ -236,13 +318,100 @@ class OnlineProductService:
 
     def detail(self, listing_id: str, *, fields: list[str] | None = None,
                read_scope: tuple[str, ...] = (), expires_at: float = 0) -> dict[str, Any]:
-        listing = (self.details.read(listing_id, read_scope=read_scope, expires_at=expires_at)
+        listing = (self.detail_reader.read(listing_id, read_scope=read_scope, expires_at=expires_at)
                    if read_scope else self.store.get(listing_id))
         self._config(listing.platform, listing.account_id)
         self._overlay_yandex_published_at([listing])
         if fields:
             return {"ok": True, "records": [project_listing_fields(listing, fields)]}
         return {"ok": True, "item": listing.model_dump(exclude={"snapshot"})}
+
+    def details(
+        self,
+        listing_ids: list[str],
+        *,
+        fields: list[str],
+        expected_platform: str = "",
+        read_scope: tuple[str, ...] = (),
+        expires_at: float = 0,
+        max_output_bytes: int = BATCH_DETAIL_MAX_OUTPUT_BYTES,
+    ) -> dict[str, Any]:
+        """批量读取同一平台、同一账号下多件在线商品详情，并按 fields 有界投影。"""
+        if not fields:
+            raise ValueError("批量读取详情必须指定 fields")
+        batch = self.detail_reader.read_many(
+            listing_ids,
+            expected_platform=expected_platform,
+            read_scope=read_scope,
+            expires_at=expires_at,
+        )
+        ordered_listings = [batch.listings[lid] for lid in listing_ids if lid in batch.listings]
+        self._overlay_yandex_published_at(ordered_listings)
+        projected = [project_listing_fields(listing, fields) for listing in ordered_listings]
+        failures = [batch.failures[lid].to_dict() for lid in listing_ids if lid in batch.failures]
+        unattempted_ids = [lid for lid in listing_ids if lid in set(batch.unattempted_ids)]
+        truncated = batch.truncated
+        truncation_reason = batch.truncation_reason
+        error_code = batch.error_code
+        error_details = dict(batch.error_details)
+
+        kept_records: list[dict[str, Any]] = []
+        omitted_ids: list[str] = []
+        if projected and max_output_bytes > 0:
+            base_payload = {
+                "ok": False,
+                "view": "detail",
+                "platform": batch.platform or None,
+                "account_id": batch.account_id,
+                "requested_count": len(listing_ids),
+                "succeeded_count": 0,
+                "failed_count": len(failures),
+                "failures": failures,
+                "unattempted_ids": unattempted_ids,
+                "truncated": True,
+                "truncation_reason": truncation_reason or "响应体超过单次输出上限，未展示 ID 已列入 unattempted_ids，请缩小 fields 或分批续读。",
+                "error_code": error_code,
+                "error_details": error_details,
+                "records": [],
+            }
+            used_bytes = len(json.dumps(base_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            for index, record in enumerate(projected):
+                record_bytes = len(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+                if kept_records and used_bytes + record_bytes > max_output_bytes:
+                    omitted_ids = [item["id"] for item in projected[index:]]
+                    break
+                kept_records.append(record)
+                used_bytes += record_bytes
+        else:
+            kept_records = projected
+
+        if omitted_ids:
+            unattempted_ids = [*omitted_ids, *unattempted_ids]
+            truncated = True
+            note = (
+                f"响应内容超过单次输出上限（已返回 {len(kept_records)}/{len(listing_ids)} 条，"
+                f"其余 {len(omitted_ids)} 个已读 ID 已列入 unattempted_ids）；"
+                "请用 unattempted_ids 分批继续调用 online_products_read（同轮将复用已读取缓存）或减少 fields。"
+            )
+            truncation_reason = f"{truncation_reason}；{note}" if truncation_reason else note
+
+        ok = not failures and not unattempted_ids and not truncated
+        return {
+            "ok": ok,
+            "view": "detail",
+            "platform": batch.platform or None,
+            "account_id": batch.account_id,
+            "records": kept_records,
+            "requested_count": len(listing_ids),
+            "succeeded_count": len(kept_records),
+            "failed_count": len(failures),
+            "failures": failures,
+            "unattempted_ids": unattempted_ids,
+            "truncated": truncated,
+            "truncation_reason": truncation_reason,
+            "error_code": error_code,
+            "error_details": error_details,
+        }
 
     def source_images(self, listing_id: str) -> dict[str, Any]:
         listing = self.store.get(listing_id)
@@ -312,7 +481,7 @@ class OnlineProductService:
         return {"ok": True, "item": listing.model_dump(exclude={"snapshot"})}
 
     def refresh_detail(self, listing_id: str, *, read_scope: tuple[str, ...] = (), expires_at: float = 0) -> dict[str, Any]:
-        listing = self.details.read(listing_id, read_scope=read_scope, expires_at=expires_at)
+        listing = self.detail_reader.read(listing_id, read_scope=read_scope, expires_at=expires_at)
         self._overlay_yandex_published_at([listing])
         return {"ok": True, "item": listing.model_dump(exclude={"snapshot"})}
 
@@ -350,7 +519,7 @@ class OnlineProductService:
         if "pictures" in request.changes:
             self.images.validate(listing, request.changes["pictures"])
         job = self.store.enqueue(listing.platform, listing.account_id, request.operation, listing.id, request.model_dump(), request.idempotency_key)
-        self.details.invalidate(listing.id)
+        self.detail_reader.invalidate(listing.id)
         self._wake.set()
         return {"ok": True, "job": job}
 
@@ -375,14 +544,14 @@ class OnlineProductService:
         result: dict[str, Any] = job["result"] if dispatched else {"items": [], "completed": 0, "failed": 0, "created": 0, "updated": 0}
         try:
             refresh_warehouses = job["operation"] == "sync" and job["request"].get("mode", "full") != "hot"
-            adapter = self._adapter(job["platform"], job["account_id"], refresh_warehouses=refresh_warehouses)
+            adapter = self._adapter(job["platform"], job["account_id"], refresh_warehouses=refresh_warehouses, refresh_settings=refresh_warehouses)
             if job["operation"] == "sync":
                 # 同步全部为只读查询，为瞬时网络抖动和 5xx 启用有限重试预算；写操作仍严格为单次发送。
                 try:
                     with request_operation("online_products", operation_id=job["id"], trigger="background", cancel=self._stop, read_max_attempts=3):
                         run_sync(self, job, adapter, result)
                 finally:
-                    self._remember_yandex_warehouses(adapter)
+                    self._remember_yandex_metadata(adapter)
                 return True
             request = ChangeRequest.model_validate(job["request"])
             before = self.store.get(request.listing_id)

@@ -43,7 +43,7 @@ async function setup(tab: 'library' | 'drafts' | 'auth' = 'library') {
       plugins: [pinia, router],
       stubs: { WorkspacePage: false, LibraryPanel: false, DraftWorkspacePanel: false, ProductVideoPanel: false,
         ProductImageEditorPanel: false, ImagePoolPanel: false, DraftImageWorkbench: false, DraftRegionVideos: false,
-        ProductVideoCard: false, WorkspaceTable: false, PageSaveButton: false },
+        ProductVideoCard: false, SourceVideoCard: false, WorkspaceTable: false, PageSaveButton: false },
     },
   })
   await flushPromises()
@@ -341,4 +341,120 @@ it('核价错误仅在核价页展示，不串扰其他草稿页签、商品编�
     await flushPromises()
     expect(wrapper.getComponent(DraftBoxPanel).props('error')).toBe('')
   } finally { wrapper.unmount() }
+})
+
+it('商品素材池与页签直接展示待导入采集视频，导入后原地变为正式视频卡片', async () => {
+  const { apiClient } = await import('@/api/client')
+  const { wrapper, load, select } = await setup('library')
+  const sourceUrl = 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/5001.mp4'
+  const res = response('first')
+  res.product.source.sourceVideos = [{ url: sourceUrl, cover_url: 'https://img.alicdn.com/c5001.jpg', title: '防滑实测', position: 'main' }]
+  res.product.source.videoPool = []
+  const importedAsset = {
+    id: 'f'.repeat(64), filename: '防滑实测.mp4', width: 1080, height: 1080,
+    size_bytes: 520000, duration: 20, fps: 25, codec: 'h264', source_url: sourceUrl,
+  }
+  let resolveImport!: (value: unknown) => void
+  const post = vi.spyOn(apiClient, 'post').mockImplementationOnce(
+    () => new Promise(resolve => { resolveImport = resolve }),
+  )
+  try {
+    load.mockResolvedValueOnce(res)
+    await select(0)
+    const header = wrapper.get('section[aria-label="商品编辑工作台"] header.page-header-sticky')
+    const mediaTab = header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!
+    expect(mediaTab.text()).toContain('1')
+    await mediaTab.trigger('click')
+    await flushPromises()
+
+    const poolSection = wrapper.get('section[aria-label="商品素材池"]')
+    expect(poolSection.text()).toContain('0 张图片 · 1 个视频（1 个待导入）')
+    const sourceCard = poolSection.get(`[data-source-video-url="${sourceUrl}"]`)
+    expect(sourceCard.text()).toContain('防滑实测')
+    expect(sourceCard.text()).toContain('采集视频 · 待导入')
+
+    // 来源筛选「视频」可直接筛出待导入采集视频
+    await poolSection.get('select[aria-label="素材来源"]').setValue('video')
+    await flushPromises()
+    expect(poolSection.find(`[data-source-video-url="${sourceUrl}"]`).exists()).toBe(true)
+
+    // 点击卡片「导入素材池」后不弹窗阻挡，直接在卡片上显示蒙层进度条，完成后原地替换为正式视频卡
+    await sourceCard.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('dialog[open]').exists()).toBe(false)
+    expect(sourceCard.get('[data-testid="video-progress-overlay"]').text()).toContain('正在下载源视频')
+
+    resolveImport({ data: { video_id: importedAsset.id, video_pool: [importedAsset], updated_at: '2026-12-21T00:00:00Z' } })
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/api/video-pool/import-source', {
+      product_id: 'first',
+      source_url: sourceUrl,
+      audio_mode: 'keep',
+    })
+    expect(poolSection.find(`[data-source-video-url="${sourceUrl}"]`).exists()).toBe(false)
+    expect(poolSection.get(`[data-video-id="${importedAsset.id}"]`).text()).toContain('防滑实测.mp4')
+    expect(poolSection.text()).toContain('0 张图片 · 1 个视频')
+    expect(poolSection.text()).not.toContain('待导入')
+    expect(mediaTab.text()).toContain('1')
+  } finally {
+    post.mockRestore()
+    wrapper.unmount()
+  }
+})
+
+it('采集箱视频卡片导入或移除失败时，错误直接显示在对应卡片上而不在顶部扩散', async () => {
+  const { apiClient } = await import('@/api/client')
+  const { wrapper, load, select } = await setup('library')
+  const sourceUrl = 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/5002.mp4'
+  const importedAsset = {
+    id: 'e'.repeat(64), filename: '演示失败重试.mp4', width: 1080, height: 1080,
+    size_bytes: 520000, duration: 20, fps: 25, codec: 'h264', source_url: sourceUrl,
+  }
+  const res = response('first')
+  res.product.source.sourceVideos = [{ url: sourceUrl, cover_url: 'https://img.alicdn.com/c5002.jpg', title: '演示失败重试', position: 'main' }]
+  res.product.source.videoPool = []
+  const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const post = vi.spyOn(apiClient, 'post')
+    .mockRejectedValueOnce(new Error('视频域名解析到 198.18.0.0/15 保留地址，已在发送前拦截'))
+    .mockResolvedValueOnce({ data: { video_id: importedAsset.id, video_pool: [importedAsset], updated_at: '2026-12-22T00:00:00Z' } })
+    .mockRejectedValueOnce(new Error('视频仍被草稿引用，请先移出草稿并保存'))
+  try {
+    load.mockResolvedValueOnce(res)
+    await select(0)
+    const header = wrapper.get('section[aria-label="商品编辑工作台"] header.page-header-sticky')
+    await header.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!.trigger('click')
+    await flushPromises()
+
+    const poolSection = wrapper.get('section[aria-label="商品素材池"]')
+    const sourceCard = poolSection.get(`[data-source-video-url="${sourceUrl}"]`)
+    await sourceCard.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
+    await flushPromises()
+
+    // 错误直接展示在对应源视频卡片内，且不再向商品素材池顶部输出全局红字
+    const cardError = sourceCard.get('[data-testid="video-card-error"]')
+    expect(cardError.text()).toContain('198.18.0.0/15')
+    expect(sourceCard.text()).toContain('导入失败')
+    expect(sourceCard.text()).toContain('重试导入')
+    expect(poolSection.findAll('[role="alert"]')).toHaveLength(1)
+
+    // 关闭错误提示后卡片恢复默认态
+    await cardError.get('button[aria-label="关闭导入错误提示"]').trigger('click')
+    await flushPromises()
+    expect(sourceCard.find('[data-testid="video-card-error"]').exists()).toBe(false)
+
+    // 再次点击导入成功，卡片原地替换为正式视频卡
+    await sourceCard.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
+    await flushPromises()
+    const videoCard = poolSection.get(`[data-video-id="${importedAsset.id}"]`)
+
+    // 正式视频卡移除失败时，错误同样原位显示在对应视频卡片上
+    await videoCard.findAll('button').find(btn => btn.text().includes('移除视频'))!.trigger('click')
+    await flushPromises()
+    expect(videoCard.get('[data-testid="video-card-error"]').text()).toContain('视频仍被草稿引用')
+    expect(poolSection.findAll('[role="alert"]')).toHaveLength(1)
+  } finally {
+    confirmSpy.mockRestore()
+    post.mockRestore()
+    wrapper.unmount()
+  }
 })

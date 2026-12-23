@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 
 TrimmedText = Annotated[str, StringConstraints(strip_whitespace=True)]
@@ -112,6 +112,8 @@ class ProductPublishSkuSummary(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     sku_id: str
     sku: str
+    title: str = ""
+    title_source: str = ""
     stock: str = ""
     price: str = ""
     currency: str = ""
@@ -243,7 +245,74 @@ class ProductPublishCapabilityRequest(BaseModel):
     site: Annotated[TrimmedText, StringConstraints(max_length=80)] = ""
 
 
+class ProductPublishBatchItemRequest(BaseModel):
+    """批量发布请求中的单个显式目标。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    draft_id: Annotated[
+        TrimmedText,
+        StringConstraints(min_length=1, max_length=160),
+    ]
+    platform: Annotated[TrimmedText, StringConstraints(max_length=80)] = ""
+    site: Annotated[TrimmedText, StringConstraints(max_length=80)] = ""
+
+
+class ProductPublishBatchCapabilityRequest(BaseModel):
+    """``product_publish_request_batch`` Capability 的模型可见契约。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    items: list[ProductPublishBatchItemRequest] = Field(
+        min_length=1,
+        max_length=100,
+        description="待批量提交发布的显式目标列表（每项含 draft_id 及可选 platform/site），同批不得重复同一目标。",
+    )
+
+    @model_validator(mode="after")
+    def validate_distinct_targets(self) -> "ProductPublishBatchCapabilityRequest":
+        seen: set[tuple[str, str, str]] = set()
+        for item in self.items:
+            key = (item.draft_id, item.platform.lower(), item.site.upper())
+            if key in seen:
+                raise ValueError(f"批量发布列表包含重复目标：{item.draft_id}")
+            seen.add(key)
+        return self
+
+
+class ProductPublishBatchItemResult(BaseModel):
+    """批量发布结果中的逐草稿入队回执。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
+    platform: Annotated[TrimmedText, StringConstraints(max_length=80)] = ""
+    site: Annotated[TrimmedText, StringConstraints(max_length=80)] = ""
+    accepted: bool
+    job_id: Annotated[TrimmedText, StringConstraints(max_length=160)] = ""
+    status: Annotated[TrimmedText, StringConstraints(max_length=80)] = ""
+    idempotent_replay: bool = False
+    error_code: Annotated[TrimmedText, StringConstraints(max_length=120)] = ""
+    error: Annotated[TrimmedText, StringConstraints(max_length=1000)] = ""
+
+
+class ProductPublishBatchResult(BaseModel):
+    """批量发布提交回执：保留逐草稿 Job 与部分入队结果，不等待远端发布终态。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    total: int = Field(ge=0)
+    accepted_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    items: list[ProductPublishBatchItemResult] = Field(default_factory=list)
+    summary: Annotated[TrimmedText, StringConstraints(max_length=1000)] = ""
+
+
 __all__ = [
+    "ProductPublishBatchCapabilityRequest",
+    "ProductPublishBatchItemRequest",
+    "ProductPublishBatchItemResult",
+    "ProductPublishBatchResult",
     "ProductPublishCapabilityRequest",
     "ProductPublishDestination",
     "ProductPublishRequest",

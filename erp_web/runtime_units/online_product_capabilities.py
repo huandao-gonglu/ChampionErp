@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from erp_web.schemas.ai_tools import JobReferenceResult, ToolApprovalSnapshot
 from erp_web.schemas.ai_trace import AiExecutionContext
+from erp_web.schemas.external_requests import ExternalRequestBlocked, ExternalRequestOutcomeUnknown
 from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.schemas.online_product_capabilities import (
     OnlineJobRequest, OnlineJobResult, OnlineReadRequest, OnlineReadResult, OnlineSyncRequest,
@@ -38,14 +39,111 @@ class OnlineProductCapabilityScope:
         return job
 
 
+_EXTERNAL_BLOCK_DETAIL_KEYS = (
+    "scope",
+    "bucket",
+    "used",
+    "limit",
+    "remaining",
+    "local_rejection",
+    "definitively_rejected",
+    "resume_at",
+    "http_status",
+    "recovery",
+    "outcome_unknown",
+    "remote_write_dispatched",
+)
+
+
+def _external_block_details(exc: ExternalRequestBlocked) -> dict[str, Any]:
+    raw = exc.details if isinstance(exc.details, dict) else {}
+    details = {
+        key: raw[key]
+        for key in _EXTERNAL_BLOCK_DETAIL_KEYS
+        if key in raw and raw[key] is not None
+    }
+    code = str(exc.code or "").strip()
+    if "recovery" not in details:
+        if code == "AI_EXTERNAL_REQUEST_BUDGET":
+            details["recovery"] = "new_task_budget"
+        elif code.endswith("_RATE_LIMITED") or code == "YANDEX_RESOURCE_LIMIT":
+            details["recovery"] = "wait_cooldown"
+        elif code == "EXTERNAL_WRITE_OUTCOME_UNKNOWN" or details.get("outcome_unknown"):
+            details["recovery"] = "reconcile_existing_job"
+        elif code == "EXTERNAL_REQUEST_DEADLINE":
+            details["recovery"] = "reduce_batch_or_retry"
+        elif code == "EXTERNAL_REQUEST_CANCELLED":
+            details["recovery"] = "cancelled"
+        elif details.get("scope") in {"account", "credential"} or code.endswith(
+            ("_AUTH_INVALID", "_ACCOUNT_DISABLED", "_PERMISSION_DENIED", "_CREDENTIALS_MISSING")
+        ):
+            details["recovery"] = "check_authorization"
+    if code == "AI_EXTERNAL_REQUEST_BUDGET":
+        details.setdefault("scope", "operation")
+        details.setdefault("local_rejection", True)
+    return details
+
+
 def _call(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
     except OnlineConflict as exc:
         raise BusinessCapabilityError(exc.code, str(exc),
             details={**exc.details, **({"conflict_job_id": exc.job_id} if exc.job_id else {})} or None) from None
-    except (PublishAdapterError, TimeoutError, OSError) as exc:
-        raise BusinessCapabilityError("ONLINE_PLATFORM_ERROR", f"平台查询失败，原数据已保留：{exc}") from None
+    except ExternalRequestBlocked as exc:
+        raise BusinessCapabilityError(
+            exc.code,
+            str(exc),
+            retryable=bool(exc.retryable),
+            details=_external_block_details(exc) or None,
+        ) from None
+    except ExternalRequestOutcomeUnknown as exc:
+        raise BusinessCapabilityError(
+            exc.code,
+            str(exc),
+            retryable=False,
+            details={
+                "http_status": exc.details.get("http_status", 0),
+                "outcome_unknown": True,
+                "remote_write_dispatched": True,
+                "recovery": "reconcile_existing_job",
+            },
+        ) from None
+    except PublishAdapterError as exc:
+        raw_details = exc.details if isinstance(exc.details, dict) else {}
+        safe_details = {
+            key: raw_details[key]
+            for key in ("http_status", "resume_at", "outcome_unknown", "remote_write_dispatched", "next_action")
+            if key in raw_details and raw_details[key] is not None
+        }
+        if exc.code:
+            safe_details["platform_code"] = str(exc.code)
+        if exc.code.endswith("_RATE_LIMITED") or raw_details.get("http_status") in {420, 429}:
+            safe_details["recovery"] = "wait_cooldown"
+        elif raw_details.get("outcome_unknown"):
+            safe_details["recovery"] = "reconcile_existing_job"
+        elif raw_details.get("http_status") in {401, 403}:
+            safe_details["recovery"] = "check_authorization"
+        raise BusinessCapabilityError(
+            "ONLINE_PLATFORM_ERROR",
+            f"平台查询失败，原数据已保留：{exc}",
+            retryable=bool(exc.retryable),
+            details=safe_details or None,
+        ) from None
+    except TimeoutError as exc:
+        raise BusinessCapabilityError(
+            "ONLINE_PLATFORM_ERROR",
+            f"平台查询超时，原数据已保留：{exc}",
+            retryable=True,
+            details={"timeout": True, "recovery": "reduce_batch_or_retry"},
+        ) from None
+    except OSError as exc:
+        raise BusinessCapabilityError(
+            "ONLINE_PLATFORM_ERROR",
+            f"平台查询失败，原数据已保留：{exc}",
+            retryable=True,
+            details={"network_error": True, "recovery": "retry_later"},
+        ) from None
     except ValueError as exc:
         raise BusinessCapabilityError("ONLINE_INVALID_REQUEST", str(exc)) from None
 
@@ -129,7 +227,7 @@ def _close_snapshot(request: CloseOnlineOperationRequest, scope: OnlineProductCa
 
 @ai_tool(
     name="online_products_read",
-    description=("读取线上刊登而非本地草稿。列表读取同步快照；提供 id 时自动读取当前 SKU 的完整平台详情，包含最新内容，再按 fields 返回所需字段。"
+    description=("读取线上刊登而非本地草稿。列表读取同步快照；提供 id 时自动读取单件完整平台详情，提供 ids（1–100 个，同平台同账号且必传 fields）时合批读取多件最新平台详情并按 fields 返回 records、failures 与 unattempted_ids。"
                  "同一轮、同一账号和 SKU 的成功详情与主动刷新共用，重复或并发读取不会重复请求平台；本地快照变化后重新读取。"
                  "优先用 fields 读取任务所需字段；不传 fields 时无 id 返回摘要、有 id 返回完整详情。"
                  "catalog=current 默认排除归档；查归档商品用 archived，跨目录统计用 all。停售与缺货仍在普通目录。"
@@ -158,6 +256,16 @@ def _close_snapshot(request: CloseOnlineOperationRequest, scope: OnlineProductCa
 def online_products_read(request: OnlineReadRequest, scope: Annotated[OnlineProductCapabilityScope, Injected()],
                          execution: Annotated[AiExecutionContext, Injected()]) -> OnlineReadResult:
     service = scope.service()
+    if request.ids:
+        expected_platform = request.platform if "platform" in request.model_fields_set else ""
+        result = _call(
+            service.details,
+            request.ids,
+            fields=request.fields,
+            expected_platform=expected_platform,
+            **_detail_read_context(execution),
+        )
+        return OnlineReadResult.model_validate(result)
     result = (_call(service.detail, request.id, fields=request.fields, **_detail_read_context(execution)) if request.id else
               _call(service.read_page, request.platform, query=request.q, status=request.status,
                     market=request.market, page=request.page, limit=request.limit, view=request.view,

@@ -491,6 +491,8 @@ def _resolved_price(draft: dict[str, Any]) -> tuple[str, str]:
 def _stock_plan(
     draft: dict[str, Any],
     store: dict[str, Any],
+    *,
+    session: Any = None,
 ) -> dict[str, Any]:
     placement_type = str(store.get("placement_type") or "").strip().upper()
     stock_update_mode = str(store.get("stock_update_mode") or "").strip()
@@ -503,7 +505,12 @@ def _stock_plan(
     )
     fulfillment_plan = None
     if placement_type == 'FBS':
-        fulfillment_plan = get_context().yandex_logistics.validate(draft_fulfillment_plan(draft))
+        raw_plan = draft_fulfillment_plan(draft)
+        fulfillment_plan = (
+            session.yandex_validated_plan(raw_plan)
+            if session is not None
+            else get_context().yandex_logistics.validate(raw_plan)
+        )
         if any(str(fulfillment_plan[k]) != str(store.get(k) or '') for k in ('business_id', 'stock_update_mode')):
             raise ValueError('核价仓库方案与当前 Yandex 店铺绑定不一致，请重新核价')
         warehouse_ids = [str(fulfillment_plan['publish_warehouse_id'])]
@@ -541,10 +548,14 @@ def build_yandex_publish_payload(
     product: dict[str, Any],
     config: dict[str, Any],
     category_record: dict[str, Any] | None = None,
+    *,
+    session: Any = None,
+    product_normalized: bool = False,
 ) -> dict[str, Any]:
     """构造确定性复合 payload：目录商品 / 上架条件 / 价格 / 库存。"""
 
-    product = normalize_product_fields(product)
+    if not product_normalized:
+        product = normalize_product_fields(product)
     draft = _draft_for_selected_target(product, "yandex")
     store = _yandex_store(config)
     conflict = yandex_offer_identity_conflict(draft)
@@ -562,16 +573,21 @@ def build_yandex_publish_payload(
     description = str(draft.get("description") or "").strip()
     vendor = str(draft.get("brand") or product.get("brand") or "").strip()
     # 不同素材可能上传为同一 URL；先保序去重再截断，保留首图和有效图片名额。
-    images = list(dict.fromkeys(_draft_images(product, "yandex", draft)))[:MAX_PICTURES]
+    watermark_enabled = session.watermark_enabled if session is not None else None
+    images = list(dict.fromkeys(_draft_images(product, "yandex", draft, watermark_enabled=watermark_enabled)))[:MAX_PICTURES]
     if not images:
         raise ValueError("缺少商品图片")
 
-    definitions = _record_schema_definitions(category_record)
+    definitions = (
+        session.yandex_schema_definitions(category_record)[0]
+        if session is not None
+        else _record_schema_definitions(category_record)
+    )
     parameter_values = _compile_parameter_values(draft, definitions)
     price_value_text, currency = _resolved_price(draft)
     wire_currency = yandex_wire_currency(currency)
     price_value = _price_number(price_value_text)
-    stock = _stock_plan(draft, store)
+    stock = _stock_plan(draft, store, session=session)
     authorization_campaign_id = campaign_id
     if stock.get('fulfillment_plan'):
         campaign_id = str(stock['fulfillment_plan']['campaign_id'])
@@ -647,6 +663,7 @@ def validate_yandex_publish_payload(
     config: dict[str, Any],
     *,
     allow_pending_images: bool = False,
+    session: Any = None,
 ) -> list[str]:
     errors: list[str] = []
     store = _yandex_store(config)
@@ -776,7 +793,12 @@ def validate_yandex_publish_payload(
     stock = payload.get("stock") if isinstance(payload.get("stock"), dict) else {}
     if str(store.get('placement_type') or '').upper() == 'FBS':
         try:
-            plan = get_context().yandex_logistics.validate(stock.get('fulfillment_plan'))
+            raw_plan = stock.get('fulfillment_plan')
+            plan = (
+                session.yandex_validated_plan(raw_plan)
+                if session is not None
+                else get_context().yandex_logistics.validate(raw_plan)
+            )
             if any(str(plan[k]) != str(store.get(k) or '') for k in ('business_id', 'stock_update_mode')):
                 errors.append('核价仓库方案与当前 Yandex 店铺绑定不一致')
             if str(payload.get('campaign_id')) != str(plan['campaign_id']):
@@ -947,11 +969,39 @@ def _record_response(
     step: str,
     body: dict[str, Any],
 ) -> None:
-    warnings = body.get("warnings") if isinstance(body.get("warnings"), list) else []
-    checkpoint.warnings.extend(
-        item if isinstance(item, dict) else {"message": str(item)}
-        for item in warnings
-    )
+    target_offer = str(checkpoint.offer_id or "").strip()
+    collected_warnings: list[dict[str, Any]] = []
+    top_warnings = body.get("warnings") if isinstance(body.get("warnings"), list) else []
+    for item in top_warnings:
+        collected_warnings.append(item if isinstance(item, dict) else {"message": str(item)})
+    result_containers = []
+    if isinstance(body.get("results"), list):
+        result_containers.append(body["results"])
+    if isinstance(body.get("result"), dict):
+        if isinstance(body["result"].get("warnings"), list):
+            for item in body["result"]["warnings"]:
+                collected_warnings.append(item if isinstance(item, dict) else {"message": str(item)})
+        if isinstance(body["result"].get("results"), list):
+            result_containers.append(body["result"]["results"])
+    for container in result_containers:
+        for entry in container:
+            if not isinstance(entry, dict):
+                continue
+            entry_offer = str(
+                entry.get("offerId")
+                or entry.get("offer_id")
+                or entry.get("sku")
+                or ((entry.get("offer") or {}).get("offerId") if isinstance(entry.get("offer"), dict) else "")
+                or ""
+            ).strip()
+            if target_offer and entry_offer and entry_offer != target_offer:
+                continue
+            for item in (entry.get("warnings") if isinstance(entry.get("warnings"), list) else []):
+                row = dict(item) if isinstance(item, dict) else {"message": str(item)}
+                if entry_offer and not str(row.get("offer_id") or row.get("offerId") or "").strip():
+                    row["offer_id"] = entry_offer
+                collected_warnings.append(row)
+    _append_warnings(checkpoint, collected_warnings)
     checkpoint.last_response_summary = {
         "step": step,
         "status": str(body.get("status") or ""),
@@ -1064,7 +1114,7 @@ def _execute_mutation(
                     retryable=False,
                 )
     except PublishAdapterError as exc:
-        mapped = map_yandex_publish_error(exc)
+        mapped = map_yandex_publish_error(exc, offer_id=checkpoint.offer_id)
         status = exc.details.get("http_status")
         stage = {"offer_mapping": "商品资料", "campaign_offer": "上架条件", "price": "价格", "stock": "库存"}[step]
         mapped["summary"] = f"{stage}提交失败" + (f"（HTTP {status}）" if status else "") + f"：{mapped['summary']}"
@@ -1485,31 +1535,85 @@ def poll_yandex_publish_status(result: dict[str, Any], config: dict[str, Any]) -
     return _confirmation_readback(plan, checkpoint, api_token, config)
 
 
-def map_yandex_publish_error(error: Exception) -> dict[str, Any]:
-    """类型化错误 → 摘要、字段错误、平台 code 与 retryable。"""
+def _row_offer_id(row: dict[str, Any]) -> str:
+    return str(row.get("offer_id") or row.get("offerId") or "").strip()
+
+
+def map_yandex_publish_error(error: Exception, *, offer_id: str = "") -> dict[str, Any]:
+    """类型化错误 → 摘要、字段错误、平台 code 与 retryable。
+
+    批量提交发生部分 SKU 报错时严格隔离归属：
+    - 直接命中 results[].errors 的 SKU 仅挂载自身字段错误；
+    - 同批被原子拒收但未直接报错的 SKU 禁止 fallback 到 all_rows，映射为 YANDEX_BATCH_REJECTED。
+    """
 
     if isinstance(error, PublishAdapterError) and not isinstance(error, YandexApiError):
         return error.to_error_map()
     if isinstance(error, YandexApiError):
-        field_errors: dict[str, list[str]] = {}
-        for row in error.errors:
-            message = str(row.get("message") or row.get("code") or "").strip()
-            if not message:
-                continue
-            field = str(row.get("field") or "").strip() or "publish"
-            field_errors.setdefault(field, []).append(message)
-        if not field_errors:
-            field_errors["publish"] = [str(error)]
+        target_offer = str(offer_id or "").strip()
+        all_rows = [row for row in error.errors if isinstance(row, dict)]
+        offer_scoped_rows = [row for row in all_rows if _row_offer_id(row)]
+        global_rows = [row for row in all_rows if not _row_offer_id(row)]
+        matched_rows = (
+            [row for row in offer_scoped_rows if _row_offer_id(row) == target_offer]
+            if target_offer
+            else []
+        )
         next_action = ""
         if isinstance(error.details, dict):
             next_action = str(error.details.get("next_action") or "")
+
+        # 同批原子拒收的无辜 SKU：禁止把其他 SKU 的字段错误错挂到当前 SKU。
+        if target_offer and not matched_rows and offer_scoped_rows and not global_rows:
+            offending_offers = list(
+                dict.fromkeys(_row_offer_id(row) for row in offer_scoped_rows if _row_offer_id(row))
+            )
+            preview = "、".join(offending_offers[:5])
+            extra = f" 等 {len(offending_offers)} 个 SKU" if len(offending_offers) > 5 else ""
+            summary = (
+                f"同批其他 SKU（{preview}{extra}）存在平台校验错误，导致整批请求被 Yandex 拒收，"
+                f"当前 SKU（{target_offer}）本身无直接字段错误且本次修改未应用"
+            )
+            return {
+                "summary": summary,
+                "field_errors": {"batch": [summary]},
+                "error_code": "YANDEX_BATCH_REJECTED",
+                "retryable": False,
+                "next_action": next_action or "请先修复同批报错 SKU 的平台字段错误，再重新提交本批次或重试当前 SKU",
+                "batch_rejected_by_offer_ids": offending_offers,
+                "raw": "",
+            }
+
+        selected_rows = matched_rows if matched_rows else (global_rows if target_offer else all_rows)
+        field_errors: dict[str, list[str]] = {}
+        detail_lines: list[str] = []
+        matched_code = ""
+        for row in selected_rows:
+            msg = str(row.get("message") or "").strip()
+            comment = str(row.get("comment") or "").strip()
+            code = str(row.get("code") or row.get("type") or "").strip()
+            if code and not matched_code:
+                matched_code = code
+            text = f"{msg}：{comment}" if msg and comment and comment != msg else (msg or comment or code)
+            if not text:
+                continue
+            parameter_id = str(row.get("parameter_id") or row.get("parameterId") or "").strip()
+            field = str(row.get("field") or "").strip() or (
+                f"parameterValues.{parameter_id}" if parameter_id else "publish"
+            )
+            field_errors.setdefault(field, []).append(text)
+            if text not in detail_lines:
+                detail_lines.append(text)
+        if not field_errors:
+            field_errors["publish"] = [str(error)[:500]]
+        summary = "；".join(detail_lines[:3])[:600] if detail_lines else str(error)[:600]
         return {
-            "summary": str(error),
+            "summary": summary,
             "field_errors": field_errors,
-            "error_code": error.code,
+            "error_code": matched_code if matched_rows and matched_code else error.code,
             "retryable": bool(error.retryable),
             "next_action": next_action,
-            "raw": str(error),
+            "raw": summary,
         }
     raw = str(error)
     return {
@@ -1517,7 +1621,7 @@ def map_yandex_publish_error(error: Exception) -> dict[str, Any]:
         "field_errors": {"publish": [raw[:500] or "Yandex 发布失败"]},
         "error_code": "YANDEX_PUBLISH_FAILED",
         "retryable": False,
-        "raw": raw,
+        "raw": raw[:500],
     }
 
 

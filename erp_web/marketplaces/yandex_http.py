@@ -81,25 +81,107 @@ def _mask_for_error(text: str, api_token: str) -> str:
     return masked
 
 
+_PARAMETER_ID_RE = re.compile(r"\b(?:parameter|param|parameterId|characteristic)[\s#:._=-]*([1-9][0-9]{2,})\b", re.IGNORECASE)
+_FEEDBACK_TEXT_MAX_LEN = 400
+
+
+def _mask_and_truncate(text: Any, api_token: str, *, max_len: int = _FEEDBACK_TEXT_MAX_LEN) -> str:
+    """先脱敏再截断，防止截断边界泄露部分凭据。"""
+    masked = _mask_for_error(str(text or ""), api_token).strip()
+    if len(masked) > max_len:
+        return masked[: max(1, max_len - 1)].rstrip() + "…"
+    return masked
+
+
+def _extract_parameter_id(row: dict[str, Any]) -> str:
+    for key in ("parameterId", "parameter_id"):
+        val = str(row.get(key) or "").strip()
+        if val:
+            return val
+    for text_key in ("field", "comment", "message"):
+        text_val = str(row.get(text_key) or "").strip()
+        if not text_val:
+            continue
+        match = _PARAMETER_ID_RE.search(text_val)
+        if match:
+            return match.group(1)
+    return ""
+
+
+def _normalize_feedback_row(
+    row: dict[str, Any],
+    api_token: str,
+    *,
+    default_severity: str = "error",
+) -> dict[str, Any]:
+    """统一规范化顶层 errors/warnings 与 results[].errors/warnings，先脱敏再截断。"""
+    offer_id = _mask_and_truncate(
+        row.get("offerId") or row.get("offer_id") or "",
+        api_token,
+        max_len=160,
+    )
+    err_type = _mask_and_truncate(row.get("type") or "", api_token, max_len=120)
+    code = _mask_and_truncate(row.get("code") or err_type, api_token, max_len=120)
+    parameter_id = _mask_and_truncate(_extract_parameter_id(row), api_token, max_len=64)
+    raw_field = _mask_and_truncate(row.get("field") or "", api_token, max_len=160)
+    field = raw_field or (f"parameterValues.{parameter_id}" if parameter_id else "")
+    message = _mask_and_truncate(row.get("message") or "", api_token)
+    comment = _mask_and_truncate(row.get("comment") or "", api_token)
+    severity_raw = str(row.get("severity") or default_severity).strip().lower()
+    severity = "warning" if severity_raw == "warning" else "error"
+
+    normalized: dict[str, Any] = {"severity": severity}
+    if offer_id:
+        normalized["offer_id"] = offer_id
+    if err_type:
+        normalized["type"] = err_type
+    if code:
+        normalized["code"] = code
+    if parameter_id:
+        normalized["parameter_id"] = parameter_id
+    if field:
+        normalized["field"] = field
+    if message:
+        normalized["message"] = message
+    if comment:
+        normalized["comment"] = comment
+    return normalized
+
+
 def _masked_error_rows(
     rows: list[dict[str, Any]],
     api_token: str,
+    *,
+    default_severity: str = "error",
 ) -> list[dict[str, Any]]:
-    """逐字段脱敏平台 errors[]/warnings[]，绝不携带 API-Key。"""
+    """统一规范化并脱敏平台 errors[]/warnings[]，绝不携带 API-Key。"""
 
-    masked: list[dict[str, Any]] = []
-    for row in rows:
-        masked.append(
-            {
-                key: (
-                    _mask_for_error(str(value), api_token)
-                    if isinstance(value, str)
-                    else value
-                )
-                for key, value in row.items()
-            }
-        )
-    return masked
+    return [
+        _normalize_feedback_row(row, api_token, default_severity=default_severity)
+        for row in rows
+        if isinstance(row, dict)
+    ]
+
+
+def _format_error_row(row: dict[str, Any], *, include_offer_id: bool = True) -> str:
+    code = str(row.get("code") or "").strip()
+    message = str(row.get("message") or "").strip()
+    comment = str(row.get("comment") or "").strip()
+    offer_id = str(row.get("offerId") or row.get("offer_id") or "").strip()
+    detail = (
+        f"{message}：{comment}"
+        if message and comment and comment != message
+        else (message or comment)
+    )
+    parts: list[str] = []
+    if code and code not in detail:
+        parts.append(code)
+    if detail:
+        parts.append(detail)
+    summary = "、".join(parts)
+    if include_offer_id and offer_id and summary and offer_id not in summary:
+        return f"[{offer_id}] {summary}"
+    return summary
 
 
 def _platform_error_summary(
@@ -109,12 +191,13 @@ def _platform_error_summary(
     """平台错误码/消息摘要（已脱敏），用于错误消息后缀。"""
 
     if errors:
-        first = errors[0]
-        code = str(first.get("code") or "").strip()
-        message = str(first.get("message") or "").strip()
-        summary = "、".join(part for part in (code, message) if part)
-        if summary:
-            return f"（平台错误：{summary[:300]}）"
+        formatted = list(
+            dict.fromkeys(
+                text for row in errors if (text := _format_error_row(row))
+            )
+        )
+        if formatted:
+            return f"（平台错误：{'；'.join(formatted[:3])[:400]}）"
     detail = str(masked_detail or "").strip()
     if detail:
         return f"（{detail[:200]}）"
@@ -279,23 +362,32 @@ def _business_error_from_body(
     method: str,
     path: str,
     body: dict[str, Any],
+    *,
+    api_token: str = "",
 ) -> YandexApiError:
-    """HTTP 200 但 ``status: ERROR`` 的平台业务失败（确定性，不重试）。"""
+    """HTTP 200 但 ``status: ERROR`` 的平台业务失败（确定性，不重试）。
 
-    errors = [
-        item if isinstance(item, dict) else {"message": str(item)}
-        for item in (body.get("errors") if isinstance(body.get("errors"), list) else [])
-    ]
-    warnings = [
-        item if isinstance(item, dict) else {"message": str(item)}
-        for item in (body.get("warnings") if isinstance(body.get("warnings"), list) else [])
-    ]
+    与 HTTP 4xx 使用一致的规范化与先脱敏再截断策略，兼容顶层 ``errors[]``
+    以及 ``offer-mappings/update`` / ``offers/update`` 等接口的 ``results[].errors[]``，
+    绝不向模型倾倒未过滤的原始响应体。
+    """
+
+    errors = _masked_error_rows(_body_errors(body), api_token, default_severity="error")
+    warnings = _masked_error_rows(_body_warnings(body), api_token, default_severity="warning")
     first = errors[0] if errors else {}
-    code = str(first.get("code") or "").strip() or "YANDEX_BUSINESS_ERROR"
-    message = str(first.get("message") or "").strip() or "Yandex 返回业务错误"
+    code = str(first.get("code") or first.get("type") or "").strip() or "YANDEX_BUSINESS_ERROR"
+    formatted = list(
+        dict.fromkeys(
+            text for row in errors if (text := _format_error_row(row))
+        )
+    )
+    if formatted:
+        message = _mask_and_truncate("；".join(formatted[:3]), api_token, max_len=600)
+    else:
+        message = "Yandex 返回业务错误（平台未返回具体错误明细）"
     return YandexApiError(
         code,
-        f"Yandex {method} {path} 业务失败：{message}",
+        _mask_for_error(f"Yandex {method} {path} 业务失败：{message}", api_token),
         retryable=False,
         http_status=200,
         errors=errors,
@@ -332,8 +424,8 @@ def _read_yandex_response(request, token, path, timeout):
                     error_body = parsed
             except json.JSONDecodeError:
                 error_body = {}
-        errors = _masked_error_rows(_body_errors(error_body), token)
-        warnings = _masked_error_rows(_body_warnings(error_body), token)
+        errors = _masked_error_rows(_body_errors(error_body), token, default_severity="error")
+        warnings = _masked_error_rows(_body_warnings(error_body), token, default_severity="warning")
         code, message, retryable, next_action = _http_error_classification(
             int(exc.code),
             request.get_method(),
@@ -449,22 +541,47 @@ def request_yandex_json(
         )
     status = str(body.get("status") or "").strip().upper()
     if check_business_status and status == "ERROR":
-        raise _business_error_from_body(method.upper(), normalized_path, body)
+        raise _business_error_from_body(method.upper(), normalized_path, body, api_token=token)
     return body
 
 
+def _extract_nested_feedback(body: dict[str, Any], field: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+
+    def _collect(items: Any, *, offer_id: str = "") -> None:
+        if not isinstance(items, list):
+            return
+        for item in items:
+            row = dict(item) if isinstance(item, dict) else {"message": str(item)}
+            if offer_id and not str(row.get("offerId") or row.get("offer_id") or "").strip():
+                row["offerId"] = offer_id
+            rows.append(row)
+
+    _collect(body.get(field))
+    for container in (body.get("results"), (body.get("result") or {}).get("results") if isinstance(body.get("result"), dict) else None):
+        if isinstance(container, list):
+            for entry in container:
+                if not isinstance(entry, dict):
+                    continue
+                offer_id = str(
+                    entry.get("offerId")
+                    or entry.get("offer_id")
+                    or entry.get("sku")
+                    or ((entry.get("offer") or {}).get("offerId") if isinstance(entry.get("offer"), dict) else "")
+                    or ""
+                ).strip()
+                _collect(entry.get(field), offer_id=offer_id)
+    if isinstance(body.get("result"), dict):
+        _collect(body["result"].get(field))
+    return rows
+
+
 def _body_errors(body: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        item if isinstance(item, dict) else {"message": str(item)}
-        for item in (body.get("errors") if isinstance(body.get("errors"), list) else [])
-    ]
+    return _extract_nested_feedback(body, "errors")
 
 
 def _body_warnings(body: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        item if isinstance(item, dict) else {"message": str(item)}
-        for item in (body.get("warnings") if isinstance(body.get("warnings"), list) else [])
-    ]
+    return _extract_nested_feedback(body, "warnings")
 
 
 def fetch_yandex_token_info(
@@ -728,6 +845,31 @@ def fetch_yandex_category_parameters(
     return [item for item in parameters if isinstance(item, dict)]
 
 
+def update_yandex_offer_mappings(
+    api_token: str,
+    business_id: str,
+    offers: list[dict[str, Any]],
+    *,
+    timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """批量创建或更新目录商品（``POST /v2/businesses/{businessId}/offer-mappings/update``）。
+
+    官方请求体顶层为 ``offerMappings`` 数组，每个元素包含 ``offer`` 对象；
+    不支持裸 ``offer`` 包装。
+    """
+
+    if not offers:
+        raise ValueError("Yandex offer-mappings/update 至少需要 1 个商品")
+    body = request_yandex_json(
+        "POST",
+        f"/v2/businesses/{urllib.parse.quote(str(business_id or '').strip())}/offer-mappings/update",
+        api_token,
+        {"offerMappings": [{"offer": offer} for offer in offers]},
+        timeout_seconds=timeout_seconds,
+    )
+    return body
+
+
 def update_yandex_offer_mapping(
     api_token: str,
     business_id: str,
@@ -741,14 +883,12 @@ def update_yandex_offer_mapping(
     不支持裸 ``offer`` 包装。
     """
 
-    body = request_yandex_json(
-        "POST",
-        f"/v2/businesses/{urllib.parse.quote(str(business_id or '').strip())}/offer-mappings/update",
+    return update_yandex_offer_mappings(
         api_token,
-        {"offerMappings": [{"offer": offer}]},
+        business_id,
+        [offer],
         timeout_seconds=timeout_seconds,
     )
-    return body
 
 
 def fetch_yandex_offer_mapping(
@@ -1054,6 +1194,7 @@ __all__ = [
     "request_yandex_json",
     "update_yandex_campaign_offer",
     "update_yandex_offer_mapping",
+    "update_yandex_offer_mappings",
     "update_yandex_price",
     "update_yandex_stock",
     "yandex_missing_publish_scopes",

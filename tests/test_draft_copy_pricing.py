@@ -96,3 +96,32 @@ def test_inherited_quote_still_rejects_changed_cost_and_store_currency():
     seed_store_currency("ozon", "CNY")
     _, currency_errors = price_errors(app, copied, copied["sku_items"][0])
     assert [error["code"] for error in currency_errors] == ["STORE_CURRENCY_CHANGED"]
+
+
+def test_copy_basis_ignores_pricing_updates_after_copy_generation() -> None:
+    from erp_web.product_model.copy_coverage import evaluate_copy_coverage
+    from erp_web.product_model.merge_model import apply_copy_payload_to_draft
+
+    product = product_fixture()
+    draft = product["drafts"]["ozon"]
+    apply_copy_payload_to_draft(
+        draft,
+        "ozon",
+        {
+            "title": "Многовариантный товар",
+            "description": "Подробное описание вариантов.",
+            "sku_titles": {
+                "fact-0": "Товар, вариант 0",
+                "fact-1": "Товар, вариант 1",
+            },
+        },
+        product=product,
+    )
+    assert evaluate_copy_coverage(product, draft, platform="ozon")["blocking"] is False
+
+    # 仅修改核价与应用售价不导致 copy_basis 失效
+    draft["sku_items"][0]["pricing"]["targets"]["ozon:global"]["applied_price"]["amount"] = "9999"
+    draft["sku_items"][1]["stock"] = "42"
+    cov = evaluate_copy_coverage(product, draft, platform="ozon")
+    assert cov["valid"] is True
+    assert cov["blocking"] is False

@@ -893,7 +893,7 @@ def validate_prepared_yandex_draft(
                     raise ValueError("本地视频文件缺失")
         except ValueError as exc:
             errors.append(precheck_item("VIDEO_INVALID", "video_asset_ids", str(exc), "error", "检查草稿视频和默认 S3 托管配置"))
-    images = _draft_images(product, "yandex", draft)
+    images = _draft_images(product, "yandex", draft, watermark_enabled=session.watermark_enabled)
     if not images:
         errors.append(precheck_item("IMAGE_MISSING", "images", "缺少图片", "error", "前往图片池导入图片"))
     else:
@@ -980,7 +980,7 @@ def validate_ozon_draft(
     errors.extend(_selected_price_errors(product, draft, session=session))
     if not session.sku_inputs_checked and not str(draft.get("stock") or "").strip():
         errors.append(precheck_item("STOCK_MISSING", "stock", "库存缺失", "error", "前往商品编辑页填写库存"))
-    images = _draft_images(product, "ozon", draft)
+    images = _draft_images(product, "ozon", draft, watermark_enabled=session.watermark_enabled)
     if not images:
         errors.append(precheck_item("IMAGE_MISSING", "images", "缺少图片", "error", "前往图片池导入图片"))
     else:

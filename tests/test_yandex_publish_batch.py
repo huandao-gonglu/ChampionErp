@@ -331,3 +331,70 @@ def test_batch_confirmation_preserves_campaign_errors_and_warnings(native, monke
     assert observation['status'] == 'DISABLED_AUTOMATICALLY'
     assert observation['campaign_errors'] == [error_row]
     assert observation['campaign_warnings'] == [warning_row]
+
+
+def test_batch_offer_mapping_isolates_per_sku_errors_and_keeps_ok_warnings(native, monkeypatch):
+    payloads, config, _writes, _dispatches, _saves, callbacks = native
+
+    # 1. status=OK 仅带 results[].warnings -> 整批保持成功且各自保留本 SKU 警告
+    def ok_with_warnings(method, path, token, body, **kwargs):
+        return {
+            'status': 'OK',
+            'results': [
+                {'offerId': 'SKU-0', 'warnings': [{'code': 'W_TITLE', 'message': 'SKU-0 标题警告'}]},
+                {'offerId': 'SKU-1', 'warnings': [{'code': 'W_DESC', 'message': 'SKU-1 描述警告'}]},
+            ],
+        }
+
+    monkeypatch.setattr(batch.api, 'request_yandex_json', ok_with_warnings)
+    ok_results = batch.publish_many(payloads[:3], config, **callbacks)
+    assert all(row['ok'] is True for row in ok_results)
+    assert [w['code'] for w in ok_results[0]['result']['checkpoint']['warnings']] == ['W_TITLE']
+    assert [w['code'] for w in ok_results[1]['result']['checkpoint']['warnings']] == ['W_DESC']
+    assert ok_results[2]['result']['checkpoint']['warnings'] == []
+
+    # 2. status=ERROR 仅 SKU-0 与 SKU-1 报错 -> SKU-2 映射为 YANDEX_BATCH_REJECTED，绝不串错字段错误
+    def fail_partial(method, path, token, body, **kwargs):
+        raise YandexApiError(
+            'INVALID_PARAMETER',
+            'Yandex POST offer-mappings/update 业务失败',
+            http_status=200,
+            retryable=False,
+            errors=[
+                {
+                    'offer_id': 'SKU-0',
+                    'type': 'INVALID_PARAMETER',
+                    'code': 'INVALID_PARAMETER',
+                    'parameter_id': '73979751',
+                    'field': 'parameterValues.73979751',
+                    'message': 'Invalid parameter value',
+                    'comment': 'Parameter 73979751 invalid',
+                    'severity': 'error',
+                },
+                {
+                    'offer_id': 'SKU-1',
+                    'code': 'INVALID_DESCRIPTION',
+                    'field': 'description',
+                    'message': 'Description too long',
+                    'severity': 'error',
+                },
+            ],
+        )
+
+    monkeypatch.setattr(batch.api, 'request_yandex_json', fail_partial)
+    err_results = batch.publish_many(payloads[:3], config, **callbacks)
+    assert err_results[0]['ok'] is False
+    assert err_results[0]['error_code'] == 'INVALID_PARAMETER'
+    assert 'parameterValues.73979751' in err_results[0]['error_map']['field_errors']
+    assert 'Description too long' not in err_results[0]['error']
+
+    assert err_results[1]['ok'] is False
+    assert err_results[1]['error_code'] == 'INVALID_DESCRIPTION'
+    assert 'description' in err_results[1]['error_map']['field_errors']
+    assert '73979751' not in err_results[1]['error']
+
+    assert err_results[2]['ok'] is False
+    assert err_results[2]['error_code'] == 'YANDEX_BATCH_REJECTED'
+    assert err_results[2]['error_map']['batch_rejected_by_offer_ids'] == ['SKU-0', 'SKU-1']
+    assert '73979751' not in err_results[2]['error']
+    assert 'Description too long' not in err_results[2]['error']

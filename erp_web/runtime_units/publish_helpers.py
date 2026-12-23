@@ -560,6 +560,7 @@ def validate_publish_payload(
     config: dict[str, Any],
     *,
     allow_pending_images: bool = False,
+    session: Any = None,
 ) -> list[Any]:
     from .publish_adapter import require_publishing_adapter
 
@@ -567,6 +568,7 @@ def validate_publish_payload(
         payload,
         config,
         allow_pending_images=allow_pending_images,
+        session=session,
     )
 
 
@@ -697,19 +699,29 @@ def _selected_price_and_currency(
     return str(applied.get("amount") or "").strip(), currency
 
 
-def _draft_images(product: dict[str, Any], platform: str, draft: dict[str, Any]) -> list[str]:
+def _draft_images(
+    product: dict[str, Any],
+    platform: str,
+    draft: dict[str, Any],
+    *,
+    watermark_enabled: bool | None = None,
+) -> list[str]:
     refs = normalize_draft_image_refs(draft.get("images"))
     if not refs:
         return image_pool_refs_for_platform(product, platform)
     # 发布必须读取 canonical 图片池。展示图片池会为了本地预览把 URL 转成
     # /file?...，不能作为平台 payload 的来源。
     pool = _source_pool_items(product)
-    watermark_enabled = watermark_enabled_for_publish()
+    resolved_watermark = (
+        watermark_enabled_for_publish()
+        if watermark_enabled is None
+        else bool(watermark_enabled)
+    )
     asset_ref_map = {
         str(item.get("id") or item.get("asset_id") or "").strip(): canonical_publish_image_ref(
             item,
             platform,
-            watermark_enabled=watermark_enabled,
+            watermark_enabled=resolved_watermark,
         )
         for item in pool
         if isinstance(item, dict)

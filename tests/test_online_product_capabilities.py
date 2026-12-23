@@ -772,3 +772,51 @@ def test_native_approval_finishes_batch_after_enqueue_without_platform_wait(onli
         assert len(results) == count and not ui.run_registry.is_active(CONVERSATION)
     finally:
         worker.close()
+
+
+@pytest.mark.parametrize("kwargs,expected", [
+    ({"ids": ["Y1"]}, "必须显式指定 fields"),
+    ({"ids": ["Y1", "Y1"], "fields": ["title"]}, "重复的商品 ID"),
+    ({"ids": [" "], "fields": ["title"]}, "空白商品 ID"),
+    ({"ids": ["Y1"], "id": "Y1", "fields": ["title"]}, "不能同时提供"),
+    ({"ids": ["Y1"], "group_id": "g1", "fields": ["title"]}, "group_id 不能同时提供"),
+    ({"ids": ["Y1"], "include_source_images": True, "fields": ["title"]}, "include_source_images"),
+    ({"ids": ["Y1"], "page": 2, "fields": ["title"]}, "互斥"),
+    ({"ids": ["Y1"], "limit": 10, "fields": ["title"]}, "互斥"),
+    ({"ids": ["Y1"], "view": "listings", "fields": ["title"]}, "互斥"),
+    ({"ids": ["Y1"], "q": "abc", "fields": ["title"]}, "互斥"),
+    ({"ids": ["Y1"], "catalog": "archived", "fields": ["title"]}, "互斥"),
+])
+def test_batch_read_request_validation_enforces_mutual_exclusions(kwargs, expected):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match=expected):
+        OnlineReadRequest(**kwargs)
+
+
+def test_batch_read_rejects_cross_platform_cross_account_and_unsupported_platform(online):
+    _, domain, remote, scope, config = online
+    config["yandex"] = {"business_id": "biz1", "campaign_id": "camp1"}
+    ydx = listing("YDX1")
+    ydx.platform, ydx.account_id, ydx.model = "yandex", "biz1:camp1", "business_offer"
+    domain.store.save(ydx)
+    other_account = listing("CBT_OTHER")
+    other_account.account_id = "other-seller"
+    domain.store.save(other_account)
+
+    # 跨平台拒绝
+    with pytest.raises(BusinessCapabilityError, match="同一平台和同一店铺") as exc_platform:
+        online_products_read(OnlineReadRequest(ids=["CBT1", "YDX1"], fields=["title"]), scope, _execution())
+    assert exc_platform.value.code == "ONLINE_INVALID_REQUEST"
+
+    # 跨账号拒绝
+    with pytest.raises(BusinessCapabilityError, match="同一平台和同一店铺") as exc_account:
+        online_products_read(OnlineReadRequest(ids=["CBT1", "CBT_OTHER"], fields=["title"]), scope, _execution())
+    assert exc_account.value.code == "ONLINE_INVALID_REQUEST"
+
+    # 无原生批量接口的平台（Mercado）显式拒绝，不隐式回退逐件 read()
+    reads = []
+    remote.read = lambda rid: reads.append(rid)
+    with pytest.raises(BusinessCapabilityError, match="暂不支持批量详情接口") as exc_unsupported:
+        online_products_read(OnlineReadRequest(ids=["CBT1"], fields=["title"]), scope, _execution())
+    assert exc_unsupported.value.code == "ONLINE_INVALID_REQUEST"
+    assert reads == []

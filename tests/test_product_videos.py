@@ -322,6 +322,7 @@ def test_import_source_video_route_security_and_modes(app_dir, tmp_path, monkeyp
     assert keep_res["video_id"] != mute_res["video_id"]
     assert mute_again["video_id"] == mute_res["video_id"]
     assert len(mute_again["video_pool"]) == 2
+    assert all(item.get("source_url") == source_url for item in mute_again["video_pool"])
     root = ctx.paths.data_dir / "videos"
     assert _audio_stream_count(video_service.video_path(root, keep_res["video_id"])) == 1
     assert _audio_stream_count(video_service.video_path(root, mute_res["video_id"])) == 0
@@ -478,6 +479,7 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
     assert s1 == 200
     bgm_video = imp_res["video_pool"][0]
     assert bgm_video["width"] == 1080
+    assert bgm_video["source_url"] == source_url
     assert "配乐-温暖电钢琴" in bgm_video["filename"]
     root = ctx.paths.data_dir / "videos"
     assert _audio_stream_count(video_service.video_path(root, bgm_video["id"])) == 1
@@ -508,6 +510,7 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
     assert s3 == 200
     bgm2 = next(item for item in bgm2_res["video_pool"] if item["id"] == bgm2_res["video_id"])
     assert bgm2["filename"] == "商品展示（配乐-轻快展示）.mp4"
+    assert bgm2["source_url"] == source_url
     assert _audio_stream_count(video_service.video_path(root, bgm2["id"])) == 1
 
     # 3. 手动上传直接带 replace_bgm + bgm_id
@@ -555,4 +558,489 @@ def test_builtin_bgm_endpoints_require_admin_role():
         assert exc_info.value.error_code == "FORBIDDEN"
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
+def test_reprocess_video_visual_masks_crop_subtitles_and_validation(app_dir, tmp_path):
+    import json
 
+    ctx = get_context()
+    seed(ctx)
+    src_mp4 = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=s=1080x1080:r=25:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-y", str(src_mp4),
+        ],
+        check=True,
+    )
+    root = ctx.paths.data_dir / "videos"
+    orig_asset = video_service.finalize_video_file(root, src_mp4, "1688原视频.mp4")
+    ctx.products.update_video_pool("video-test", asset=orig_asset)
+    orig_bytes = video_service.video_path(root, orig_asset["id"]).read_bytes()
+
+    # 1. audio_mode=keep 且无画面修改时拒绝
+    from erp_web.schemas.requests import RequestValidationError
+    noop = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({"product_id": "video-test", "video_id": orig_asset["id"], "audio_mode": "keep"}).encode(),
+    )
+    with pytest.raises(RequestValidationError, match="请至少选择一项音频或画面处理"):
+        handle_post(noop, noop.path)
+
+    # 2. 非法裁剪和非法时间段校验
+    bad_crop = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": orig_asset["id"],
+            "audio_mode": "keep",
+            "crop": {"top": 0.45, "bottom": 0.45},
+        }).encode(),
+    )
+    with pytest.raises(RequestValidationError, match="80%"):
+        handle_post(bad_crop, bad_crop.path)
+
+    bad_time = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": orig_asset["id"],
+            "audio_mode": "keep",
+            "masks": [{"x": 0.1, "y": 0.8, "w": 0.8, "h": 0.12, "style": "blur", "start_sec": 1.5, "end_sec": 1.0}],
+        }).encode(),
+    )
+    with pytest.raises(RequestValidationError, match="结束时间"):
+        handle_post(bad_time, bad_time.path)
+
+    # 3. 完整组合：5种打码样式(含羽化周围像素补齐 inpaint 与时间段) + 边缘裁剪 + 俄语/西语自动消字替换字幕 + 保留原声
+    edit_req = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": orig_asset["id"],
+            "audio_mode": "keep",
+            "masks": [
+                {"x": 0.05, "y": 0.80, "w": 0.90, "h": 0.14, "style": "inpaint", "strength": 2},
+                {"x": 0.05, "y": 0.62, "w": 0.40, "h": 0.10, "style": "blur", "strength": 2},
+                {"x": 0.05, "y": 0.05, "w": 0.35, "h": 0.10, "style": "mosaic", "strength": 3, "start_sec": 0.2, "end_sec": 1.2},
+                {"x": 0.60, "y": 0.05, "w": 0.30, "h": 0.10, "style": "solid", "color": "#112233", "opacity": 0.85},
+                {"x": 0.75, "y": 0.85, "w": 0.20, "h": 0.10, "style": "delogo", "start_sec": 0.0, "end_sec": 1.0},
+            ],
+            "crop": {"bottom": 0.12, "top": 0.02, "left": 0.1, "right": 0.1},
+            "subtitles": [
+                {
+                    "text": "Быстрая доставка · 100% качество",
+                    "x": 0.12, "y": 0.72, "w": 0.76, "h": 0.14,
+                    "bg_style": "outline", "erase_mode": "inpaint", "start_sec": 0.0, "end_sec": 0.7,
+                },
+                {
+                    "text": "Envío rápido ¡Oferta!",
+                    "x": 0.15, "y": 0.68, "w": 0.7, "h": 0.14,
+                    "bg_style": "outline", "erase_mode": "blur", "start_sec": 0.7, "end_sec": 1.3,
+                },
+                {
+                    "text": "Гарантия 1 год",
+                    "x": 0.15, "y": 0.68, "w": 0.7, "h": 0.14,
+                    "bg_style": "outline", "erase_mode": "mosaic", "start_sec": 1.3, "end_sec": 1.7,
+                },
+                {
+                    "text": "Хит сезона",
+                    "x": 0.15, "y": 0.68, "w": 0.7, "h": 0.14,
+                    "bg_style": "outline", "erase_mode": "solid", "start_sec": 1.7, "end_sec": 2.0,
+                },
+            ],
+        }).encode(),
+    )
+    assert handle_post(edit_req, edit_req.path)
+    edit_res, status_ok = edit_req.json_responses[0]
+    assert status_ok == 200
+    assert edit_res["video_id"] != orig_asset["id"]
+    edited = next(item for item in edit_res["video_pool"] if item["id"] == edit_res["video_id"])
+    assert edited["filename"] == "1688原视频（打码-裁剪-字幕）.mp4"
+    assert max(edited["width"], edited["height"]) == 1080
+    assert edited["width"] % 2 == 0 and edited["height"] % 2 == 0
+    assert edited["width"] < edited["height"]
+    assert 1.8 <= edited["duration"] <= 2.2
+    assert _audio_stream_count(video_service.video_path(root, edited["id"])) == 1
+    assert video_service.video_path(root, orig_asset["id"]).read_bytes() == orig_bytes
+
+    # 4. 纯「一键去字幕」（仅 inpaint 周边像素补齐，不叠新字幕），验证文件名标记与完整时长不截断
+    erase_only_req = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": orig_asset["id"],
+            "audio_mode": "keep",
+            "masks": [
+                {"x": 0.1, "y": 0.76, "w": 0.8, "h": 0.14, "style": "inpaint", "start_sec": 0.2, "end_sec": 1.8},
+            ],
+        }).encode(),
+    )
+    assert handle_post(erase_only_req, erase_only_req.path)
+    erase_res, status_erase = erase_only_req.json_responses[0]
+    assert status_erase == 200
+    erased = next(item for item in erase_res["video_pool"] if item["id"] == erase_res["video_id"])
+    assert erased["filename"] == "1688原视频（去字幕）.mp4"
+    assert 1.8 <= erased["duration"] <= 2.2
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
+def test_compose_images_video_route_and_modes(app_dir, tmp_path):
+    import json
+    from PIL import Image, ImageDraw
+
+    ctx = get_context()
+    img_dir = ctx.paths.data_dir / "images" / "video-test"
+    img_dir.mkdir(parents=True, exist_ok=True)
+
+    specs = [
+        ("img-1", "p1.jpg", (800, 1200), "RGB", (220, 90, 70)),
+        ("img-2", "p2.jpg", (1200, 800), "RGB", (70, 140, 220)),
+        ("img-3", "p3.png", (900, 900), "RGBA", (60, 180, 120, 230)),
+    ]
+    pool_entries = []
+    for image_id, fname, size, mode, color in specs:
+        target = img_dir / fname
+        im = Image.new(mode, size, color)
+        ImageDraw.Draw(im).rectangle([80, 80, size[0] - 80, size[1] - 80], fill=(255, 255, 255))
+        im.save(target)
+        pool_entries.append({
+            "id": image_id,
+            "path": str(target.relative_to(ctx.paths.app_dir)),
+            "width": size[0],
+            "height": size[1],
+        })
+
+    ctx.products.save_product({
+        "product_id": "video-test",
+        "name": "便携风扇",
+        "source": {"image_pool": pool_entries},
+        "sku_items": [{"id": "red", "name": "red", "active": True}],
+        "drafts": {},
+    })
+
+    # 1. 越权/非法图片 ID 与空列表校验
+    from erp_web.schemas.requests import RequestValidationError
+    bad_foreign = _DummyHandler(
+        "/api/video-pool/compose-images",
+        json.dumps({"product_id": "video-test", "image_ids": ["not-in-product"]}).encode(),
+    )
+    with pytest.raises(RequestValidationError, match="不属于当前商品"):
+        handle_post(bad_foreign, bad_foreign.path)
+
+    bad_empty = _DummyHandler(
+        "/api/video-pool/compose-images",
+        json.dumps({"product_id": "video-test", "image_ids": []}).encode(),
+    )
+    with pytest.raises(RequestValidationError):
+        handle_post(bad_empty, bad_empty.path)
+
+    # 2. 3张不同比例图 + ken_burns + fade + blur_fill + 俄语字幕 + 内置 BGM
+    compose_bgm = _DummyHandler(
+        "/api/video-pool/compose-images",
+        json.dumps({
+            "product_id": "video-test",
+            "image_ids": ["img-1", "img-2", "img-3"],
+            "aspect_ratio": "1:1",
+            "seconds_per_image": 2.5,
+            "transition": "fade",
+            "motion": "ken_burns",
+            "fit_mode": "blur_fill",
+            "audio_mode": "replace_bgm",
+            "bgm_id": "builtin:fresh_showcase",
+            "subtitles": [{"text": "Новинка 2026 · Быстрая доставка", "position": "bottom", "bg_style": "bar"}],
+        }).encode(),
+    )
+    assert handle_post(compose_bgm, compose_bgm.path)
+    res1, st1 = compose_bgm.json_responses[0]
+    assert st1 == 200
+    v1 = next(item for item in res1["video_pool"] if item["id"] == res1["video_id"])
+    assert v1["width"] == 1080 and v1["height"] == 1080
+    assert 6.0 <= v1["duration"] <= 7.0
+    assert "便携风扇-图集展示（配乐-轻快展示）" in v1["filename"]
+    root = ctx.paths.data_dir / "videos"
+    assert _audio_stream_count(video_service.video_path(root, v1["id"])) == 1
+    assert video_service.video_path(root, v1["id"], poster=True).is_file()
+
+    # 3. 单张图 + 9:16 竖屏 + static + none + white_pad + 静音
+    compose_vertical = _DummyHandler(
+        "/api/video-pool/compose-images",
+        json.dumps({
+            "product_id": "video-test",
+            "image_ids": ["img-3"],
+            "aspect_ratio": "9:16",
+            "seconds_per_image": 2.0,
+            "transition": "none",
+            "motion": "static",
+            "fit_mode": "white_pad",
+            "audio_mode": "mute",
+            "filename": "竖屏卖点展示",
+        }).encode(),
+    )
+    assert handle_post(compose_vertical, compose_vertical.path)
+    res2, st2 = compose_vertical.json_responses[0]
+    assert st2 == 200
+    v2 = next(item for item in res2["video_pool"] if item["id"] == res2["video_id"])
+    assert v2["width"] == 1080 and v2["height"] == 1920
+    assert v2["filename"] == "竖屏卖点展示（静音）.mp4"
+    assert _audio_stream_count(video_service.video_path(root, v2["id"])) == 0
+
+
+def test_video_inpaint_stroke_mask_temporal_borrowing_and_antighost():
+    import cv2
+    import numpy as np
+    from erp_web.services.video_inpaint_service import inpaint_frame_sequence
+
+    # 构造带真实高频颗粒 + 对角斜线的 460x380 大画布，模拟雪地/纹理场景
+    rng = np.random.default_rng(42)
+    big_h, big_w = 380, 460
+    canvas = np.full((big_h, big_w, 3), 208, dtype=np.uint8)
+    noise = rng.integers(-28, 29, size=(big_h, big_w, 1), dtype=np.int16)
+    canvas = np.clip(canvas.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+    # 画多条清晰背景纹理与斜线，便于特征配准与还原度验收
+    for gx in range(20, big_w, 38):
+        cv2.circle(canvas, (gx, (gx * 3) % big_h), 7, (110, 145, 180), -1)
+    cv2.line(canvas, (90, 0), (260, big_h - 1), (25, 25, 25), 3)
+    cv2.line(canvas, (300, 0), (390, big_h - 1), (80, 120, 60), 3)
+
+    w, h = 320, 220
+    box = {"x": 0.15, "y": 0.58, "w": 0.70, "h": 0.24, "strength": 2}
+    bx, by = int(round(box["x"] * w)), int(round(box["y"] * h))
+    bw, bh = int(round(box["w"] * w)), int(round(box["h"] * h))
+
+    def burn_text(frame: np.ndarray) -> np.ndarray:
+        out = frame.copy()
+        cv2.putText(out, "SUBTITLE", (bx + 18, by + bh - 12), cv2.FONT_HERSHEY_SIMPLEX, 1.15, (12, 12, 12), 3, cv2.LINE_AA)
+        return out
+
+    # 1. 移动镜头：平滑平移 21 帧，硬字幕固定压在画面中下部 -> 跨帧对齐借真像素还原
+    moving_gt: list[np.ndarray] = []
+    moving_sub: list[np.ndarray] = []
+    for i in range(21):
+        ox = 10 + i * 3
+        oy = 8 + i * 6
+        crop = canvas[oy : oy + h, ox : ox + w].copy()
+        moving_gt.append(crop)
+        moving_sub.append(burn_text(crop))
+
+    moving_out = inpaint_frame_sequence(moving_sub, [box], fps=25.0)
+    orig_err = float(np.mean(np.abs(moving_sub[10][by : by + bh, bx : bx + bw].astype(np.float32) - moving_gt[10][by : by + bh, bx : bx + bw].astype(np.float32))))
+    restored_err = float(np.mean(np.abs(moving_out[10][by : by + bh, bx : bx + bw].astype(np.float32) - moving_gt[10][by : by + bh, bx : bx + bw].astype(np.float32))))
+    assert orig_err > 15.0
+    assert restored_err < 3.5  # 跨帧借真像素应几乎无损还原雪地纹理与斜线
+
+    # 2. 静止机位 + 分段字幕（仅中间 0.20s~0.60s 有字）：自动从字幕前后干净帧零损耗直借真像素
+    base = canvas[40 : 40 + h, 40 : 40 + w].copy()
+    timed_frames = [burn_text(base) if 5 <= i <= 15 else base.copy() for i in range(21)]
+    timed_out = inpaint_frame_sequence(
+        timed_frames,
+        [{**box, "start_sec": 0.20, "end_sec": 0.60}],
+        fps=25.0,
+    )
+    timed_err = float(np.mean(np.abs(timed_out[10][by : by + bh, bx : bx + bw].astype(np.float32) - base[by : by + bh, bx : bx + bw].astype(np.float32))))
+    assert timed_err < 1.5
+
+    # 3. 完全静止机位 + 全程字幕（无干净供体）：精准笔画抠除 + OpenCV 修补，保留大量原始未动背景像素（非整框毛玻璃）
+    static_frames = [burn_text(base) for _ in range(5)]
+    static_out = inpaint_frame_sequence(static_frames, [box], fps=25.0)
+    box_orig = static_frames[2][by : by + bh, bx : bx + bw]
+    box_res = static_out[2][by : by + bh, bx : bx + bw]
+    box_gt = base[by : by + bh, bx : bx + bw]
+    untouched_ratio = float(np.mean(np.all(box_res == box_orig, axis=-1)))
+    assert untouched_ratio > 0.45
+    static_orig_err = float(np.mean(np.abs(box_orig.astype(np.float32) - box_gt.astype(np.float32))))
+    static_res_err = float(np.mean(np.abs(box_res.astype(np.float32) - box_gt.astype(np.float32))))
+    assert static_res_err < static_orig_err * 0.45
+
+    # 4. 切镜防重影校验：前后帧变成完全不相关的深蓝画面时，不得把深蓝错帧贴到浅色目标帧里
+    wrong_scene = np.full((h, w, 3), (180, 20, 10), dtype=np.uint8)
+    cut_frames = [wrong_scene.copy() for _ in range(5)] + [burn_text(base)] + [wrong_scene.copy() for _ in range(5)]
+    cut_out = inpaint_frame_sequence(cut_frames, [{**box, "start_sec": 0.18, "end_sec": 0.22}], fps=25.0)
+    cut_box = cut_out[5][by : by + bh, bx : bx + bw]
+    # 若错借深蓝帧，R 通道均值会暴跌至 <60；通过防重影校验后 R 通道应保持在浅色背景范围 (>160)
+    assert float(np.mean(cut_box[:, :, 2])) > 160.0
+
+    # 5. 剪映/1688 实色白底黑字字幕条（带 1px 深灰边框）应整条底条连同边框一起抹除，不留白条残余
+    green_bg = np.full((h, w, 3), (75, 130, 82), dtype=np.uint8)
+    pill_frame = green_bg.copy()
+    cv2.rectangle(pill_frame, (bx - 4, by + 6), (bx + bw + 4, by + bh - 6), (255, 255, 255), -1)
+    cv2.rectangle(pill_frame, (bx - 4, by + 6), (bx + bw + 4, by + bh - 6), (55, 55, 55), 1)
+    cv2.putText(pill_frame, "SUBTITLE", (bx + 18, by + bh - 14), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (12, 12, 12), 3, cv2.LINE_AA)
+    pill_out = inpaint_frame_sequence([pill_frame.copy() for _ in range(3)], [box], fps=25.0)
+    erased_pill_area = pill_out[1][by : by + bh, bx : bx + bw]
+    # 原纯白底条占比极高，擦除后整区应恢复为绿色背景，不得残留纯白底条像素
+    white_residual_ratio = float(np.mean(np.min(erased_pill_area, axis=-1) > 220))
+    assert white_residual_ratio < 0.02
+    assert float(np.mean(np.abs(erased_pill_area.astype(np.float32) - green_bg[by : by + bh, bx : bx + bw].astype(np.float32)))) < 12.0
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
+def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, tmp_path):
+    import json
+
+    ctx = get_context()
+    seed(ctx)
+    root = ctx.paths.data_dir / "videos"
+
+    # 1. 合标带原声视频 + mix_bgm（走视频流 copy + amix 混音）
+    src_with_audio = tmp_path / "with_audio.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=s=1080x1080:r=25:d=1.6",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1.6",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-y", str(src_with_audio),
+        ],
+        check=True,
+    )
+    orig = video_service.finalize_video_file(root, src_with_audio, "带原声.mp4")
+    ctx.products.update_video_pool("video-test", asset=orig)
+
+    mix_req = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": orig["id"],
+            "audio_mode": "mix_bgm",
+            "bgm_id": "builtin:warm_epiano",
+        }).encode(),
+    )
+    assert handle_post(mix_req, mix_req.path)
+    mix_res, s1 = mix_req.json_responses[0]
+    assert s1 == 200
+    mixed = next(item for item in mix_res["video_pool"] if item["id"] == mix_res["video_id"])
+    assert mixed["filename"] == "带原声（混音-温暖电钢琴）.mp4"
+    assert _audio_stream_count(video_service.video_path(root, mixed["id"])) == 1
+    assert 1.3 <= mixed["duration"] <= 1.9
+
+    # 2. 叠加无痕补齐 + 裁剪 + 字幕 + mix_bgm（验证两阶段 inpaint + amix + 字幕输入索引偏移正确）
+    combo_req = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": orig["id"],
+            "audio_mode": "mix_bgm",
+            "bgm_id": "builtin:fresh_showcase",
+            "crop": {"bottom": 0.1},
+            "masks": [{"x": 0.1, "y": 0.1, "w": 0.25, "h": 0.12, "style": "inpaint"}],
+            "subtitles": [{"text": "Супер цена", "x": 0.15, "y": 0.72, "w": 0.7, "h": 0.14, "bg_style": "outline", "erase_mode": "inpaint"}],
+        }).encode(),
+    )
+    assert handle_post(combo_req, combo_req.path)
+    combo_res, s2 = combo_req.json_responses[0]
+    assert s2 == 200
+    combo = next(item for item in combo_res["video_pool"] if item["id"] == combo_res["video_id"])
+    assert combo["filename"] == "带原声（打码-裁剪-字幕-混音-轻快展示）.mp4"
+    assert _audio_stream_count(video_service.video_path(root, combo["id"])) == 1
+    assert 1.3 <= combo["duration"] <= 1.9
+
+    # 3. 源视频本身无音轨 + mix_bgm：自动平滑退化为纯背景音乐而不报 amix 错误
+    src_silent = tmp_path / "silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error",
+            "-f", "lavfi", "-i", "color=c=gray:s=1080x1080:r=25:d=1.2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-y", str(src_silent),
+        ],
+        check=True,
+    )
+    silent_asset = video_service.finalize_video_file(root, src_silent, "无声原片.mp4")
+    ctx.products.update_video_pool("video-test", asset=silent_asset)
+    silent_mix = _DummyHandler(
+        "/api/video-pool/reprocess",
+        json.dumps({
+            "product_id": "video-test",
+            "video_id": silent_asset["id"],
+            "audio_mode": "mix_bgm",
+            "bgm_id": "builtin:calm_ambient",
+        }).encode(),
+    )
+    assert handle_post(silent_mix, silent_mix.path)
+    silent_res, s3 = silent_mix.json_responses[0]
+    assert s3 == 200
+    assert _audio_stream_count(video_service.video_path(root, silent_res["video_id"])) == 1
+
+
+
+
+
+
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
+def test_video_cut_removes_middle_frames_and_original_audio(app_dir, tmp_path):
+    """删除绿色片段，核对切口前后帧、原声、成片时间轴打码以及原文件。"""
+    import json
+    import numpy as np
+    from erp_web.schemas.requests import RequestValidationError
+
+    ctx = get_context()
+    seed(ctx)
+    root = ctx.paths.data_dir / "videos"
+    src = tmp_path / "cuts.mp4"
+    inputs = []
+    for color, freq in [("red", 440), ("green", 880), ("blue", 1320)]:
+        inputs += ["-f", "lavfi", "-i", f"color=c={color}:s=1080x600:r=25:d=1",
+                   "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=44100:duration=1"]
+    subprocess.run(["ffmpeg", "-v", "error", *inputs, "-filter_complex",
+                    "[0:v][1:a][2:v][3:a][4:v][5:a]concat=n=3:v=1:a=1[v][a]",
+                    "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac", "-y", str(src)], check=True)
+    asset = video_service.finalize_video_file(root, src, "三色.mp4")
+    ctx.products.update_video_pool("video-test", asset=asset)
+    orig = video_service.video_path(root, asset["id"])
+    before = orig.read_bytes()
+
+    def submit(segments, **kwargs):
+        body = {"product_id": "video-test", "video_id": asset["id"], "segments": segments, **kwargs}
+        req = _DummyHandler("/api/video-pool/reprocess", json.dumps(body).encode())
+        handle_post(req, req.path)
+        result, status = req.json_responses[0]
+        assert status == 200
+        return video_service.video_path(root, result["video_id"])
+
+    keep = [{"start_frame": 0, "end_frame": 25}, {"start_frame": 50, "end_frame": 75}]
+    for invalid in ([], keep[::-1], [keep[0], keep[0]], [{"start_frame": 2, "end_frame": 2}],
+                    [{"start_frame": 0, "end_frame": 76}], [{"start_frame": False, "end_frame": 5}]):
+        with pytest.raises(RequestValidationError, match="片段"):
+            submit(invalid)
+
+    def pixels(path):
+        image = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=16:10",
+                                         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        return np.frombuffer(image, dtype=np.uint8).reshape(-1, 10, 16, 3)
+
+    def sound(path):
+        audio = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+                                         "-ar", "44100", "-f", "f32le", "-"])
+        return np.frombuffer(audio, dtype=np.float32)
+
+    joined = submit(keep)
+    frames = pixels(joined)
+    assert len(frames) == 50
+    assert np.all(frames[:25, 2, 2, 0] > 235)
+    assert np.all(frames[25:, 2, 2, 2] > 235)
+    audio = sound(joined)
+    assert abs(len(audio) - 88200) < 1024
+    for second, frequency in enumerate([440, 1320]):
+        start = second * 44100 + 4410
+        spectrum = np.abs(np.fft.rfft(audio[start:start + 35280]))
+        assert abs(np.argmax(spectrum) / 0.8 - frequency) < 2
+
+    masked = submit(keep, audio_mode="mute", masks=[{"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5,
+                    "style": "solid", "opacity": 1, "color": "#000000", "start_sec": 1, "end_sec": 1.4}])
+    frames = pixels(masked)
+    assert len(frames) == 50
+    assert frames[24, 5, 8, 0] > 235 and frames[25:35, 5, 8].max() < 10 and frames[35, 5, 8, 2] > 235
+
+    # 配乐在成片时间轴上连续播放，无痕处理先选帧后打码，不能再剪一次。
+    mixed = video_service.reprocess_pool_video(root, asset["id"], "混音.mp4", audio_mode="mix_bgm",
+        bgm_path=orig, segments=keep, masks=[{"x": 0.1, "y": 0.1, "w": 0.15, "h": 0.1,
+                                            "style": "inpaint", "start_sec": 1, "end_sec": 1.3}])
+    path = video_service.video_path(root, mixed["id"])
+    assert len(pixels(path)) == 50
+    spectrum = np.abs(np.fft.rfft(sound(path)[48510:83790]))
+    assert spectrum[704] > 100 and spectrum[1056] > 100
+    tail = submit([keep[1]])
+    assert len(pixels(tail)) == 25 and abs(len(sound(tail)) - 44100) < 1024
+    assert orig.read_bytes() == before

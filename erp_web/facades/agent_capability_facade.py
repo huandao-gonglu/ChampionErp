@@ -481,22 +481,45 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
                             check_targets(item)
 
                 check_targets(arguments)
-            requested = arguments.get("draft_id") or arguments.get("target_draft_id")
-            if not requested and isinstance(arguments.get("proposal_id"), str):
+            requested_draft_ids: list[str] = []
+
+            def _collect_draft_ids(value):
+                if isinstance(value, dict):
+                    for key in ("draft_id", "target_draft_id"):
+                        candidate = value.get(key)
+                        if isinstance(candidate, str) and candidate.strip() and candidate.strip() not in requested_draft_ids:
+                            requested_draft_ids.append(candidate.strip())
+                    if isinstance(value.get("draft_ids"), list):
+                        for candidate in value["draft_ids"]:
+                            if isinstance(candidate, str) and candidate.strip() and candidate.strip() not in requested_draft_ids:
+                                requested_draft_ids.append(candidate.strip())
+                    for key, item in value.items():
+                        if key not in {"draft_id", "target_draft_id", "draft_ids"}:
+                            _collect_draft_ids(item)
+                elif isinstance(value, list):
+                    for item in value:
+                        _collect_draft_ids(item)
+
+            _collect_draft_ids(arguments)
+            if not requested_draft_ids and isinstance(arguments.get("proposal_id"), str):
                 proposal = active.pricing_cache.package_proposals.get(arguments["proposal_id"])
-                if isinstance(proposal, dict):
-                    requested = proposal.get("draft_id")
-            if ids and requested and requested not in ids:
+                if isinstance(proposal, dict) and isinstance(proposal.get("draft_id"), str) and proposal["draft_id"].strip():
+                    requested_draft_ids.append(proposal["draft_id"].strip())
+            if ids and any(draft_id not in ids for draft_id in requested_draft_ids):
                 raise AiToolExecutionError(
                     "DRAFT_OUTSIDE_AUTHORIZED_SCOPE", "该草稿不在用户所选范围内。"
                 )
-            if requested:
-                draft = active.products.draft_record(requested)
-                saved = [
-                    f"{row.get('site_id') or ''}:{row.get('logistic_type') or ''}"
-                    for row in draft.get("sites_to_sell", [])
-                    if isinstance(row, dict)
-                ]
+            if requested_draft_ids:
+                saved: list[str] = []
+                for draft_id in requested_draft_ids:
+                    draft = active.products.draft_record(draft_id)
+                    if not isinstance(draft, dict):
+                        continue
+                    for row in draft.get("sites_to_sell", []):
+                        if isinstance(row, dict):
+                            entry = f"{row.get('site_id') or ''}:{row.get('logistic_type') or ''}"
+                            if entry not in saved:
+                                saved.append(entry)
                 execution = replace(
                     execution,
                     business_scope={

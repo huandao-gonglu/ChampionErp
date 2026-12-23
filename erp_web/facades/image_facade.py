@@ -112,7 +112,7 @@ def _saved_product_response(product: dict[str, Any]) -> dict[str, Any]:
 
 
 def _resolve_requested_bgm(context: Any, audio_mode: str, bgm_id: str):
-    if audio_mode != "replace_bgm":
+    if audio_mode not in {"replace_bgm", "mix_bgm"}:
         return None, ""
     if not str(bgm_id or "").strip():
         raise RequestValidationError("请选择背景音乐后再继续")
@@ -202,7 +202,7 @@ def reprocess_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
     matched = next((item for item in pool if isinstance(item, dict) and str(item.get("id") or "") == video_id), None)
     if not matched:
         raise RequestValidationError("该视频不属于当前商品，请刷新后重试")
-    audio_mode = str(body.get("audio_mode") or "")
+    audio_mode = str(body.get("audio_mode") or "keep")
     bgm_path, bgm_name = _resolve_requested_bgm(context, audio_mode, str(body.get("bgm_id") or ""))
     try:
         asset = reprocess_pool_video(
@@ -210,6 +210,83 @@ def reprocess_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
             video_id,
             str(matched.get("filename") or "视频.mp4"),
             audio_mode=audio_mode,
+            bgm_path=bgm_path,
+            bgm_name=bgm_name,
+            source_url=str(matched.get("source_url") or ""),
+            segments=body.get("segments"),
+            masks=body.get("masks"),
+            crop=body.get("crop"),
+            subtitles=body.get("subtitles"),
+        )
+        result = context.products.update_video_pool(body["product_id"], asset=asset)
+        return {"ok": True, "video_id": asset["id"], **result}, 200
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from exc
+
+
+def compose_images_video_payload(body: dict[str, Any]) -> ResponseWithStatus:
+    from erp_web.schemas.image_hosting import ImageHostingError
+    from erp_web.services.image_source import read_source_image, source_image_path
+    from erp_web.services.video_edit_service import MAX_COMPOSE_IMAGES, MIN_COMPOSE_IMAGES
+    from erp_web.services.video_service import compose_images_video
+
+    context = get_context()
+    product = context.products.find_indexed_product(body["product_id"], include_drafts=False)
+    if not product:
+        raise RequestValidationError("商品不存在，请先保存商品", status_code=404)
+
+    raw_ids = [str(item or "").strip() for item in (body.get("image_ids") or []) if str(item or "").strip()]
+    if len(raw_ids) < MIN_COMPOSE_IMAGES or len(raw_ids) > MAX_COMPOSE_IMAGES:
+        raise RequestValidationError(f"请选择 {MIN_COMPOSE_IMAGES} 至 {MAX_COMPOSE_IMAGES} 张商品图片")
+
+    image_pool = (product.get("source") or {}).get("image_pool") or []
+    by_id = {
+        str(item.get("id") or ""): item
+        for item in image_pool
+        if isinstance(item, dict) and str(item.get("id") or "")
+    }
+    selected_items: list[dict[str, Any]] = []
+    for image_id in raw_ids:
+        matched = by_id.get(image_id)
+        if not matched:
+            raise RequestValidationError("所选图片不属于当前商品，请刷新页面后重试")
+        selected_items.append(matched)
+
+    audio_mode = str(body.get("audio_mode") or "mute")
+    bgm_path, bgm_name = _resolve_requested_bgm(context, audio_mode, str(body.get("bgm_id") or ""))
+
+    image_bytes_list: list[bytes] = []
+    account_id = str(getattr(context, "account_id", "") or "local")
+    for item in selected_items:
+        local_path = source_image_path(context.paths.app_dir, item)
+        source_url = ""
+        if local_path is None:
+            for key in ("url", "source_url", "preview_url"):
+                candidate = str(item.get(key) or "").strip()
+                if candidate.startswith(("http://", "https://")):
+                    source_url = candidate
+                    break
+        try:
+            image_bytes = read_source_image(
+                local_path,
+                source_url,
+                account_id=account_id,
+                timeout=30,
+                allow_query=True,
+            )
+        except (ImageHostingError, ValueError, OSError) as exc:
+            raise RequestValidationError(f"读取商品图片失败：{exc}") from exc
+        if not image_bytes:
+            raise RequestValidationError("存在内容为空的商品图片，请重新选择")
+        image_bytes_list.append(image_bytes)
+
+    default_title = str(product.get("name") or (product.get("source") or {}).get("title") or "商品").strip()[:60]
+    try:
+        asset = compose_images_video(
+            context.paths.data_dir / "videos",
+            image_bytes_list,
+            body,
+            default_title=default_title,
             bgm_path=bgm_path,
             bgm_name=bgm_name,
         )
@@ -771,6 +848,7 @@ IMAGE_PAYLOAD_HANDLERS: dict[str, ImagePayloadHandler] = {
     "/api/video-pool/upload": upload_video_payload,
     "/api/video-pool/import-source": import_source_video_payload,
     "/api/video-pool/reprocess": reprocess_video_payload,
+    "/api/video-pool/compose-images": compose_images_video_payload,
     "/api/video-pool/remove": remove_video_payload,
     "/api/video-bgm/upload": upload_video_bgm_payload,
     "/api/video-bgm/remove": remove_video_bgm_payload,
@@ -810,6 +888,7 @@ __all__ = [
     "IMAGE_PAYLOAD_HANDLERS",
     "apply_image_action_payload",
     "confirm_keep_draft_images_payload",
+    "compose_images_video_payload",
     "reset_draft_images_payload",
     "edit_images_payload",
     "image_batch_payload",

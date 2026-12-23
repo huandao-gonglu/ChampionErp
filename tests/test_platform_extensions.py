@@ -208,6 +208,9 @@ class _ApprovedPayloadAdapter:
     def validate_payload(
         payload: Any,
         config: dict[str, Any],
+        *,
+        allow_pending_images: bool = False,
+        session: Any = None,
     ) -> list[str]:
         return [] if isinstance(payload, dict) and payload.get("title") else ["缺少标题"]
 

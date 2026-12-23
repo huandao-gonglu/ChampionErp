@@ -1181,3 +1181,85 @@ def test_cbt_current_language_copy_failure_does_not_persist_partial_copy() -> No
     assert languages == ["es"]
     assert products.save_draft_calls == 0
     assert products.drafts["draft-cbt"] == original
+
+
+def test_prepare_copy_does_not_skip_stale_copy_basis_and_rejects_mid_gen_drift() -> None:
+    draft = _draft("draft-ydx", platform="yandex", site="global", currency="RUB")
+    draft["sku_items"] = [
+        {"sku_id": "sku-1", "sku": "S1", "selected": True, "title": "Товар 1"},
+        {"sku_id": "sku-2", "sku": "S2", "selected": True, "title": ""},
+    ]
+    draft.update(
+        {
+            "copy_source": "ai",
+            "copy_generated_at": "2026-12-20T00:00:00Z",
+            "copy_basis": {
+                "version": 1,
+                "platform": "yandex",
+                "language": "ru-RU",
+                "sku_facts": {"sku-1": "old-digest"},
+                "shared_copy_digest": "old-shared",
+                "sku_title_digests": {"sku-1": "old-title"},
+                "review_mode": "generated",
+            },
+        }
+    )
+    products = _Products([draft])
+    products.product["sku_items"].append(
+        {"id": "sku-2", "name": "规格2", "active": True, "cost_cny": "120"}
+    )
+    calls = 0
+
+    def copy_generator(*_args, **_kwargs) -> dict:
+        nonlocal calls
+        calls += 1
+        return {
+            "ok": True,
+            "copy": {
+                "title": "Общий заголовок",
+                "description": "Описание для двух вариантов",
+                "sku_titles": {"sku-1": "Товар 1", "sku-2": "Товар 2"},
+            },
+            "language": "ru-RU",
+        }
+
+    # 1. 即使已有 copy_generated_at，因 copy_basis 已失效（新增 sku-2 + 缺独立标题），_prepare_copy 不得跳过
+    _prepare_copy(
+        DraftPrepareForMarketRequest(draft_id="draft-ydx", target_platform="yandex"),
+        target_draft_id="draft-ydx",
+        product_store=products,
+        copy_generator=copy_generator,
+        app_config_loader=lambda: {"test": True},
+        copy_operation_key="",
+    )
+    assert calls == 1
+    saved = products.drafts["draft-ydx"]
+    assert set(saved["copy_basis"]["sku_facts"].keys()) == {"sku-1", "sku-2"}
+
+    # 2. 模型生成期间商品规格漂移 -> 拒绝写入旧文案
+    def drifting_generator(*_args, **_kwargs) -> dict:
+        products.product["sku_items"][0]["options"] = {"容量": "2L"}
+        return {
+            "ok": True,
+            "copy": {
+                "title": "Устаревший заголовок",
+                "description": "Устаревшее описание",
+                "sku_titles": {"sku-1": "Старый 1", "sku-2": "Старый 2"},
+            },
+            "language": "ru-RU",
+        }
+
+    with pytest.raises(BusinessCapabilityError) as drift_exc:
+        _prepare_copy(
+            DraftPrepareForMarketRequest(
+                draft_id="draft-ydx",
+                target_platform="yandex",
+                regenerate_copy=True,
+            ),
+            target_draft_id="draft-ydx",
+            product_store=products,
+            copy_generator=drifting_generator,
+            app_config_loader=lambda: {"test": True},
+            copy_operation_key="",
+        )
+    assert drift_exc.value.code == "DRAFT_COPY_FACTS_DRIFTED"

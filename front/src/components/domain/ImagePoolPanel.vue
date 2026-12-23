@@ -4,6 +4,7 @@ import { vDesktop } from '@/utils/desktopHandoffDirective'
 import { modelOperationReason } from '@/utils/desktop'
 import { computed, ref, watch } from 'vue'
 import {
+  PhFilmStrip,
   PhImage,
   PhMagicWand,
   PhMagnifyingGlass,
@@ -21,6 +22,8 @@ import type { BackendSourceVideoAsset, BackendVideoAsset, ImageAsset } from '@/t
 import type { VideoPoolResult } from '@/api/productVideos'
 import ProductVideoCard from './ProductVideoCard.vue'
 import ProductVideoPanel from './ProductVideoPanel.vue'
+import SourceVideoCard from './SourceVideoCard.vue'
+import { pendingSourceVideos, sourceVideoPositionLabel } from '@/utils/draftVideos'
 
 const props = defineProps<{
   images: ImageAsset[]; loading: boolean; showTranslateAction?: boolean
@@ -49,14 +52,27 @@ const language = ref('all')
 watch(origin, value => {
   if (value === 'video') filter.value = language.value = 'all'
 })
-watch(() => props.videos?.length, count => {
+const unimportedSourceVideos = computed(() => pendingSourceVideos(props.sourceVideos, props.videos))
+const totalVideoCount = computed(() => (props.videos?.length || 0) + unimportedSourceVideos.value.length)
+watch(() => totalVideoCount.value, count => {
   if (!count && origin.value === 'video') origin.value = 'all'
 })
-const videoBusy = computed(() => props.loading || !props.productId || !videoPanel.value || videoPanel.value.busy || videoPanel.value.canResume)
+const videoBusy = computed(() => props.loading || !props.productId || !videoPanel.value || videoPanel.value.uploadControlBusy || videoPanel.value.canResume)
 const visibleVideos = computed(() => {
   if (filter.value !== 'all' || language.value !== 'all' || !['all', 'video'].includes(origin.value)) return []
   const search = query.value.trim().toLocaleLowerCase()
   return (props.videos ?? []).filter(item => item.filename.toLocaleLowerCase().includes(search))
+})
+const visibleSourceVideos = computed(() => {
+  if (filter.value !== 'all' || language.value !== 'all' || !['all', 'video'].includes(origin.value)) return []
+  const search = query.value.trim().toLocaleLowerCase()
+  return unimportedSourceVideos.value.filter((item, idx) => {
+    if (!search) return true
+    const text = [item.title || `采集视频 ${idx + 1}`, sourceVideoPositionLabel(item.position), '采集视频', '待导入']
+      .join(' ')
+      .toLocaleLowerCase()
+    return text.includes(search)
+  })
 })
 function dropVideo(event: DragEvent) {
   const file = event.dataTransfer?.files[0]
@@ -131,7 +147,7 @@ watch(() => props.images, () => {
         <div>
           <h2 class="text-sm font-bold text-accent-950 dark:text-white">
             商品素材池
-            <span class="status-badge ml-1.5">{{ images.length }} 张图片 · {{ videos?.length || 0 }} 个视频</span>
+            <span class="status-badge ml-1.5">{{ images.length }} 张图片 · {{ totalVideoCount }} 个视频<template v-if="unimportedSourceVideos.length">（{{ unimportedSourceVideos.length }} 个待导入）</template></span>
           </h2>
           <p class="mt-0.5 text-xs text-accent-500 dark:text-accent-400">素材自动保存。请在 Yandex 草稿的「图片与视频」中勾选要发布的视频。</p>
         </div>
@@ -165,7 +181,16 @@ watch(() => props.images, () => {
             <PhUploadSimple :size="14" aria-hidden="true" />上传图片
           </button>
           <button v-if="productId" type="button" class="btn btn-outline btn-sm" :disabled="loading" @click="videoPanel?.openAdd()">
-            <PhVideoCamera :size="14" />上传或导入视频<span v-if="sourceVideos?.length">（{{ sourceVideos.length }} 个可导入）</span>
+            <PhVideoCamera :size="14" />上传或导入视频
+          </button>
+          <button
+            v-if="productId"
+            type="button"
+            class="btn btn-outline btn-sm"
+            :disabled="loading || !images.length"
+            @click="videoPanel?.openComposeImages(selectedIds)"
+          >
+            <PhFilmStrip :size="14" />图集合成视频<template v-if="selectedIds.length">（{{ selectedIds.length }}）</template>
           </button>
           <button type="button" class="btn btn-secondary !min-h-8 !rounded-lg !px-2.5 !py-1 text-xs" :disabled="!!imageReason || loading || !selectedIds.length" @click="openEdit">
             <PhMagicWand :size="14" aria-hidden="true" />AI 图生图（{{ selectedIds.length }}）
@@ -204,7 +229,7 @@ watch(() => props.images, () => {
           </select>
           <select v-model="origin" aria-label="素材来源" class="input h-8 !w-auto !rounded-lg !py-0 text-xs">
             <option value="all">全部来源</option>
-            <option v-if="videos?.length" value="video">视频</option>
+            <option v-if="totalVideoCount" value="video">视频</option>
             <option>采集图片</option>
             <option>上传图片</option>
             <option>AI 翻译</option>
@@ -218,16 +243,16 @@ watch(() => props.images, () => {
       </div>
 
       <p class="text-xs text-accent-500 tabular-nums dark:text-accent-400" aria-live="polite">
-        显示 {{ visibleImages.length }} / {{ images.length }} 张图片 · {{ visibleVideos.length }} 个视频 · 已选择 {{ selectedIds.length }} 张图片
+        显示 {{ visibleImages.length }} / {{ images.length }} 张图片 · {{ visibleVideos.length + visibleSourceVideos.length }} 个视频 · 已选择 {{ selectedIds.length }} 张图片
         <span v-if="selectedIds.some(id => !visibleImages.some(image => image.id === id))">（包含筛选外的已选图片）</span>
       </p>
     </div>
 
     <ProductVideoPanel
       v-if="productId" ref="videoPanel" :product-id="productId" :source-videos="sourceVideos"
-      :loading="loading" @pool-change="emit('poolChange', $event)"
+      :images="images" :loading="loading" @pool-change="emit('poolChange', $event)"
     />
-    <div v-if="visibleImages.length || visibleVideos.length" class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,12.5rem),1fr))] gap-3">
+    <div v-if="visibleImages.length || visibleVideos.length || visibleSourceVideos.length" class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,12.5rem),1fr))] gap-3">
       <article
         v-for="image in visibleImages"
         :key="image.id"
@@ -313,13 +338,29 @@ watch(() => props.images, () => {
       </article>
       <ProductVideoCard
         v-for="item in visibleVideos" :key="item.id" :asset="item" :disabled="videoBusy"
+        :processing="Boolean(videoPanel?.reprocessTask(item.id))"
+        :progress="videoPanel?.reprocessTask(item.id)?.progress"
+        :progress-label="videoPanel?.reprocessTask(item.id)?.label"
+        :error="videoPanel?.videoError(item.id)"
         @preview="videoPanel?.play(item)" @edit-audio="videoPanel?.openAudioEditor(item)"
+        @clear-error="videoPanel?.clearVideoError(item.id)"
       >
         <div class="flex flex-wrap items-center justify-between gap-1">
           <span class="muted text-caption">{{ item.width }} × {{ item.height }} · {{ (item.size_bytes / 1e6).toFixed(1) }} MB</span>
-          <button type="button" class="btn btn-outline btn-xs" :disabled="videoBusy" @click="videoPanel?.remove(item)">移除视频</button>
+          <button type="button" class="btn btn-outline btn-xs" :disabled="videoBusy || Boolean(videoPanel?.reprocessTask(item.id))" @click="videoPanel?.remove(item)">移除视频</button>
         </div>
       </ProductVideoCard>
+      <SourceVideoCard
+        v-for="(item, idx) in visibleSourceVideos" :key="item.url"
+        :item="item" :index="idx"
+        :importing="Boolean(videoPanel?.sourceImportTask(item.url))"
+        :progress="videoPanel?.sourceImportTask(item.url)?.progress"
+        :progress-label="videoPanel?.sourceImportTask(item.url)?.label"
+        :error="videoPanel?.sourceImportError(item.url)"
+        :disabled="loading || !productId"
+        @preview="videoPanel?.playSource(item)" @import="videoPanel?.importSource(item)" @import-options="videoPanel?.openSourceImporter(item)"
+        @clear-error="videoPanel?.clearSourceImportError(item.url)"
+      />
     </div>
 
     <div v-else class="flex flex-col items-center justify-center gap-2 py-12 text-center">
@@ -327,7 +368,7 @@ watch(() => props.images, () => {
         <PhImage :size="22" aria-hidden="true" />
       </div>
       <p class="text-sm text-accent-500 dark:text-accent-400">
-        {{ !images.length && !videos?.length ? '暂无素材，请上传或采集商品素材。' : '没有符合条件的素材，请调整筛选条件。' }}
+        {{ !images.length && !totalVideoCount ? '暂无素材，请上传或采集商品素材。' : '没有符合条件的素材，请调整筛选条件。' }}
       </p>
     </div>
   </section>

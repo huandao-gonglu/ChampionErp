@@ -186,7 +186,17 @@ def copy_generate(
         "source_platform": result["source_platform"],
         "mode": result["mode"],
     }
-    saved_product = save_copy_result(product, result["target_market"], copy_record)
+    copy_for_save = (
+        {**copy_record, "_input_sku_facts": dict(result["input_sku_facts"])}
+        if isinstance(result.get("input_sku_facts"), dict)
+        else copy_record
+    )
+    try:
+        saved_product = save_copy_result(product, result["target_market"], copy_for_save)
+    except ValueError as exc:
+        message = str(exc)
+        code = "COPY_FACTS_DRIFTED" if "变化" in message else "COPY_RESULT_INVALID"
+        raise BusinessCapabilityError(code, message, retryable=True) from exc
     saved_drafts = saved_product.get("drafts") if isinstance(saved_product.get("drafts"), dict) else {}
     saved_draft = saved_drafts.get(platform) if isinstance(saved_drafts.get(platform), dict) else {}
     plan = apply_product_drafts_to_plan(
