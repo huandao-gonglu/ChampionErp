@@ -56,12 +56,14 @@ def draft_bundle_simulation_data(context, request) -> dict[str, Any]:
             stale_reasons.append("草稿核价条件已变化")
 
     payload = record["payload"]
+    summaries = list(payload.get("market_summaries") or [])
     candidates = list(payload.get("candidates") or [])
     co_publish_groups = list(payload.get("co_publish_groups") or [])
     if request.candidate_id:
         candidates = [row for row in candidates if row.get("candidate_id") == request.candidate_id]
     if request.target_key:
         wanted = request.target_key.lower()
+        summaries = [row for row in summaries if str(row.get("target_key") or "").lower() == wanted]
         filtered = []
         for row in candidates:
             quotes = [q for q in (row.get("quotes") or []) if str(q.get("target_key") or "").lower() == wanted]
@@ -93,9 +95,11 @@ def draft_bundle_simulation_data(context, request) -> dict[str, Any]:
         "target_keys": list(record["target_keys"]),
         "target_category_ids": dict(payload.get("target_category_ids") or {}),
         "candidate_count": payload.get("candidate_count", len(candidates)),
+        "selected_sku_count": payload.get("selected_sku_count"),
+        "unsubmitted_sku_ids": payload.get("unsubmitted_sku_ids"),
         "feasible_count": payload.get("feasible_count", 0),
         "excluded_count": payload.get("excluded_count", 0),
-        "market_summaries": list(payload.get("market_summaries") or []),
+        "market_summaries": summaries,
         "candidates": candidates,
         "co_publish_groups": co_publish_groups,
         "history": history,

@@ -184,13 +184,20 @@ def draft_pricing_apply_batch(
     return pricing_batch_summary(apply_draft_pricing_batch(request, product_store=scope.products))
 
 
+_COMPARISON_GUIDE = (
+    "同用途可替代规格填相同 comparison_group 和 comparable_unit_label，comparable_units 填实际可比数量。"
+    "market_summaries 按市场、组、单位、币种分行，quantity_count 为可行数量档数，最低均价档相对试算中最小可行档"
+    "的总价差、增量和单位降幅见 extra_price、extra_units、unit_saving_percent。Yandex 同卡看 co_publish_groups 内的汇总。"
+)
+
+
 @ai_tool(
     name="draft_bundle_pricing_simulate",
     description=(
         "在内存副本上对单份草稿的候选方案（已有 SKU、原厂多件装或未创建的虚拟组合 SKU，1～50 个）批量模拟核价。"
         "多份草稿优先改用 draft_bundle_pricing_simulate_batch，共享一次平台佣金合批查询。"
         "复用正式核价引擎并保存只读试算记录（不创建 SKU、不改草稿、不覆盖正式报价、不触发审批）。"
-        "支持传入 comparable_units 统一换算可比单位（如 3 包×10 张传 30，互补套装按完整套数传 1）；"
+        f"{_COMPARISON_GUIDE}unsubmitted_sku_ids 列出未作为原销售单位提交的已勾选 SKU。"
         "支持传入 target_category_ids 在草稿尚未选类目或对比单品/套装类目时临时指定末级 category_id 查官方佣金（不修改草稿）；"
         "支持 temp_package 临时估算区间（区间跨档时返回上下端点与 ranking_sensitive_candidate_ids）；"
         "计划在 Yandex 同卡保留 2 个及以上 SKU 时，须传入 co_publish_groups 按统一选仓重算，确保与正式核价一致。"
@@ -199,7 +206,7 @@ def draft_pricing_apply_batch(
     permission="pricing.read",
     side_effect="none",
     recovery_policy="retry_safe",
-    version="1",
+    version="2",
 )
 def draft_bundle_pricing_simulate(
     request: DraftBundlePricingSimulateRequest,
@@ -217,7 +224,7 @@ def draft_bundle_pricing_simulate(
     description=(
         "跨多份草稿（最多 50 份）批量模拟组合方案核价；服务端共享单个 PricingSession 合批查询汇率、物流与官方佣金及统一选仓，大幅减少外部 API 次数。"
         "多份草稿试算优先使用本工具，不要在脚本里循环并发调用单个 draft_bundle_pricing_simulate。"
-        "批量响应返回每份草稿的紧凑决策视图（市场汇总、逐候选均价/利润/可行性与跨档标记、同卡统一选仓与被挤占 SKU），"
+        f"{_COMPARISON_GUIDE}unsubmitted_sku_count 为本次未单独提交的已选规格数，详情读 unsubmitted_sku_ids。"
         "超大批次按需省略候选、同卡组或市场汇总，按 candidates_omitted、co_publish_groups_omitted、summary_omitted 和 detail_hint 续读。"
         "全部完整明细均已持久化，可通过 business_data_read 读取 draft.bundle_simulations 查看。"
         "单份草稿版本冲突或参数异常仅记录该项失败，不影响其他草稿完成试算与只读记录保存。"
@@ -225,7 +232,7 @@ def draft_bundle_pricing_simulate(
     permission="pricing.read",
     side_effect="none",
     recovery_policy="retry_safe",
-    version="1",
+    version="2",
 )
 def draft_bundle_pricing_simulate_batch(
     request: DraftBundlePricingSimulateBatchRequest,

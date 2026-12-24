@@ -48,6 +48,10 @@ class BundleSimulationCandidateInput(BaseModel):
         description="实际可比单位数（如每包10张×3包传30，互补功能套装按完整套数传1）；留空取组合总件数或1。",
     )
     comparable_unit_label: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=32)] = "件"
+    comparison_group: Annotated[TrimmedText, StringConstraints(max_length=80)] = Field(
+        default="",
+        description="能相互替代的购买方案用同一组名（如透明25mm）。不同用途、适配或规格分组，独立于同卡选仓。",
+    )
     temp_package: TempPackageRangeInput | None = None
 
     @model_validator(mode="after")
@@ -161,6 +165,7 @@ class BundleSimulationCandidateResult(BaseModel):
     total_units: int = 1
     comparable_units: float = 1.0
     comparable_unit_label: str = "件"
+    comparison_group: str = ""
     components: list[BundleSimulationComponentView] = Field(default_factory=list)
     available_stock: int | None = None
     cost_cny: float | None = None
@@ -177,6 +182,14 @@ class BundleSimulationMarketSummary(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     target_key: str
+    comparison_group: str = ""
+    comparable_unit_label: str = ""
+    currency: str = ""
+    quantity_count: int = 0
+    baseline_candidate_id: str = ""
+    extra_price: float | None = None
+    extra_units: float | None = None
+    unit_saving_percent: float | None = None
     feasible_count: int = 0
     excluded_count: int = 0
     lowest_unit_price_candidate_id: str = ""
@@ -233,6 +246,8 @@ class DraftBundlePricingSimulateResult(BaseModel):
     target_keys: list[str]
     target_category_ids: dict[str, str] = Field(default_factory=dict)
     candidate_count: int
+    selected_sku_count: int | None = None
+    unsubmitted_sku_ids: list[str] = Field(default_factory=list)
     feasible_count: int
     excluded_count: int
     market_summaries: list[BundleSimulationMarketSummary]
@@ -284,6 +299,7 @@ class BundleSimulationBatchCandidateResult(BaseModel):
     total_units: int = 1
     comparable_units: float = 1.0
     comparable_unit_label: str = "件"
+    comparison_group: str = ""
     available_stock: int | None = None
     cost_cny: float | None = None
     package_source: PackageSource = "missing"
@@ -317,6 +333,8 @@ class DraftBundlePricingSimulateBatchDraftResult(BaseModel):
     target_keys: list[str]
     target_category_ids: dict[str, str] = Field(default_factory=dict)
     candidate_count: int
+    selected_sku_count: int | None = None
+    unsubmitted_sku_count: int | None = None
     feasible_count: int
     excluded_count: int
     market_summaries: list[BundleSimulationMarketSummary]

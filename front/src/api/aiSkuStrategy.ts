@@ -8,7 +8,7 @@ export interface AiSkuStrategySelection {
   custom_note: string
 }
 
-export const DEFAULT_SKU_STRATEGY_TEMPLATE_VERSION = 'v1'
+export const DEFAULT_SKU_STRATEGY_TEMPLATE_VERSION = 'v2'
 
 export const DEFAULT_SKU_STRATEGY: AiSkuStrategySelection = {
   mode: 'as_is',

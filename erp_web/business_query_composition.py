@@ -30,6 +30,7 @@ def draft_content(context, request):
 
 
 def product_skus(context, request):
+    from erp_web.product_model.bundle_model import is_bundle_sku
     from erp_web.product_model.package_facts import resolve_packaging_profile, sku_package_states
 
     product, error, _ = context.products.load_required_product_from_body({'product_id': request.product_id})
@@ -44,6 +45,9 @@ def product_skus(context, request):
         resolved_profile, _ = resolve_packaging_profile(product, row)
         rows.append({
             **row,
+            # 普通 SKU 也可与组合一同投影，不能根据首页是否出现子件字段判断整批。
+            'is_bundle': is_bundle_sku(row),
+            'bundle_components': row.get('bundle_components') or [],
             'resolved_packaging_profile': resolved_profile,
             'package_field_states': sku_package_states(row),
         })
@@ -75,15 +79,15 @@ BUSINESS_QUERIES = BusinessQueries((
                   permission='draft.read'),
     BusinessQuery('draft.pricing', '逐 SKU 核价明细。shipping_summary 给出候选与决策的相对字段路径，用 fields 读取 sku_id 和这些路径即可核对物流，无需载入整份佣金回执或重复读取摘要。preview_id 读取未应用预览；历史未记录的筛选原因不能猜测。', PricingDataParameters,
                   lambda context, request: draft_pricing_data(context.products, context.pricing_cache, request), 'rows',
-                  ('sku_id', 'target_key', 'applied_price', 'current_package', 'shipping_summary'), permission='pricing.read'),
-    BusinessQuery('draft.bundle_simulations', '组合方案批量模拟核价记录（只读）：返回候选构成、可售库存、包装来源、总价、平均单价、单件利润、订单利润、运费、跨档敏感性及过期状态。', BundleSimulationDataParameters,
+                  ('sku_id', 'target_key', 'applied_price', 'margin_percent', 'current_package', 'shipping_summary'), permission='pricing.read'),
+    BusinessQuery('draft.bundle_simulations', '组合方案试算记录。按市场和可比组查 market_summaries、同卡选仓、候选构成、库存、包装、售价、利润、运费和过期状态。unsubmitted_sku_ids 为本次未单独试算的已选规格，旧记录可能缺失。', BundleSimulationDataParameters,
                   draft_bundle_simulation_data, 'candidates',
-                  ('candidate_id', 'name', 'total_units', 'comparable_units', 'available_stock', 'cost_cny', 'package_source', 'feasible', 'excluded_reason', 'quotes'),
+                  ('candidate_id', 'name', 'total_units', 'comparison_group', 'comparable_units', 'comparable_unit_label', 'available_stock', 'cost_cny', 'package_source', 'feasible', 'excluded_reason', 'quotes'),
                   permission='pricing.read'),
     BusinessQuery('product.sku_ocr', '本机识别的 SKU 原图标注。可用 params.sku_ids 限定非组合款。candidates 为本体候选 cm/kg，match_text 为去空白并合并全半角的款名比对文本，lines 含原文、置信度和坐标。pending 未识别，empty 无文字，unavailable 无可用原图。', SkuOcrQuery,
                   product_ocr, 'rows', ('sku_id', 'asset_id', 'sha256', 'status', 'candidates'), permission='product.read', not_found_status=404),
-    BusinessQuery('product.skus', '商品规格事实、成本、本体和包装尺寸重量及状态。可用 params.sku_ids 定向补查，metadata.updated_at 为商品版本。', ProductDataParameters,
-                  product_skus, 'rows', ('id', 'product_dimensions', 'package_dimensions', 'packaging_profile', 'package_mode', 'rigid_capacity_ml', 'package_field_states'), permission='product.read'),
+    BusinessQuery('product.skus', '商品规格、成本、本体和包装资料。is_bundle 标记 ERP 组合，bundle_components 为子件清单。按草稿已选 ID 传 params.sku_ids 可定向核对，metadata.updated_at 为商品版本。', ProductDataParameters,
+                  product_skus, 'rows', ('id', 'active', 'is_bundle', 'product_dimensions', 'package_dimensions', 'packaging_profile', 'package_mode', 'rigid_capacity_ml', 'package_field_states'), permission='product.read'),
     BusinessQuery('logistics.settings', '报单货代、采购收货仓及地址配置；包含启用/默认状态和已确认物流商承接规则；用于采购/报单，不参与核价选渠道。缺少本地收货点不能据此排除核价渠道，核价发布仓见 yandex.warehouses。warehouses 为合作仓目录，carriers 为可配置枚举，不代表已经配置。只读本地缓存，不刷新远端。', NoDataParameters,
                   lambda context, _: context.fulfillment.receiving.logistics.detail(), 'addresses',
                   ('id', 'name', 'warehouse_id', 'warehouse_name', 'enabled', 'is_default', 'rules', 'remark'),

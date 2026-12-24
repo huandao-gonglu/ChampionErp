@@ -40,7 +40,11 @@ from erp_web.schemas.ai_sku_strategy import (
 )
 from erp_web.schemas.ai_tools import AiToolExecutionError
 from erp_web.schemas.ai_trace import AiExecutionContext
-from erp_web.schemas.bundle_simulation import DraftBundlePricingSimulateRequest
+from erp_web.schemas.bundle_simulation import (
+    BundleSimulationCandidateResult,
+    BundleSimulationQuoteResult,
+    DraftBundlePricingSimulateRequest,
+)
 from erp_web.schemas.business_data import BundleSimulationDataParameters
 from erp_web.schemas.draft_pricing import DraftPricingRequest
 from erp_web.schemas.product_facts import DraftBundleSkuBatchSaveRequest, DraftBundleSkuDeleteRequest
@@ -363,6 +367,10 @@ def test_strategy_persisted_on_message_and_preserved_across_deferred_and_fork(tm
             asyncio.run(ui.prepare_run(answer_raw).stream(lambda _: None))
             assert "性价比优先（value_first）" in seen_instructions[-1]
             assert "利润优先（profit_first）" not in seen_instructions[-1]
+            for text in (seen_instructions[0], seen_instructions[-1]):
+                assert "起订倍数" in text and "补充装" in text
+                assert "comparison_group" in text and "unsubmitted_sku_count" in text
+                assert "未改、未试算和受阻" in text and "draft.pricing" in text
 
             # 历史回看与分支保留发起消息的策略 metadata。
             ui_dump = ui.dump_ui_messages(CONVERSATION)
@@ -379,6 +387,46 @@ def test_strategy_persisted_on_message_and_preserved_across_deferred_and_fork(tm
             assert forked_user["metadata"]["sku_strategy"]["mode"] == "value_first"
     finally:
         app.close()
+
+
+def test_value_first_keeps_old_tasks_and_other_modes_separate():
+    assert AI_SKU_STRATEGY_TEMPLATE_VERSION == "v2"
+    v1 = sku_strategy_instructions({"mode": "value_first", "template_version": "v1"})
+    assert "模板版本 v1" in v1 and "保留平均单件售价最低" in v1
+    assert "comparison_group" not in v1
+    for mode in ("as_is", "profit_first", "custom"):
+        assert "comparison_group" not in sku_strategy_instructions({"mode": mode})
+
+
+def test_value_groups_separate_width_and_currency_and_ignore_unavailable_sizes():
+    """相同计量单位的不同宽度独立比较，缺货低价档不作为基准。"""
+    def candidate(cid, group, metres, amount, currency="CNY", available=True):
+        return BundleSimulationCandidateResult(
+            candidate_id=cid, name=cid, comparison_group=group,
+            comparable_units=metres, comparable_unit_label="米", feasible=available,
+            quotes=[BundleSimulationQuoteResult(
+                target_key="yandex:global", currency=currency, feasible=available,
+                total_price=amount, unit_price=amount / metres,
+            )],
+        )
+
+    summaries = bundle_pricing_simulation._build_market_summaries(["yandex:global"], [
+        candidate("short", "25mm", 5, 63.96),
+        candidate("normal", "25mm", 10, 69.72),
+        candidate("double", "25mm", 20, 98.33),
+        candidate("missing", "25mm", 1, 1, available=False),
+        candidate("wide", "35mm", 10, 73.23),
+        candidate("other", "25mm", 20, 10, currency="USD"),
+    ], {})
+    by_group = {(s.comparison_group, s.currency): s for s in summaries}
+    regular = by_group["25mm", "CNY"]
+    assert regular.quantity_count == 3 and regular.excluded_count == 1
+    assert regular.baseline_candidate_id == "short"
+    assert regular.lowest_unit_price_candidate_id == "double"
+    assert regular.extra_price == 34.37 and regular.extra_units == 15
+    assert regular.unit_saving_percent == pytest.approx(61.57, abs=.01)
+    assert by_group["35mm", "CNY"].unit_saving_percent is None
+    assert by_group["25mm", "USD"].lowest_unit_price_candidate_id == "other"
 
 
 def test_bundle_simulation_matches_official_pricing_handles_tier_jump_units_stock_and_staleness(tmp_path, monkeypatch):
@@ -480,13 +528,24 @@ def test_bundle_simulation_matches_official_pricing_handles_tier_jump_units_stoc
             assert not any("oos-2" in str(item) for batch in fake_session.calls for item in batch)
 
             # 3) 4.3 示例：6 件装均价最低（9.00）；同类海绵中 1 件装单件利润最高（10.00 > 19/6）；互补套按 1 套独立计价。
-            summary = sim_result.market_summaries[0]
+            summaries = {row.comparable_unit_label: row for row in sim_result.market_summaries}
+            assert set(summaries) == {"件", "张", "套"}
+            summary = summaries["件"]
             assert by_cid["sp-6"].quotes[0].unit_price == 9.0
             assert by_cid["sp-7"].quotes[0].unit_price == pytest.approx(72.0 / 7, abs=0.001)
             assert by_cid["sp-8"].quotes[0].unit_price == pytest.approx(79.0 / 8, abs=0.001)
             assert by_cid["sp-1"].quotes[0].unit_profit_cny == 10.0
             assert by_cid["sp-6"].quotes[0].unit_profit_cny == pytest.approx(19.0 / 6, abs=0.001)
-            assert summary.highest_unit_profit_candidate_id == "combo-tool"
+            assert summary.highest_unit_profit_candidate_id == "sp-1"
+            assert summary.lowest_unit_price_candidate_id == "sp-6"
+            assert summary.baseline_candidate_id == "sp-1"
+            assert summary.quantity_count == 8
+            assert (summary.extra_price, summary.extra_units, summary.unit_saving_percent) == (24, 5, 70)
+            assert summaries["套"].highest_unit_profit_candidate_id == "combo-tool"
+            assert summaries["套"].unit_saving_percent is None
+            assert summaries["张"].lowest_unit_price_candidate_id == "wipes-3x10"
+            assert sim_result.selected_sku_count == 5
+            assert set(sim_result.unsubmitted_sku_ids) == {"sku-pack10", "sku-handle", "sku-head", "sku-lowstock"}
             sponge_only_req = DraftBundlePricingSimulateRequest.model_validate({
                 "draft_id": draft["draft_id"],
                 "candidates": candidates[:8],
@@ -526,10 +585,13 @@ def test_bundle_simulation_matches_official_pricing_handles_tier_jump_units_stoc
                 resource="draft.bundle_simulations",
                 params={"draft_id": draft["draft_id"], "simulation_id": sim_result.simulation_id},
                 path="$",
-                fields=["has_simulation", "stale", "stale_reasons", "market_summaries"],
+                fields=["has_simulation", "stale", "stale_reasons", "market_summaries", "selected_sku_count", "unsubmitted_sku_ids"],
             ))
             assert read_root.data["has_simulation"] is True
             assert read_root.data["stale"] is False
+            assert read_root.data["market_summaries"] == [s.model_dump() for s in sim_result.market_summaries]
+            assert read_root.data["selected_sku_count"] == 5
+            assert read_root.data["unsubmitted_sku_ids"] == sim_result.unsubmitted_sku_ids
 
             # 7) 同输入逐字对齐正式 draft_pricing_preview（单品 sku-1）。
             app.products.update_draft_sku_selection(draft["draft_id"], ["sku-1"])
@@ -1742,9 +1804,10 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
                         {
                             "draft_id": d1["draft_id"],
                             "candidates": [
-                                {"candidate_id": "s1", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
+                                {"candidate_id": "s1", "comparison_group": "海绵", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
                                 {
                                     "candidate_id": "b2",
+                                    "comparison_group": "海绵",
                                     "name": "两件装",
                                     "bundle_components": [{"sku_id": "sku-1", "quantity": 2}],
                                     "comparable_units": 2,
@@ -1766,9 +1829,10 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
                         {
                             "draft_id": d2["draft_id"],
                             "candidates": [
-                                {"candidate_id": "s1", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
+                                {"candidate_id": "s1", "comparison_group": "海绵", "name": "单件", "sku_id": "sku-1", "comparable_units": 1},
                                 {
                                     "candidate_id": "b2",
+                                    "comparison_group": "海绵",
                                     "name": "两件装",
                                     "bundle_components": [{"sku_id": "sku-1", "quantity": 2}],
                                     "comparable_units": 2,
@@ -1806,6 +1870,14 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
                 sim = batch_res.items[idx].result
                 assert sim is not None
                 assert sim.candidates_omitted is False
+                assert sim.selected_sku_count == 5 and sim.unsubmitted_sku_count == 4
+                assert {c.comparison_group for c in sim.candidates} == {"海绵"}
+                # 单独试算时轻件走低价仓，同卡强制换仓后双件装才有均价优势。
+                assert sim.market_summaries[0].lowest_unit_price_candidate_id == "s1"
+                joint = sim.co_publish_groups[0].market_summaries[0]
+                assert joint.comparison_group == "海绵"
+                assert joint.lowest_unit_price_candidate_id == "b2"
+                assert joint.extra_price == 11.43 and joint.extra_units == 1
                 assert sim.co_publish_groups[0].feasible is True
                 assert sim.co_publish_groups[0].yandex_warehouse_id == "wh-b"
                 assert len(sim.co_publish_groups[0].displaced_skus) == 1
@@ -1815,6 +1887,8 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
                 stored_full = app.bundle_simulations.get(sim.draft_id, sim.simulation_id)
                 assert stored_full is not None
                 stored_payload = stored_full["payload"]
+                assert len(stored_payload["unsubmitted_sku_ids"]) == sim.unsubmitted_sku_count
+                assert stored_payload["co_publish_groups"][0]["market_summaries"][0] == joint.model_dump()
                 assert len(stored_payload["candidates"][0]["components"]) >= 1
                 assert stored_payload["candidates"][0]["high_package"]
                 assert len(stored_payload["co_publish_groups"][0]["candidates"]) == 2
@@ -1861,6 +1935,7 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
             assert trimmed_res.items[0].result is not None
             assert trimmed_res.items[0].result.candidates_omitted is True
             assert trimmed_res.items[0].result.candidates == []
+            assert trimmed_res.items[0].result.unsubmitted_sku_count == 4
             assert len(trimmed_res.items[0].result.market_summaries) == 1
             assert trimmed_res.items[0].result.co_publish_groups[0].yandex_warehouse_id == "wh-b"
             # 进一步压低预算会省略市场汇总，但不能将 d2 原本就空的同卡组标为省略。

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 AiSkuStrategyMode = Literal["as_is", "value_first", "profit_first", "custom"]
 AI_SKU_STRATEGY_MODES = ("as_is", "value_first", "profit_first", "custom")
-AI_SKU_STRATEGY_TEMPLATE_VERSION = "v1"
+AI_SKU_STRATEGY_TEMPLATE_VERSION = "v2"
 MAX_CUSTOM_STRATEGY_CHARS = 1000
 
 STRATEGY_LABELS: dict[AiSkuStrategyMode, str] = {
@@ -86,6 +86,30 @@ class AiSkuStrategySelection(BaseModel):
         }
 
 
+_VALUE_FIRST_RULES = (
+    "以下仅用于 SKU 经营优化或整套准备。查询、单项修改、仅清洗或仅试算守原范围，试算不改商品或草稿。"
+    "以用户指定的款式、数量和排除项为准。\n"
+    "1. 按草稿对齐全部目标和已选启用 SKU，读完分页。查 ERP 组合用 product.skus 的 is_bundle 和 bundle_components，与原厂套装分开计数。"
+    "先分清适配、用途、规格、套装清单、计价和起订单位。"
+    "单件不能直拍但同款按倍数可买时，先用实际起订倍数构造同款组合候选再决定勾选，核实单件与整盒的成本、库存、毛重口径，"
+    "不可重复乘件数。数量、兼容性或实发内容不明先核实，勿直接拼装或把全取消当完成。\n"
+    "2. 每个可替代组对照现售规格、合理的小包装和多件装。低货值轻小耗材主动试同款补充装及原厂套装，"
+    "比较运费摊薄和跳档前后的合理倍数。不同消耗配比按实际用途比较，不能按零件总数比单价。"
+    "长度、容量等密集规格按相同材质、宽度、颜色等分组逐档比较。耐用品、不同适配尺寸及有独立场景的单件可保留，不强凑组合，不给 SPU 设统一 SKU 上限。\n"
+    "3. 缺包装先查本款来源、原图及可比装箱事实，允许估算时用 temp_package 给出有依据的区间，仅供试算。"
+    "仅因本体长于包装、装法不明或同值存疑不得覆盖申报。无合理区间或结果可能反转时保留原方案，明确待核实项，继续其余组。\n"
+    "4. 每个候选填 comparison_group、comparable_units 和 comparable_unit_label。同卡不等于可比，按实际同卡选仓后的市场、币种和组评估。"
+    "以最小可购档为基准，逐档算多付金额、多得数量和单位降幅。优先选平均单件售价最低的可行方案，均价同等优先低总价。"
+    "小幅加价就能大幅增量时复核小档需求。精简正常在售小包装须有报价证明价值被覆盖且无独立用途，不能只看单价。\n"
+    "5. 生文生图前按目标清单逐份核对已试算、有据无需组合、受阻三类结果，不能只检查工具返回的草稿。"
+    "看 unsubmitted_sku_count 或 unsubmitted_sku_ids，超限按可比组分批，按原 SKU 合并覆盖。"
+    "子件入组不代表原销售单位已比较。只试一档、排除或缺报价不能证明最优。遗漏先补算，不能比较的说明依据。"
+    "授权核价后用 draft.pricing 的逐款已存售价与利润率复核。若排序变化，先查差异再下结论。\n"
+    "收尾逐份简报原选→现选、新增与取消数、保留或调整理由。列明关键档总价、每单位价、加价换得数量、节省比例和利润率，"
+    "区分正式报价与估算。未改、未试算和受阻草稿也逐份交代，不能用资料齐全或预检通过代替经营结论。"
+)
+
+
 def sku_strategy_instructions(strategy: dict[str, Any] | None) -> str:
     """生成本条任务消息绑定的经营策略指令（不修改 UserPromptPart 原文，不授予额外权限）。"""
     if not isinstance(strategy, dict):
@@ -127,9 +151,11 @@ def sku_strategy_instructions(strategy: dict[str, Any] | None) -> str:
             "精简正常规格或取消正常单件装。"
         )
     elif mode == "value_first":
-        lines.append(
-            f"策略要求：{comparison_rules}保留平均单件售价最低的可行方案。{gradient_rule}"
-        )
+        # 续接已发起的旧任务时保留该条消息绑定的经营策略。
+        if version == "v1":
+            lines.append(f"策略要求：{comparison_rules}保留平均单件售价最低的可行方案。{gradient_rule}")
+        else:
+            lines.append(f"策略要求：{comparison_rules}{gradient_rule}\n{_VALUE_FIRST_RULES}")
     elif mode == "profit_first":
         lines.append(
             f"策略要求：{comparison_rules}"

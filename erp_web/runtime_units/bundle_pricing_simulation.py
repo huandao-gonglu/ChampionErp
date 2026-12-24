@@ -513,110 +513,150 @@ def _build_market_summaries(
 ) -> list[BundleSimulationMarketSummary]:
     summaries: list[BundleSimulationMarketSummary] = []
     for t_key in target_keys:
-        feasible_rows: list[tuple[BundleSimulationCandidateResult, BundleSimulationQuoteResult]] = []
-        excluded_count = 0
-        for cand in candidates:
-            quote = next((q for q in cand.quotes if q.target_key == t_key), None)
-            if cand.feasible and quote is not None and quote.feasible:
-                feasible_rows.append((cand, quote))
-            else:
-                excluded_count += 1
-
-        lowest_id = ""
-        lowest_val: float | None = None
-        highest_profit_id = ""
-        highest_profit_val: float | None = None
-        sensitive: set[str] = set()
-
-        by_unit_price = [
-            (cand, quote)
-            for cand, quote in feasible_rows
-            if quote.unit_price is not None
-        ]
-        if by_unit_price:
-            winner_c, winner_q = min(
-                by_unit_price,
-                key=lambda pair: (pair[1].unit_price, pair[0].total_units, pair[0].candidate_id),
-            )
-            lowest_id = winner_c.candidate_id
-            lowest_val = winner_q.unit_price
-            w_low = winner_q.low_endpoint_unit_price if winner_q.low_endpoint_unit_price is not None else winner_q.unit_price
-            w_high = winner_q.unit_price
-            for cand, quote in by_unit_price:
-                if cand.candidate_id == lowest_id:
-                    continue
-                c_low = quote.low_endpoint_unit_price if quote.low_endpoint_unit_price is not None else quote.unit_price
-                c_high = quote.unit_price
-                if c_low is not None and w_low is not None and c_high is not None and w_high is not None:
-                    # 临时/估算区间若可能逆转最低均价排序，则标出敏感候选。
-                    if (
-                        quote.crosses_tier
-                        or quote.estimate_needs_review
-                        or winner_q.crosses_tier
-                        or winner_q.estimate_needs_review
-                    ) and min(c_low, c_high) <= max(w_low, w_high):
-                        sensitive.add(cand.candidate_id)
-                        sensitive.add(lowest_id)
-
-        by_unit_profit = [
-            (cand, quote)
-            for cand, quote in feasible_rows
-            if quote.unit_profit_cny is not None
-        ]
-        if by_unit_profit:
-            # 利润优先：单件利润最高者优先；同分时取件数少者。
-            p_winner_c, p_winner_q = max(
-                by_unit_profit,
-                key=lambda pair: (pair[1].unit_profit_cny, -pair[0].total_units, pair[0].candidate_id),
-            )
-            highest_profit_id = p_winner_c.candidate_id
-            highest_profit_val = p_winner_q.unit_profit_cny
-            pw_low = min(
-                p_winner_q.unit_profit_cny,
-                p_winner_q.low_endpoint_unit_profit_cny
-                if p_winner_q.low_endpoint_unit_profit_cny is not None
-                else p_winner_q.unit_profit_cny,
-            )
-            pw_high = max(
-                p_winner_q.unit_profit_cny,
-                p_winner_q.low_endpoint_unit_profit_cny
-                if p_winner_q.low_endpoint_unit_profit_cny is not None
-                else p_winner_q.unit_profit_cny,
-            )
-            for cand, quote in by_unit_profit:
-                if cand.candidate_id == highest_profit_id:
-                    continue
-                c_vals = [quote.unit_profit_cny]
-                if quote.low_endpoint_unit_profit_cny is not None:
-                    c_vals.append(quote.low_endpoint_unit_profit_cny)
-                if (
-                    quote.crosses_tier
-                    or quote.estimate_needs_review
-                    or p_winner_q.crosses_tier
-                    or p_winner_q.estimate_needs_review
-                ) and max(c_vals) >= pw_low and min(c_vals) <= pw_high:
-                    sensitive.add(cand.candidate_id)
-                    sensitive.add(highest_profit_id)
-
+        # 同卡商品共用选仓，价格和利润仅在可替代规格、单位与币种均一致时比较。
         common_wh = ""
         if t_key.startswith("yandex:") and eligible_quotes_by_target.get(t_key):
             picked = common_warehouse(eligible_quotes_by_target[t_key])
             common_wh = str(picked) if picked is not None else ""
 
-        summaries.append(
-            BundleSimulationMarketSummary(
-                target_key=t_key,
-                feasible_count=len(feasible_rows),
-                excluded_count=excluded_count,
-                lowest_unit_price_candidate_id=lowest_id,
-                lowest_unit_price=lowest_val,
-                highest_unit_profit_candidate_id=highest_profit_id,
-                highest_unit_profit_cny=highest_profit_val,
-                ranking_sensitive_candidate_ids=sorted(sensitive),
-                common_yandex_warehouse_for_feasible=common_wh,
-            )
-        )
+        quotes = {c.candidate_id: q for c in candidates for q in c.quotes if q.target_key == t_key}
+        currencies = {q.currency for q in quotes.values() if q.currency}
+        default_currency = next(iter(currencies)) if len(currencies) == 1 else ""
+        groups: dict[tuple[str, str, str], list[BundleSimulationCandidateResult]] = {}
+        for candidate in candidates:
+            quote = quotes.get(candidate.candidate_id)
+            currency = quote.currency if quote else default_currency
+            key = (candidate.comparison_group, candidate.comparable_unit_label, currency)
+            groups.setdefault(key, []).append(candidate)
+        for (group, label, currency), members in groups.items():
+            feasible_rows = [
+                (cand, quote) for cand in members
+                if cand.feasible and (quote := quotes.get(cand.candidate_id)) and quote.feasible
+            ]
+            summaries.append(_comparison_summary(
+                t_key, group, label, currency, feasible_rows, len(members) - len(feasible_rows), common_wh,
+            ))
     return summaries
+
+
+def _comparison_summary(
+    t_key: str,
+    group: str,
+    label: str,
+    currency: str,
+    feasible_rows: list[tuple[BundleSimulationCandidateResult, BundleSimulationQuoteResult]],
+    excluded_count: int,
+    common_wh: str,
+) -> BundleSimulationMarketSummary:
+    lowest_id = ""
+    lowest_val: float | None = None
+    highest_profit_id = ""
+    highest_profit_val: float | None = None
+    sensitive: set[str] = set()
+
+    # 单价展示只保留四位。大包装按原始总价和数量排名，避免舍入改变结果。
+    by_unit_price = [
+        (cand, quote, Decimal(str(quote.total_price)) / Decimal(str(cand.comparable_units)))
+        for cand, quote in feasible_rows
+        if quote.total_price is not None and quote.total_price > 0 and cand.comparable_units > 0
+    ]
+    quantity_count = len({cand.comparable_units for cand, _, _ in by_unit_price})
+    baseline_id = ""
+    extra_price = extra_units = savings = None
+    if by_unit_price:
+        winner_c, winner_q, winner_price = min(
+            by_unit_price,
+            key=lambda row: (row[2], row[0].comparable_units, row[0].total_units, row[0].candidate_id),
+        )
+        lowest_id = winner_c.candidate_id
+        lowest_val = winner_q.unit_price
+        # 基准为最小可买数量里的最低总价。只有实际可比的替代方案才能计算差额。
+        base, base_q, base_price = min(
+            by_unit_price,
+            key=lambda row: (row[0].comparable_units, row[2], row[0].total_units, row[0].candidate_id),
+        )
+        baseline_id = base.candidate_id
+        if quantity_count > 1 and base_q.total_price and winner_q.total_price:
+            extra_price = round(winner_q.total_price - base_q.total_price, 2)
+            extra_units = round(winner_c.comparable_units - base.comparable_units, 6)
+            savings = float(round(100 * (1 - winner_price / base_price), 2))
+        w_low = winner_q.low_endpoint_unit_price if winner_q.low_endpoint_unit_price is not None else winner_q.unit_price
+        w_high = winner_q.unit_price
+        for cand, quote, _ in by_unit_price:
+            if cand.candidate_id == lowest_id:
+                continue
+            c_low = quote.low_endpoint_unit_price if quote.low_endpoint_unit_price is not None else quote.unit_price
+            c_high = quote.unit_price
+            if c_low is not None and w_low is not None and c_high is not None and w_high is not None:
+                # 临时/估算区间若可能逆转最低均价排序，则标出敏感候选。
+                if (
+                    quote.crosses_tier
+                    or quote.estimate_needs_review
+                    or winner_q.crosses_tier
+                    or winner_q.estimate_needs_review
+                ) and min(c_low, c_high) <= max(w_low, w_high):
+                    sensitive.add(cand.candidate_id)
+                    sensitive.add(lowest_id)
+
+    by_unit_profit = [
+        (cand, quote)
+        for cand, quote in feasible_rows
+        if quote.unit_profit_cny is not None
+    ]
+    if by_unit_profit:
+        # 利润优先：单件利润最高者优先；同分时取件数少者。
+        p_winner_c, p_winner_q = max(
+            by_unit_profit,
+            key=lambda pair: (pair[1].unit_profit_cny, -pair[0].total_units, pair[0].candidate_id),
+        )
+        highest_profit_id = p_winner_c.candidate_id
+        highest_profit_val = p_winner_q.unit_profit_cny
+        pw_low = min(
+            p_winner_q.unit_profit_cny,
+            p_winner_q.low_endpoint_unit_profit_cny
+            if p_winner_q.low_endpoint_unit_profit_cny is not None
+            else p_winner_q.unit_profit_cny,
+        )
+        pw_high = max(
+            p_winner_q.unit_profit_cny,
+            p_winner_q.low_endpoint_unit_profit_cny
+            if p_winner_q.low_endpoint_unit_profit_cny is not None
+            else p_winner_q.unit_profit_cny,
+        )
+        for cand, quote in by_unit_profit:
+            if cand.candidate_id == highest_profit_id:
+                continue
+            c_vals = [quote.unit_profit_cny]
+            if quote.low_endpoint_unit_profit_cny is not None:
+                c_vals.append(quote.low_endpoint_unit_profit_cny)
+            if (
+                quote.crosses_tier
+                or quote.estimate_needs_review
+                or p_winner_q.crosses_tier
+                or p_winner_q.estimate_needs_review
+            ) and max(c_vals) >= pw_low and min(c_vals) <= pw_high:
+                sensitive.add(cand.candidate_id)
+                sensitive.add(highest_profit_id)
+
+    return BundleSimulationMarketSummary(
+        target_key=t_key,
+        comparison_group=group,
+        comparable_unit_label=label,
+        currency=currency,
+        quantity_count=quantity_count,
+        baseline_candidate_id=baseline_id,
+        extra_price=extra_price,
+        extra_units=extra_units,
+        unit_saving_percent=savings,
+        feasible_count=len(feasible_rows),
+        excluded_count=excluded_count,
+        lowest_unit_price_candidate_id=lowest_id,
+        lowest_unit_price=lowest_val,
+        highest_unit_profit_candidate_id=highest_profit_id,
+        highest_unit_profit_cny=highest_profit_val,
+        ranking_sensitive_candidate_ids=sorted(sensitive),
+        common_yandex_warehouse_for_feasible=common_wh,
+    )
 
 
 def _prepare_bundle_simulation(
@@ -648,6 +688,10 @@ def _prepare_bundle_simulation(
         for row in (base_draft.get("sku_items") or [])
         if isinstance(row, dict) and str(row.get("sku_id") or "").strip()
     }
+    selected_ids = [
+        sid for sid, row in draft_row_by_id.items()
+        if row.get("selected") and sid in source_by_id and source_by_id[sid].get("active") is not False
+    ]
 
     pricing_req = DraftPricingRequest(
         draft_id=request.draft_id,
@@ -867,6 +911,7 @@ def _prepare_bundle_simulation(
     return {
         "request": request,
         "original_draft": original_draft,
+        "selected_ids": selected_ids,
         "product_id": product_id,
         "product_updated_at": product_updated_at,
         "draft_updated_at": draft_updated_at,
@@ -1025,6 +1070,7 @@ def _execute_prepared_simulations(
                     total_units=rec["total_units"],
                     comparable_units=rec["comparable_units"],
                     comparable_unit_label=rec["comparable_unit_label"],
+                    comparison_group=cand.comparison_group,
                     components=rec["components"],
                     available_stock=rec["available_stock"],
                     cost_cny=round(rec["cost_cny"], 2) if rec["cost_cny"] is not None else None,
@@ -1288,6 +1334,8 @@ def _build_simulation_result(
         )
 
     market_summaries = _build_market_summaries(target_keys, candidate_models, eligible_quotes)
+    # 子件出现在虚拟组合中不等于已比较其原销售单位。排除原因仍按候选单独保留。
+    submitted = {cand.source_sku_id for cand in candidate_models if cand.source_sku_id}
     feasible_count = sum(1 for c in candidate_models if c.feasible)
     simulation_id = uuid4().hex[:16]
     return DraftBundlePricingSimulateResult(
@@ -1300,6 +1348,8 @@ def _build_simulation_result(
         target_keys=target_keys,
         target_category_ids=item["category_overrides"],
         candidate_count=len(candidate_models),
+        selected_sku_count=len(item["selected_ids"]),
+        unsubmitted_sku_ids=[sid for sid in item["selected_ids"] if sid not in submitted],
         feasible_count=feasible_count,
         excluded_count=len(candidate_models) - feasible_count,
         market_summaries=market_summaries,
@@ -1331,9 +1381,8 @@ def simulate_bundle_pricing(
 
 _BATCH_SIMULATION_SAFE_OUTPUT_BYTES = 210_000
 _BATCH_SIMULATION_OMITTED_HINT = (
-    "按各项 *_omitted 标记续读已保存的明细。用 business_data_read(resource='draft.bundle_simulations', "
-    "params={'draft_id': ..., 'simulation_id': ...}, path='candidates')，同卡组用 path='co_publish_groups'，"
-    "市场汇总用 path='market_summaries'，按 next_offset 翻页。"
+    "按 draft_id、simulation_id 和 next_offset 续读 draft.bundle_simulations，"
+    "path 选 candidates、co_publish_groups 或 market_summaries。"
 )
 
 
@@ -1351,6 +1400,8 @@ def _to_batch_draft_result(
         target_keys=list(result.target_keys),
         target_category_ids=dict(result.target_category_ids),
         candidate_count=result.candidate_count,
+        selected_sku_count=result.selected_sku_count,
+        unsubmitted_sku_count=len(result.unsubmitted_sku_ids) if result.selected_sku_count is not None else None,
         feasible_count=result.feasible_count,
         excluded_count=result.excluded_count,
         market_summaries=list(result.market_summaries),
@@ -1363,6 +1414,7 @@ def _to_batch_draft_result(
                 total_units=cand.total_units,
                 comparable_units=cand.comparable_units,
                 comparable_unit_label=cand.comparable_unit_label,
+                comparison_group=cand.comparison_group,
                 available_stock=cand.available_stock,
                 cost_cny=cand.cost_cny,
                 package_source=cand.package_source,

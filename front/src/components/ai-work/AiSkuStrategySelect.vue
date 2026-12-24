@@ -15,7 +15,7 @@ const saveNotice = ref('')
 
 const options: { mode: AiSkuStrategyMode; label: string; hint: string }[] = [
   { mode: 'as_is', label: '原样上架', hint: '清洗掉不可成交规格后保留原有销售单位，可提示套装机会但不主动创建组合 SKU 或取消正常单件。' },
-  { mode: 'value_first', label: '性价比优先', hint: '允许精简完全重复规格并设计组合 SKU，在合理购买范围内优先选择平均单件售价最低的可行方案。' },
+  { mode: 'value_first', label: '性价比优先', hint: '按用途和规格比较原装与组合装，考虑起订量和运费，优先选择平均单件售价最低的可行方案。保留有独立需求的小包装，说明各档加价和节省幅度。' },
   { mode: 'profit_first', label: '利润优先', hint: '允许精简完全重复规格并设计组合 SKU，在合理购买范围内优先选择单件利润最高的可行方案，同分取件数少者。' },
   { mode: 'custom', label: '自定义', hint: '用自然语言描述适用商品、组合方式与目标；未涉及的部分沿用原样上架。' },
 ]

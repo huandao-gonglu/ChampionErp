@@ -86,6 +86,29 @@ def test_page_and_ai_share_tariff_source_without_exposing_secrets(monkeypatch):
         assert business_data_payload({'resource': name})[1] == 400
 
 
+def test_sku_query_finds_bundles_after_first_96_regular_skus():
+    """普通款没有子件也能一起投影，组合只在尾页出现时仍能查全。"""
+    product = default_product_model()
+    product.update(product_id='gloves', updated_at='2026-12-21', sku_items=[
+        {'id': f's{n}', 'active': True} for n in range(96)
+    ] + [
+        {'id': f'b{n}', 'active': True, 'bundle_components': [{'sku_id': f's{n}', 'quantity': 2}]}
+        for n in range(8)
+    ])
+    context = SimpleNamespace(products=SimpleNamespace(load_required_product_from_body=lambda _: (product, '', 200)))
+    catalog = build_business_data_catalog(context)
+    params = {'product_id': 'gloves'}
+    first = read(catalog, resource='product.skus', params=params, limit=1)
+    assert 'bundle_components' in first.available_fields
+    assert first.data[0]['is_bundle'] is False
+    matches = read(catalog, resource='product.skus', params=params, filters={'is_bundle': True}, fields=['id'])
+    assert matches.data == [{'id': f'b{n}'} for n in range(8)]
+    page = read(catalog, resource='product.skus', params=params, fields=['id', 'bundle_components'], offset=95)
+    assert page.data[0] == {'id': 's95', 'bundle_components': []}
+    assert page.data[1]['bundle_components'] == [{'sku_id': 's0', 'quantity': 2}]
+    assert 'bundle_components' not in product['sku_items'][0]
+
+
 def test_draft_details_read_saved_and_preview_without_repricing():
     app = get_context()
     product = default_product_model()
