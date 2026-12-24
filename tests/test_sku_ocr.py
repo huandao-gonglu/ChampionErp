@@ -301,8 +301,11 @@ def test_candidates_respect_units_ambiguity_and_confidence():
     assert not ocr_candidates([_line("整套净重 3.7kg")])
     assert not ocr_candidates([_line("砝码"), _line("重量 500g")])
     assert ocr_candidates([_line("直径160毫米"), _line("高7.5厘米"), _line("净重0.82kg")]) == {
-        "length_cm": 16, "width_cm": 16, "height_cm": 7.5, "weight_kg": .82,
+        "length_cm": 16, "width_cm": 16, "diameter_cm": 16, "height_cm": 7.5, "weight_kg": .82,
     }
+    assert ocr_candidates([_line("直径80mm")]) == {"diameter_cm": 8}
+    assert ocr_candidates([_line("厚度3mm"), _line("深度12cm")]) == {"thickness_cm": .3, "depth_cm": 12}
+    assert ocr_candidates([_line("刀片厚度3mm"), _line("孔深10mm")]) == {}
     assert ocr_candidates([_line("直径16cm"), _line("高7.5厘米", .863), _line("净重820g")]) == {"weight_kg": .82}
     assert ocr_candidates([_line("包装"), _line("16x16x7.5cm"), _line("重量1kg")]) == {}
     assert ocr_candidates([_line("重量100g-200g"), _line("10-12×16×3cm")]) == {}

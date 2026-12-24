@@ -9,7 +9,7 @@ import json
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_ai import BinaryContent
 
-from erp_web.product_model.package_facts import PACKAGE_FIELDS
+from erp_web.schemas.product import BODY_FIELDS
 from erp_web.runtime_units.sku_image_readings import image_evidence_key
 from erp_web.schemas.external_requests import ExternalRequestBlocked, ExternalRequestNotSent
 from erp_web.schemas.image_capabilities import ImageMeasurement
@@ -30,7 +30,8 @@ MEASURE_INSTRUCTIONS = (
     '按原图顺序返回 JSON 数组，每图一个对象 {"index":1,"body":{},"note":"款式、配置及原始标注"}。'
     'index 从 1 开始。note 简短保留款式、尺寸线端点、重量原文及疑点，尤其区分不同配件组合。'
     'body 只放本张图明确标注的单件本体外廓 length_cm、width_cm、height_cm、净重 weight_kg 数字，统一厘米公斤。'
-    '圆形直径对应长宽。局部尺寸、部件高度、工作行程、可调范围、伸出高度不能当整机收回外廓。'
+    '明确标注的本体直径、厚度、深度分别记 diameter_cm、thickness_cm、depth_cm。圆形外径同时对应长宽。'
+    '局部尺寸、部件高度、工作行程、可调范围、伸出高度不能当整机收回外廓。'
     '承重、对照物、包装或配件套装合计重量、不能确认的值只记入 note，body 省略该字段。不要输出其他内容。'
 )
 
@@ -51,7 +52,7 @@ def _parse(text: str, size: int) -> dict[int, _Reading]:
             reading = _Reading.model_validate(raw)
         except ValidationError:
             continue
-        if reading.body.keys() <= set(PACKAGE_FIELDS):
+        if reading.body.keys() <= set(BODY_FIELDS):
             result[i] = reading
     return result
 

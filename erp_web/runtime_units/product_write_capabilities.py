@@ -777,7 +777,7 @@ def product_profile_patch(
     description=(
         "批量修改共享商品的成本、本体、包材和计算方式、实测发货包装、条码、规格、供应商库存和电池/液体属性。"
         "复用 draft_attributes_read 的 product.updated_at 和 SKU ID，缺少时用 product_read，传商品版本 expected_updated_at。"
-        "单款或多款均可直接提交 changes。若用 Python 构造批量数据，逐项追加前声明 changes: list[ProductSkuFactsChange] = []，单独定义的尺寸字典用 PackageDimensionsPatch 标注。"
+        "单款或多款均可直接提交 changes。若用 Python 构造批量数据，逐项追加前声明 changes: list[ProductSkuFactsChange] = []，本体字典用 ProductDimensionsPatch，包装用 PackageDimensionsPatch 标注。"
         "只提交指定字段。product_dimensions 用 cm、kg，product_dimension_basis 写明原标注、单位和适用款式。"
         "每个 SKU 本次只提交同一来源的字段。dimension_source 按实际依据填写，"
         "kind=ocr 传 product.sku_ocr 的本款 asset_id、sha256 和已核对候选，kind=image 传精读的本款绑定图或单规格、纯颜色变体的未绑定详情图 asset_id，限 SKU_BODY 或 measurements 对应 body 的明示值。"

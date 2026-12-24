@@ -14,6 +14,17 @@ function setup() {
 }
 
 describe('商品 SKU 批量资料编辑', () => {
+  it('本款直径、厚度、深度与包装三边分别编辑', async () => {
+    const { rows, wrapper } = setup()
+    await wrapper.get('[data-testid="toggle-product-dimensions"]').trigger('click')
+    for (const [label, value] of [['直径', '10'], ['厚度', '0.3'], ['深度', '4']]) {
+      await wrapper.get(`[aria-label="产品${label} cm"]`).setValue(value)
+    }
+    expect(rows[0].product_dimensions).toEqual({ diameter_cm: '10', thickness_cm: '0.3', depth_cm: '4' })
+    expect(rows[0].package_dimensions).toEqual({ weight_kg: '1' })
+    expect(rows[1].product_dimensions).toBeUndefined()
+  })
+
   it('按货号和条码筛选保留完整文档，批量修改只影响命中项', async () => {
     const { rows, wrapper } = setup()
     rows[0].source_sku_id = 'sku-001'
@@ -98,12 +109,13 @@ describe('商品 SKU 图片展示', () => {
     const original = JSON.stringify(rows)
     const ocrRows = new Map([['a', {
       sku_id: 'a', asset_id: '图一', status: 'ready' as const, sha256: 'abc', image_url: '',
-      match_text: '重量约820克', candidates: { weight_kg: 0.82 }, lines: [{ text: '重量约820克', score: .96, poly: [] }],
+      match_text: '重量约820克', candidates: { weight_kg: 0.82, diameter_cm: 16 }, lines: [{ text: '重量约820克', score: .96, poly: [] }],
     }]])
     await wrapper.setProps({ images, ocrRows })
     await wrapper.get('button[aria-label="编辑 a 详情"]').trigger('click')
     expect(wrapper.text()).toContain('重量约820克')
     expect(wrapper.text()).toContain('0.82 kg')
+    expect(wrapper.text()).toContain('产品直径 16 cm')
     expect(JSON.stringify(rows)).toBe(original)
     await wrapper.setProps({ images: [{ ...images[0], contentSha256: 'def' }, images[1]] })
     expect(wrapper.text()).not.toContain('重量约820克')

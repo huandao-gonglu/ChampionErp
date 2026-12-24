@@ -11,6 +11,8 @@ import uuid
 from typing import Any
 
 from erp_web.schemas.category_grouping import listing_group_name
+from erp_web.schemas.product import BODY_DETAIL_FIELDS, BODY_FIELDS
+from .body_dimensions import needs_body_confirmation, specification_dimensions
 from .common import package_mode
 from .bundle_model import is_bundle_sku, normalize_bundle_components, validate_and_recompute_bundle_skus
 from .package_facts import (
@@ -91,7 +93,7 @@ def _dimension_sources(raw: dict[str, Any], dimensions: dict[str, str]) -> dict[
     return {
         key: deepcopy(source)
         for key, source in record(raw.get("product_dimension_sources")).items()
-        if key in PACKAGE_FIELDS and isinstance(source, dict)
+        if key in BODY_FIELDS and isinstance(source, dict)
         and source.get("kind") in ("image", "ocr", "group", "reference")
         and (value := positive_measurement(dimensions.get(key))) is not None
         and positive_measurement(source.get("value")) == value
@@ -112,7 +114,9 @@ def normalize_product_skus(value: Any) -> list[dict[str, Any]]:
             raise ValueError("商品 SKU ID 重复：" + sku_id)
         seen.add(sku_id)
         options = {text(k): text(v) for k, v in record(raw.get("options")).items() if text(k)}
-        product_dimensions = {key: text(record(raw.get("product_dimensions")).get(key)) for key in PACKAGE_FIELDS}
+        body = record(raw.get("product_dimensions"))
+        product_dimensions = {key: text(body.get(key)) for key in BODY_FIELDS
+                              if key not in BODY_DETAIL_FIELDS or text(body.get(key))}
         product_dimension_basis = text(raw.get("product_dimension_basis"))
         dimension_sources = _dimension_sources(raw, product_dimensions)
         capacity = raw.get("rigid_capacity_ml")
@@ -181,6 +185,8 @@ def _source_product_level_dimensions(source: dict[str, Any]) -> tuple[dict[str, 
         edge: text(raw_prod_dims.get(edge) or prod_norm.get(edge))
         for edge in EDGE_FIELDS
     }
+    if needs_body_confirmation(prod_match):
+        product_edges = {edge: "" for edge in EDGE_FIELDS}
     product_weight = text(source.get("product_weight_kg"))
     package_weight = text(source.get("package_weight_kg"))
     if not product_weight and not package_weight:
@@ -228,6 +234,13 @@ def collected_skus(
     }]
     allocate_product_level = can_allocate_product_dimensions_to_skus(rows)
     source_prod_dims, source_prod_basis, source_pkg_decl, source_pkg_label = _source_product_level_dimensions(source)
+    if allocate_product_level:
+        labeled, basis = specification_dimensions({"options": record(source.get("attributes"))})
+        if labeled and not any(source_prod_dims.get(k) and positive_measurement(source_prod_dims[k]) != Decimal(v)
+                               for k, v in labeled.items()):
+            if any(not source_prod_dims.get(k) for k in labeled):
+                source_prod_basis = "；".join(filter(None, [source_prod_basis, basis]))
+            source_prod_dims.update(labeled)
 
     result = []
     pool = normalize_image_pool(source.get("image_pool") or source.get("images") or [])
@@ -239,13 +252,21 @@ def collected_skus(
         options = deepcopy(record(raw.get("options")))
 
         raw_prod = record(raw.get("product_dimensions"))
-        sku_prod_dims = {
-            k: text(raw_prod.get(k)) or (source_prod_dims[k] if allocate_product_level else "")
-            for k in PACKAGE_FIELDS
-        }
-        sku_prod_basis = text(raw.get("product_dimension_basis")) or (
-            source_prod_basis if allocate_product_level and any(sku_prod_dims.values()) else ""
-        )
+        labeled, basis = specification_dimensions(raw)
+        if any(text(raw_prod.get(k)) and positive_measurement(raw_prod[k]) != Decimal(v) for k, v in labeled.items()):
+            labeled, basis = {}, ""
+        # 本款规格优先。与共用尺寸冲突时不拼接另一款的剩余边长。
+        individual = {**labeled, **{k: text(raw_prod[k]) for k in BODY_FIELDS if text(raw_prod.get(k))}}
+        shared = source_prod_dims if allocate_product_level else {}
+        if any(k != "weight_kg" and shared.get(k) and positive_measurement(shared[k]) != positive_measurement(v)
+               for k, v in individual.items()):
+            shared = {"weight_kg": shared["weight_kg"]}
+        sku_prod_dims = {k: individual.get(k) or shared.get(k, "") for k in BODY_FIELDS
+                         if k not in BODY_DETAIL_FIELDS or individual.get(k) or shared.get(k)}
+        sku_prod_basis = "；".join(filter(None, [
+            text(raw.get("product_dimension_basis")), basis,
+            source_prod_basis if any(v and k not in individual for k, v in shared.items()) else "",
+        ]))
 
         raw_pkg = record(raw.get("package_dimensions"))
         raw_pkg_origin = text(raw.get("package_dimensions_origin")).lower()
@@ -332,6 +353,18 @@ def merge_collected_skus(existing: Any, source: dict[str, Any]) -> list[dict[str
         snap_est = record(snapshot.get("package_estimates"))
         new_est = dict(record(row.get("package_estimates")))
         for field in SKU_FACT_FIELDS:
+            if field == "product_dimensions":
+                # 保留逐字段核实结果和人工修订。其它维度仍可从本次采集补齐。
+                previous_body = record(snapshot.get(field))
+                for key in BODY_FIELDS:
+                    old_value = text(old[field].get(key))
+                    if (old_value != text(previous_body.get(key))
+                            or key in record(old.get("product_dimension_sources"))):
+                        if old_value or key not in BODY_DETAIL_FIELDS:
+                            row[field][key] = old_value
+                        else:
+                            row[field].pop(key, None)
+                continue
             if field == "package_dimensions":
                 old_pkg = record(old.get("package_dimensions"))
                 snap_pkg = record(snapshot.get("package_dimensions"))

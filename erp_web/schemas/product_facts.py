@@ -19,8 +19,14 @@ class PackageDimensionsPatch(BaseModel):
     @model_validator(mode="after")
     def check_fields(self):
         if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set):
-            raise ValueError("至少提供一个有效包装字段，不接受空值。")
+            raise ValueError("至少提供一个有效尺寸或重量字段，不接受空值。")
         return self
+
+
+class ProductDimensionsPatch(PackageDimensionsPatch):
+    diameter_cm: Measurement | None = None
+    thickness_cm: Measurement | None = None
+    depth_cm: Measurement | None = None
 
 
 class DimensionSource(BaseModel):
@@ -44,7 +50,7 @@ class ProductSkuFactsChange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     sku_id: Identity
     cost_cny: Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)] | None = None
-    product_dimensions: PackageDimensionsPatch | None = None
+    product_dimensions: ProductDimensionsPatch | None = None
     dimension_source: DimensionSource | None = None
     product_dimension_basis: Annotated[str, Field(max_length=500)] | None = None
     packaging_profile: PackagingProfile | None = Field(

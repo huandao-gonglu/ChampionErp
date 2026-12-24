@@ -8,6 +8,7 @@ import json
 import math
 from typing import Any
 
+from erp_web.schemas.product import BODY_DETAIL_FIELDS
 from .common import package_mode
 
 MAX_BUNDLE_COMPONENTS = 20
@@ -184,7 +185,8 @@ def validate_and_recompute_bundle_skus(sku_items: list[dict[str, Any]]) -> list[
         if any(prod_dims.get(k) for k in (*_EDGE_FIELDS, "weight_kg")) or "product_dimensions" in row:
             row["product_dimensions"] = {
                 field: _text(prod_dims.get(field))
-                for field in (*_EDGE_FIELDS, "weight_kg")
+                for field in (*_EDGE_FIELDS, "weight_kg", *BODY_DETAIL_FIELDS)
+                if field not in BODY_DETAIL_FIELDS or field in prod_dims
             }
 
         # 重量默认按子件相加派生；weight_override=True 时保留人工微调重量。

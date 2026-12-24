@@ -8,6 +8,10 @@ from .mercadolibre import MercadoLibrePublication
 
 PRODUCT_SCHEMA_VERSION = 5
 
+# 这些本体标注有独立语义，不能作为包装三边或由外廓猜算。
+BODY_DETAIL_FIELDS = ("diameter_cm", "thickness_cm", "depth_cm")
+BODY_FIELDS = ("length_cm", "width_cm", "height_cm", *BODY_DETAIL_FIELDS, "weight_kg")
+
 PackageEstimateOrigin = Literal["ai", "derived", "supplier"]
 PackagingProfile = Literal["auto", "soft_bag", "carton", "fragile", "retail_box"]
 PackageMode = Literal["derived", "independent", "manual"]

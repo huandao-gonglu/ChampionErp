@@ -11,7 +11,8 @@ from pydantic import TypeAdapter, ValidationError
 
 from erp_web.product_model.common import SOURCE_IMAGE_ORIGINS, explicit_dimension_triplet
 from erp_web.product_model.dimension_checks import ImageReadings, product_spec_assets
-from erp_web.product_model.package_facts import EDGE_FIELDS, PACKAGE_FIELDS, dimension_group_key
+from erp_web.product_model.package_facts import EDGE_FIELDS, dimension_group_key
+from erp_web.schemas.product import BODY_FIELDS
 from erp_web.product_model.sku_model import positive_measurement
 from erp_web.schemas.ai_trace import AiExecutionContext
 from erp_web.schemas.image_capabilities import ProductImageReadResult
@@ -187,7 +188,7 @@ class SkuImageReadings:
                 for key, raw in fields.items():
                     if key == "weight_kg" and spec_image and fields.get("weight_source") not in ("product_label", "scale_readout"):
                         continue
-                    if key in PACKAGE_FIELDS and type(raw) in (int, float, Decimal) and (value := positive_measurement(raw)):
+                    if key in BODY_FIELDS and type(raw) in (int, float, Decimal) and (value := positive_measurement(raw)):
                         observed.setdefault(key, set()).add(value)
 
     def for_write(

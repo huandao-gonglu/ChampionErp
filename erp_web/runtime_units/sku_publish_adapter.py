@@ -118,6 +118,7 @@ class SkuGroupPublishingAdapter:
                 ))
             else:
                 selected_sku_ids = {row["sku_id"] for _, row in selected}
+                warnings.extend(context.body_dimensions.warnings, severity="warning")
                 code_to_sku_ids: dict[str, list[str]] = {}
                 for _, row in selected:
                     seller_code = text(row.get("sku"))

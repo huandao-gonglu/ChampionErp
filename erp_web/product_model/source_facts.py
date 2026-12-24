@@ -3,6 +3,8 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from erp_web.schemas.product import BODY_DETAIL_FIELDS
+
 
 SKU_SOURCE_FIELDS = frozenset({"name", "options", "cost_cny", "supplier_stock", "barcode", "package_dimensions", "battery", "liquid"})
 
@@ -142,7 +144,11 @@ def invalidate_source_changes(
             pricing_affected_ids.add(sku_id)
         if (source_changed or shared_changed) and row.get("selected"):
             review_ids.add(sku_id)
-        changed |= row.get("selected", False) and (pricing_changed or source_changed or shared_changed)
+        details_changed = any(
+            (old.get("product_dimensions") or {}).get(k) != (new.get("product_dimensions") or {}).get(k)
+            for k in BODY_DETAIL_FIELDS
+        )
+        changed |= row.get("selected", False) and (pricing_changed or source_changed or shared_changed or details_changed)
     if not pricing_affected_ids and not changed and not removed_from_draft:
         return deepcopy(draft) if copy_if_unchanged else draft
     result = deepcopy(draft)

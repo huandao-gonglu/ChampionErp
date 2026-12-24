@@ -1472,6 +1472,8 @@ Mercado Libre 仍使用其独立的远端 domain discovery 关键字能力，不
 - Mercado 保修仍使用 `DraftWarrantyFields.vue`。未配置时界面将“无保修”写入草稿 `sale_terms`，随预检前保存提交；已有保修类型、时长和其他销售条款保留。该字段继续使用既有持久化格式，但前后端均只使 Mercado 的预检失效。后端仍校验实际提交的条款，不在 payload 构造阶段静默补值。
 
 - `erp_web/product_model/sku_model.py`：商品实际 SKU、来源快照、草稿选品与每行卖家编码的唯一契约。商品保存全部实际规格；草稿通过 `sku_id` 引用，卖家编码绑定 `draft_id + sku_id`。已发送的编码和远端关联不能由普通保存覆盖。
+- `product_model/body_dimensions.py` 从本款明确标注提取本体尺寸，采集和重采集由 `sku_model.py` 保存，人工修订和原图依据按字段保留。直径、厚度、深度独立于包装三边。旧快照没有本体字段时，只有规格未变才可在刊登时读取原标注。
+- `runtime_units/listing_dimensions.py` 按已选款、当次类目及刊登方式匹配本体属性。`PreparedPublishContext` 在拆分单款前计算，规格检查、预检和提交共用结果。仅补入能核实且符合单位与约束的空项，不回写人工属性或使用包装值。组合刊登的公共尺寸必须所有已选款均有依据且一致。缺据、冲突及无法换算的字段按 SKU 提醒，必填仍由平台规则阻断。回归见 `tests/test_listing_dimensions.py`。
 - `erp_web/runtime_units/publish_context.py`：一次发布评估共享类目定义及类目币种查询结果。币种结果仅在当前上下文及其 SKU 投影间复用（包括空结果），按类目与授权隔离，不跨请求缓存或持久化。
 - `erp_web/runtime_units/sku_publish_projection.py`：逐 SKU 合并草稿覆盖值、目标属性和独立核价结果，并校验平台组合条件。先缩小输入再复制：临时单品视图只带当前 SKU、当前平台草稿和图片池，不带整组选品、来源规格或历史预检结果，也不写回主档。组内校验只保留 `SkuGroupingMember` 的身份与属性，不保留所有商品投影；重复组合逐组返回有界说明，受影响身份保存在 `PublishValidationIssue.affected_sku_ids`，不复制规格名称与逐 SKU 错误。
 - `erp_web/product_model/precheck_model.py` 是预检错误合并的纯领域 owner。按原因、字段、级别及修复建议合并，图片 ID 归入 `affected_asset_ids`，同类 SKU 问题只附去重 `affected_sku_ids`；不同属性或不同原因不能合并。SKU 组校验逐项汇入累加器，不再生成含完整预检的 `sku_results`。后者仅在发布执行回执中继续存在，不属于预检。

@@ -84,6 +84,22 @@ def test_measurement_from_bound_photo_preserves_variant_identity():
     assert rows[0]["product_dimensions"] == product["sku_items"][0]["product_dimensions"]
 
 
+def test_body_details_preserve_photo_provenance_without_changing_shipping():
+    app, _, product = _setup()
+    dims = {"diameter_cm": 16, "depth_cm": 7.5, "thickness_cm": 0.3}
+    app.products.update_product_sku_facts(
+        _payload(product, _change(0, dims), _change(1, dims, 0)),
+        image_readings={"img_0": {key: {Decimal(str(v))} for key, v in dims.items()}},
+    )
+    saved = app.db.load_product_model(product["product_id"])
+    for index, origin in enumerate(("image", "group")):
+        row = saved["sku_items"][index]
+        assert row["package_dimensions"] == product["sku_items"][index]["package_dimensions"]
+        for key, value in dims.items():
+            assert float(row["product_dimensions"][key]) == value
+            assert row["product_dimension_sources"][key]["kind"] == origin
+
+
 def test_direct_and_grouped_evidence_roundtrip_and_partial_edit():
     app, _, product = _setup()
     dims = {"length_cm": 16, "height_cm": 7.5}
@@ -512,7 +528,7 @@ def test_reply_reuses_verified_photo_after_rebuilding_toolset(monkeypatch, neste
         )), tool_call_id="save")
     elif nested:
         script = (
-            "body: PackageDimensionsPatch = {'height_cm': 32}\n"
+            "body: ProductDimensionsPatch = {'height_cm': 32}\n"
             "changes: list[ProductSkuFactsChange] = []\n"
             "changes.append({'sku_id':'sku-0', 'product_dimensions':body, 'product_dimension_basis':'本款规格图', "
             "'dimension_source':{'kind':'image','asset_id':'img_0'}})\n"

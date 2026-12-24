@@ -3,7 +3,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
-from erp_web.schemas.product import ProductDimensionSource
+from erp_web.schemas.product import BODY_FIELDS, ProductDimensionSource
 from erp_web.schemas.sku_ocr import OCR_VERSION, SkuOcrRow
 from erp_web.schemas.product_facts import ProductSkuFactsChange
 from .common import SOURCE_IMAGE_ORIGINS, package_mode
@@ -129,7 +129,7 @@ def dimension_source_updates(
             continue
         evidence = updates.get(sid, row.get("product_dimension_sources") or {})
         own_asset = row.get("image_asset_id")
-        for field in PACKAGE_FIELDS:
+        for field in BODY_FIELDS:
             known = groups[keys[sid]][field]
             known.update(readings_by_asset.get(own_asset, {}).get(field, set()))
             candidate = ocr_by_id.get(sid, {}).get("candidates", {}).get(field)

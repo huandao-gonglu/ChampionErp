@@ -144,7 +144,8 @@ def sku_listing_attributes(context: PreparedPublishContext, row: dict[str, Any],
     """发布和 AI 规格核对使用同一目标的有效属性及派生组名。"""
     overrides = record(record(row.get("attributes_by_target")).get(target_key(context)))
     return apply_listing_grouping_attributes(
-        {**record(context.draft.get("attributes")), **overrides},
+        {**record(context.draft.get("attributes")), **overrides,
+         **context.body_dimensions.attributes.get(text(row.get("sku_id")), {})},
         context.draft, context.platform, definitions, seller_sku=row.get("sku", ""),
     )
 
@@ -203,6 +204,8 @@ def sku_context(context: PreparedPublishContext, fact: dict[str, Any], row: dict
         def still_needs_review(item):
             field = text(item.get("field")) if isinstance(item, dict) and item.get("code") == "NEED_REVIEW_ATTRIBUTES" else text(item) if isinstance(item, str) else ""
             attr_id = field.removeprefix("attributes.")
+            if attr_id in context.body_dimensions.attributes.get(row["sku_id"], {}):
+                return False
             return attr_id not in variants or not category_attribute_value_is_valid(variants[attr_id], attrs.get(attr_id))
         # 公共页留下的旧缺失提示不能在每个已补齐的 SKU 上继续重复出现。
         reviews = [item for item in reviews if still_needs_review(item)]

@@ -242,10 +242,13 @@ const batchFields = [
   ['liquid', '含液体'],
 ]
 const productFields = [
-  ['length_cm', '产品长 cm'],
-  ['width_cm', '产品宽 cm'],
-  ['height_cm', '产品高 cm'],
-  ['weight_kg', '产品净重 kg'],
+  ['length_cm', '产品长', 'cm'],
+  ['width_cm', '产品宽', 'cm'],
+  ['height_cm', '产品高', 'cm'],
+  ['diameter_cm', '产品直径', 'cm'],
+  ['thickness_cm', '产品厚度', 'cm'],
+  ['depth_cm', '产品深度', 'cm'],
+  ['weight_kg', '产品净重', 'kg'],
 ] as const
 const fields = [
   ['length_cm', '包装长 cm'],
@@ -604,7 +607,7 @@ function add() {
     <p v-if="!rows.length" class="py-8 text-center text-sm text-accent-500 dark:text-accent-400">暂无 SKU，请采集商品或添加一个规格。</p>
     <p v-else-if="!visibleRows.length" class="py-8 text-center text-sm text-accent-500 dark:text-accent-400">当前筛选下没有匹配的 SKU。</p>
     <div v-else class="mt-3 overflow-x-auto rounded-xl border border-accent-200/90 dark:border-dark-700">
-      <table class="w-full text-left text-xs" :class="showProductDimensions ? 'min-w-[1440px]' : 'min-w-[1120px]'">
+      <table class="w-full text-left text-xs" :class="showProductDimensions ? 'min-w-[1740px]' : 'min-w-[1120px]'">
         <thead class="border-b border-accent-200/80 bg-accent-50/90 text-xs font-semibold text-accent-600 dark:border-dark-700 dark:bg-dark-900/80 dark:text-accent-300">
           <tr>
             <th class="w-9 px-2 py-2.5 text-center">选择</th>
@@ -614,7 +617,7 @@ function add() {
             <th class="w-28 min-w-[6.5rem] px-1.5 py-2.5">采购成本 CNY</th>
             <th class="w-24 min-w-[6rem] px-1.5 py-2.5">供应商库存</th>
             <template v-if="showProductDimensions">
-              <th v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 min-w-[5.5rem] px-1.5 py-2.5 whitespace-nowrap">{{ field[1] }}</th>
+              <th v-for="field in productFields" :key="`prod-${field[0]}`" class="w-24 min-w-[5.5rem] px-1.5 py-2.5 whitespace-nowrap">{{ field[1] }} {{ field[2] }}</th>
             </template>
             <th class="w-32 min-w-[7.5rem] px-1.5 py-2.5 whitespace-nowrap">包装计算方式</th>
             <th class="w-32 min-w-[7.5rem] px-1.5 py-2.5 whitespace-nowrap">包材模板</th>
@@ -706,7 +709,7 @@ function add() {
                     type="number"
                     min="0"
                     step="any"
-                    :aria-label="field[1]"
+                    :aria-label="`${field[1]} ${field[2]}`"
                     :disabled="disabled || (isBundleRow(row) && field[0] === 'weight_kg')"
                     @input="setProductDimension(row, field[0], ($event.target as HTMLInputElement).value)"
                   />
@@ -841,7 +844,7 @@ function add() {
               </td>
             </tr>
             <tr v-if="expanded === row.id">
-              <td :colspan="showProductDimensions ? 17 : 13" class="bg-accent-50/70 p-4 dark:bg-dark-950/70">
+              <td :colspan="13 + (showProductDimensions ? productFields.length : 0)" class="bg-accent-50/70 p-4 dark:bg-dark-950/70">
                 <div class="grid gap-3 md:grid-cols-3">
                   <SkuImagePicker v-model="row.image_asset_id" :images="images" :disabled="disabled" :label="`${row.name} 的图片`" />
                   <label class="block text-xs font-medium text-accent-700 dark:text-accent-200">
@@ -872,12 +875,16 @@ function add() {
                   </label>
                   <span v-if="row.source_sku_id" class="ml-auto font-mono text-caption text-accent-500 dark:text-accent-400">来源 SKU：{{ row.source_sku_id }}</span>
                 </div>
+                <p v-if="row.product_dimension_basis" class="mt-3 break-words text-xs text-accent-700 dark:text-accent-200">
+                  <strong>本体资料依据</strong> {{ row.product_dimension_basis }}
+                </p>
                 <div v-if="expandedOcr && ['ready', 'empty'].includes(expandedOcr.status)" class="mt-3 text-xs leading-6 text-accent-700 dark:text-accent-200">
                   <span v-if="expandedOcr.status === 'empty'">本款原图未识别到文字</span>
                   <template v-else>
                     <strong>原图标注</strong>
-                    <span v-if="expandedOcr.candidates.length_cm" class="ml-3">本体 {{ expandedOcr.candidates.length_cm }} × {{ expandedOcr.candidates.width_cm }} × {{ expandedOcr.candidates.height_cm }} cm</span>
-                    <span v-if="expandedOcr.candidates.weight_kg" class="ml-3">重量 {{ expandedOcr.candidates.weight_kg }} kg</span>
+                    <template v-for="[key, label, unit] in productFields" :key="key">
+                      <span v-if="expandedOcr.candidates[key]" class="ml-3">{{ label }} {{ expandedOcr.candidates[key] }} {{ unit }}</span>
+                    </template>
                     <span v-if="!Object.keys(expandedOcr.candidates).length" class="ml-3">请核对原图</span>
                     <ul class="max-h-36 overflow-y-auto break-all whitespace-normal">
                       <li v-for="(line, index) in expandedOcr.lines" :key="index">

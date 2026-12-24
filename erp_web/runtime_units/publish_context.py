@@ -20,12 +20,14 @@ PreparedPublishContext
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Callable
 
 from erp_web.schemas.category_definition import CategoryDefinition
 
 from .publish_validation_session import PublishValidationSession
 from .category_definition_support import definition_to_legacy_record
+from .listing_dimensions import ListingDimensions, listing_dimensions
 
 
 CategoryRecordLoader = Callable[..., dict[str, Any]]
@@ -57,6 +59,12 @@ class PreparedPublishContext:
     @property
     def category_id(self) -> str:
         return str(self.draft.get("category_id") or "").strip()
+
+    @cached_property
+    def body_dimensions(self) -> ListingDimensions:
+        """在拆分单款前核对整组属性，每份临时上下文只计算一次。"""
+        key = f"{self.platform}:{self.target.get('site') or self.draft.get('site')}".lower()
+        return listing_dimensions(self.product, self.draft, key, self.category_definition)
 
     def with_product(
         self,
