@@ -60,6 +60,12 @@ def handle_close(handler):
     handler.send_json(result, status)
 
 
+def handle_ozon_export_commission(handler):
+    body = validate_request_payload(handler.read_body(), endpoint=handler.path)
+    result, status = online_product_facade.ozon_commission(body)
+    handler.send_json(result, status)
+
+
 def handle_ozon_export_preview(handler):
     result, status = online_product_facade.export_ozon(validate_request_payload(handler.read_body(), endpoint=handler.path))
     handler.send_json(result, status)
@@ -76,6 +82,7 @@ def handle_ozon_export_ai_fill(handler):
 
 
 POST_HANDLERS = {
+    "/api/online-products/ozon-export/commission": handle_ozon_export_commission,
     "/api/online-products/ozon-export/preview": handle_ozon_export_preview,
     "/api/online-products/ozon-export/ai-fill": handle_ozon_export_ai_fill,
     "/api/online-products/ozon-export/download": handle_ozon_export_download,

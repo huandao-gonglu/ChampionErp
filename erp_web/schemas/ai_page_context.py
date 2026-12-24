@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
+MAX_CHAT_DRAFT_IDS = 1000
 ContextId = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=160, pattern=r"^[A-Za-z0-9_.:/-]+$")
 ]
@@ -36,7 +37,7 @@ class AiPageContext(BaseModel):
     order_id: ContextId | None = None
     product_id: ContextId | None = None
     draft_id: ContextId | None = None
-    selected_draft_ids: list[ContextId] | None = Field(default=None, max_length=1000)
+    selected_draft_ids: list[ContextId] | None = Field(default=None, max_length=MAX_CHAT_DRAFT_IDS)
     listing_id: ContextId | None = None
     group_id: ContextId | None = None
     catalog: Literal["current", "archived"] | None = None

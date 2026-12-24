@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import OzonExportDialog from '../OzonExportDialog.vue'
-import { aiFillOzonExport, generateOzonExport, previewOzonExport, type OzonExportPreview } from '@/api/ozonExport'
+import { aiFillOzonExport, generateOzonExport, previewOzonExport, queryOzonCommissions, updateOzonCommissions, type OzonExportPreview } from '@/api/ozonExport'
 
-vi.mock('@/api/ozonExport', () => ({ aiFillOzonExport: vi.fn(), generateOzonExport: vi.fn(), previewOzonExport: vi.fn() }))
+vi.mock('@/api/ozonExport', () => ({ aiFillOzonExport: vi.fn(), generateOzonExport: vi.fn(), previewOzonExport: vi.fn(), queryOzonCommissions: vi.fn(), updateOzonCommissions: vi.fn() }))
 
 const yandexRowPricing: OzonExportPreview['rows'][number]['pricing'] = {
   mode: 'yandex',
@@ -16,6 +16,11 @@ const yandexRowPricing: OzonExportPreview['rows'][number]['pricing'] = {
   other_cost_cny: '',
   shipping_cny: '',
   ogl_group: '',
+  billable_weight_g: '',
+  volume_weight_g: '',
+  break_even_cny: '',
+  import_vat_cny: '',
+  commission_band_rub: '',
   electronic_fee_cny: '',
   return_loss_cny: '',
   commission_percent: '',
@@ -33,6 +38,7 @@ const yandexRowPricing: OzonExportPreview['rows'][number]['pricing'] = {
 const yandexPricingSummary: OzonExportPreview['pricing'] = {
   mode: 'yandex',
   target_margin_percent: '0',
+  import_vat_percent: '0',
   commission_mode: 'auto',
   commission_percent: '',
   commission_status: 'unused',
@@ -96,6 +102,10 @@ const recalculatedPreview: OzonExportPreview = {
       packaging_cost_cny: '1.00',
       other_cost_cny: '0.00',
       shipping_cny: '7.35',
+      billable_weight_g: '180',
+      volume_weight_g: '0',
+      break_even_cny: '28.49',
+      import_vat_cny: '0.00',
       ogl_group: 'Extra Small',
       electronic_fee_cny: '1.20',
       return_loss_cny: '0.00',
@@ -239,10 +249,128 @@ describe('Ozon 模板导出弹窗', () => {
     expect(wrapper.text()).not.toContain('圣诞装饰品.xlsx')
   })
 
+  it('默认重新核价，费用变化或重算失败时禁止生成，允许明确切换原价', async () => {
+    vi.mocked(previewOzonExport).mockResolvedValue(structuredClone(recalculatedPreview))
+    await upload()
+    expect(previewOzonExport).toHaveBeenCalledWith(expect.objectContaining({
+      pricing: expect.objectContaining({ mode: 'recalculate', target_margin_percent: '0', vat_mode: 'auto' }),
+    }))
+    await button('下一步：检查商品')
+    expect(wrapper.text()).toContain('最低保本价 ¥28.49')
+    await wrapper.get('[aria-label="俄罗斯进口增值税"]').setValue('ru_22')
+    await wrapper.get('[aria-label="按卢布分档"]').setValue(true)
+    const bands = wrapper.findAll('input[aria-label$="佣金率 %"]')
+    for (const [index, rate] of ['12', '9', '14'].entries()) await bands[index].setValue(rate)
+    const generate = wrapper.findAll('button').find(b => b.text() === '生成 1 个 SKU 文件')!
+    expect(generate.attributes('disabled')).toBeDefined()
+    vi.mocked(previewOzonExport).mockRejectedValueOnce(new Error('汇率无效'))
+    await button('重新计算价格')
+    expect(generate.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('当前结果已过期')
+    await button('重新计算价格')
+    expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({
+      pricing: expect.objectContaining({ vat_mode: 'ru_22', commission_bands_percent: ['12', '9', '14'], commission_percent: '' }),
+    }))
+    expect(generate.attributes('disabled')).toBeUndefined()
+    vi.mocked(previewOzonExport).mockResolvedValue(structuredClone(preview))
+    await button('沿用 Yandex 基础价')
+    expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({ pricing: { mode: 'yandex' } }))
+    expect(wrapper.text()).toContain('此模式不核算 Ozon 费用和盈亏')
+  })
+
+  it('切换亏损、保本和盈利时逐次刷新，并可清除全部手填价而保留采购成本', async () => {
+    vi.mocked(previewOzonExport).mockResolvedValue(structuredClone(recalculatedPreview))
+    await upload()
+    await button('下一步：检查商品')
+    await button('编辑')
+    await wrapper.get('input[aria-label="价格 CNY"]').setValue('21.50')
+    await wrapper.get('input[aria-label="采购成本 CNY"]').setValue('10.50')
+    await button('保存并检查')
+    await wrapper.get('[aria-label="目标 Ozon 店铺"]').setValue('店铺一')
+    for (const [label, percent] of [['亏损 -5%', '-5'], ['保本 0%', '0'], ['盈利 5%', '5'], ['盈利 15%', '15']]) {
+      await button(label)
+      expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({
+        pricing: expect.objectContaining({ target_margin_percent: percent, ozon_shop: '店铺一', commission_percent: '' }),
+        overrides: { one: { price: '21.50', cost_cny: '10.50' } },
+      }))
+    }
+    await button('全部恢复自动定价')
+    expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({ overrides: { one: { cost_cny: '10.50' } } }))
+    expect(wrapper.text()).not.toContain('款保留手动售价')
+    await button('生成 1 个 SKU 文件')
+    expect(generateOzonExport).toHaveBeenCalledWith(expect.objectContaining({
+      pricing: expect.objectContaining({ mode: 'recalculate', target_margin_percent: '15', ozon_shop: '店铺一' }),
+    }))
+  })
+
+  it('确认候选才保存映射，刷新失败阻止沿用旧价格', async () => {
+    const sample = structuredClone(recalculatedPreview)
+    sample.template.type_ids = { 圣诞装饰品: '95421' }
+    sample.rows[0].fields.type = '圣诞装饰品'
+    vi.mocked(previewOzonExport).mockResolvedValue(sample)
+    const item = {
+      id: 'candidate', name_zh: '圣诞装饰', category_zh: '节日', name_ru: 'Игрушка', category_ru: 'Праздник',
+      name_en: '', category_en: '', rates: ['All · 12%'],
+    }
+    vi.mocked(queryOzonCommissions).mockResolvedValue({
+      ok: true, revision: 1, version: 'table', origin: '手动导入', effective_from: '2025-12-01', imported_at: '2026-12-24',
+      items: [item], total: 1, bands: ['0–1500'], shops: [], corrections: [], mapping: '',
+    })
+    vi.mocked(updateOzonCommissions).mockResolvedValue({ ok: true, items: [item] })
+    await upload()
+    await button('下一步：检查商品')
+    await button('佣金库与店铺修正')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Игрушка'))
+    expect(queryOzonCommissions).toHaveBeenCalledWith(expect.objectContaining({ type_id: '95421', q: '圣诞装饰品' }))
+    await button('AI 推荐类型')
+    expect(updateOzonCommissions).toHaveBeenCalledWith(expect.objectContaining({ action: 'recommend', type_name: '圣诞装饰品' }))
+    expect(previewOzonExport).toHaveBeenCalledTimes(1)
+    vi.mocked(previewOzonExport).mockRejectedValueOnce(new Error('无法核价'))
+    await button('确认并记住类型')
+    expect(updateOzonCommissions).toHaveBeenLastCalledWith({
+      action: 'map', revision: 1, category_id: '43429543', type_id: '95421', candidate_id: 'candidate',
+    })
+    expect(previewOzonExport).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('button').find(b => b.text() === '生成 1 个 SKU 文件')!.attributes('disabled')).toBeDefined()
+    await button('重新计算价格')
+    expect(wrapper.findAll('button').find(b => b.text() === '生成 1 个 SKU 文件')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('记录店铺费率时绑定目标店、商品类型、品牌、价格档和有效期，自动按新费率重新预览', async () => {
+    const sample = structuredClone(recalculatedPreview)
+    sample.template.type_ids = { 圣诞装饰品: '95421' }
+    sample.rows[0].fields.type = '圣诞装饰品'
+    vi.mocked(previewOzonExport).mockResolvedValue(sample)
+    vi.mocked(queryOzonCommissions).mockResolvedValue({
+      ok: true, revision: 2, version: 'table', origin: '官方在线', effective_from: '2025-12-01', imported_at: '2026-12-24',
+      items: [], total: 0, bands: ['0–1500', '1500.01–5000'], shops: [], corrections: [], mapping: '',
+    })
+    vi.mocked(updateOzonCommissions).mockResolvedValue({ ok: true })
+    await upload()
+    await button('下一步：检查商品')
+    await wrapper.get('[aria-label="目标 Ozon 店铺"]').setValue('店铺一')
+    await button('佣金库与店铺修正')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('保存店铺修正'))
+    const form = wrapper.findAll('form').find(node => node.text().includes('保存店铺修正'))!
+    await form.get('select').setValue('1500.01–5000')
+    const values = ['9', '2026-12-01', '2026-12-31', '核对后台']
+    for (const [index, input] of form.findAll('input').entries()) await input.setValue(values[index])
+    await form.trigger('submit')
+    await flushPromises()
+    expect(updateOzonCommissions).toHaveBeenCalledWith({
+      action: 'correct', revision: 2, category_id: '43429543', type_id: '95421', shop: '店铺一',
+      brand: '诚实', band: '1500.01–5000', percent: '9', valid_from: '2026-12-01', valid_until: '2026-12-31', evidence: '核对后台',
+    })
+    expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({
+      pricing: expect.objectContaining({ ozon_shop: '店铺一', commission_percent: '' }),
+    }))
+  })
+
   it('支持切换按 Ozon 成本重算利润、快捷预设冲单及抽屉补填采购成本', async () => {
     await upload()
     await button('下一步：检查商品')
 
+    await button('沿用 Yandex 基础价')
     vi.mocked(previewOzonExport).mockResolvedValue(structuredClone(recalculatedPreview))
     await wrapper.get('[data-testid="ozon-pricing-mode-recalculate"]').trigger('click')
     await flushPromises()
@@ -253,11 +381,11 @@ describe('Ozon 模板导出弹窗', () => {
     const rowText = wrapper.get('[data-testid="ozon-export-row"]').text()
     expect(rowText).toContain('¥28.5')
     expect(rowText).toContain('原 Yandex ¥37')
-    expect(rowText).toContain('OGL ¥7.35（Extra Small）')
+    expect(rowText).toContain('GLS ¥7.35（Extra Small）')
     expect(rowText).toContain('+¥0.01')
 
     await wrapper.get('[data-testid="ozon-pricing-commission-input"]').setValue('19')
-    await button('-5% 冲单')
+    await button('亏损 -5%')
     expect(previewOzonExport).toHaveBeenLastCalledWith(expect.objectContaining({
       pricing: expect.objectContaining({ mode: 'recalculate', target_margin_percent: '-5', commission_percent: '19' }),
     }))

@@ -1,4 +1,4 @@
-"""从已同步的 Yandex 快照生成 Ozon 类目文件；预览/下载不请求平台、不写业务数据，可选调用 AI 补全模板属性。"""
+"""从已同步的 Yandex 快照生成 Ozon 类目文件；预览及下载不请求 Seller API、不修改商品，可选调用 AI 补全模板属性。"""
 from __future__ import annotations
 
 import base64
@@ -409,7 +409,7 @@ class OnlineOzonExportService:
         request = OzonExportRequest.model_validate(body)
         template, preview = self._prepare(request)
         if not request.preview_fingerprint or request.preview_fingerprint != preview["preview_fingerprint"]:
-            raise OnlineConflict("商品资料或模板已变化，请重新检查后生成文件")
+            raise OnlineConflict("商品资料、模板或核价依据已变化，请重新检查后生成文件")
         if preview["summary"]["missing"]:
             raise ValueError("请补齐或修正必填资料后再生成文件")
         data = template.fill([row["fields"] for row in preview["rows"]])

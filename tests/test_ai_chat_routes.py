@@ -436,6 +436,30 @@ def test_manual_action_failure_preserves_business_error_and_chat(chat_server, mo
     assert receipt["error_code"] == "INVALID_TRANSLATION_REQUEST"
 
 
+def test_events_compare_active_state_on_reconnect(chat_server):
+    path = f"/api/v1/ai-work/conversations/{CONVERSATION}/events?after_history_version=0"
+    status, data = _get(chat_server["port"], path + "&after_run_active=1")
+    assert status == 200
+    assert json.loads(data.removeprefix(b"data: ")) == {"type": "resync_required", "history_version": 0}
+    for invalid in ("2", "yes", "0&after_run_active=1"):
+        status, data = _get(chat_server["port"], path + "&after_run_active=" + invalid)
+        assert status == 400 and json.loads(data)["error_code"] == "AI_WORK_EVENTS_QUERY_INVALID"
+
+
+@pytest.mark.parametrize("count", [101, 1000, 1001])
+def test_chat_draft_selection_keeps_entire_batch_or_rejects(chat_server, count):
+    ids = [f"draft-{i}" for i in range(count)]
+    payload = _submit_body(CONVERSATION, "draft-batch", "准备选中的草稿")
+    payload.update(target_draft_ids=ids, page_context={"page": "drafts", "selected_draft_ids": ids})
+    status, _, data = _post(chat_server["port"], CHAT_PATH, payload)
+    if count > 1000:
+        assert status == 400 and json.loads(data)["error_code"] == "AI_CHAT_TARGET_INVALID"
+        assert get_context().chat_turn_claims.get(CONVERSATION, "draft-batch") is None
+    else:
+        assert status == 200 and b'[DONE]' in data
+        assert get_context().agent_calls.selected_drafts(CONVERSATION) == tuple(ids)
+
+
 def test_sse_run_streams_official_chunks_and_persists_history(
     chat_server: dict[str, Any],
 ) -> None:

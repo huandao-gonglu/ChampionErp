@@ -1,7 +1,7 @@
 """在线商品的离线 Ozon 模板导出契约，不参与平台发布或商品持久化。"""
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -11,6 +11,9 @@ class OzonExportPricing(BaseModel):
     mode: Literal["yandex", "recalculate"] = "yandex"
     target_margin_percent: str = Field(default="0", max_length=32)
     commission_percent: str = Field(default="", max_length=32)
+    commission_bands_percent: list[str] | None = Field(default=None, min_length=3, max_length=3)
+    vat_mode: Literal["auto", "ru_22", "excluded"] = "auto"
+    ozon_shop: str = Field(default="", max_length=120)
     domestic_freight_cny: str = Field(default="", max_length=32)
     packaging_cost_cny: str = Field(default="", max_length=32)
     other_cost_cny: str = Field(default="", max_length=32)
@@ -91,6 +94,7 @@ class OzonExportTemplate(TypedDict):
     required_fields: list[str]
     extra_fields: dict[str, str]
     type_options: list[str]
+    type_ids: NotRequired[dict[str, str]]
     attributes: list[OzonExportTemplateAttribute]
 
 
@@ -99,17 +103,24 @@ class OzonExportRowPricing(TypedDict):
     status: Literal["yandex", "calculated", "manual", "error"]
     source_price_cny: str
     cost_cny: str
-    cost_source: Literal["local", "override", "missing", ""]
+    cost_source: Literal["local", "sku", "override", "missing", ""]
     domestic_freight_cny: str
     packaging_cost_cny: str
     other_cost_cny: str
     shipping_cny: str
     ogl_group: str
+    billable_weight_g: str
+    volume_weight_g: str
+    break_even_cny: str
+    import_vat_cny: str
+    commission_band_rub: str
     electronic_fee_cny: str
     return_loss_cny: str
     commission_percent: str
     commission_cny: str
-    commission_source: Literal["official", "manual", "missing", ""]
+    commission_source: Literal["official", "shop", "manual", "missing", ""]
+    commission_detail: NotRequired[str]
+    official_commission_percent: NotRequired[str]
     payment_fee_cny: str
     other_fee_cny: str
     total_cost_cny: str
@@ -142,6 +153,7 @@ class OzonExportSummary(TypedDict):
 
 class OzonExportPricingSummary(TypedDict):
     mode: Literal["yandex", "recalculate"]
+    import_vat_percent: str
     target_margin_percent: str
     commission_mode: Literal["auto", "manual"]
     commission_percent: str
@@ -155,6 +167,78 @@ class OzonExportPricingSummary(TypedDict):
     matched_local_cost: int
     missing_local_cost: int
     loss_count: int
+    commission_version: NotRequired[str]
+    commission_effective_from: NotRequired[str]
+    commission_revision: NotRequired[int]
+    commission_origin: NotRequired[str]
+    commission_shops: NotRequired[list[str]]
+
+
+class OzonCommissionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    q: str = Field(default="", max_length=200)
+    category_id: str = Field(default="", max_length=128)
+    type_id: str = Field(default="", max_length=128)
+    shop: str = Field(default="", max_length=120)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class OzonCommissionCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    action: Literal["refresh", "import", "map", "unmap", "correct", "remove", "recommend"]
+    revision: int = Field(ge=0)
+    xlsx_base64: str = Field(default="", max_length=12 * 1024 * 1024)
+    category_id: str = Field(default="", max_length=128)
+    type_id: str = Field(default="", max_length=128)
+    type_name: str = Field(default="", max_length=256)
+    candidate_id: str = Field(default="", max_length=64)
+    shop: str = Field(default="", max_length=120)
+    brand: str = Field(default="", max_length=255)
+    band: str = Field(default="", max_length=80)
+    percent: str = Field(default="", max_length=16)
+    valid_from: str = Field(default="", max_length=10)
+    valid_until: str = Field(default="", max_length=10)
+    evidence: str = Field(default="", max_length=300)
+    title: str = Field(default="", max_length=500)
+
+
+class OzonCommissionCandidate(TypedDict):
+    id: str
+    name_ru: str
+    name_zh: str
+    name_en: str
+    category_ru: str
+    category_zh: str
+    category_en: str
+    rates: list[str]
+
+
+class OzonCommissionRule(TypedDict):
+    shop: str
+    category_id: str
+    type_id: str
+    brand: str
+    band: str
+    percent: str
+    valid_from: str
+    valid_until: str
+    evidence: str
+
+
+class OzonCommissionView(TypedDict):
+    ok: bool
+    revision: int
+    version: str
+    effective_from: str
+    origin: str
+    imported_at: str
+    bands: list[str]
+    items: list[OzonCommissionCandidate]
+    total: int
+    mapping: str
+    corrections: list[OzonCommissionRule]
+    shops: list[str]
 
 
 class OzonExportPreview(TypedDict):
@@ -190,6 +274,8 @@ class OzonExportDownload(TypedDict):
 
 
 __all__ = [
+    "OzonCommissionQuery", "OzonCommissionCommand", "OzonCommissionCandidate",
+    "OzonCommissionRule", "OzonCommissionView",
     "OzonExportPricing",
     "OzonExportRequest",
     "OzonExportAiFillRequest",

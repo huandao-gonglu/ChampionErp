@@ -156,6 +156,7 @@ class AppContext:
         self._category_catalog: "CategoryCatalog | None" = None
         self._category_catalog_store: "CategoryCatalogStore | None" = None
         self._online_products = None
+        self._ozon_commissions = None
         self._task_queue = None
         self._external_requests = None
         self._external_request_limiter = None
@@ -320,6 +321,17 @@ class AppContext:
 
                     self._yandex_logistics = YandexLogisticsService(config, self.shared_paths.data_dir / 'tariffs', snapshot_loader=self.tariffs.load)
         return self._yandex_logistics
+
+    @property
+    def ozon_commissions(self):
+        with self._lazy_lock:
+            if self._ozon_commissions is None:
+                from erp_web.services.ozon_commission_library import OzonCommissionLibrary
+                from erp_web.stores.ozon_commission_store import OzonCommissionStore
+
+                store = OzonCommissionStore(self.paths.data_dir / "ozon-commissions.sqlite3")
+                self._ozon_commissions = OzonCommissionLibrary(store)
+            return self._ozon_commissions
 
     @property
     def tariffs(self):

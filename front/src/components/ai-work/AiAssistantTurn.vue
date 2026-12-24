@@ -53,6 +53,7 @@ const hasExternalWork = computed(() => timeline.value.some(entry => entry.pendin
 const hasPendingInput = computed(() => timeline.value.some(entry => entry.pendingKind === 'input'))
 const hasPendingApproval = computed(() => timeline.value.some(entry => entry.pendingKind === 'approval'))
 const isActivelyRunning = computed(() => Boolean(props.active) || hasExternalWork.value)
+const waitingForDesktop = computed(() => !isActivelyRunning.value && timeline.value.some(entry => entry.pendingKind === 'desktop'))
 const waitingForUser = computed(() => display.value.live && !isActivelyRunning.value && (hasPendingInput.value || hasPendingApproval.value))
 const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
@@ -93,7 +94,16 @@ const liveStepBadge = computed(() => {
   if (tools.length < 2) return ''
   const statuses = tools.map(entry => displayToolStatus(entry, true))
   const running = statuses.filter(st => ['preparing', 'waiting', 'running'].includes(st)).length
-  const done = statuses.filter(st => !['preparing', 'waiting', 'running', 'approval', 'input'].includes(st)).length
+  const done = statuses.filter(st => st === 'completed').length
+  const failed = statuses.filter(st => st === 'failed').length
+  const other = statuses.length - done - running - failed
+  if (failed || other) {
+    return [
+      done && `已完成 ${done} 步`,
+      failed && `失败 ${failed} 步`,
+      running && `执行中 ${running} 项`,
+    ].filter(Boolean).join(' · ')
+  }
   if (running > 1) return done > 0 ? `已完成 ${done} 步 · 并行 ${running} 项` : `并行 ${running} 项`
   if (running === 1) return `第 ${done + 1} 步`
   return done > 0 ? `已完成 ${done} 步` : ''
@@ -169,6 +179,7 @@ onBeforeUnmount(() => { clearInterval(timer); clearTimeout(copyTimer) })
 const activity = computed(() => measureTurnActivity(props.parts, props.codeProgress))
 const liveStatusText = computed(() => {
   if (waitingForUser.value) return waitingForUserLabel.value
+  if (waitingForDesktop.value) return '正在等待桌面端连接…'
   if (display.value.hasActiveTool) return '正在执行…'
   if (activity.value.streamingVisibleText) return '正在回复…'
   return '正在思考…'
@@ -281,7 +292,7 @@ const deerMotion = computed(() => {
           data-testid="ai-turn-status"
         >{{ liveStatusText }}</span>
         <span
-          v-if="!waitingForUser && duration"
+          v-if="!waitingForUser && !waitingForDesktop && duration"
           class="shrink-0 tabular-nums text-slate-400 dark:text-accent-500"
           data-testid="ai-turn-timing"
           aria-live="off"

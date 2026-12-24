@@ -19,7 +19,7 @@ CATEGORY = {"type_id": "123", "description_category_id": "456", "name_original":
             "path_original": ["Электроника", "Телефоны", "Смартфон"]}
 
 
-def workbook_bytes(*, effective="01/12/2025", brand_rule=True):
+def workbook_bytes(*, effective="01/12/2025", brand_rule=True, entries=None):
     headers = {"A": "DescriptiveType", "D": "DescriptiveCategory3", "J": "Brand",
                "K": "RFBS -> 0 - 1500 -> Тариф, %", "L": "RFBS -> 1500.01 - 5000 -> Тариф, %",
                "M": "RFBS -> 5000.01+ -> Тариф, %"}
@@ -27,6 +27,9 @@ def workbook_bytes(*, effective="01/12/2025", brand_rule=True):
             {"A": "Смартфон", "D": "Телефоны", "J": "All", "K": "0.12", "L": "0.14", "M": "0.18"}]
     if brand_rule:
         rows.append({"A": "Смартфон", "D": "Телефоны", "J": "Apple", "K": "0.07", "L": "0.07", "M": "0.07"})
+    if entries is not None:
+        headers.update(B="ZH", C="EN", E="ZH", F="EN")
+        rows = rows[:2] + entries
     sheet_rows = []
     for number, row in enumerate(rows, 1):
         cells = ''.join(f'<c r="{column}{number}" t="inlineStr"><is><t>{escape(value)}</t></is></c>' for column, value in row.items())

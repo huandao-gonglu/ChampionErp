@@ -56,6 +56,8 @@ AI 在后端运行。模型 API 按已保存的连接位置发出。工具另行
 
 `front/desktop/runtime.cjs` 管理执行器进程与 JSON 行管道；`desktop_runtime/__main__.py` 是 Python 启动入口。stdout 只传固定动作、素材与结果，日志写 stderr。开发使用 `.venv`，安装版使用自带可执行文件。
 
+源视频下载使用系统默认信任库和执行器随包的 `certifi/cacert.pem`，每次跳转都重新验证公网地址和原域名证书。安装包验收时还需在没有构建机 Python 证书目录的环境验证 HTTPS 导入。日志出现 `SSLCertVerificationError` 时先核对安装包根证书、系统时间与网络代理。
+
 macOS 沿用 `~/Library/Application Support/Champion ERP/backend` 作为本机目录；Windows/Linux 使用系统应用数据目录下的同名目录。保留目录名是为了沿用已有浏览器登录资料，不代表继续启动本地业务后端。
 
 - `config/desktop-connections.json` 保存 CLI 路径/Profile、浏览器模式、资料目录名、端口、网页 URL 和代理。

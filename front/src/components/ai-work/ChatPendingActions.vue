@@ -40,8 +40,9 @@ watch(items, rows => {
   const hasNewItem = rows.some(row => !knownKeys.value.has(row.key))
   knownKeys.value = keys
 
-  for (const key of Object.keys(drafts.value)) if (!keys.has(key)) delete drafts.value[key]
-  for (const key of Object.keys(customOpen.value)) if (!keys.has(key)) delete customOpen.value[key]
+  // 提交时卡片会暂时隐藏。保留草稿，直到确认成功或待办消失。
+  for (const key of Object.keys(drafts.value)) if (!keys.has(key) && !submitting.value.has(key)) delete drafts.value[key]
+  for (const key of Object.keys(customOpen.value)) if (!keys.has(key) && !submitting.value.has(key)) delete customOpen.value[key]
   for (const key of Object.keys(errors.value)) if (!keys.has(key)) delete errors.value[key]
 
   if (!rows.length) {
@@ -126,6 +127,10 @@ async function submit(item: PendingItem, send: () => Promise<void>) {
     }
   } finally {
     submitting.value.delete(item.key)
+    if (!items.value.some(row => row.key === item.key)) {
+      delete drafts.value[item.key]
+      delete customOpen.value[item.key]
+    }
   }
 }
 

@@ -402,9 +402,11 @@ Browser/CLI Provider 与后端 Canvas 适配器按现有桌面绑定规则执行
   `ozon_category_template.py` 解析官方 XLSX 的隐藏元数据（含 `8229` 类型 `ID` 映射及主表全部可写必填/选填属性字典与约束）并替换商品数据区，保留字典、校验和样式；
   `ozon_export_attributes.py` 持有纯确定性属性映射（简介、商品颜色、颜色名称、配套、物品数量、原厂包装数量、原产国、高频材质、净重、成品尺寸/长度、性别/受众）与 AI 输出硬校验；
   `ozon_export_ai_fill.py` 通过 `ai_gateway_providers.chat_structured`（用例 `copy.generate`）按同款分组补全剩余类目专属属性并经模板字典/类型硬校验过滤，不覆盖规则已填值，不填写 HS 编码/标记代码/富内容/图片 URL 等受限列；
-  `ozon_export_pricing.py` 持有可选的「按 Ozon 成本重算（调利润）」引擎（`OzonExportPricingEngine`），支持 `0%` 保本及负利润率冲单，复用本地 `ogl.quote_ogl` 运费与电子服务费、公开 `OzonCommissionTariffs`（命中本地 SQLite `taxonomy_nodes` 缓存时自动分档匹配，缺失时显式提示手填类目佣金率 %）及 `pricing_return_loss.return_loss`，并支持单品补填采购成本 `cost_cny` 或手动覆盖售价与一键恢复自动重算。
+  `ozon_export_pricing.py` 的 `OzonExportPricingEngine` 为导出页面默认定价入口，省略定价参数的原 HTTP 请求仍沿用 Yandex 价。优先匹配本店发布记录，缺失时核对唯一的草稿及商品主档货号，冲突要求补填。用导出包装、OGL（GLS）六档和限额服务费、Ozon 收单、退货及俄罗斯进口 VAT 情景分别求目标价和最低保本价。按最终卢布价选择佣金档，优先本次手填，再用有效店铺修正，其余使用基础表。手填售价也须完成盈亏核算。
+  `ozon_commission_library.py` 在个人空间通过 `OzonCommissionStore` 保存原表版本、模板类目与类型 ID 到俄文类目与类型的映射、分店分品牌分档的限期修正。首次自动核价读取公开公告建库，日常使用本地快照。与上架前核价共用 `OzonCommissionTariffs` 解析器，普通草稿不使用导出修正。
+  `pricing.ozon_commissions` 派生只读 GET 与 AI 数据目录。更新、导入、候选推荐、映射和店铺修正经 `POST /api/online-products/ozon-export/commission` → `online_product_facade.ozon_commission`。推荐只返回表内候选，实际写入需人工确认并校验版本。
   类目和类型字典取自上传的 CNY 模板，按表头和属性元数据识别必填与选填属性，支持编辑抽屉逐 SKU 修改或一键同步已改属性到全部已选 SKU。
-  生成时重建预览并检查 `preview_fingerprint`（覆盖商品快照、模板、重算参数、OGL 运费表版本与汇率），编辑与 AI 补全只作用于本次请求的导出覆盖值。
+  生成时重建预览并检查 `preview_fingerprint`（覆盖商品快照、模板、重算参数、佣金库修订、OGL 运费表版本与汇率），编辑与 AI 补全只作用于本次请求的导出覆盖值。
   无品牌值取自模板元数据；中文型号只在整个已同步分组的俄文标题一致且无跨组重名时自动复用标题，
   不以选中子集决定型号。中文型号、完整字典中的无效品牌阻止导出；品牌字典不完整时提示到平台核对。
   前端 `OzonExportDialog.vue` 以原地二级页承载导出向导（含定价模式切换、快捷利润率预设、费用与盈亏拆解、一键 AI 补全剩余属性、选填特征查看/编辑与批量同步，行内编辑抽屉与标题修正对比复用 `WorkspaceDialog`）；列表仅增加选择列和筛选栏的“操作”菜单。
@@ -958,7 +960,7 @@ POST /api/v1/ai-chat/runs（Vercel SubmitMessage，可带 target_draft_ids）
 - 同会话有活动 run 或未齐备 Deferred 时返回 HTTP 202 接收凭据。批准/拒绝还需 `X-Approval-Token`，客户端不能更改服务端 call ID、工具名或参数。
 - `GET /api/v1/ai-work/conversations` 与 `/{id}`：历史索引和 canonical Pydantic JSON。
 - `GET /api/v1/ai-work/conversations/{id}/ui-messages`：官方 `VercelAIAdapter.dump_messages()` 输出，加有界待处理调用、输入接收状态与运行错误；`run_active`、`run_status`、`latest_message_id` 分别来自运行互斥表及原有 claim，供停止确认和目标关联。
-- `GET /api/v1/ai-work/conversations/{id}/events`：只通知 `history_version` 变更，前端重新读取 `/ui-messages`；不保存、重编码或重放自定义 Agent 事件。
+- `GET /api/v1/ai-work/conversations/{id}/events` 使用同一次历史读取的 `after_history_version` 和可选的 `after_run_active`（0 或 1）。末次提交可能先于运行互斥释放，状态变化也通知重新读取 `/ui-messages`。旧客户端只传版本时保持原行为。这里只唤醒页面，不保存或重放 Agent 事件。
 - `ai_chat_run_registry.py`：进程内同会话互斥和 Pydantic `CancellationToken` 关联；历史提交额外使用 SQLite CAS 防止旧写者覆盖。
 - `ai_chat_turn_claim_store.py`：用户输入幂等身份/归属/安全错误码，不含消息正文。
 - `agent_run_storage.py`：失败原因和安全 Provider 诊断随实际原生消息的 `metadata.ai_run_error`
@@ -971,6 +973,10 @@ POST /api/v1/ai-chat/runs（Vercel SubmitMessage，可带 target_draft_ids）
 - `pydantic_message_store.py`：完整原生消息的读取、校验；`agent_call_store.py` 组合提交同一消息表及 Deferred，二者不各存一份历史。
 
 实时流为 `AgentStreamEvent → VercelAIEventStream → SSE → @ai-sdk/vue Chat`。HTTP 断线不取消后台执行。
+审批与问答使用 [AI SDK 的请求适配](https://ai-sdk.dev/docs/ai-sdk-ui/transport) 单独发送本次决定，保留 SDK 中原工具调用以接收续跑回执。问答气泡只在展示时分组。同一会话的决定按顺序提交，独立任务可并行。
+追加输入以服务端实际响应为准。HTTP 202 按收件凭据同步。若上一轮已结束，HTTP 200 由本次提交的 SDK 实例直接展示原响应流，不重复发送输入。
+断流后当前页面暂留已显示的部分回复，直到原生历史完成或进入待办。未收到提交响应时按客户端消息 ID 核对是否接收，旧快照不能消除发送错误。停止失败也恢复订阅。
+草稿准备最多指定 1000 个目标。`target_draft_ids` 由服务端从请求字段写入用户消息 metadata，`ai_model_context_projection.py` 将清单附在对应用户输入上。页面背景已列出相同目标时不重复附加，关闭页面背景也能保留明确选择。工具的范围校验仍使用收件箱选择，聊天正文只显示数量。
 慢客户端超过有界队列后收到官方编码的 error/finish，再从已提交历史恢复。最终消息先持久化再下发终态。
 未知副作用保留回执，重启不盲目重发；实际平台 Job 自己保留幂等和对账状态。
 

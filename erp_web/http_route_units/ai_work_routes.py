@@ -157,17 +157,20 @@ def _events_conversation_id(path: str) -> str | None:
     return _conversation_id(path[: -len(EVENTS_SUFFIX)])
 
 
-def _after_history_version(query: str) -> int:
-    params = urllib.parse.parse_qs(query)
-    unknown = set(params) - {"after_history_version"}
+def _event_cursor(query: str) -> tuple[int, bool | None]:
+    params = urllib.parse.parse_qs(query, keep_blank_values=True)
+    unknown = set(params) - {"after_history_version", "after_run_active"}
     if unknown:
         raise ValueError("事件订阅包含不支持的查询参数。")
-    raw = (params.get("after_history_version") or ["0"])[0]
+    raw = (params.get("after_history_version") or ["0"])[0] or "0"
     try:
         value = int(raw)
     except (TypeError, ValueError):
         raise ValueError("after_history_version 必须是整数。") from None
-    return max(0, value)
+    active = params.get("after_run_active")
+    if active is not None and active not in (["0"], ["1"]):
+        raise ValueError("after_run_active 必须为 0 或 1。")
+    return max(0, value), (active == ["1"] if active is not None else None)
 
 
 def handle_conversation_events(
@@ -181,7 +184,7 @@ def handle_conversation_events(
         handler.send_json({"ok": False, "error": "未知的 AI Work 操作。"}, 404)
         return
     try:
-        after_history_version = _after_history_version(parsed.query)
+        after_history_version, after_run_active = _event_cursor(parsed.query)
     except ValueError as exc:
         handler.send_json(
             {
@@ -195,6 +198,7 @@ def handle_conversation_events(
     stream = ai_chat_facade.build_conversation_event_stream(
         conversation_id,
         after_history_version=after_history_version,
+        after_run_active=after_run_active,
     )
     handler.send_sse_headers(stream.sse_headers())
     try:

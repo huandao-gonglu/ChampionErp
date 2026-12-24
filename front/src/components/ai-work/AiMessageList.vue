@@ -5,7 +5,7 @@ import AiMessagePart from './AiMessagePart.vue'
 import AiAssistantTurn from './AiAssistantTurn.vue'
 import AiManualActionReceipt from './AiManualActionReceipt.vue'
 import type { CodeProgressSnapshot, LiveImageBatchHint, PendingToolCall } from '@/types/aiWork'
-import { groupAiMessages } from '@/utils/aiMessagePresentation'
+import { groupAiMessages, type MessageGroup } from '@/utils/aiMessagePresentation'
 
 const props = defineProps<{
   messages: UIMessage[]
@@ -16,12 +16,7 @@ const props = defineProps<{
   allowBranch?: boolean
 }>()
 const emit = defineEmits<{ branch: [messageId: string] }>()
-const groups = computed(() => groupAiMessages(props.messages))
-const strategyBadgeLabels: Record<string, string> = {
-  value_first: '性价比优先',
-  profit_first: '利润优先',
-  custom: '自定义策略',
-}
+const groups = computed<MessageGroup[]>(previous => groupAiMessages(props.messages, previous))
 </script>
 
 <template>
@@ -37,8 +32,6 @@ const strategyBadgeLabels: Record<string, string> = {
           :class="message.role === 'user'
             ? 'max-w-[82%] rounded-2xl rounded-br-md bg-primary-600 px-4 py-3 text-white shadow-sm'
             : 'w-full py-2 text-slate-800 dark:text-accent-100'"
-          :data-sku-strategy-mode="message.role === 'user' && message.skuStrategy ? message.skuStrategy.mode : undefined"
-          :data-sku-strategy-version="message.role === 'user' && message.skuStrategy ? message.skuStrategy.template_version : undefined"
         >
           <AiAssistantTurn
             v-if="message.role === 'assistant'"
@@ -53,19 +46,11 @@ const strategyBadgeLabels: Record<string, string> = {
             @branch="emit('branch', message.messageId)"
           />
           <div v-else class="space-y-2">
-            <div
-              v-if="message.skuStrategy && strategyBadgeLabels[message.skuStrategy.mode]"
-              class="inline-flex items-center gap-1 rounded bg-white/15 px-1.5 py-0.5 text-[11px] font-medium text-white/95"
-              :title="message.skuStrategy.custom_note || undefined"
-              data-testid="ai-message-sku-strategy-badge"
-            >
-              <span>{{ strategyBadgeLabels[message.skuStrategy.mode] }}</span>
-              <span v-if="message.skuStrategy.template_version" class="opacity-80">· {{ message.skuStrategy.template_version }}</span>
-            </div>
             <AiMessagePart
               v-for="(part, index) in message.parts"
               :key="`${message.id}-${index}`"
               :part="part"
+              user-content
               :pending-kind="'toolCallId' in part ? pendingToolCalls?.find(call => call.tool_call_id === part.toolCallId)?.kind : undefined"
             />
           </div>

@@ -58,7 +58,10 @@ const turns = computed(() => {
     if (current) current.active = active
   }
   append(props.messages, props.busy || chatStore.isRunning)
-  for (const reply of chatStore.parallelReplies) append(reply.messages, !!reply.run_active, reply)
+  for (const reply of chatStore.parallelReplies) {
+    const live = chatStore.parallelMessages?.[reply.conversation_id]
+    append(live ?? reply.messages, !!live || !!reply.run_active, live ? { ...reply, messages: live } : reply)
+  }
   return result.sort((a, b) => a.time.localeCompare(b.time))
 })
 let lastScrollTop = 0

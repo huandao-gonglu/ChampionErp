@@ -417,6 +417,7 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/reconcile", business_domain="在线商品", disposition="capability", capability_names=("online_products_reconcile",)),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/close", business_domain="在线商品", disposition="capability", capability_names=("online_products_close",)),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/retry", business_domain="在线商品", disposition="capability", capability_names=("online_products_retry",)),
+    AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/commission", business_domain="在线商品", disposition="internal_only", reason="仅导出界面人工触发费率表更新、导入、候选推荐和映射或修正确认。"),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/preview", business_domain="在线商品", disposition="internal_only", reason="界面上传类目模板并人工检查导出资料；当前文件上传与下载流程仅面向可信界面，不开放 AI 工具。"),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/ai-fill", business_domain="在线商品", disposition="internal_only", reason="界面导出检查页人工触发按组 AI 补全模板属性，返回覆盖建议并经模板字典硬校验，仅面向可信界面。"),
     AiCapabilityCoverageEntry(method="POST", path="/api/online-products/ozon-export/download", business_domain="在线商品", disposition="internal_only", reason="界面确认预览后生成本次 XLSX 文件；当前文件上传与下载流程仅面向可信界面，不开放 AI 工具。"),

@@ -12,6 +12,7 @@ APP_CONFIG_READS = {
     'pricing_templates': 'pricing.templates', 'yandex_warehouses': 'yandex.warehouses',
 }
 
+# 个人 Ozon 佣金库由 pricing.ozon_commissions 自动派生 GET，原表归 OzonCommissionStore，不进入应用配置。
 RETAINED_GET_READS = {
     **{path: ('身份协议', '登录、用户管理、配对或授权协议，不是普通业务配置读取。') for path in (
         '/api/account/registration-config', '/api/account/session', '/api/admin/users', '/api/account/newapi',

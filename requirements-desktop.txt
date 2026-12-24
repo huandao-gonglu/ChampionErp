@@ -1,4 +1,5 @@
 # 独立本机执行器的运行依赖；ERP 服务端依赖见 requirements.txt。
+certifi==2026.10.23
 pydantic==2.13.4
 pillow==12.2.0
 opencv-python-headless==5.1.0.95

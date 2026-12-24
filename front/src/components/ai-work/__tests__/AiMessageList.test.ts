@@ -23,6 +23,57 @@ const tool = (id: string, state = 'output-available', output: unknown = { ok: tr
 } as AiUiPart)
 
 describe('AI 对话按轮次展示', () => {
+  it('用户气泡只显示原文，历史记录里的经营策略和版本不重复显示', () => {
+    const messages = ['value_first', 'profit_first', 'custom'].map((mode, i) => ({
+      ...user(`u${i}`, `问题 ${i}`),
+      metadata: { sku_strategy: { mode, template_version: 'v1', custom_note: '测试说明' } },
+    }))
+    const wrapper = mount(AiMessageList, { props: { messages } })
+    const bubbles = wrapper.findAll('[data-testid="ai-message-user"]')
+    expect(bubbles.map(bubble => bubble.text())).toEqual(['问题 0', '问题 1', '问题 2'])
+    expect(wrapper.html()).not.toContain('测试说明')
+    wrapper.unmount()
+  })
+
+  it('用户输入的标签按原文展示，不解释成模型思考或工具协议', () => {
+    const original = '<summary>这是一段用户提供的标签示例</summary>'
+    const wrapper = mount(AiMessageList, { props: { messages: [user('u', original)] } })
+    expect(wrapper.get('[data-testid="ai-part-text"]').text()).toBe(original)
+    expect(wrapper.find('details').exists()).toBe(false)
+  })
+
+  it('仅末轮增量变化时，历史轮次及合并的工具回执不触发重复更新', async () => {
+    const history = Array.from({ length: 100 }, (_, i) => [
+      user(`u${i}`), reply(`a${i}`, [tool(`t${i}`)]), reply(`b${i}`, [text('历史结果')]),
+    ]).flat()
+    const messages = (delta: string) => [...history, user('now'), reply('live', [text(delta)])]
+    const updates = vi.fn()
+    const wrapper = mount(AiMessageList, {
+      props: { messages: messages('正在'), active: true },
+      global: { mixins: [{ updated() {
+        if (this.$el?.dataset?.testid === 'ai-assistant-turn') updates(this.$el.textContent)
+      } }] },
+    })
+    await wrapper.setProps({ messages: messages('正在查询') })
+    expect(updates).toHaveBeenCalledTimes(1)
+    expect(updates).toHaveBeenCalledWith(expect.stringContaining('正在查询'))
+    wrapper.unmount()
+  })
+
+  it('失败、未确认及桌面等待不计为完成，等待桌面时不显示思考', async () => {
+    const wrapper = mount(AiMessageList, { props: { active: true, messages: [user(), reply('a', [
+      tool('good'), tool('unknown', 'output-available', { status: 'unknown' }),
+      tool('failed', 'output-available', { ok: false, error: { message: '写入失败' } }),
+    ])] } })
+    expect(wrapper.get('[data-testid="ai-turn-step-count"]').text()).toBe('已完成 1 步 · 失败 1 步')
+    await wrapper.setProps({
+      active: false, messages: [user(), reply('a', [tool('desk', 'input-available')])],
+      pendingToolCalls: [{ kind: 'desktop', tool_call_id: 'desk', tool_name: 'read', summary: '' }],
+    })
+    expect(wrapper.get('[data-testid="ai-turn-status"]').text()).toContain('等待桌面端')
+    expect(wrapper.text()).not.toContain('正在思考')
+    wrapper.unmount()
+  })
   it('普通回答不增加空过程，推理正文不进入聊天展示', async () => {
     const wrapper = mount(AiMessageList, { props: { messages: [user(), reply('a', [text('共有两笔订单。')])] } })
     expect(wrapper.find('[data-testid="ai-turn-process"]').exists()).toBe(false)

@@ -1,8 +1,11 @@
 """视频上传、草稿引用和发布交付回归。"""
 import hashlib
 import shutil
+import socket
+import ssl
 import subprocess
 from copy import deepcopy
+from unittest.mock import Mock
 from urllib.parse import quote
 
 import pytest
@@ -291,6 +294,39 @@ def test_auto_transcode_and_mute_upload(app_dir, tmp_path):
     muted_asset = engine.finalize_video_file(root, compliant_audio, "合标.mp4", audio_mode="mute")
     assert muted_asset["width"] == 1080 and muted_asset["height"] == 600
     assert _audio_stream_count(video_service.video_path(root, muted_asset["id"])) == 0
+
+
+def test_source_video_tls_uses_bundled_roots_and_rejects_invalid_certificates(tmp_path, monkeypatch):
+    # 模拟没有构建机证书目录的安装版，保留真实 SSLContext 以验证实际加载的根证书。
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    assert not context.get_ca_certs()
+    monkeypatch.setattr(ssl, "create_default_context", lambda: context)
+    raw = Mock()
+    connect = Mock(return_value=raw)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+    ])
+    monkeypatch.setattr(socket, "create_connection", connect)
+    invalid = ssl.SSLCertVerificationError("测试证书域名不匹配")
+    handshake = Mock(side_effect=invalid)
+    monkeypatch.setattr(context, "wrap_socket", handshake)
+
+    target = tmp_path / "source.mp4"
+    with pytest.raises(ValueError, match="证书验证失败") as failed:
+        engine.download_source_video("https://video.example.com/source.mp4", target)
+    assert failed.value.__cause__ is invalid
+    assert context.get_ca_certs()
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert connect.call_count == 1 and connect.call_args.args[0] == ("93.184.216.34", 443)
+    handshake.assert_called_once_with(raw, server_hostname="video.example.com")
+    raw.close.assert_called_once()
+    assert not target.exists()
+
+
+def test_source_video_missing_bundle_reports_installation_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine.certifi, "where", lambda: str(tmp_path / "missing.pem"))
+    with pytest.raises(ValueError, match="根证书文件缺失或损坏"):
+        engine.download_source_video("https://video.example.com/source.mp4", tmp_path / "source.mp4")
 
 
 @pytest.mark.usefixtures("video_client")

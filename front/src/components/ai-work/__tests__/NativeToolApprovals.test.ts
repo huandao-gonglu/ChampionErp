@@ -125,6 +125,32 @@ describe('原生工具审批与步进问答卡', () => {
     }
   })
 
+  it('提交期间卡片先隐藏，同一问题返回时保留自定义答复', async () => {
+    const store = useAiChatStore()
+    store.activeConversationId = 'main'
+    const question = { tool_call_id: 'color', tool_name: 'request_user_input', kind: 'input' as const,
+      summary: '确认颜色', options: ['蓝色'] }
+    store.pendingToolCalls = [question]
+    vi.spyOn(store, 'answerQuestion').mockImplementation(async () => {
+      store.pendingToolCalls = []
+      await flushPromises()
+      store.pendingToolCalls = [question]
+      throw new Error('暂时无法连接')
+    })
+    const wrapper = mount(ChatPendingActions)
+    try {
+      await wrapper.get('[data-testid="chat-pending-custom-toggle"]').trigger('click')
+      await wrapper.get('textarea').setValue('墨绿色')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.find('textarea').exists()).toBe(false)
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('暂时无法连接')
+      expect(wrapper.get('textarea').element.value).toBe('墨绿色')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('主任务和即时回复的同名调用按提问时间排列，选项高亮、自定义回复与草稿互不干扰', async () => {
     const store = useAiChatStore()
     store.activeConversationId = 'main'

@@ -47,7 +47,7 @@ from erp_web.services.chat_conversation_service import (
 from erp_web.services.ai_chat_detached_runner import get_detached_chat_runner
 from erp_web.services.agent_run_storage import stored_run_error
 from erp_web.services.manual_ai_action import manual_action_with_progress, read_manual_ai_action
-from erp_web.schemas.ai_page_context import AiPageContext
+from erp_web.schemas.ai_page_context import MAX_CHAT_DRAFT_IDS, AiPageContext
 from erp_web.schemas.ai_sku_strategy import (
     AI_SKU_STRATEGY_TEMPLATE_VERSION,
     AiSkuStrategySelection,
@@ -298,13 +298,13 @@ class VercelAiUiService(ChatConversationService):
         draft_ids = raw.get("target_draft_ids", [])
         if (
             not isinstance(draft_ids, list)
-            or len(draft_ids) > 100
+            or len(draft_ids) > MAX_CHAT_DRAFT_IDS
             or any(not isinstance(x, str) or not x.strip() for x in draft_ids)
         ):
             raise VercelUiProtocolError(
                 400,
                 "AI_CHAT_TARGET_INVALID",
-                "目标草稿必须是最多 100 个稳定 draft_id。",
+                f"目标草稿必须是最多 {MAX_CHAT_DRAFT_IDS} 个稳定 draft_id。",
             )
         if len(run_input.messages) == 1 and run_input.messages[0].role == "user":
             message = self._validate_single_user_message(run_input.messages)
@@ -347,6 +347,8 @@ class VercelAiUiService(ChatConversationService):
                     }
             for item in messages:
                 meta = {"page_context": page_context, "web_input": True}
+                if draft_ids and answer_to is None:
+                    meta["target_draft_ids"] = draft_ids
                 if sku_strategy_meta is not None:
                     meta["sku_strategy"] = sku_strategy_meta
                 item.metadata = meta
@@ -464,6 +466,8 @@ class VercelAiUiService(ChatConversationService):
 
     def _dump_turn(self, conversation_id: str) -> dict:
         history = self.chat_service.message_store.get(conversation_id)
+        # 先读取运行互斥。若随后恰好结束，订阅会发现状态变化并重新读取终态。
+        run_active = self.run_registry.is_active(conversation_id)
         claim = self.claim_store.find_for_conversation(conversation_id)
         if history is None and claim is None:
             self._require_live_id(conversation_id)
@@ -471,7 +475,6 @@ class VercelAiUiService(ChatConversationService):
                 404, "PYDANTIC_MESSAGE_HISTORY_NOT_FOUND", "Pydantic 对话不存在。"
             )
         native_history = history.model_messages() if history else []
-        run_active = self.run_registry.is_active(conversation_id)
         ui = VercelAIAdapter.dump_messages(
             _display_history(native_history),
             sdk_version=VERCEL_SDK_VERSION

@@ -1,7 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { floatingPanelPosition } from '../floatingPanelPosition'
+import { floatingPanelPosition, resizeFloatingPanel, type ResizeEdge } from '../floatingPanelPosition'
 
 describe('AI 浮窗自适应位置', () => {
+  const viewport = { width: 1440, height: 960 }
+  const anchor = { left: 820, top: 850, width: 56, height: 56 }
+  const initial = floatingPanelPosition(anchor, viewport)
+
+  it.each<ResizeEdge>(['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'])('从 %s 拖动时仅改变所选边，保持对边和展开方向', edge => {
+    const start = initial.bounds
+    const { bounds, side } = resizeFloatingPanel(initial, anchor, viewport, edge, 25, -40)
+    expect(side).toBe('top')
+    expect(bounds.left).toBe(start.left + (edge.includes('w') ? 25 : 0))
+    expect(bounds.top).toBe(start.top - (edge.includes('n') ? 40 : 0))
+    expect(bounds.left + bounds.width).toBe(start.left + start.width + (edge.includes('e') ? 25 : 0))
+    expect(bounds.top + bounds.height).toBe(start.top + start.height - (edge.includes('s') ? 40 : 0))
+  })
+
+  it('缩放限制在可用空间，不能覆盖气泡、越界或翻转面板', () => {
+    expect(resizeFloatingPanel(initial, anchor, viewport, 'nw', 3000, 3000).bounds).toMatchObject({ width: 360, height: 320 })
+    expect(resizeFloatingPanel(initial, anchor, viewport, 'nw', -3000, -3000).bounds).toMatchObject({ left: 20, top: 20 })
+    const { bounds } = resizeFloatingPanel(initial, anchor, viewport, 'se', 3000, 3000)
+    expect(bounds.left + bounds.width).toBe(viewport.width - 20)
+    expect(bounds.top + bounds.height).toBe(anchor.top - 12)
+    const leftAnchor = { ...anchor, left: 0, top: 400 }
+    const rightPanel = floatingPanelPosition(leftAnchor, viewport)
+    expect(rightPanel.side).toBe('right')
+    expect(resizeFloatingPanel(rightPanel, leftAnchor, viewport, 'w', -3000, 0).bounds.left).toBe(68)
+  })
+
   it.each([
     [20, 20, 'bottom'],
     [1204, 20, 'bottom'],

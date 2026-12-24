@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { PhArrowLeft, PhCalculator, PhCaretDown, PhCaretUp, PhSparkle } from '@phosphor-icons/vue'
+import OzonCommissionPanel from './OzonCommissionPanel.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import {
   aiFillOzonExport,
@@ -35,26 +36,25 @@ const aiFilling = ref(false)
 const aiNotice = ref('')
 const aiFilledCols = ref<Record<string, string[]>>({})
 
-const pricingMode = ref<OzonExportPricingMode>('yandex')
+const pricingMode = ref<OzonExportPricingMode>('recalculate')
 const showAdvancedPricing = ref(false)
-const pricingForm = ref({
-  target_margin_percent: '0',
-  commission_percent: '',
-  domestic_freight_cny: '',
-  packaging_cost_cny: '',
-  other_cost_cny: '',
-  payment_fee_percent: '',
-  other_fee_percent: '',
-  return_rate_percent: '',
-  rub_cny_rate: '',
-})
+const pricingForm = ref(defaultPricingForm())
+const commissionBandLabels = ['≤ 1,500 ₽', '1,500.01–5,000 ₽', '> 5,000 ₽']
+const previewPricingKey = ref('')
+const pricingDirty = computed(() => !!preview.value && previewPricingKey.value !== JSON.stringify(pricingPayload()))
 
 const marginPresets = [
-  { label: '0% 保本', value: '0' },
-  { label: '-5% 冲单', value: '-5' },
-  { label: '5% 微利', value: '5' },
-  { label: '15%', value: '15' },
+  { label: '亏损 -5%', value: '-5' },
+  { label: '保本 0%', value: '0' },
+  { label: '盈利 5%', value: '5' },
+  { label: '盈利 15%', value: '15' },
 ] as const
+const strategy = computed(() => {
+  const margin = Number(pricingForm.value.target_margin_percent)
+  if (!Number.isFinite(margin)) return '请核对利润率'
+  return margin < 0 ? '亏损' : margin > 0 ? '盈利' : '保本'
+})
+const manualRows = computed(() => preview.value?.rows.filter(hasManualPriceOverride) ?? [])
 
 let epoch = 0
 const downloadUrls = new Set<string>()
@@ -124,7 +124,10 @@ function pricingPayload(): OzonExportPricingRequest {
   return {
     mode: 'recalculate',
     target_margin_percent: pricingForm.value.target_margin_percent.trim(),
-    commission_percent: pricingForm.value.commission_percent.trim(),
+    ozon_shop: pricingForm.value.ozon_shop.trim(),
+    commission_percent: pricingForm.value.useBands ? '' : pricingForm.value.commission_percent.trim(),
+    commission_bands_percent: pricingForm.value.useBands ? pricingForm.value.bands.map(v => v.trim()) : undefined,
+    vat_mode: pricingForm.value.vat_mode,
     domestic_freight_cny: pricingForm.value.domestic_freight_cny.trim(),
     packaging_cost_cny: pricingForm.value.packaging_cost_cny.trim(),
     other_cost_cny: pricingForm.value.other_cost_cny.trim(),
@@ -150,6 +153,10 @@ function defaultPricingForm() {
   return {
     target_margin_percent: '0',
     commission_percent: '',
+    ozon_shop: '',
+    useBands: false,
+    bands: ['', '', ''],
+    vat_mode: 'auto' as NonNullable<OzonExportPricingRequest['vat_mode']>,
     domestic_freight_cny: '',
     packaging_cost_cny: '',
     other_cost_cny: '',
@@ -177,7 +184,8 @@ function reset() {
   aiFilling.value = false
   aiNotice.value = ''
   aiFilledCols.value = {}
-  pricingMode.value = 'yandex'
+  pricingMode.value = 'recalculate'
+  previewPricingKey.value = ''
   showAdvancedPricing.value = false
   pricingForm.value = defaultPricingForm()
 }
@@ -193,18 +201,25 @@ function readFile(input: File): Promise<string> {
   })
 }
 
+// 记录实际发出的定价参数。失败或迟到的响应不能让旧价格重新可下载。
+async function loadPreview(ticket: number, nextOverrides = overrides.value) {
+  const payload = request(nextOverrides)
+  const result = await previewOzonExport(payload)
+  if (ticket !== epoch) return false
+  previewPricingKey.value = JSON.stringify(payload.pricing)
+  overrides.value = nextOverrides
+  preview.value = result
+  file.value = null
+  return true
+}
+
 async function refreshPreview(nextOverrides: OzonExportRequest['overrides'] = overrides.value): Promise<boolean> {
   if (!templateBase64.value || busy.value) return false
   const ticket = ++epoch
   busy.value = true
   error.value = ''
   try {
-    const result = await previewOzonExport(request(nextOverrides))
-    if (ticket !== epoch) return false
-    overrides.value = nextOverrides
-    preview.value = result
-    file.value = null
-    return true
+    return await loadPreview(ticket, nextOverrides)
   } catch (e) {
     if (ticket === epoch) error.value = e instanceof Error ? e.message : '检查导出资料失败'
     return false
@@ -235,8 +250,9 @@ async function chooseTemplate(event: Event) {
     if (ticket !== epoch) return
     templateName.value = selected.name
     templateBase64.value = encoded
-    const result = await previewOzonExport(request({}))
-    if (ticket === epoch) preview.value = result
+    const { ozon_shop, target_margin_percent } = pricingForm.value
+    pricingForm.value = { ...defaultPricingForm(), ozon_shop, target_margin_percent }
+    await loadPreview(ticket, {})
   } catch (e) {
     if (ticket === epoch) error.value = e instanceof Error ? e.message : '读取模板失败'
   } finally {
@@ -307,11 +323,7 @@ async function runAiFill() {
       nextAiCols[row.listing_id] = [...existingCols]
     }
     aiFilledCols.value = nextAiCols
-    const refreshed = await previewOzonExport(request(nextOverrides))
-    if (ticket !== epoch) return
-    overrides.value = nextOverrides
-    preview.value = refreshed
-    file.value = null
+    if (!await loadPreview(ticket, nextOverrides)) return
     const parts = [`已通过 ${result.model_name} 按 ${result.groups_processed} 组补全 ${result.total_filled} 项属性`]
     if (skippedCount) parts.push(`已过滤 ${skippedCount} 项不合规选项`)
     if (result.warnings.length) parts.push(result.warnings.join('；'))
@@ -326,18 +338,23 @@ async function runAiFill() {
   }
 }
 
-async function restoreAutoPrice(row: OzonExportRow) {
+async function commissionChanged() {
+  previewPricingKey.value = ''
+  await refreshPreview()
+}
+
+async function restoreAutoPrice(row?: OzonExportRow) {
   if (busy.value) return
-  const previous = overrides.value[row.listing_id]
-  if (!previous || !Object.hasOwn(previous, 'price')) return
-  const fields = { ...previous }
-  delete fields.price
   const next = { ...overrides.value }
-  if (Object.keys(fields).length) next[row.listing_id] = fields
-  else delete next[row.listing_id]
+  for (const { listing_id } of row ? [row] : manualRows.value) {
+    const fields = { ...next[listing_id] }
+    delete fields.price
+    if (Object.keys(fields).length) next[listing_id] = fields
+    else delete next[listing_id]
+  }
   const ok = await refreshPreview(next)
-  if (ok && editing.value?.listing_id === row.listing_id) {
-    const updated = preview.value?.rows.find(item => item.listing_id === row.listing_id) || null
+  if (ok && row && editing.value?.listing_id === row.listing_id) {
+    const updated = preview.value?.rows.find(item => item.listing_id === row.listing_id)
     if (updated) edit(updated)
   }
 }
@@ -359,7 +376,7 @@ async function saveEdit(applyAttributesToAll = false) {
       else delete fields.cost_cny
       continue
     }
-    if (key === 'price' && isRecalculate.value && !value.trim() && Object.hasOwn(previous, 'price')) {
+    if (key === 'price' && isRecalculate.value && !value.trim()) {
       delete fields.price
       continue
     }
@@ -404,7 +421,7 @@ async function saveEdit(applyAttributesToAll = false) {
 }
 
 async function generate() {
-  if (!preview.value || preview.value.summary.missing || busy.value) return
+  if (!preview.value || preview.value.summary.missing || busy.value || pricingDirty.value) return
   const ticket = ++epoch
   busy.value = true
   error.value = ''
@@ -420,8 +437,7 @@ async function generate() {
     // 生成时发现快照、运费表或成本变化，重新检查并呈现变化后的资料，交给用户再次确认。
     if ((e as { code?: string }).code === 'ONLINE_CONFLICT') {
       try {
-        const result = await previewOzonExport(request())
-        if (ticket === epoch) preview.value = result
+        await loadPreview(ticket)
       } catch {
         if (ticket === epoch) preview.value = null
       }
@@ -508,7 +524,7 @@ onBeforeUnmount(() => {
           <b>{{ preview.template.category }}</b>
           <p class="mt-2">币种：{{ preview.template.currency }} · {{ preview.template.required_fields.length }} 个必填字段 · {{ preview.summary.total }} 个 SKU</p>
         </div>
-        <p class="muted">保留官方模板的表头和类目选项。“加速评价收集”将关闭。下一步可选择沿用 Yandex 原价，或按 Ozon OGL 运费与自定义利润率重算。</p>
+        <p class="muted">保留官方模板的表头和类目选项。“加速评价收集”将关闭。默认按 Ozon 成本和 GLS 运费重算保本价，下一步可调利润或明确选择沿用原价。</p>
       </div>
 
       <div v-else-if="step === 1 && preview" class="space-y-4">
@@ -558,14 +574,14 @@ onBeforeUnmount(() => {
           </div>
 
           <p v-if="!isRecalculate" class="muted mt-2.5 text-xs">
-            当前沿用 Yandex 账号基础价；包装尺寸、毛重换算为毫米和克，非整数向上取整。如需 0 利润保本或微亏冲单，请切换到「按 Ozon 成本重算」。
+            当前沿用 Yandex 账号基础价，手填售价优先。此模式不核算 Ozon 费用和盈亏。
           </p>
 
           <form v-else class="mt-4 space-y-3 border-t border-slate-200/80 pt-3.5 dark:border-dark-700" @submit.prevent="refreshPreview()">
             <div class="grid gap-3 md:grid-cols-12">
               <div class="md:col-span-5">
                 <label class="block text-xs font-medium text-accent-700 dark:text-accent-200">
-                  目标销售利润率 %（支持 0 保本或负数冲单）
+                  运营策略 · {{ strategy }}（目标销售利润率 %）
                   <input
                     v-model="pricingForm.target_margin_percent"
                     type="text"
@@ -581,6 +597,7 @@ onBeforeUnmount(() => {
                   <button
                     v-for="preset in marginPresets"
                     :key="preset.value"
+                    :aria-pressed="pricingForm.target_margin_percent.trim() === preset.value"
                     type="button"
                     class="rounded border px-2 py-0.5 text-caption font-medium transition"
                     :class="pricingForm.target_margin_percent.trim() === preset.value
@@ -592,11 +609,30 @@ onBeforeUnmount(() => {
                     {{ preset.label }}
                   </button>
                 </div>
+                <p v-if="manualRows.length" class="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                  {{ manualRows.length }} 款保留手动售价，不跟随策略。
+                  <button type="button" class="underline" :disabled="busy" @click="restoreAutoPrice()">全部恢复自动定价</button>
+                </p>
               </div>
 
               <div class="md:col-span-4">
-                <label class="block text-xs font-medium text-accent-700 dark:text-accent-200">
-                  Ozon 类目佣金率 %（留空自动匹配）
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span>本次手动佣金率 %（优先）</span>
+                  <label class="inline-flex items-center gap-1.5">
+                    <input v-model="pricingForm.useBands" type="checkbox" :disabled="busy" aria-label="按卢布分档" />
+                    按卢布分档
+                  </label>
+                </div>
+                <div v-if="pricingForm.useBands" class="mt-1.5 grid grid-cols-3 gap-2">
+                  <label v-for="(band, index) in commissionBandLabels" :key="band" class="text-caption">
+                    {{ band }}
+                    <input
+                      v-model="pricingForm.bands[index]" :aria-label="band + ' 佣金率 %'" inputmode="decimal"
+                      class="input mt-1 w-full tabular-nums" placeholder="费率 %" :disabled="busy" required
+                    />
+                  </label>
+                </div>
+                <label v-else class="block text-xs font-medium text-accent-700 dark:text-accent-200">
                   <input
                     v-model="pricingForm.commission_percent"
                     type="text"
@@ -604,12 +640,12 @@ onBeforeUnmount(() => {
                     aria-label="Ozon 类目佣金率 %"
                     data-testid="ozon-pricing-commission-input"
                     class="input mt-1.5 w-full tabular-nums"
-                    placeholder="自动匹配公开佣金表，或手填如 19"
+                    placeholder="留空匹配官方表，手填则统一使用"
                     :disabled="busy"
                   />
                 </label>
                 <p
-                  v-if="pricingSummary?.commission_message"
+                  v-if="!pricingDirty && pricingSummary?.commission_message"
                   class="mt-1.5 text-caption"
                   :class="pricingSummary.commission_status === 'manual_required'
                     ? 'font-medium text-amber-700 dark:text-amber-300'
@@ -633,26 +669,39 @@ onBeforeUnmount(() => {
                   class="inline-flex items-center justify-center gap-1 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                   @click="showAdvancedPricing = !showAdvancedPricing"
                 >
-                  <span>{{ showAdvancedPricing ? '收起费用参数' : '更多费用参数（杂费/手续费/汇率）' }}</span>
+                  <span>{{ showAdvancedPricing ? '收起费用参数' : '更多费用参数（成本/退货/汇率）' }}</span>
                   <PhCaretUp v-if="showAdvancedPricing" :size="12" aria-hidden="true" />
                   <PhCaretDown v-else :size="12" aria-hidden="true" />
                 </button>
               </div>
             </div>
 
-            <div v-if="showAdvancedPricing" class="grid gap-3 rounded-md border border-slate-200/80 bg-white p-3 sm:grid-cols-3 lg:grid-cols-7 dark:border-dark-700 dark:bg-dark-800/80">
-              <label class="block text-xs text-slate-600 dark:text-slate-300">
-                支付手续费 %
+            <div class="flex flex-wrap items-end gap-3">
+              <label class="block w-32 text-xs">
+                收单手续费 %
                 <input
                   v-model="pricingForm.payment_fee_percent"
                   type="text"
                   inputmode="decimal"
-                  aria-label="支付手续费 %"
+                  aria-label="收单手续费 %"
                   class="input mt-1 w-full text-xs tabular-nums"
                   :placeholder="`默认 ${pricingSummary?.default_payment_fee_percent || '0'}`"
                   :disabled="busy"
                 />
               </label>
+              <label class="block text-xs">
+                俄罗斯进口增值税
+                <select v-model="pricingForm.vat_mode" aria-label="俄罗斯进口增值税" class="input mt-1 w-full text-xs" :disabled="busy">
+                  <option value="auto">按今天下单并进口估算</option>
+                  <option value="ru_22">价内计税 22%（22/122）</option>
+                  <option value="excluded">不计进口增值税</option>
+                </select>
+              </label>
+              <p class="muted max-w-lg pb-1 text-xs">
+                2027 年 1 月 1 日起，整票 ≤ 200 欧元看下单及进口日期，超过 200 欧元看清关日期。跨年请按预计情景选择。
+              </p>
+            </div>
+            <div v-if="showAdvancedPricing" class="grid gap-3 rounded-md border border-slate-200/80 bg-white p-3 sm:grid-cols-3 lg:grid-cols-6 dark:border-dark-700 dark:bg-dark-800/80">
               <label class="block text-xs text-slate-600 dark:text-slate-300">
                 其他费率 %
                 <input
@@ -727,8 +776,9 @@ onBeforeUnmount(() => {
               </label>
             </div>
 
-            <div v-if="pricingSummary" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
-              <span>OGL 运费表：<b>{{ pricingSummary.ogl_tariff_version || '未加载' }}</b></span>
+            <div v-if="pricingSummary && !pricingDirty" class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+              <span>进口增值税：<b>{{ pricingSummary.import_vat_percent === '22' ? '价内 22/122' : '未计入' }}</b></span>
+              <span>GLS 运费表：<b>{{ pricingSummary.ogl_tariff_version || '未加载' }}</b></span>
               <span v-if="pricingSummary.rub_cny_rate">汇率：<b>1 CNY = {{ pricingSummary.rub_cny_rate }} RUB</b></span>
               <span>本地成本：<b>{{ pricingSummary.matched_local_cost }}</b>/{{ preview.summary.total }} 已关联</span>
               <span v-if="pricingSummary.missing_local_cost" class="font-medium text-amber-700 dark:text-amber-300">
@@ -739,6 +789,18 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </form>
+          <OzonCommissionPanel
+            v-if="isRecalculate"
+            v-model:shop="pricingForm.ozon_shop"
+            :preview="preview"
+            :busy="busy"
+            :manual="pricingForm.useBands || !!pricingForm.commission_percent.trim()"
+            @pending="busy = $event"
+            @changed="commissionChanged"
+          />
+          <p v-if="pricingDirty" role="status" class="mt-3 text-xs font-medium text-amber-700 dark:text-amber-300">
+            定价参数已变更，当前结果已过期。请重新计算后再生成文件。
+          </p>
         </div>
 
         <div
@@ -830,6 +892,7 @@ onBeforeUnmount(() => {
                       {{ row.fields.price ? `¥${row.fields.price}` : '待重算' }}
                       <span v-if="row.pricing?.status === 'manual'" class="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-caption font-normal text-slate-600 dark:bg-dark-700 dark:text-slate-300">手动</span>
                     </div>
+                    <p v-if="row.pricing?.break_even_cny" class="mt-1 text-xs">最低保本价 ¥{{ row.pricing.break_even_cny }}</p>
                     <p v-if="row.pricing?.source_price_cny" class="muted mt-1 text-xs">
                       原 Yandex ¥{{ row.pricing.source_price_cny }}
                     </p>
@@ -839,13 +902,23 @@ onBeforeUnmount(() => {
                       采购：
                       <b v-if="row.pricing?.cost_cny">¥{{ row.pricing.cost_cny }}</b>
                       <span v-else class="font-medium text-rose-600 dark:text-rose-300">缺失</span>
+                      <span v-if="row.pricing?.cost_source === 'sku'" class="muted">（货号匹配，请核对）</span>
                       <span v-if="row.pricing?.cost_source === 'override'" class="muted">（手动）</span>
                     </div>
                     <div v-if="row.pricing?.shipping_cny" class="muted mt-1">
-                      OGL ¥{{ row.pricing.shipping_cny }}<span v-if="row.pricing.ogl_group">（{{ row.pricing.ogl_group }}）</span> · 服务费 ¥{{ row.pricing.electronic_fee_cny }}
+                      GLS ¥{{ row.pricing.shipping_cny }}<span v-if="row.pricing.ogl_group">（{{ row.pricing.ogl_group }}）</span> · 服务费 ¥{{ row.pricing.electronic_fee_cny }}
                     </div>
                     <div v-if="row.pricing?.commission_cny" class="muted mt-0.5">
                       佣金 {{ row.pricing.commission_percent }}%（¥{{ row.pricing.commission_cny }}）
+                      <span v-if="row.pricing.commission_band_rub">{{ row.pricing.commission_band_rub }} ₽</span>
+                      <div v-if="row.pricing.commission_source === 'shop'" class="font-medium">
+                        店铺修正 · 基础费率 {{ row.pricing.official_commission_percent }}%
+                      </div>
+                      <div v-else>{{ row.pricing.commission_source === 'manual' ? '本次手动' : 'rFBS 基础费率' }}</div>
+                      <details v-if="row.pricing.commission_detail" class="max-w-64 whitespace-normal break-words">
+                        <summary class="cursor-pointer">佣金依据</summary>{{ row.pricing.commission_detail }}
+                      </details>
+                      <div>收单 ¥{{ row.pricing.payment_fee_cny }} · 进口税 ¥{{ row.pricing.import_vat_cny }}</div>
                     </div>
                   </td>
                   <td class="p-3 text-xs tabular-nums">
@@ -861,6 +934,7 @@ onBeforeUnmount(() => {
                   </td>
                   <td class="p-3 text-xs tabular-nums">
                     <div>{{ row.fields.weight_g || '?' }}g · {{ row.fields.length_mm || '?' }}×{{ row.fields.width_mm || '?' }}×{{ row.fields.height_mm || '?' }}mm</div>
+                    <div v-if="row.pricing?.billable_weight_g" class="muted mt-1">GLS 计费重 {{ row.pricing.billable_weight_g }} g</div>
                     <p class="muted mt-1">{{ row.fields.main_image ? '已取得主图地址' : '缺少主图' }}</p>
                   </td>
                 </template>
@@ -899,7 +973,7 @@ onBeforeUnmount(() => {
         <button v-if="step === 1" type="button" class="btn btn-outline" :disabled="busy" @click="step = 0; error = ''">上一步</button>
         <span v-else class="muted text-sm">加速评价收集：关闭</span>
         <button v-if="step === 0" type="button" class="btn btn-primary" :disabled="busy || !preview" @click="step = 1; error = ''">下一步：检查商品</button>
-        <button v-else-if="step === 1" type="button" class="btn btn-primary" :disabled="busy || !preview || !!preview.summary.missing" @click="generate">{{ busy ? '生成中…' : `生成 ${listingIds.length} 个 SKU 文件` }}</button>
+        <button v-else-if="step === 1" type="button" class="btn btn-primary" :disabled="busy || !preview || !!preview.summary.missing || pricingDirty" @click="generate">{{ busy ? '生成中…' : `生成 ${listingIds.length} 个 SKU 文件` }}</button>
         <button v-else type="button" class="btn btn-outline" @click="emit('close')">完成</button>
       </footer>
     </div>
@@ -929,7 +1003,12 @@ onBeforeUnmount(() => {
         <span>采购成本：{{ editing.pricing.cost_cny ? `¥${editing.pricing.cost_cny}` : '待补充' }}</span>
         <span>原 Yandex 价：{{ editing.pricing.source_price_cny ? `¥${editing.pricing.source_price_cny}` : '—' }}</span>
         <span>国内/包材/其他：¥{{ editing.pricing.domestic_freight_cny }} / ¥{{ editing.pricing.packaging_cost_cny }} / ¥{{ editing.pricing.other_cost_cny }}</span>
-        <span>OGL 运费：{{ editing.pricing.shipping_cny ? `¥${editing.pricing.shipping_cny}（${editing.pricing.ogl_group}）` : '—' }}</span>
+        <span>最低保本价：{{ editing.pricing.break_even_cny ? '¥' + editing.pricing.break_even_cny : '—' }}</span>
+        <span>进口增值税：{{ editing.pricing.import_vat_cny ? '¥' + editing.pricing.import_vat_cny : '—' }}</span>
+        <span v-if="editing.pricing.billable_weight_g">
+          计费重 {{ editing.pricing.billable_weight_g }} g · {{ editing.pricing.volume_weight_g === '0' ? '不计抛' : '体积重 ' + editing.pricing.volume_weight_g + ' g' }}
+        </span>
+        <span>GLS 运费：{{ editing.pricing.shipping_cny ? `¥${editing.pricing.shipping_cny}（${editing.pricing.ogl_group}）` : '—' }}</span>
         <span>电子服务费：{{ editing.pricing.electronic_fee_cny ? `¥${editing.pricing.electronic_fee_cny}` : '—' }}</span>
         <span>Ozon 佣金：{{ editing.pricing.commission_cny ? `${editing.pricing.commission_percent}%（¥${editing.pricing.commission_cny}）` : '—' }}</span>
         <span>支付/其他/退货：{{ editing.pricing.payment_fee_cny ? `¥${editing.pricing.payment_fee_cny} / ¥${editing.pricing.other_fee_cny} / ¥${editing.pricing.return_loss_cny}` : '—' }}</span>

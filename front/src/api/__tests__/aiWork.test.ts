@@ -41,6 +41,8 @@ describe('AI Work 只读 API', () => {
   })
 
   it('事件订阅 URL 携带已应用 history version 游标', () => {
+    expect(aiWorkApi.conversationEventsUrl('abc', 2, true)).toContain('?after_history_version=2&after_run_active=1')
+    expect(aiWorkApi.conversationEventsUrl('abc', 2, false)).toContain('?after_history_version=2&after_run_active=0')
     expect(aiWorkApi.conversationEventsUrl('conversation_global_chat_abc', 7)).toBe(
       '/api/v1/ai-work/conversations/conversation_global_chat_abc/events'
       + '?after_history_version=7',

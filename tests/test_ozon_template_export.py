@@ -617,12 +617,14 @@ def test_recalculate_missing_local_cost_overrides_non_cny_and_fingerprint(export
     assert p_manual["rows"][0]["pricing"]["status"] == "manual"
     assert Decimal(p_manual["rows"][0]["pricing"]["profit_cny"]) > 0
 
-    # 仅传手动售价（无成本）→ 允许导出，附带提示警告。
+    # 重算时仅填售价仍缺成本，不能把未核算的结果作为已核价文件导出。
     only_price = {**base_req, "overrides": {"listing-1": {"price": "35.00"}}}
     p_only = service.preview(only_price)
-    assert p_only["summary"]["missing"] == 0
+    assert p_only["summary"]["missing"] == 1
     assert p_only["rows"][0]["fields"]["price"] == "35"
-    assert any("手动价格" in w for w in p_only["rows"][0]["warnings"])
+    assert any("手动价格" in w for w in p_only["rows"][0]["errors"])
+    with pytest.raises(ValueError, match="必填资料"):
+        service.download({**only_price, "preview_fingerprint": p_only["preview_fingerprint"]})
 
 
 @pytest.mark.parametrize("pricing", [
@@ -630,6 +632,10 @@ def test_recalculate_missing_local_cost_overrides_non_cny_and_fingerprint(export
     {"mode": "recalculate", "target_margin_percent": "100"},
     {"mode": "recalculate", "commission_percent": "100"},
     {"mode": "recalculate", "rub_cny_rate": "0"},
+    {"mode": "recalculate", "commission_percent": "9", "commission_bands_percent": ["12", "9", "14"]},
+    {"mode": "recalculate", "commission_bands_percent": ["9", "100", "9"]},
+    {"mode": "recalculate", "commission_bands_percent": ["9", "", "9"]},
+    {"mode": "recalculate", "commission_bands_percent": ["9", "9"]},
 ])
 def test_recalculate_rejects_invalid_pricing_parameters(exporter, pricing):
     service, body = exporter
@@ -926,3 +932,113 @@ def test_ai_fill_groups_skus_validates_dictionary_and_blocks_non_ai_columns(expo
     }
     # 非 AI 属性（HS 编码 J、简介 AD）及规则已填属性（颜色 T）均未被写入
     assert not ({"J", "AD", "T"} & set(row0["template_fields"]))
+
+
+@pytest.mark.parametrize("original,cost,grams,shipping,profit,target,with_vat", [
+    ("335", "20.08", 3100, "85.66", "181.56", "155.13", "206.02"),
+    ("309", "18.24", 2800, "80.74", "165.44", "128.65", "193.72"),
+    ("367", "21.91", 3500, "92.22", "201.33", "166.62", "221.28"),
+    ("417", "27.54", 4000, "100.42", "231.50", "185.57", "246.44"),
+    ("376", "23.75", 3600, "93.86", "205.77", "171.39", "227.61"),
+    ("465", "41.72", 4300, "105.34", "254.64", "211.73", "281.19"),
+    ("567", "44.02", 5600, "126.66", "320.78", "244.09", "324.16"),
+])
+def test_ozon_cart_reprice_from_snapshot_and_hand_checked_rates(exporter, original, cost, grams, shipping, profit, target, with_vat):
+    """用固定 9% 情景复算七款手推车，保本、目标、含税价各自重新选档。"""
+    from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
+
+    service, body = exporter
+    listing = service.store.get("listing-0")
+    listing.prices[0].amount = original
+    listing.snapshot["offer"]["weightDimensions"] = {"length": 60, "width": 31, "height": 12, "weight": grams / 1000}
+    service.store.save(listing)
+    service.pricing_engine = OzonExportPricingEngine(ogl_snapshot_loader=_bundled_ogl_snapshot)
+    pricing = {"mode": "recalculate", "target_margin_percent": "15", "commission_percent": "9",
+               "vat_mode": "excluded", "domestic_freight_cny": "5", "packaging_cost_cny": "2.5", "rub_cny_rate": "12.37"}
+    req = {**body, "listing_ids": ["listing-0"], "pricing": pricing, "overrides": {"listing-0": {"cost_cny": cost}}}
+    manual = service.preview({**req, "overrides": {"listing-0": {"cost_cny": cost, "price": original}}})
+    receipt = manual["rows"][0]["pricing"]
+    assert manual["pricing"]["default_payment_fee_percent"] == "1"
+    assert receipt["shipping_cny"] == shipping and receipt["profit_cny"] == profit
+    assert receipt["volume_weight_g"] == "1860" and receipt["billable_weight_g"] == str(grams)
+    result = service.preview(req)
+    row = result["rows"][0]
+    assert not row["errors"]
+    assert row["fields"]["price"] == target and row["pricing"]["source_price_cny"] == original
+    assert row["pricing"]["break_even_cny"] == receipt["break_even_cny"]
+    if original == "309":
+        assert row["pricing"]["ogl_group"] == "Budget" and row["pricing"]["shipping_cny"] == "68.17"
+    tax_req = {**req, "pricing": {**pricing, "vat_mode": "ru_22"}}
+    tax = service.preview(tax_req)
+    assert tax["pricing"]["import_vat_percent"] == "22"
+    assert tax["rows"][0]["fields"]["price"] == with_vat
+    if original == "335":
+        assert row["pricing"]["break_even_cny"] == "114.40"
+        assert any("跨佣金档" in warning for warning in row["warnings"])
+        assert tax["rows"][0]["pricing"]["import_vat_cny"] == "37.15"
+        with pytest.raises(OnlineConflict):
+            service.download({**tax_req, "preview_fingerprint": result["preview_fingerprint"]})
+        data = service.download({**tax_req, "preview_fingerprint": tax["preview_fingerprint"]})
+        assert read_cells(base64.b64decode(data["file_base64"]))[0]["D5"] == with_vat
+        assert service.store.get("listing-0").prices[0].amount == original
+
+
+def test_ozon_export_seller_bands_reprice_break_even_and_manual_boundaries(exporter):
+    from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
+
+    service, body = exporter
+    service.pricing_engine = OzonExportPricingEngine(ogl_snapshot_loader=_bundled_ogl_snapshot)
+    pricing = {"mode": "recalculate", "target_margin_percent": "15", "commission_bands_percent": ["12", "9", "14"],
+               "vat_mode": "excluded", "domestic_freight_cny": "5", "packaging_cost_cny": "2.5", "rub_cny_rate": "12.5"}
+    changes = {"cost_cny": "20.08", "weight_g": "3100"}
+    req = {**body, "listing_ids": ["listing-0"], "pricing": pricing, "overrides": {"listing-0": changes}}
+    result = service.preview(req)
+    row = result["rows"][0]
+    assert not row["errors"]
+    assert row["fields"]["price"] == "155.13"
+    assert row["pricing"]["commission_percent"] == "9.00"
+    assert row["pricing"]["break_even_cny"] == "118.44"
+    assert row["pricing"]["commission_band_rub"] == "1500.01–5000"
+    assert not any("跨佣金档" in warning for warning in row["warnings"])
+    for price, expected in [("120", "12.00"), ("120.01", "9.00"), ("400", "9.00"), ("400.01", "14.00")]:
+        manual = service.preview({**req, "overrides": {"listing-0": {**changes, "price": price}}})
+        assert manual["rows"][0]["pricing"]["commission_percent"] == expected
+    no_fee = service.preview({**req, "pricing": {**pricing, "payment_fee_percent": "0"}})
+    assert no_fee["rows"][0]["pricing"]["payment_fee_cny"] == "0.00"
+
+
+def test_ozon_export_vat_auto_date_and_template_defaults():
+    from datetime import date
+    from erp_web.services.ozon_export_pricing import _extract_pricing_defaults, _import_vat_percent
+
+    assert _import_vat_percent("auto", date(2026, 12, 31)) == 0
+    assert _import_vat_percent("auto", date(2027, 1, 1)) == 22
+    assert _import_vat_percent("excluded", date(2027, 1, 1)) == 0
+    cfg = {"pricing_templates": {"default_template_id": "a", "items": [
+        {"id": "a", "parameters": {"targets": {"ozon:global": {"payment_fee_percent": 0}}}},
+    ]}}
+    assert _extract_pricing_defaults(cfg).payment_fee_percent == 0
+
+
+def test_ozon_export_matches_unique_master_sku_but_never_foreign_or_ambiguous(exporter):
+    from erp_web.services.ozon_export_pricing import OzonExportPricingEngine
+
+    service, body = exporter
+    sku = {"id": "s", "master_sku": "SELL-0", "cost_cny": "20.08", "package_estimates": {"weight_kg": {"high": 4.5}}}
+    sku_row = {"sku_id": "s", "sku": "SELL-0", "selected": True}
+    draft = {"product_id": "p1", "sku_items": [sku_row]}
+    records = [{"platforms": ["yandex"], "raw": draft}]
+    db = SimpleNamespace(iter_draft_records=lambda scope: records, load_product_model=lambda pid: {"sku_items": [sku]})
+    service.pricing_engine = OzonExportPricingEngine(db=db, ogl_snapshot_loader=_bundled_ogl_snapshot)
+    req = {**body, "listing_ids": ["listing-0"],
+           "pricing": {"mode": "recalculate", "rub_cny_rate": "12", "commission_percent": "9", "vat_mode": "excluded"}}
+    row = service.preview(req)["rows"][0]
+    assert row["pricing"]["cost_source"] == "sku" and row["pricing"]["cost_cny"] == "20.08"
+    assert row["pricing"]["billable_weight_g"] == "181"
+    assert any("包装待核定" in w for w in row["warnings"])
+    sku_row["publications"] = {"yandex:global": {"result": {"business_id": "other", "campaign_id": "other", "offer_id": "SELL-0"}}}
+    assert service.preview(req)["rows"][0]["pricing"]["cost_source"] == "missing"
+    sku_row.pop("publications")
+    records.append({"platforms": ["yandex"], "raw": {**draft, "product_id": "p2"}})
+    ambiguous = service.preview(req)["rows"][0]
+    assert not ambiguous["fields"]["price"] and "冲突" in ambiguous["pricing"]["error"]

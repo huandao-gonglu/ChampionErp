@@ -64,6 +64,33 @@ def test_checked_drafts_reach_model_and_keep_system_instructions_stable(tmp_path
     assert ui.call_store.selected_drafts(CONVERSATION) == ()
 
 
+@pytest.mark.parametrize("with_page", [False, True])
+def test_long_explicit_draft_selection_reaches_model_once_without_expanding_user_text(tmp_path, with_page):
+    prompts = []
+
+    async def model(messages, info):
+        prompts.append(_user_prompt_texts(messages))
+        yield "已收到清单"
+
+    ui = service(tmp_path, FunctionModel(stream_function=model))
+    ids = [f"draft_{i:032x}" for i in range(1000)]
+    assert len("、".join(ids)) > 32000
+    page = {"page_context": {"page": "drafts", "selected_draft_ids": ids}} if with_page else {}
+    for index, text in enumerate(("准备所选草稿", "继续")):
+        run = ui.prepare_run(body(text, f"u{index}", target_draft_ids=ids, **page))
+        asyncio.run(run.stream(lambda _: None))
+    for did in ids:
+        assert prompts[0][0].count(did) == 1
+    assert prompts[1][0] == prompts[0][0]
+    if not with_page:
+        assert ids[0] not in prompts[1][-1]
+        assert "页面背景" not in prompts[0][0]
+    assert ui.call_store.selected_drafts(CONVERSATION) == tuple(ids)
+    original = ui.dump_ui_messages(CONVERSATION)["messages"][0]
+    assert original["parts"][0]["text"] == "准备所选草稿"
+    assert original["metadata"]["target_draft_ids"] == ids
+
+
 def test_online_listing_context_is_not_a_local_product_or_draft():
     from erp_web.schemas.ai_page_context import page_context_instructions
     text = page_context_instructions({"page": "onlineProducts", "platform": "yandex", "listing_id": "online-123"})

@@ -1,15 +1,15 @@
-import { computed, onScopeDispose, ref, shallowRef, nextTick, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef, nextTick, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { Chat } from '@ai-sdk/vue'
 import { DefaultChatTransport } from 'ai'
 import { accountFetch, businessStorageKey } from '@/utils/accountTransport'
 import { useChatImages } from '@/composables/useChatImages'
-import type { FileUIPart, UIMessage } from 'ai'
+import type { UIMessage } from 'ai'
 import { AI_CHAT_RUNS_PATH, cancelChatRun, updateQueuedMessage, conversationEventsUrl, fetchConversationTitle, fetchUiMessages, forkChatConversation, resolveDesktopToolCalls } from '@/api/aiWork'
 import { apiClient } from '@/api/client'
 import { matchChatCommand } from '@/services/chatCommands'
 import type { ChatCommandContext } from '@/services/chatCommands'
-import { GLOBAL_CHAT_CONVERSATION_PREFIX } from '@/types/aiWork'
+import { GLOBAL_CHAT_CONVERSATION_PREFIX, MAX_CHAT_DRAFT_IDS } from '@/types/aiWork'
 import type { AiWorkUiMessagesResponse, CodeProgressSnapshot, ContextUsageSnapshot, LiveImageBatchHint, ManualAiAction, PendingToolCall } from '@/types/aiWork'
 import { useAiPageContextStore } from './aiPageContext'
 import { useAiChatPreferencesStore } from './aiChatPreferences'
@@ -57,6 +57,12 @@ export const useAiChatStore = defineStore('aiChat', () => {
   const forking = ref(false)
   const localTurnStartedAt = ref('')
   const runActive = ref(false)
+  const reconnecting = ref(false)
+  const failedBeforeStream = new WeakSet<Error>()
+  const failedSend = shallowRef<{ id: string; scope: string; draft: DesktopChatState; error: AiChatError }>()
+  const parallelStreams = shallowReactive(new Map<string, Chat<UIMessage>>())
+  const parallelInputIds = new WeakMap<Chat<UIMessage>, string>()
+  const liveAnswers = shallowReactive(new Map<string, { message: UIMessage; assistantId: string; offset: number }>())
   const latestMessageId = ref<string | null>(null)
   const pendingToolCalls = ref<PendingToolCall[]>([])
   const codeProgress = ref<Record<string, CodeProgressSnapshot>>({})
@@ -101,7 +107,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
   let stopRequestVersion = 0
   const inputDrafts = new Map<string, DesktopChatState>()
   const pendingInputIds = new Set<string>()
-  const inFlightPendingKeys = new Set<string>()
+  let inFlightPendingKeys = new Set<string>()
+  const pendingSubmissions = new Map<string, Promise<void>>()
   const attemptedDesktopLaunchKeys = new Set<string>()
   let activeDesktopLaunch: { scope: string; callIds: string[]; requestId: string } | null = null
   const pendingKey = (scope: string, callId: string) => JSON.stringify([scope, callId])
@@ -119,8 +126,20 @@ export const useAiChatStore = defineStore('aiChat', () => {
   ))
   const isBusy = computed(() => status.value === 'submitted' || status.value === 'streaming')
   const isRunning = computed(() => isBusy.value || runActive.value)
-  const messages = computed<UIMessage[]>(previous => projectChatMessages(
-    chat.value?.messages ?? [], localTurnStartedAt.value, previous,
+  function displayMessages(instance: Chat<UIMessage>, previous?: UIMessage[]) {
+    const projected = projectChatMessages(instance.messages, chat.value === instance ? localTurnStartedAt.value : '', previous)
+    // SDK 续接上一条 assistant 才能匹配开头的工具回执。仅展示时按用户答复拆分新一轮。
+    const answer = liveAnswers.get(instance.id)
+    const last = projected.at(-1)
+    if (!answer || last?.role !== 'assistant' || last.id !== answer.assistantId) return projected
+    const tail = last.parts.slice(answer.offset)
+    projected.splice(-1, 1, { ...last, parts: last.parts.slice(0, answer.offset) }, answer.message)
+    if (tail.length) projected.push({ id: `answer:${answer.message.id}`, role: 'assistant', parts: tail })
+    return projected
+  }
+  const messages = computed<UIMessage[]>(previous => chat.value ? displayMessages(chat.value, previous) : [])
+  const parallelMessages = computed<Record<string, UIMessage[]>>(previous => Object.fromEntries(
+    Array.from(parallelStreams, ([scope, stream]) => [scope, displayMessages(stream, previous?.[scope])]),
   ))
   const firstLine = computed(() => {
     const opening = chat.value?.messages.find(message => message.role === 'user')
@@ -161,7 +180,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
     void readTitle(id)
   })
-  const error = computed(() => localError.value ?? chat.value?.error as AiChatError | undefined)
+  const error = computed(() => failedSend.value?.error ?? localError.value ?? chat.value?.error as AiChatError | undefined)
   const manualAction = computed(() =>
     (chat.value?.messages[0]?.metadata as { manual_ai_action?: ManualAiAction } | undefined)?.manual_ai_action)
   const awaitingAction = computed(() => manualAction.value?.state === 'running' && !historyVersion.value)
@@ -304,8 +323,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
   onScopeDispose(() => {
     clearNoticeTimer()
     disconnectEvents()
+    detachStreams()
   })
-  function connectEvents(conversationId: string, afterVersion = historyVersion.value): void {
+  function connectEvents(conversationId: string, afterVersion = historyVersion.value, afterActive = runActive.value): void {
     if (activeConversationId.value !== conversationId) return
     clearTransport()
     eventsWanted = true
@@ -316,7 +336,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
       return
     }
     pausedWhileHidden = false
-    const source = new EventSource(conversationEventsUrl(conversationId, afterVersion))
+    const source = new EventSource(conversationEventsUrl(conversationId, afterVersion, afterActive))
     eventSource = source
     source.onmessage = () => {
       if (eventSource !== source) return
@@ -345,6 +365,9 @@ export const useAiChatStore = defineStore('aiChat', () => {
     try {
       const detail = await fetchUiMessages(conversationId)
       if (requestGeneration !== generation || chat.value?.id !== conversationId) return
+      if ((detail.conversation_id && detail.conversation_id !== conversationId) || !Array.isArray(detail.messages)) {
+        throw new Error('返回的对话记录不完整或与当前选择不一致')
+      }
       if (detail.history_version < historyVersion.value) return
       // 原生流持有正在输出的消息；此时只同步等待列表，不用历史快照覆盖实时正文。
       receivedMessages.value = (detail.received_messages ?? []).filter(row => row.message_id !== directRunMessageId)
@@ -354,13 +377,21 @@ export const useAiChatStore = defineStore('aiChat', () => {
         pending_tool_calls: filterInFlightPending(reply.conversation_id, reply.pending_tool_calls),
         run_active: reply.run_active || hasInFlightPending(reply.conversation_id),
       }))
+      // 子任务断流后也保留已显示的正文，直到服务端交付终态或新的待办。
+      for (const [scope, stream] of parallelStreams) {
+        if (hasInFlightPending(scope) || stream.status === 'submitted' || stream.status === 'streaming') continue
+        const reply = parallelReplies.value.find(item => item.conversation_id === scope)
+        if (reply?.run_active && !reply.pending_tool_calls?.length && !reply.run_error) continue
+        parallelStreams.delete(scope)
+        liveAnswers.delete(scope)
+      }
       if (!pendingInputIds.size) latestMessageId.value = detail.latest_message_id ?? latestMessageId.value
       if (parallelPolling.value) {
         scheduleResync(conversationId, 1000, 0, true)
       }
       if (isBusy.value) {
         if (receivedMessages.value.length && !parallelPolling.value) {
-          connectEvents(conversationId, detail.history_version)
+          connectEvents(conversationId, detail.history_version, !!detail.run_active)
           if (typeof EventSource === 'undefined') scheduleResync(conversationId, 2000)
         }
         return
@@ -376,7 +407,15 @@ export const useAiChatStore = defineStore('aiChat', () => {
         rememberConversation(conversationId)
         conversationListVersion.value++
       }
-      chat.value.messages = detail.messages
+      // 断流时最新正文仍可能只存在于 SDK。等待当前运行结束，或服务端明确进入待办。
+      if (!detail.run_active || pendingToolCalls.value.length || detail.run_error) reconnecting.value = false
+      if (!reconnecting.value) {
+        liveAnswers.delete(conversationId)
+        chat.value.messages = detail.messages
+        localTurnStartedAt.value = ''
+        codeProgress.value = {}
+        liveImageBatches.value = {}
+      }
       historyVersion.value = detail.history_version
       const lastStrategyMsg = detail.messages
         .slice()
@@ -385,12 +424,23 @@ export const useAiChatStore = defineStore('aiChat', () => {
       if (lastStrategyMsg) {
         skuStrategy.hydrateFromHistory(conversationId, (lastStrategyMsg.metadata as Record<string, unknown>).sku_strategy)
       }
-      // 无 HTTP 状态的流错误（如断流 network error）只表示浏览器没收完输出；
-      // 后台运行独立继续，此时以服务端快照为准，真实运行失败由 run_error 表达。
-      if (chat.value.error && !(chat.value.error as AiChatError).status) chat.value.clearError()
+      // POST 没收到响应时，只有本次消息 ID 的接收证据才能消除错误。
+      const failed = failedSend.value
+      const source = failed?.scope === conversationId ? detail : detail.parallel_replies?.find(row => row.conversation_id === failed?.scope)
+      if (failed && source && (source.latest_message_id === failed.id
+        || source.received_messages?.some(row => row.message_id === failed.id)
+        || source.messages.some(row => (row.metadata as { user_message_id?: string })?.user_message_id === failed.id))) {
+        if (sameDraft(failed.draft)) {
+          input.value = ''
+          images.clear()
+        }
+        failedSend.value = undefined
+        rememberConversation(conversationId)
+      }
+      if (!failedSend.value && chat.value.error) chat.value.clearError()
       localError.value = detail.run_error ? Object.assign(new Error(detail.run_error.message), { code: detail.run_error.code }) : undefined
-      receivedNotice.value = ''
-      if (!parallelPolling.value) connectEvents(conversationId)
+      receivedNotice.value = reconnecting.value ? '连接已中断，正在同步后台回复…' : ''
+      if (!parallelPolling.value) connectEvents(conversationId, detail.history_version, !!detail.run_active)
       if (!parallelPolling.value && (watchingActionJob.value || hasExternalPending.value || (runActive.value && typeof EventSource === 'undefined'))) scheduleResync(conversationId, 2000)
     } catch (cause) {
       if (requestGeneration !== generation || activeConversationId.value !== conversationId) return
@@ -423,7 +473,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     failure.status = response.status
     throw failure
   }
-  function createChat(conversationId: string, initial: UIMessage[]): Chat<UIMessage> {
+  function createChat(conversationId: string, initial: UIMessage[], onFirstStream?: (stream: Chat<UIMessage>) => void): Chat<UIMessage> {
     let streamOpened = false
     let lastError: unknown
     async function transportFetch(url: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -431,20 +481,22 @@ export const useAiChatStore = defineStore('aiChat', () => {
       lastError = undefined
       const response = await chatFetch(url, init)
       streamOpened = true
+      onFirstStream?.(instance)
+      onFirstStream = undefined
       return response
     }
-    const instance = new Chat<UIMessage>({
+    const instance: Chat<UIMessage> = new Chat<UIMessage>({
       id: conversationId, messages: initial,
       transport: new DefaultChatTransport({
         api: AI_CHAT_RUNS_PATH, credentials: 'same-origin', fetch: transportFetch,
         prepareSendMessagesRequest: async ({ id, messages: all, trigger, body }) => {
           const latest = all.at(-1)
-          if (latest?.role === 'user' && activeConversationId.value === id) latestMessageId.value = latest.id
+          if (body?.messages) return { body: { id, trigger, ...body } }
           return { body: { id, trigger, queue_if_busy: true, messages: latest ? [latest] : [], ...body } }
         },
       }),
       onData: (part) => {
-        if (activeConversationId.value !== conversationId || !part) return
+        if (chat.value !== instance || !part) return
         if (part.type === 'data-context-usage') {
           const payload = part.data as Partial<ContextUsageSnapshot> | undefined
           if (!payload || typeof payload.used_tokens !== 'number') return
@@ -494,40 +546,62 @@ export const useAiChatStore = defineStore('aiChat', () => {
           },
         }
       },
-      onFinish: ({ isDisconnect }) => {
+      onFinish: ({ message, isDisconnect, isError, isAbort, finishReason }) => {
         const streamError = lastError
         const opened = streamOpened
         streamOpened = false
         lastError = undefined
         const code = (streamError as AiChatError | undefined)?.code
         const accepted = code === 'AI_CHAT_INPUT_ACCEPTED' || code === AI_CHAT_TURN_ALREADY_ACCEPTED
-        const disconnected = opened && (isDisconnect || isStreamDisconnectError(streamError))
+        // 某些代理会直接结束响应，SDK 不会报网络错误，但仍有未闭合的文本或工具输入。
+        const incomplete = !isError && !isAbort && !finishReason && message.parts.some(part =>
+          'state' in part && (part.state === 'streaming' || part.state === 'input-streaming'))
+        const disconnected = opened && (incomplete || isDisconnect || isStreamDisconnectError(streamError))
         if (accepted || disconnected) {
           // 流已建立后断连（如 network error / Load failed）只表示浏览器没收完输出，
           // 后台运行独立继续；立即清除流错误并回落至单次服务端重同步，避免对话框上方闪现或残留报错。
           instance.clearError()
-          if (disconnected && activeConversationId.value === conversationId && !stopping.value) {
-            runActive.value = true
-          }
         }
-        if (activeConversationId.value === conversationId) {
+        if (isError && !opened && !accepted && instance.error) {
+          failedBeforeStream.add(instance.error)
+          return
+        }
+        if (chat.value !== instance || isAbort || stopping.value) return
+        if (disconnected) {
+          runActive.value = true
+          reconnecting.value = true
+          receivedNotice.value = '连接已中断，正在同步后台回复…'
+        } else {
           codeProgress.value = {}
           liveImageBatches.value = {}
         }
-        if (!stopping.value) void nextTick().then(() => resyncFromServer(conversationId))
+        // 审批和问答由提交入口在移除在途标记后同步一次。
+        if (!hasInFlightPending(conversationId)) void nextTick().then(() => {
+          if (chat.value === instance && !stopping.value) return resyncFromServer(conversationId)
+        })
       },
       onError: (cause) => {
         lastError = cause
-        const code = (cause as AiChatError).code
-        if (code === 'AI_CHAT_INPUT_ACCEPTED' || code === AI_CHAT_TURN_ALREADY_ACCEPTED) return
-        if (streamOpened && isStreamDisconnectError(cause)) return
-        if (stopping.value) connectEvents(conversationId)
       },
     })
     return instance
   }
+  function detachStreams() {
+    const previous = chat.value
+    chat.value = null
+    void previous?.stop()
+    for (const stream of parallelStreams.values()) void stream.stop()
+    parallelStreams.clear()
+    liveAnswers.clear()
+    pendingSubmissions.clear()
+    inFlightPendingKeys = new Set()
+    pendingInputIds.clear()
+    failedSend.value = undefined
+    reconnecting.value = false
+  }
   function startConversation(keepSelection = false): string {
     finishRestore()
+    detachStreams()
     images.clear()
     // 未发送的空白对话不在服务端存在；刷新后继续保持空白，不恢复上一段。
     if (!keepSelection) rememberConversation(null)
@@ -592,41 +666,71 @@ export const useAiChatStore = defineStore('aiChat', () => {
     }
     void resyncFromServer(id)
   }
-  async function queueMessage(text: string, files: FileUIPart[], targetId?: string): Promise<void> {
+  async function queueMessage(message: UIMessage, text: string, targetId?: string): Promise<void> {
     const currentId = activeConversationId.value
+    if (!currentId) return
     const id = targetId ?? currentId
-    if (!id) return
-    const messageId = crypto.randomUUID()
+    const messageId = message.id
+    const originalId = latestMessageId.value
     if (id === currentId) latestMessageId.value = messageId
     const requestVersion = stopRequestVersion
     pendingInputIds.add(messageId)
-    let response: Response
-    const selectedStrategy = skuStrategy.payloadFor(id)
+    // 请求到达时上一轮可能刚好结束。202 只更新队列，200 则交给本次请求的 SDK 实例继续显示。
+    let opened = false
+    const candidate = createChat(id, [], stream => {
+      opened = true
+      if (requestVersion !== stopRequestVersion || stopping.value) {
+        void stream.stop()
+        return
+      }
+      const main = id === currentId
+      const previous = main ? chat.value : parallelStreams.get(id)
+      const history = previous ? displayMessages(previous) : parallelReplies.value.find(item => item.conversation_id === id)?.messages ?? []
+      stream.messages = [...history.filter(row => row.id !== messageId
+        && (row.metadata as { user_message_id?: string })?.user_message_id !== messageId), message]
+      liveAnswers.delete(id)
+      void previous?.stop()
+      if (main) {
+        generation++
+        disconnectEvents()
+        directRunMessageId = messageId
+        receivedMessages.value = receivedMessages.value.filter(row => row.message_id !== messageId)
+        localTurnStartedAt.value = new Date().toISOString()
+        reconnecting.value = false
+        chat.value = stream
+      } else {
+        parallelInputIds.set(stream, messageId)
+        parallelStreams.set(id, stream)
+      }
+    })
     try {
-      response = await accountFetch(AI_CHAT_RUNS_PATH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        id, queue_if_busy: true, trigger: 'submit-message', messages: [{ id: messageId, role: 'user', parts: [{ type: 'text', text }, ...files] }],
-        target_draft_ids: targetDraftIds.value,
-        page_context: pageContext.snapshot(),
-        ...(selectedStrategy ? { sku_strategy: selectedStrategy } : {}),
-      }) })
-    } catch (cause) {
-      if (requestVersion !== stopRequestVersion) return
-      throw cause
+      await candidate.sendMessage(message, { body: userMessageBody(id) })
     } finally {
       pendingInputIds.delete(messageId)
     }
-    if (requestVersion !== stopRequestVersion || stopping.value) { await response.body?.cancel(); return }
-    if (!response.ok) throw new Error((await response.json()).error ?? '消息未能提交')
-    if (!currentId || activeConversationId.value !== currentId) { await response.body?.cancel(); return }
-    if (response.status === 202 && id === currentId) {
-      if (!receivedMessages.value.some(row => row.message_id === messageId)) {
-        receivedMessages.value.push({ message_id: messageId, text })
-      }
-    } else if (id === currentId) {
-      directRunMessageId = messageId
+    if (requestVersion !== stopRequestVersion || stopping.value) return
+    if (opened && id === currentId) return // 主会话由 onFinish 同步。
+    if (!opened && candidate.error) {
+      if (id === currentId && latestMessageId.value === messageId) latestMessageId.value = originalId
+      throw candidate.error
     }
-    await response.body?.cancel()
-    if (requestVersion === stopRequestVersion) await resyncFromServer(currentId, 0, true)
+    if (id === currentId && !receivedMessages.value.some(row => row.message_id === messageId)) {
+      receivedMessages.value.push({ message_id: messageId, text })
+    }
+    await resyncFromServer(currentId, 0, true)
+  }
+  function userMessageBody(id: string) {
+    const selectedStrategy = skuStrategy.payloadFor(id)
+    return {
+      target_draft_ids: [...targetDraftIds.value],
+      page_context: pageContext.snapshot(),
+      ...(selectedStrategy ? { sku_strategy: selectedStrategy } : {}),
+    }
+  }
+  function sameDraft(draft: DesktopChatState): boolean {
+    return input.value === draft.text && !images.reading.value
+      && draft.attachments.length === images.attachments.value.length
+      && draft.attachments.every((item, i) => item === images.attachments.value[i])
   }
   function submitMessage(rawText: string, options: { startNew?: boolean } = {}): boolean {
     const startNew = options.startNew === true
@@ -651,7 +755,16 @@ export const useAiChatStore = defineStore('aiChat', () => {
     })) return false
     if (startNew || !chat.value) startConversation()
     const sendingConversationId = activeConversationId.value
-    if (sendingConversationId) skuStrategy.promoteNewToConversation(sendingConversationId)
+    if (!sendingConversationId || !chat.value) return false
+    const activeReply = !isBusy.value && !runActive.value && !pendingToolCalls.value.length
+      ? parallelReplies.value.slice().reverse().find(reply => reply.run_active || reply.pending_tool_calls?.length)
+      : undefined
+    const scope = activeReply?.conversation_id ?? sendingConversationId
+    const retry = failedSend.value
+    const messageId = retry?.scope === scope && !retry.error.status && sameDraft(retry.draft) ? retry.id : crypto.randomUUID()
+    const message: UIMessage = { id: messageId, role: 'user', parts: [...files, { type: 'text', text }] }
+    failedSend.value = undefined
+    skuStrategy.promoteNewToConversation(sendingConversationId)
     rememberConversation(activeConversationId.value)
     images.clear()
     input.value = ''
@@ -659,34 +772,35 @@ export const useAiChatStore = defineStore('aiChat', () => {
     receivedNotice.value = ''
     localError.value = undefined
     const instance = chat.value
-    function restoreInput() {
+    function restoreInput(error: AiChatError) {
+      failedSend.value = { id: messageId, scope, draft: { text: rawText, attachments }, error }
       if (chat.value === instance && !input.value && !images.attachments.value.length && !images.reading.value) {
-        input.value = text
+        input.value = rawText
         images.attachments.value = attachments
       }
     }
     if (isBusy.value || runActive.value || pendingToolCalls.value.length || parallelActive.value) {
-      const activeReply = !isBusy.value && !runActive.value && !pendingToolCalls.value.length
-        ? parallelReplies.value.slice().reverse().find(reply => reply.run_active || reply.pending_tool_calls?.length)
-        : undefined
-      void queueMessage(text, files, activeReply?.conversation_id).catch(cause => {
+      void queueMessage(message, text, activeReply?.conversation_id).catch(cause => {
         if (chat.value !== instance) return
-        localError.value = cause
-        restoreInput()
+        restoreInput(cause)
+        void resyncFromServer(sendingConversationId, 0, true)
       })
     } else {
       // 作废发送前发起的历史读取，防止旧快照覆盖新一轮回复或误报排队。
       generation++
       disconnectEvents()
       localTurnStartedAt.value = new Date().toISOString()
-      const selectedStrategy = skuStrategy.payloadFor(sendingConversationId)
-      void instance?.sendMessage(files.length ? { text, files } : { text }, { body: {
-        target_draft_ids: [...targetDraftIds.value],
-        page_context: pageContext.snapshot(),
-        ...(selectedStrategy ? { sku_strategy: selectedStrategy } : {}),
-      } }).then(() => {
-        const status = (instance.error as AiChatError | undefined)?.status
-        if (files.length && status && status >= 400 && status < 500) restoreInput()
+      const originalId = latestMessageId.value
+      latestMessageId.value = messageId
+      void instance.sendMessage(message, { body: userMessageBody(sendingConversationId) }).then(() => {
+        if (chat.value !== instance || !instance.error || !failedBeforeStream.has(instance.error)
+          || instance.messages.at(-1)?.id !== messageId) return
+        instance.messages = instance.messages.slice(0, -1)
+        latestMessageId.value = originalId
+        localTurnStartedAt.value = ''
+        restoreInput(instance.error)
+        if (!historyVersion.value && !instance.messages.length) rememberConversation(null)
+        void resyncFromServer(sendingConversationId)
       })
     }
     return true
@@ -820,12 +934,17 @@ export const useAiChatStore = defineStore('aiChat', () => {
       stopping.value = false
       localError.value = cause
       receivedNotice.value = '停止请求失败，请重试'
+      reconnecting.value = true
+      connectEvents(id)
+      scheduleResync(id, 500)
     })
   }
   async function withOptimisticPendingRemoval(scope: string, callId: string, run: () => Promise<void>) {
     const root = activeConversationId.value
+    const owner = chat.value
     if (!root) throw new Error('当前对话已关闭')
     const key = pendingKey(scope, callId)
+    const pending = inFlightPendingKeys
     const isMain = scope === root
     const removedMain = isMain ? pendingToolCalls.value.find(call => call.tool_call_id === callId) : undefined
     const previousRunActive = runActive.value
@@ -848,11 +967,18 @@ export const useAiChatStore = defineStore('aiChat', () => {
       })
     }
 
+    // 同一 SDK 实例一次只能消费一条流。独立任务之间仍可同时提交。
+    const previous = pendingSubmissions.get(scope)
+    const requestVersion = stopRequestVersion
+    const submission = (async () => {
+      if (previous) await previous.catch(() => {})
+      if (chat.value === owner && requestVersion === stopRequestVersion) await run()
+    })()
+    pendingSubmissions.set(scope, submission)
     try {
-      await run()
+      await submission
     } catch (cause) {
-      inFlightPendingKeys.delete(key)
-      if (activeConversationId.value === root) {
+      if (chat.value === owner) {
         if (isMain && removedMain && !pendingToolCalls.value.some(call => call.tool_call_id === callId)) {
           pendingToolCalls.value = [...pendingToolCalls.value, removedMain]
           runActive.value = previousRunActive
@@ -867,19 +993,51 @@ export const useAiChatStore = defineStore('aiChat', () => {
       }
       throw cause
     } finally {
-      inFlightPendingKeys.delete(key)
-      if (activeConversationId.value === root) {
-        await resyncFromServer(root, 0, true)
+      if (pending === inFlightPendingKeys) {
+        if (pendingSubmissions.get(scope) === submission) pendingSubmissions.delete(scope)
+        inFlightPendingKeys.delete(key)
+        if (!stopping.value) await resyncFromServer(root, 0, true)
       }
     }
   }
   async function submitPending(scope: string, message: UIMessage, answerTo?: string, approvalToken?: string) {
-    const response = await accountFetch(AI_CHAT_RUNS_PATH, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...(approvalToken && { 'X-Approval-Token': approvalToken }) },
-      body: JSON.stringify({ id: scope, answer_to: answerTo, trigger: 'submit-message', messages: [message] }),
-    })
-    if (!response.ok) throw new Error((await response.json()).error ?? '提交失败，请重试')
-    await response.body?.cancel()
+    const main = scope === activeConversationId.value
+    const reply = parallelReplies.value.find(item => item.conversation_id === scope)
+    const instance = main ? chat.value : createChat(scope, reply?.messages ?? [])
+    if (!instance) throw new Error('当前对话已关闭')
+    const originalId = latestMessageId.value
+    if (!main) parallelStreams.set(scope, instance)
+    const last = instance.messages.at(-1)
+    if (answerTo && last?.role === 'assistant') {
+      liveAnswers.set(scope, {
+        message: { ...message, metadata: { ai_turn: { started_at: new Date().toISOString() } } },
+        assistantId: last.id, offset: last.parts.length,
+      })
+    }
+    if (main) {
+      generation++
+      disconnectEvents()
+      if (answerTo) latestMessageId.value = message.id
+    }
+    try {
+      // 仅把单项决定发给后端。SDK 保留工具所在的 assistant，直接消费该 POST 的 SSE。
+      await instance.sendMessage(undefined, {
+        headers: approvalToken ? { 'X-Approval-Token': approvalToken } : undefined,
+        body: { messages: [message], answer_to: answerTo },
+      })
+      if (instance.error && failedBeforeStream.has(instance.error)) {
+        const cause = instance.error
+        instance.clearError()
+        throw cause
+      }
+    } catch (cause) {
+      if (chat.value === instance || parallelStreams.get(scope) === instance) {
+        if (main && latestMessageId.value === message.id) latestMessageId.value = originalId
+        if (!main) parallelStreams.delete(scope)
+        liveAnswers.delete(scope)
+      }
+      throw cause
+    }
   }
   function answerQuestion(scope: string, callId: string, text: string) {
     return withOptimisticPendingRemoval(scope, callId, () => submitPending(
@@ -887,7 +1045,8 @@ export const useAiChatStore = defineStore('aiChat', () => {
     ))
   }
   async function submitApproval(scope: string, messages: UIMessage[], id: string, approved: boolean, reason?: string) {
-    const root = activeConversationId.value
+    const owner = chat.value
+    const requestVersion = stopRequestVersion
     for (const message of messages) {
       const part = message.parts.find(part => 'state' in part && part.state === 'approval-requested' && part.approval.id === id)
       if (!part || !('state' in part) || part.state !== 'approval-requested') continue
@@ -897,7 +1056,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
         const decision = new Chat<UIMessage>({ id: scope, messages: [{ ...message, parts: [part] }] })
         await decision.addToolApprovalResponse({ id, approved, reason })
         const { data } = await apiClient.get<{ approvalToken: string }>('/api/state?view=settings')
-        if (activeConversationId.value !== root) return
+        if (chat.value !== owner || stopping.value || requestVersion !== stopRequestVersion) return
         await submitPending(scope, decision.messages[0], undefined, data.approvalToken)
       })
       return
@@ -909,6 +1068,7 @@ export const useAiChatStore = defineStore('aiChat', () => {
     return submitApproval(chat.value.id, chat.value.messages, id, approved, reason)
   }
   function openConversation(detail: AiWorkUiMessagesResponse): void {
+    detachStreams()
     rememberConversation(detail.conversation_id)
     localTurnStartedAt.value = ''
     images.clear()
@@ -982,10 +1142,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
     floatingOpen.value = state.floating === true
   }
   function prepareDrafts(ids: string[], goal = '准备所选草稿，复用已有资料，完成可执行的准备工作并按草稿汇报剩余问题。'): void {
-    if (!ids.length || ids.length > 1000) return
+    if (!ids.length || ids.length > MAX_CHAT_DRAFT_IDS) return
     startConversation()
     targetDraftIds.value = [...new Set(ids)]
-    input.value = `${goal}\n目标 draft_id：${targetDraftIds.value.join('、')}。本次仅准备草稿，包含共用主图和 SKU 套图生成；手动修改过的图片先确认保留或重做，原图保留。`
+    input.value = `${goal}\n本次仅准备草稿，共 ${targetDraftIds.value.length} 份，包含共用主图和 SKU 套图生成。手动修改过的图片先确认保留或重做，原图保留。`
     floatingOpen.value = true
     sendMessage()
   }
@@ -1027,9 +1187,13 @@ export const useAiChatStore = defineStore('aiChat', () => {
   }
   async function stopParallelReply(reply: AiWorkUiMessagesResponse) {
     const id = activeConversationId.value
-    if (!id || !reply.latest_message_id) return
+    const stream = parallelStreams.get(reply.conversation_id)
+    const messageId = liveAnswers.get(reply.conversation_id)?.message.id
+      ?? (stream && parallelInputIds.get(stream)) ?? reply.latest_message_id
+    if (!id || !messageId) return
+    void stream?.stop()
     try {
-      await cancelChatRun(reply.conversation_id, reply.latest_message_id)
+      await cancelChatRun(reply.conversation_id, messageId)
       await resyncFromServer(id, 0, true)
     } catch (cause) {
       if (activeConversationId.value === id) localError.value = cause as AiChatError
@@ -1117,10 +1281,10 @@ export const useAiChatStore = defineStore('aiChat', () => {
       void cancelDesktopWait(scope, callIds, current.error || '未能启动桌面端。')
     }
   })
-  function clearError(): void { localError.value = undefined; chat.value?.clearError() }
+  function clearError(): void { failedSend.value = undefined; localError.value = undefined; chat.value?.clearError() }
   return { images, resumeOpen, openResume, activeTitle, conversationListVersion, applyConversationChange, activeConversationId, conversationLinkId, chat, input, floatingOpen, historyVersion, stopping, canStop, status, messages,
     error, isBusy, isRunning, canSend, pendingToolCalls, pendingDesktopGroups, pendingUserActionsCount, codeProgress, liveImageBatches, contextUsage, receivedNotice, receivedMessages, startConversation,
-    restoring, restoreError, restoreConversation, actOnQueue, queueAction, queueRows, parallelReplies, stopParallelReply, respondToParallelApproval,
+    restoring, restoreError, restoreConversation, actOnQueue, queueAction, queueRows, parallelReplies, parallelMessages, stopParallelReply, respondToParallelApproval,
     sendMessage, stopStreaming, respondToApproval, answerQuestion, retryDesktopLaunchForPending, cancelDesktopWait, clearError, openConversation, connectEvents, disconnectEvents,
     prepareDrafts, estimatePackageDimensions, restoreDesktopInput, refreshHistory, startManualAction, finishManualAction, forking, forkConversation,
     applyModelSwitch, applyEffortSwitch,

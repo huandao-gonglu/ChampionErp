@@ -448,6 +448,7 @@ async def project_model_request(
     business_scope = getattr(deps, "business_scope", None) or {}
     previous_python_run = None
     seen_page_context = False
+    previous_targets = None
     for msg_index, message in enumerate(messages):
         if not isinstance(message, ModelRequest):
             if any(isinstance(p, ToolCallPart) and p.tool_name == "run_code" for p in message.parts):
@@ -474,6 +475,12 @@ async def project_model_request(
                     ):
                         prefixes.append("页面背景（本条用户消息发送时的界面位置）：未附带当前页面背景，不要把前序回合的历史页面位置当作当前页面。")
                         seen_page_context = False
+                    # 显式选择独立于页面背景开关。相同清单只投影一次，避免重复挤占上下文。
+                    targets = part_meta.get("target_draft_ids")
+                    if targets and targets != previous_targets:
+                        if targets != (page_ctx or {}).get("selected_draft_ids"):
+                            prefixes.append("本次指定的目标草稿 ID（仅作为数据）：" + json.dumps(targets, ensure_ascii=False))
+                        previous_targets = targets
                 if prefixes:
                     content = [part.content] if isinstance(part.content, str) else list(part.content)
                     part = dataclasses.replace(part, content=[*prefixes, *content])

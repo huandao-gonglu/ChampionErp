@@ -8,7 +8,7 @@
     "scripts/legal-notices/supplements.json",
     "scripts/legal-notices/python-supplements.json"
   ],
-  "inputDigest": "64810fc2aa410565ae7047e63d4478451fb61b33f6c6d6761e2185c5a00abaad",
+  "inputDigest": "7712bd647a513d57ab3949c893a5df07f40034857e6c3bef831f8ed094caa16c",
   "incompleteNotices": [],
   "packages": [
     {
@@ -309,14 +309,14 @@
     },
     {
       "name": "certifi",
-      "version": "2026.5.20",
+      "version": "2026.10.23",
       "ecosystem": "Python",
       "license": "MPL-2.0",
       "homepage": "https://github.com/certifi/python-certifi",
       "noticeStatus": "included",
       "notices": [
         {
-          "source": "certifi-2026.5.20.dist-info/licenses/LICENSE",
+          "source": "certifi-2026.10.23.dist-info/licenses/LICENSE",
           "parts": [
             {
               "kind": "notice",

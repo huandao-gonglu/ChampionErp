@@ -59,15 +59,17 @@ export async function fetchConversationContextUsage(
   return response.data
 }
 
-/** 后台官方事件订阅 SSE URL；断线重连时携带已应用的 history version。 */
+/** 使用同一次历史读取的版本和运行状态，避免漏掉末次提交之后的运行结束通知。 */
 export function conversationEventsUrl(
   conversationId: string,
   afterHistoryVersion: number,
+  afterRunActive?: boolean,
 ): string {
   const encoded = encodeURIComponent(conversationId)
   return (
     `${CONVERSATIONS_PATH}/${encoded}/events`
     + `?after_history_version=${Math.max(0, Math.floor(afterHistoryVersion))}`
+    + (afterRunActive === undefined ? '' : `&after_run_active=${Number(afterRunActive)}`)
   )
 }
 

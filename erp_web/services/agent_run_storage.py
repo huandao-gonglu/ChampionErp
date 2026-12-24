@@ -262,6 +262,8 @@ class AgentRunStorage:
                     message.metadata = {"user_message_id": row["message_id"], "page_context": self.page_context}
                     if self.web_input:
                         message.metadata["web_input"] = True
+                    if orig_meta.get("target_draft_ids"):
+                        message.metadata["target_draft_ids"] = orig_meta["target_draft_ids"]
                     if applied_strategy:
                         message.metadata["sku_strategy"] = strategy
                     if answer_to:

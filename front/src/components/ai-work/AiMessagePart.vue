@@ -38,6 +38,7 @@ import { withAiConversation } from '@/services/withAiConversation'
 
 const props = withDefaults(defineProps<{
   part: AiUiPart
+  userContent?: boolean
   pendingKind?: 'approval' | 'external' | 'input' | 'desktop'
   statusOverride?: ToolDisplayStatus
   progress?: string
@@ -47,6 +48,12 @@ const props = withDefaults(defineProps<{
   active?: boolean
   variant?: 'default' | 'process'
 }>(), {
+  pendingKind: undefined,
+  statusOverride: undefined,
+  progress: undefined,
+  codeProgress: undefined,
+  writeReceipts: undefined,
+  stepElapsedSeconds: undefined,
   variant: 'default',
 })
 
@@ -304,11 +311,13 @@ const textPartText = computed(() => ((props.part as unknown as { text?: string }
 const reasoningStreaming = computed(() => (
   (props.part as unknown as { state?: string }).state === 'streaming'
 ))
-const textSegments = computed(() => splitAssistantText(
-  textPartText.value,
-  reasoningStreaming.value,
-  { treatUnclosedAsThinking: props.variant === 'process' },
-))
+const textSegments = computed(() => props.userContent
+  ? [{ kind: 'text' as const, text: textPartText.value }]
+  : splitAssistantText(
+    textPartText.value,
+    reasoningStreaming.value,
+    { treatUnclosedAsThinking: props.variant === 'process' },
+  ))
 
 const attentionMessages: Record<string, string> = {
   unknown: '尚未收到明确结果，请核对实际状态。',

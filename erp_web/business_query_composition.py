@@ -4,6 +4,7 @@ from erp_web.schemas.business_data import BundleSimulationDataParameters, Dashbo
 from erp_web.schemas.business_data import QuotaParameters, VideoProjectParameters, VideoTaskParameters
 from erp_web.services.video_projects import project_view, task_view
 from erp_web.services.video_preparation_view import draft_video_preparation
+from erp_web.schemas.ozon_template_export import OzonCommissionQuery
 from erp_web.schemas.collection import CollectionLinkQuery
 from erp_web.schemas.sku_ocr import SkuOcrQuery
 from erp_web.services.sku_ocr import product_ocr
@@ -58,6 +59,8 @@ BUSINESS_QUERIES = BusinessQueries((
                   lambda context, _: context.tariffs.detail(), 'items', permission='pricing.read', http_path='/api/shipping/tariffs'),
     BusinessQuery('yandex.warehouses', 'Yandex 核价/刊登使用的远端发布仓、运输模式与比价物流方案。默认 pricing_options 已列出全部当前配置候选，不由本地报单收货地址决定；核对当前配置无需读取历史草稿。只读缓存，不刷新远端。', NoDataParameters,
                   lambda context, _: context.yandex_logistics.detail(), 'pricing_options', permission='pricing.read', http_path='/api/yandex/warehouses'),
+    BusinessQuery('pricing.ozon_commissions', 'Ozon 导出佣金表版本、按中英俄名称检索的类型、已确认映射及目标店铺修正。只读本地表，按 category_id、type_id 和 shop 查修正。', OzonCommissionQuery,
+                  lambda context, request: context.ozon_commissions.query(request), 'items', permission='pricing.read'),
     BusinessQuery('pricing.templates', '已有核价模板、固定费用及定价配置。', NoDataParameters,
                   lambda context, _: {'ok': True, **context.config.load_app_config()['pricing_templates']}, permission='pricing.read', http_path='/api/pricing/templates'),
     BusinessQuery('draft.content', '草稿完整业务资料，可展开 pricing 参数、sku_items 及已保存核价明细；不重新核价。', DraftDataParameters,

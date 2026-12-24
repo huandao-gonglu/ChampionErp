@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import ipaddress
 import json
 import math
 import os
@@ -17,7 +18,7 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-import ipaddress
+import certifi
 
 from erp_shared.video_contracts import MAX_VIDEO_BYTES
 from erp_shared.video_edit import (
@@ -595,6 +596,16 @@ def finalize_video_file(
         return asset
 
 
+def _video_tls_context() -> ssl.SSLContext:
+    # 安装版 OpenSSL 的默认路径可能只在构建机存在。保留本机信任库，补充随包根证书。
+    context = ssl.create_default_context()
+    try:
+        context.load_verify_locations(cafile=certifi.where())
+    except OSError as exc:
+        raise ValueError("桌面端根证书文件缺失或损坏，请更新或重新安装桌面端") from exc
+    return context
+
+
 class _PinnedVideoHTTPSConnection(http.client.HTTPSConnection):
     def connect(self):
         try:
@@ -611,6 +622,9 @@ class _PinnedVideoHTTPSConnection(http.client.HTTPSConnection):
             raise ValueError("源视频服务器连接失败，请检查网络后重试") from exc
         try:
             self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except ssl.SSLCertVerificationError as exc:
+            sock.close()
+            raise ValueError("源视频服务器证书验证失败，请检查系统时间、网络代理和桌面端版本") from exc
         except (ssl.SSLError, OSError) as exc:
             sock.close()
             raise ValueError("源视频服务器 TLS 握手失败，请检查网络后重试") from exc
@@ -637,6 +651,7 @@ def download_source_video(url: str, dest_path: Path, *, max_bytes: int = MAX_VID
     """安全流式下载公网 MP4 源视频到本地文件，防 SSRF 且限制体积与重定向次数。"""
     current_url = _validate_video_download_url(url)
     deadline = time.monotonic() + timeout
+    context = _video_tls_context()
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.5",
@@ -651,7 +666,7 @@ def download_source_video(url: str, dest_path: Path, *, max_bytes: int = MAX_VID
             parsed.hostname,
             parsed.port or 443,
             timeout=remaining,
-            context=ssl.create_default_context(),
+            context=context,
         )
         try:
             target = parsed.path or "/"

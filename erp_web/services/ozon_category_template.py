@@ -194,6 +194,7 @@ class OzonCategoryTemplate:
         raw_types = attributes.get("8229", {}).get("LookupData", {}).get("Values", {})
         self.type_ids: dict[str, str] = {}
         type_options: list[str] = []
+        ambiguous_types: set[str] = set()
         if isinstance(raw_types, dict):
             for raw_key, item in raw_types.items():
                 if not isinstance(item, dict):
@@ -204,8 +205,13 @@ class OzonCategoryTemplate:
                 type_options.append(value)
                 raw_id = item.get("ID")
                 type_id = str(raw_id if raw_id not in (None, "") else raw_key).strip()
-                if type_id and value not in self.type_ids:
-                    self.type_ids[value] = type_id
+                if type_id and value not in ambiguous_types:
+                    if value in self.type_ids and self.type_ids[value] != type_id:
+                        # 同名不同 ID 时不把第一条当作确定的佣金映射。
+                        ambiguous_types.add(value)
+                        del self.type_ids[value]
+                    else:
+                        self.type_ids[value] = type_id
         self.type_options = list(dict.fromkeys(type_options))
         type_col = self.field_columns.get("type")
         default = cells.get(f"{type_col}{self.first_row}", "").strip()
@@ -361,6 +367,7 @@ class OzonCategoryTemplate:
         return {
             "category": self.category,
             "category_id": self.category_id,
+            "type_ids": self.type_ids,
             "currency": self.currency,
             "required_fields": list(self.required_fields.values()),
             "extra_fields": self.extra_fields,

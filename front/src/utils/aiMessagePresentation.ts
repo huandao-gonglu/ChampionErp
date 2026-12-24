@@ -11,11 +11,10 @@ export interface MessageGroup {
   timing?: AiTurnTiming
   manualAction?: ManualAiAction
   writeReceipts?: BusinessWriteReceipt[]
-  skuStrategy?: { mode: string; template_version: string; custom_note?: string }
 }
 
 /** 仅派生展示分组，不改写 SDK 消息；用户补充消息始终构成新的边界。 */
-export function groupAiMessages(messages: UIMessage[]): MessageGroup[] {
+export function groupAiMessages(messages: UIMessage[], prior: MessageGroup[] = []): MessageGroup[] {
   const groups: MessageGroup[] = []
   let boundaryId = ''
   let timing: AiTurnTiming | undefined
@@ -25,7 +24,6 @@ export function groupAiMessages(messages: UIMessage[]): MessageGroup[] {
       ai_turn?: AiTurnTiming
       manual_ai_action?: ManualAiAction
       business_write_receipts?: BusinessWriteReceipt[]
-      sku_strategy?: { mode: string; template_version: string; custom_note?: string }
     } | undefined
     const receipts = Array.isArray(metadata?.business_write_receipts) ? metadata.business_write_receipts : []
     if (message.role === 'user') timing = metadata?.ai_turn
@@ -44,11 +42,22 @@ export function groupAiMessages(messages: UIMessage[]): MessageGroup[] {
         messageId: message.id,
         timing,
         manualAction: metadata?.manual_ai_action,
-        ...(metadata?.sku_strategy && typeof metadata.sku_strategy === 'object' ? { skuStrategy: metadata.sku_strategy } : {}),
         ...(receipts.length ? { writeReceipts: [...receipts] } : {}),
       })
     }
     if (message.role !== 'assistant') boundaryId = message.id
+  }
+  // 同一轮可以由多条原生响应合并。只复用未变的展示数组，保留新的分支 ID、计时和审批状态。
+  for (const [index, group] of groups.entries()) {
+    const old = prior[index]
+    if (old?.id !== group.id || group.role !== 'assistant') continue
+    if (group.parts.length === old.parts.length && group.parts.every((part, i) => part === old.parts[i])) {
+      group.parts = old.parts
+    }
+    if (group.writeReceipts && group.writeReceipts.length === old.writeReceipts?.length
+      && group.writeReceipts.every((item, i) => item === old.writeReceipts![i])) {
+      group.writeReceipts = old.writeReceipts
+    }
   }
   return groups
 }

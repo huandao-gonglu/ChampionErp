@@ -119,6 +119,91 @@ describe('当前对话待办', () => {
   })
   afterEach(() => { useAiChatStore().disconnectEvents(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+  it.each(['input', 'approval', 'parallel'] as const)('待办 %s 复用工具上下文消费增量，结束后才读取完整历史', async kind => {
+    const store = useAiChatStore()
+    const id = store.startConversation()
+    const approval = kind === 'approval'
+    const tool = approval ? 'publish' : 'request_user_input'
+    const target: AiWorkUiMessagesResponse = {
+      ok: true, conversation_id: kind === 'parallel' ? 'child' : id, history_version: 2,
+      created_at: '', updated_at: '', latest_message_id: 'q1',
+      messages: [
+        { id: 'q1', role: 'user', parts: [{ type: 'text', text: '准备草稿' }] },
+        { id: 'pending', role: 'assistant', parts: [{
+          type: `tool-${tool}` as const, toolCallId: 'c1', input: {},
+          ...(approval ? { state: 'approval-requested' as const, approval: { id: 'c1' } } : { state: 'input-available' as const }),
+        }] },
+      ],
+      pending_tool_calls: [{ kind: approval ? 'approval' : 'input', tool_call_id: 'c1', tool_name: tool, summary: '待处理' }],
+    }
+    store.openConversation(kind === 'parallel'
+      ? { ...target, conversation_id: id, pending_tool_calls: [], messages: [], parallel_replies: [target] }
+      : target)
+    vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { approvalToken: 'token' } })
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { stream = c } })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { headers: { 'x-vercel-ai-ui-message-stream': 'v1' } })))
+    store.input = '保留草稿'
+    const pending = approval ? store.respondToApproval('c1', true) : store.answerQuestion(target.conversation_id, 'c1', '蓝色')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    const request = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body))
+    expect(request.messages).toHaveLength(1)
+    expect(request.id).toBe(target.conversation_id)
+    expect(request.queue_if_busy).toBeUndefined()
+    stream.enqueue(encodedChunk({ type: 'start' }))
+    stream.enqueue(encodedChunk({ type: 'tool-output-available', toolCallId: 'c1', output: { ok: true } }))
+    stream.enqueue(encodedChunk({ type: 'start-step' }))
+    stream.enqueue(encodedChunk({ type: 'text-start', id: 'a' }))
+    stream.enqueue(encodedChunk({ type: 'text-delta', id: 'a', delta: '已收到' }))
+    const visible = () => kind === 'parallel' ? store.parallelMessages.child : store.messages
+    await vi.waitFor(() => expect(visible()?.at(-1)?.parts.at(-1)).toMatchObject({ text: '已收到', state: 'streaming' }))
+    expect(visible()[1].parts[0]).toMatchObject({ toolCallId: 'c1', state: 'output-available' })
+    if (!approval) expect(visible().at(-2)?.parts[0]).toMatchObject({ text: '蓝色' })
+    expect(store.input).toBe('保留草稿')
+    expect(mocks.fetchUiMessages).not.toHaveBeenCalled()
+    mocks.fetchUiMessages.mockResolvedValueOnce({ ...target, conversation_id: id, history_version: 3, pending_tool_calls: [], run_active: false })
+    stream.enqueue(encodedChunk({ type: 'text-end', id: 'a' }))
+    stream.enqueue(encodedChunk({ type: 'finish' }))
+    stream.enqueue(encodedChunk('[DONE]'))
+    stream.close()
+    await pending
+    expect(mocks.fetchUiMessages).toHaveBeenCalledTimes(1)
+    expect(store.isRunning).toBe(false)
+    expect(store.historyVersion).toBe(3)
+    expect(store.parallelMessages).toEqual({})
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('连续回答同一会话中的两个问题，等待上一条接收后再用同一 SDK 发送', async () => {
+    const store = useAiChatStore()
+    const id = store.startConversation()
+    const questions = ['color', 'count'].map(key => ({
+      kind: 'input' as const, tool_name: 'request_user_input', tool_call_id: key, summary: key,
+    }))
+    const detail: AiWorkUiMessagesResponse = {
+      ok: true, conversation_id: id, history_version: 2, created_at: '', updated_at: '',
+      messages: [{ id: 'ask', role: 'assistant', parts: questions.map(q => ({
+        type: 'tool-request_user_input', state: 'input-available' as const, toolCallId: q.tool_call_id, input: {},
+      })) }],
+      pending_tool_calls: questions,
+    }
+    store.openConversation(detail)
+    let accept!: (reply: Response) => void
+    const post = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { accept = resolve }))
+      .mockResolvedValueOnce(new Response('{}', { status: 202 }))
+    vi.stubGlobal('fetch', post)
+    mocks.fetchUiMessages.mockResolvedValue({ ...detail, history_version: 3, pending_tool_calls: [] })
+    const first = store.answerQuestion(id, 'color', '蓝色')
+    const second = store.answerQuestion(id, 'count', '12')
+    expect(store.pendingToolCalls).toEqual([])
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+    accept(new Response('{}', { status: 202 }))
+    await Promise.all([first, second])
+    expect(post.mock.calls.map(call => JSON.parse(call[1].body).answer_to)).toEqual(['color', 'count'])
+    expect(store.isRunning).toBe(false)
+    expect(store.error).toBeUndefined()
+  })
+
   it('按来源逐项提交原生审批和问题回复，主输入框保留草稿', async () => {
     const store = useAiChatStore()
     const root = store.startConversation()
@@ -504,6 +589,20 @@ describe('AiChatStore 实时流', () => {
 describe('原生等待与批量入口', () => {
   beforeEach(() => { localStorage.removeItem('ai-chat-read-background'); setActivePinia(createPinia()); mocks.fetchUiMessages.mockReset() })
   afterEach(() => { useAiChatStore().disconnectEvents(); vi.unstubAllGlobals() })
+  it('1000 个长草稿 ID 只随目标清单发送，超限不发起对话', async () => {
+    const store = useAiChatStore()
+    const ids = Array.from({ length: 1000 }, (_, i) => `draft_${String(i).padStart(32, '0')}`)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 202 })))
+    mocks.fetchUiMessages.mockResolvedValue({ history_version: 1, messages: [] })
+    store.prepareDrafts([...ids, 'extra'])
+    expect(store.chat).toBeNull()
+    store.prepareDrafts(ids)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    const request = JSON.parse(String(vi.mocked(fetch).mock.calls[0]?.[1]?.body))
+    expect(request.target_draft_ids).toEqual(ids)
+    expect(request.messages[0].parts[0].text).toContain('1000 份')
+    expect(request.messages[0].parts[0].text).not.toContain(ids[0])
+  })
   it('草稿批量入口只发送去重后的所选 ID，并显示后台接收状态', async () => {
     let request: { id: string; target_draft_ids: string[]; messages: { id: string; parts: { text: string }[] }[] } | undefined
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {

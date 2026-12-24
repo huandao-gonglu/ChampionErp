@@ -1522,6 +1522,7 @@ export interface BackendOzonExportTemplate {
   required_fields: Array<string>
   extra_fields: Record<string, string>
   type_options: Array<string>
+  type_ids?: Record<string, string>
   attributes: Array<BackendOzonExportTemplateAttribute>
 }
 
@@ -1530,17 +1531,24 @@ export interface BackendOzonExportRowPricing {
   status: "yandex" | "calculated" | "manual" | "error"
   source_price_cny: string
   cost_cny: string
-  cost_source: "local" | "override" | "missing" | ""
+  cost_source: "local" | "sku" | "override" | "missing" | ""
   domestic_freight_cny: string
   packaging_cost_cny: string
   other_cost_cny: string
   shipping_cny: string
   ogl_group: string
+  billable_weight_g: string
+  volume_weight_g: string
+  break_even_cny: string
+  import_vat_cny: string
+  commission_band_rub: string
   electronic_fee_cny: string
   return_loss_cny: string
   commission_percent: string
   commission_cny: string
-  commission_source: "official" | "manual" | "missing" | ""
+  commission_source: "official" | "shop" | "manual" | "missing" | ""
+  commission_detail?: string
+  official_commission_percent?: string
   payment_fee_cny: string
   other_fee_cny: string
   total_cost_cny: string
@@ -1573,6 +1581,7 @@ export interface BackendOzonExportSummary {
 
 export interface BackendOzonExportPricingSummary {
   mode: "yandex" | "recalculate"
+  import_vat_percent: string
   target_margin_percent: string
   commission_mode: "auto" | "manual"
   commission_percent: string
@@ -1586,6 +1595,49 @@ export interface BackendOzonExportPricingSummary {
   matched_local_cost: number
   missing_local_cost: number
   loss_count: number
+  commission_version?: string
+  commission_effective_from?: string
+  commission_revision?: number
+  commission_origin?: string
+  commission_shops?: Array<string>
+}
+
+export interface BackendOzonCommissionCandidate {
+  id: string
+  name_ru: string
+  name_zh: string
+  name_en: string
+  category_ru: string
+  category_zh: string
+  category_en: string
+  rates: Array<string>
+}
+
+export interface BackendOzonCommissionRule {
+  shop: string
+  category_id: string
+  type_id: string
+  brand: string
+  band: string
+  percent: string
+  valid_from: string
+  valid_until: string
+  evidence: string
+}
+
+export interface BackendOzonCommissionView {
+  ok: boolean
+  revision: number
+  version: string
+  effective_from: string
+  origin: string
+  imported_at: string
+  bands: Array<string>
+  items: Array<BackendOzonCommissionCandidate>
+  total: number
+  mapping: string
+  corrections: Array<BackendOzonCommissionRule>
+  shops: Array<string>
 }
 
 export interface BackendOzonExportPreview {

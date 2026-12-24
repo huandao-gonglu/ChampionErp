@@ -24,6 +24,7 @@ export interface PydanticConversationDetailResponse {
 
 /** 全局对话 conversation ID 前缀，后端同时用它做快速路由过滤。 */
 export const GLOBAL_CHAT_CONVERSATION_PREFIX = 'conversation_global_chat_'
+export const MAX_CHAT_DRAFT_IDS = 1000
 
 /** Vercel `UIMessagePart`（默认泛型），供纯展示组件渲染单个 part。 */
 export type AiUiPart = UIMessage['parts'][number]

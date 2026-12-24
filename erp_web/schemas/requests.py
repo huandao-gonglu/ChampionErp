@@ -304,6 +304,7 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     "/api/image-hosting/test": _contract(fields={"profile": OBJECT}, required=("profile",)),
     "/api/image-hosting/default": _contract(fields={"id": STRING}),
     "/api/image-hosting/delete": _contract(fields={"id": STRING}, required=("id",)),
+    "/api/online-products/ozon-export/commission": _contract(fields={"command": OBJECT}, required=("command",)),
     "/api/online-products/ozon-export/preview": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "pricing": OBJECT, "preview_fingerprint": STRING}, required=("account_id", "listing_ids", "template_name", "template_base64")),
     "/api/online-products/ozon-export/ai-fill": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "overwrite_existing": BOOLEAN}, required=("account_id", "listing_ids", "template_name", "template_base64")),
     "/api/online-products/ozon-export/download": _contract(fields={"account_id": STRING, "listing_ids": STRING_ARRAY, "template_name": STRING, "template_base64": STRING, "overrides": OBJECT, "pricing": OBJECT, "preview_fingerprint": STRING}, required=("account_id", "listing_ids", "template_name", "template_base64", "preview_fingerprint")),

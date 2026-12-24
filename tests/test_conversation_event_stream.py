@@ -16,6 +16,7 @@ from pydantic_ai.messages import ModelRequest, UserPromptPart
 from erp_web.db import ErpDatabase
 from erp_web.http_handler import Handler
 from erp_web.services.ai_conversation_event_stream import ConversationEventStream
+from erp_web.services.ai_chat_run_registry import AiChatRunRegistry
 from erp_web.stores.account_store import AccountStore
 from erp_web.stores.pydantic_message_store import PydanticMessageStore
 
@@ -58,6 +59,35 @@ def test_conversation_event_stream_wakes_immediately_on_save(tmp_path: Path) -> 
 
     assert elapsed < 1.0
     assert any(b'"resync_required"' in chunk and b'"history_version": 1' in chunk for chunk in chunks)
+
+
+@pytest.mark.parametrize("released_before_subscribe", [False, True])
+def test_final_release_notifies_without_another_history_commit(tmp_path, released_before_subscribe):
+    store = PydanticMessageStore(ErpDatabase(tmp_path / "erp.sqlite3"))
+    registry = AiChatRunRegistry()
+    cid = "conversation_global_chat_" + "7" * 32
+    assert registry.acquire(cid)
+    version = store.save(cid, [ModelRequest(parts=[UserPromptPart("查询库存")])]).history_version
+    chunks = []
+
+    def finish():
+        registry.release(cid)
+        store.notify_version_changed(cid)
+
+    def write(chunk):
+        chunks.append(chunk)
+        if chunk.startswith(b":"):
+            finish()
+
+    if released_before_subscribe:
+        finish()
+    ConversationEventStream(
+        conversation_id=cid, after_history_version=version, after_run_active=True,
+        is_run_active=registry.is_active, message_store=store, max_duration=0.5,
+    ).stream(write)
+    assert chunks[-1].startswith(b'data: {"type": "resync_required"')
+    assert len(chunks) == (1 if released_before_subscribe else 2)
+    assert store.get_version(cid) == version
 
 
 def test_conversation_event_stream_stops_promptly_on_store_close(tmp_path: Path) -> None:

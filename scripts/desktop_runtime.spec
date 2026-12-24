@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import shutil
 import os
+import certifi
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 root = Path(SPECPATH).parent
 python_license = next((candidate for candidate in (
@@ -13,6 +14,7 @@ python_license = next((candidate for candidate in (
 if python_license is None:
     raise RuntimeError('构建环境缺少 Python 许可证文件，请补齐运行时分发资源。')
 datas = [(str(root / 'LICENSE'), '.'), (str(python_license), 'licenses/python')]
+datas.append((certifi.where(), 'certifi'))
 fonts = root / 'erp_web' / 'assets' / 'fonts'
 datas += [(str(fonts / name), 'video-assets/fonts') for name in ('NotoSansCJKsc-Regular.otf', 'OFL.txt')]
 binaries = []
@@ -28,7 +30,7 @@ notices = [file for file in licenses.iterdir() if file.is_file() and file.name.u
 if not notices:
     raise RuntimeError('缺少随 FFmpeg 分发的许可证，请配置 FFMPEG_LICENSE_DIR')
 datas += [(str(file), 'licenses/ffmpeg') for file in notices]
-for name in ('pydantic', 'pillow', 'opencv-python-headless', 'numpy'):
+for name in ('certifi', 'pydantic', 'pillow', 'opencv-python-headless', 'numpy'):
     datas += copy_metadata(name, recursive=True)
 a = Analysis([str(root / 'scripts' / 'desktop_runtime_entry.py')], pathex=[str(root)],
     datas=datas, binaries=binaries, hiddenimports=collect_submodules('desktop_runtime') + collect_submodules('erp_shared'),

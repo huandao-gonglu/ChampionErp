@@ -6,6 +6,8 @@ from pydantic import ValidationError
 from erp_web.context import get_context
 from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.schemas.online_products import ListingSelection, OnlineConflictResponse, OnlineAttributeQuery, RefreshDetailRequest, RefreshStatusRequest
+from erp_web.schemas.ozon_template_export import OzonCommissionCommand
+from erp_web.services.ozon_export_ai_fill import OzonExportAiFiller
 from erp_web.stores.online_product_store import OnlineConflict
 
 
@@ -51,6 +53,21 @@ def read_source_images(query: dict[str, str]) -> dict[str, Any]:
 
 def read_attributes(query: dict[str, str]) -> dict[str, Any]:
     return get_context().online_products.attribute_options(OnlineAttributeQuery.model_validate(query))
+
+
+def ozon_commission(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    try:
+        cmd = OzonCommissionCommand.model_validate(body["command"])
+        context = get_context()
+        recommend = (OzonExportAiFiller.from_context(context).recommend_commission
+                     if cmd.action == "recommend" else None)
+        return context.ozon_commissions.execute(cmd, recommend=recommend), 200
+    except ValidationError:
+        return {"ok": False, "error": "请检查佣金操作参数及文件大小"}, 400
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except (OSError, RuntimeError) as exc:
+        return {"ok": False, "error": f"佣金操作失败：{exc}"}, 502
 
 
 def export_ozon(body: dict[str, Any], *, download: bool = False) -> tuple[dict[str, Any], int]:

@@ -12,6 +12,7 @@ import PageHeader from '@/components/layout/PageHeader.vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
 import WorkspaceTable from '@/components/shared/WorkspaceTable.vue'
 import { useAiChatStore } from '@/stores/aiChat'
+import { MAX_CHAT_DRAFT_IDS } from '@/types/aiWork'
 import { useSkuOcrStore } from '@/stores/skuOcr'
 import { useAiPageContext } from '@/composables/useAiPageContext'
 import DraftLanguageSelect from '@/components/domain/DraftLanguageSelect.vue'
@@ -52,7 +53,7 @@ const chatStore = useAiChatStore()
 const { search, events, reset, refresh, pending, locked, table, session, page, per_page, total, notice, error, preview, preflight, previewBusy, confirmation, toggle, platform: platformFilter,
   scope: draftScope, prep: prepFilter, counts: scopeCounts, preparation: prepCounts, rows: draftRows, ids: selectedDraftIds, selected: selectedDrafts,
 } = useCatalogPage<DraftIndexItem>('drafts', draftIdOf, () => !props.hidden && !props.loading)
-const aiIds = computed(() => locked.value || selectedDraftIds.value.length > 1000 ? [] : [...selectedDraftIds.value])
+const aiIds = computed(() => locked.value || selectedDraftIds.value.length > MAX_CHAT_DRAFT_IDS ? [] : [...selectedDraftIds.value])
 const skuOcr = useSkuOcrStore()
 // 已有草稿可以直接勾选交给 AI。只处理新进入勾选范围的商品，翻页和刷新不重复排队。
 watch(() => new Set(selectedDrafts.value.map(row => row.sourceProductId || row.productId)), (ids, previous) => {
@@ -394,7 +395,7 @@ function handleImportFile(event: Event) {
       <p v-if="error" role="alert">{{ error }} <button class="underline" @click="refresh()">重试</button></p>
       <p v-if="notice" role="status" class="muted">{{ notice }}</p>
       <p v-if="previewBusy" role="status" class="muted">正在核对删除范围…</p>
-      <span v-if="selectedCount > 1000" role="alert">AI 准备最多支持 1000 份草稿，请缩小范围。</span>
+      <span v-if="selectedCount > MAX_CHAT_DRAFT_IDS" role="alert">AI 准备最多支持 {{ MAX_CHAT_DRAFT_IDS }} 份草稿，请缩小范围。</span>
       <div
         v-if="displayError"
         role="alert"

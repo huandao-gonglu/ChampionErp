@@ -1,7 +1,8 @@
-"""只通知已提交 history version；消息内容始终从原生历史派生。"""
+"""通知已提交历史和运行状态的变化，消息内容始终从原生历史派生。"""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
 import json
 import threading
@@ -15,12 +16,16 @@ class ConversationEventStream:
         conversation_id: str,
         after_history_version: int,
         message_store,
+        after_run_active: bool | None = None,
+        is_run_active: Callable[[str], bool] | None = None,
         keepalive_interval: float = 15.0,
         max_duration: float = 60.0,
     ) -> None:
         self.conversation_id = conversation_id
         self.after_history_version = after_history_version
         self.message_store = message_store
+        self.after_run_active = after_run_active
+        self.is_run_active = is_run_active
         self.keepalive_interval = max(0.05, float(keepalive_interval))
         self.max_duration = max(0.05, float(max_duration))
 
@@ -55,7 +60,12 @@ class ConversationEventStream:
             while True:
                 waiter.clear()
                 version = self.message_store.get_version(self.conversation_id)
-                if version > self.after_history_version:
+                # 末次提交和释放运行互斥分两步完成。先订阅再核对，覆盖两步之间的重连。
+                state_changed = (
+                    self.after_run_active is not None and self.is_run_active is not None
+                    and self.is_run_active(self.conversation_id) != self.after_run_active
+                )
+                if version > self.after_history_version or state_changed:
                     write_chunk(self._resync_payload(version))
                     return
                 if is_closed():

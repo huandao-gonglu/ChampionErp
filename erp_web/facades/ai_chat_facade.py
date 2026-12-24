@@ -125,11 +125,14 @@ def build_job_service(context=None):
     )
 
 
-def build_conversation_event_stream(conversation_id, *, after_history_version):
+def build_conversation_event_stream(conversation_id, *, after_history_version, after_run_active=None):
+    context = get_context()
     return ConversationEventStream(
         conversation_id=conversation_id,
         after_history_version=after_history_version,
-        message_store=get_context().pydantic_messages,
+        message_store=context.pydantic_messages,
+        after_run_active=after_run_active,
+        is_run_active=context.chat_runs.is_active,
     )
 
 
