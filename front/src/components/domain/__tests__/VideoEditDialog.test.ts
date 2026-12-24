@@ -2,10 +2,10 @@ import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-u
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
 import { setAccountIdentity } from '@/utils/accountTransport'
-import { scanVideoSubtitles } from '@/utils/videoSubtitleOcr'
+import { scanDesktopSubtitles } from '@/api/videoTasks'
 import ProductVideoPanel from '../ProductVideoPanel.vue'
 
-vi.mock('@/utils/videoSubtitleOcr', () => ({ MAX_VIDEO_SUBTITLES: 60, scanVideoSubtitles: vi.fn() }))
+vi.mock('@/api/videoTasks', async importOriginal => ({ ...await importOriginal<typeof import('@/api/videoTasks')>(), scanDesktopSubtitles: vi.fn(), videoTasks: async () => ({ items: [], more: false, connected: true }) }))
 
 const asset = {
   id: 'a'.repeat(64), filename: '冰爪.mp4', width: 810, height: 1080,
@@ -29,7 +29,7 @@ beforeEach(() => {
   })
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin: [], history: [], items: [] } })
-  vi.mocked(scanVideoSubtitles).mockClear().mockResolvedValue([segment])
+  vi.mocked(scanDesktopSubtitles).mockClear().mockResolvedValue([segment])
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -45,6 +45,7 @@ async function editor(productId = 'p1') {
   const open = async (item = asset) => {
     wrapper.vm.openAudioEditor(item)
     await flushPromises()
+    await vi.dynamicImportSettled()
   }
   await open()
   const dialog = () => new DOMWrapper(document.querySelector('dialog.video-editor-drawer[open]')!)
@@ -96,7 +97,7 @@ describe('视频编辑工作区', () => {
     expect(dialog().find('[data-testid="video-subtitle-preview"]').exists()).toBe(false)
     expect(dialog().find('textarea').exists()).toBe(false)
     expect(dialog().get('[data-track="subtitle"]').text()).toContain(segment.sourceText)
-    vi.mocked(scanVideoSubtitles).mockResolvedValueOnce([{ ...segment, y: 0.65 }])
+    vi.mocked(scanDesktopSubtitles).mockResolvedValueOnce([{ ...segment, y: 0.65 }])
     await scan()
     expect(dialog().get('[data-testid="video-subtitle-box"]').attributes('style')).toContain('top: 65%')
     await dialog().get('[aria-label="第 1 条字幕结束秒"]').setValue('9')
@@ -119,7 +120,7 @@ describe('视频编辑工作区', () => {
 
   it('切换模式复用识别结果，点补译时跳过手填的同语种文案，往返保留时间和译文', async () => {
     const post = vi.spyOn(apiClient, 'post').mockResolvedValueOnce(translated)
-    vi.mocked(scanVideoSubtitles).mockResolvedValueOnce([
+    vi.mocked(scanDesktopSubtitles).mockResolvedValueOnce([
       { ...segment, sourceText: '冰爪', startSec: 2, endSec: 5 }, segment,
     ])
     const { dialog, button, scan } = await editor()
@@ -143,7 +144,7 @@ describe('视频编辑工作区', () => {
     expect(dialog().findAll('textarea').map(item => item.element.value))
       .toEqual(['Ледоступы', translated.data.translations.sub_0])
     expect(dialog().get<HTMLInputElement>('[aria-label="第 1 条字幕开始秒"]').element.value).toBe('1.5')
-    expect(scanVideoSubtitles).toHaveBeenCalledTimes(1)
+    expect(scanDesktopSubtitles).toHaveBeenCalledTimes(1)
     expect(post).toHaveBeenCalledTimes(1)
   })
 
@@ -174,7 +175,7 @@ describe('视频编辑工作区', () => {
     await dialog().get('textarea').setValue('已校对的文案')
     await button('仅去除原字幕').trigger('click')
     let finish!: () => void
-    vi.mocked(scanVideoSubtitles).mockImplementationOnce(async () => {
+    vi.mocked(scanDesktopSubtitles).mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { finish = resolve })
       return [{ ...segment, sourceText: '迟到的结果' }]
     })
@@ -238,7 +239,7 @@ describe('视频编辑工作区', () => {
     await dialog().get('video').trigger('loadedmetadata')
     expect(dialog().get('video').element.currentTime).toBeCloseTo(5)
     expect(dialog().get('[data-testid="video-delete-clip"]').attributes('disabled')).toBeDefined()
-    vi.mocked(scanVideoSubtitles).mockResolvedValueOnce([
+    vi.mocked(scanDesktopSubtitles).mockResolvedValueOnce([
       { ...segment, startSec: 1, endSec: 4 }, segment, { ...segment, startSec: 17, endSec: 18 },
     ])
     await scan()
@@ -302,7 +303,8 @@ describe('视频编辑工作区', () => {
     expect(times()).toEqual([25.7, 27.7])
   })
 
-  it('马赛克按源像素缩小后放大，切回原片清除叠层', async () => {
+  it('桌面马赛克按源像素缩小后放大，切回原片清除叠层', async () => {
+    vi.stubGlobal('championDesktop', { localOperations: true })
     vi.spyOn(apiClient, 'post').mockResolvedValueOnce(translated)
     const ctx = { clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(), drawImage: vi.fn(), imageSmoothingEnabled: true }
     vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D)
@@ -326,7 +328,7 @@ describe('视频编辑工作区', () => {
   })
 
   it('识别无结果时仍可手动添加字幕，越界和倒置时间在生成前提示', async () => {
-    vi.mocked(scanVideoSubtitles).mockResolvedValueOnce([])
+    vi.mocked(scanDesktopSubtitles).mockResolvedValueOnce([])
     const { dialog, scan, button } = await editor()
     await scan()
     await button('手动添加字幕').trigger('click')
@@ -491,4 +493,128 @@ describe('视频编辑工作区', () => {
       expect(Number(end.value)).toBe(action === 'pointercancel' ? 15.5 : 15.533)
     }
   })
+})
+
+it('继续编辑按工程原片恢复遮罩并只改一段，普通原片的本机草稿保持独立', async () => {
+  const { wrapper, close, dialog, open, addMask, button } = await editor()
+  await addMask(2, 4)
+  await close()
+  const projectId = 'c'.repeat(64)
+  const masks = [1, 4].map(start => ({
+    x: 0.15, y: 0.72, w: 0.68, h: 0.1, style: 'inpaint', start_sec: start, end_sec: start + 2,
+  }))
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: {
+    project_id: projectId, source: asset, missing_images: [], missing_music: false,
+    project: { options: { audio_mode: 'mute', masks }, preset: 'clean', corrections: [], target_language: '',
+      images: [], quality: { passed: true }, ocr: { segments: [segment, segment], trusted: [0, 1] } },
+  } })
+  await wrapper.vm.openAudioEditor({ ...asset, id: 'b'.repeat(64), project_id: projectId })
+  await flushPromises()
+  await vi.dynamicImportSettled()
+  expect(dialog().get('h3').text()).toContain('编辑视频')
+  expect(button('仅去除原字幕').attributes('aria-pressed')).toBe('true')
+  await dialog().get('[aria-label="第 1 条字幕结束秒"]').setValue('2.5')
+  const post = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({ data: { video_id: 'd', video_pool: [asset] } })
+  await button('生成新视频').trigger('click')
+  await flushPromises()
+  expect(post).toHaveBeenCalledWith('/api/video-pool/reprocess', expect.objectContaining({
+    parent_id: projectId, video_id: asset.id, masks: [
+      expect.objectContaining({ ...masks[0], end_sec: 2.5 }), expect.objectContaining(masks[1]!),
+    ],
+  }))
+  await open()
+  expect((dialog().get('[aria-label="打码区域 1 开始秒"]').element as HTMLInputElement).value).toBe('2')
+})
+
+it('图集工程缺图保留原始位置，不能用商品池默认图补齐', async () => {
+  const projectId = 'c'.repeat(64)
+  const images = ['first', 'middle', 'last'].map(id => ({ id, sha256: 'a'.repeat(64) }))
+  const pool = ['first', 'last', 'more'].map(id => ({ id, path: id, url: id, previewUrl: id,
+    origin: 'source', usage: 'product', platforms: [], isMain: false, selected: false, status: 'ready',
+    width: 1080, height: 1080, targetLanguage: 'ru' }))
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: {
+    project_id: projectId, missing_images: [2], missing_music: false,
+    project: { options: { audio_mode: 'mute', seconds_per_image: 4, aspect_ratio: '9:16' }, preset: 'slideshow',
+      images, quality: { passed: true } },
+  } })
+  const wrapper = mount(ProductVideoPanel, { props: { productId: 'p', loading: false, images: pool },
+    attachTo: document.body })
+  await wrapper.vm.openProject(projectId)
+  await flushPromises()
+  await vi.dynamicImportSettled()
+  const dialog = new DOMWrapper(document.body.querySelector('[data-testid="video-compose-dialog"]')!)
+  expect(dialog.findAll('[data-testid="compose-selected-item"]')).toHaveLength(3)
+  expect(dialog.text()).toContain('第 2 张图片缺失')
+  expect(dialog.text()).toContain('9:16')
+  expect(dialog.text()).toContain('4s')
+  await dialog.get('[aria-label="移出第 2 张图片"]').trigger('click')
+  expect(dialog.findAll('[data-testid="compose-selected-item"]')).toHaveLength(2)
+  expect(dialog.text()).not.toContain('第 2 张图片缺失')
+})
+
+it('图集重开按原图恢复取景，调序、恢复全图和移除后仅提交仍有效的裁剪', async () => {
+  const projectId = 'a'.repeat(64)
+  const ids = ['first', 'second', 'last']
+  const pool = ids.map(id => ({ id, path: id, url: id, previewUrl: id, origin: 'source', usage: 'product',
+    platforms: [], isMain: false, selected: false, status: 'ready', width: 1080, height: 1080 }))
+  const crops = ids.map(image_id => ({ image_id, x: 0, y: 0.2, w: 1, h: 0.8 }))
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: {
+    project_id: projectId, missing_images: [], missing_music: false,
+    project: { options: { audio_mode: 'mute', image_crops: crops }, preset: 'slideshow',
+      images: ids.map(id => ({ id, sha256: 'b'.repeat(64) })), quality: { passed: true } },
+  } })
+  const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { video_id: 'a', video_pool: [] } })
+  const wrapper = mount(ProductVideoPanel, { props: { productId: 'p', loading: false, images: pool },
+    attachTo: document.body })
+  await wrapper.vm.openProject(projectId)
+  await flushPromises()
+  await vi.dynamicImportSettled()
+  const dialog = new DOMWrapper(document.body.querySelector('[data-testid="video-compose-dialog"]')!)
+  const preview = dialog.get('[data-testid="compose-preview-stage"]')
+  const layers = preview.findAll('img')
+  expect(layers).toHaveLength(2)
+  expect(layers.every(img => img.element.style.transform === 'translate(0%, -20%)')).toBe(true)
+  await dialog.get('[aria-label="后移第 1 张"]').trigger('click')
+  await dialog.get('[aria-label="恢复第 1 张全图"]').trigger('click')
+  expect(preview.findAll('img').every(img => !img.element.style.transform)).toBe(true)
+  await dialog.get('[aria-label="移出第 3 张图片"]').trigger('click')
+  const drawer = new DOMWrapper(dialog.element.closest('dialog')!)
+  await drawer.findAll('button').find(btn => btn.text().includes('开始合成视频'))!.trigger('click')
+  await flushPromises()
+  expect(post).toHaveBeenCalledWith('/api/video-pool/compose-images', expect.objectContaining({
+    image_ids: ['second', 'first'], image_crops: [crops[0]], parent_id: projectId,
+  }))
+})
+
+it('图集预览按成片帧数同时移动前后景，重叠区间内两张图各自继续运镜', async () => {
+  const ids = ['first', 'second', 'third', 'last']
+  const pool = ids.map(id => ({ id, path: id, url: id, previewUrl: id, origin: 'source', usage: 'product',
+    platforms: [], isMain: false, selected: false, status: 'ready', width: 1080, height: 1080 }))
+  const wrapper = mount(ProductVideoPanel, { props: { productId: 'p', loading: false, images: pool },
+    attachTo: document.body })
+  wrapper.vm.openComposeImages(ids)
+  await flushPromises()
+  await vi.dynamicImportSettled()
+  const dialog = new DOMWrapper(document.body.querySelector('[data-testid="video-compose-dialog"]')!)
+  const bar = dialog.get('[aria-label="合成视频预览进度"]')
+  const layers = () => dialog.findAll<HTMLElement>('[data-testid="compose-motion"]')
+  const transforms = () => layers().map(layer => layer.element.style.transform)
+  expect(bar.attributes('max')).toBe('10.56')
+  expect(layers()[0]!.findAll('img')).toHaveLength(2)
+  await bar.setValue('2.76')
+  expect(transforms()).toEqual(['scale(1.0466)', 'scale(1.0459)'])
+  expect(layers()[1]!.element.parentElement!.style.opacity).toBe('0.5')
+  await dialog.get('[aria-label="合成转场方式"]').setValue('slideleft')
+  expect(layers().map(layer => layer.element.parentElement!.style.transform))
+    .toEqual(['translateX(-50.00%)', 'translateX(50.00%)'])
+  await bar.setValue('5.52')
+  expect(transforms()).toEqual(['translateX(0.946%) scale(1.028)'])
+  await bar.setValue('7.2')
+  expect(transforms()).toEqual(['translateX(-0.643%) scale(1.028)'])
+  await bar.setValue('10.56')
+  expect(transforms()).toEqual(['translateY(-1.400%) scale(1.028)'])
+  await dialog.get('[aria-label="合成运镜效果"]').setValue('static')
+  await dialog.get('[aria-label="合成转场方式"]').setValue('none')
+  expect(bar.attributes('max')).toBe('12')
+  expect(transforms()).toEqual(['scale(1)'])
 })

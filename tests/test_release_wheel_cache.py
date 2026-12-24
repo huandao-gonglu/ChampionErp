@@ -70,6 +70,14 @@ def test_desktop_runtime_build_reuses_content_cache_and_prunes_stale(tmp_path, m
     (root / 'requirements-desktop.txt').write_text('pydantic==2.13.4\n')
     (root / 'requirements-desktop-build.txt').write_text('-r requirements-desktop.txt\n')
     (root / 'LICENSE').write_text('MIT\n')
+    media = root / 'media'
+    media.mkdir()
+    for name in ('ffmpeg', 'ffprobe'):
+        (media / name).write_bytes(b'v1')
+    (media / 'LICENSE').write_text('GPL')
+    monkeypatch.setenv('FFMPEG_LICENSE_DIR', str(media))
+    monkeypatch.setattr(builder.shutil, 'which', lambda name: str(media / name))
+    monkeypatch.setattr(builder.subprocess, 'check_output', lambda cmd: Path(cmd[0]).read_bytes())
     monkeypatch.setattr(builder, 'ROOT', root)
     monkeypatch.setattr(Path, 'home', lambda: tmp_path / 'home')
     builds = []
@@ -92,6 +100,11 @@ def test_desktop_runtime_build_reuses_content_cache_and_prunes_stale(tmp_path, m
         (root / 'desktop_runtime/main.py').write_text(version)
         builder.main()
     assert len(builds) == 3
+    # 媒体工具和授权文本也属于发行包输入，内容变化须重建。
+    for name in ('ffmpeg', 'ffprobe', 'LICENSE'):
+        (media / name).write_bytes(b'v2')
+        builder.main()
+    assert len(builds) == 6
     cache_entries = [p for p in (tmp_path / 'home/.cache/champion-erp/desktop-runtime').iterdir() if p.is_dir()]
     assert len(cache_entries) == builder.CACHE_KEEP
     assert (root / 'front/.desktop-runtime/champion-erp-runtime' / builder.EXECUTABLE_NAME).read_text() == 'v3\n'

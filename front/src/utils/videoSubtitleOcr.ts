@@ -3,6 +3,7 @@
  * 完全本地运行，零额外 API 费用。
  */
 import { createReader } from '@/ocr/engine'
+import { MAX_VIDEO_SUBTITLES } from './videoTimeline'
 import type { BackendOcrLine } from '@/types/workflow.generated'
 
 export interface NormalizedRect {
@@ -46,7 +47,13 @@ export interface FrameSample {
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 const PUNCT_SPACE_RE = /[\s\p{P}\p{S}]+/gu
-export const MAX_VIDEO_SUBTITLES = 60
+export const VIDEO_OCR_VERSION = 'pp-ocrv6-tiny-video-1'
+
+export class SubtitleOverflow extends Error {
+  constructor(readonly segments: DetectedSubtitleSegment[]) {
+    super(`识别到 ${segments.length} 段中文字幕，超过 ${MAX_VIDEO_SUBTITLES} 段上限。请缩小识别区域后重试。`)
+  }
+}
 
 export function normalizeSubtitleKey(text: string): string {
   return String(text || '')
@@ -366,12 +373,36 @@ export function mergeOcrTimeline(
       endSec,
       x: round4(clamp01(track.x1)),
       y: round4(clamp01(track.y1)),
-      w: round4(Math.max(0.1, clamp01(track.x2) - clamp01(track.x1))),
-      h: round4(Math.max(0.05, clamp01(track.y2) - clamp01(track.y1))),
+      w: round4(Math.min(1 - track.x1, Math.max(0.1, clamp01(track.x2) - clamp01(track.x1)))),
+      h: round4(Math.min(1 - track.y1, Math.max(0.05, clamp01(track.y2) - clamp01(track.y1)))),
       confidence: Number(avgScore.toFixed(3)),
     })
   }
-  return segments.slice(0, maxSegments)
+  // 二分定位换句时，一次噪声会产生多个密集样本。仅折叠被同一句包围、同位置、低置信度的单个汉字误识。
+  for (let i = 1; i + 1 < segments.length; i++) {
+    const before = segments[i - 1]!
+    const middle = segments[i]!
+    const after = segments[i + 1]!
+    if (middle.endSec - middle.startSec > 0.36 || middle.startSec !== before.endSec
+      || middle.endSec !== after.startSec || before.sourceText !== after.sourceText
+      || middle.confidence + 0.03 >= Math.min(before.confidence, after.confidence)
+      || middle.sourceText.length < 4 || middle.sourceText.length !== before.sourceText.length
+      || !spatiallyClose(before, middle) || !spatiallyClose(after, middle)) continue
+    const diff = [...middle.sourceText].filter((char, idx) => char !== before.sourceText[idx])
+    if (diff.length !== 1 || !CJK_RE.test(diff[0]!)
+      || middle.sourceText.replace(/\p{Script=Han}/gu, '') !== before.sourceText.replace(/\p{Script=Han}/gu, '')) continue
+    const rows = [before, middle, after]
+    const x = Math.min(...rows.map(row => row.x))
+    const y = Math.min(...rows.map(row => row.y))
+    segments.splice(i - 1, 3, { ...before, x, y, endSec: after.endSec,
+      w: round4(Math.max(...rows.map(row => row.x + row.w)) - x),
+      h: round4(Math.max(...rows.map(row => row.y + row.h)) - y),
+      confidence: Number((rows.reduce((sum, row) => sum + row.confidence * (row.endSec - row.startSec), 0)
+        / (after.endSec - before.startSec)).toFixed(3)) })
+    i--
+  }
+  if (segments.length > maxSegments) throw new SubtitleOverflow(segments)
+  return segments
 }
 
 /** 在帧中心读取画面，按该帧起点生成 [开始, 结束) 区间，和 FFmpeg 的帧时间比较保持一致。 */
@@ -380,6 +411,7 @@ export async function scanSubtitleTimeline(
   fps: number,
   readFrame: (timeSec: number) => Promise<FrameTextCluster[]>,
   onProgress?: (progress: VideoOcrProgress) => void,
+  onUnresolved?: (timeSec: number) => void,
 ): Promise<DetectedSubtitleSegment[]> {
   if (!Number.isFinite(fps) || fps <= 0) throw new Error('无法读取视频帧率')
   const stepSec = duration <= 40 ? 0.45 : duration <= 90 ? 0.7 : Math.max(1, duration / 90)
@@ -427,6 +459,13 @@ export async function scanSubtitleTimeline(
     }
   }
   onProgress?.({ phase: 'scanning', done: samples.size, total: samples.size })
+
+  const keys = [...samples.keys()].sort((a, b) => a - b)
+  for (let i = 1; i < keys.length; i++) {
+    const left = keys[i - 1]!
+    const right = keys[i]!
+    if (right - left > 1 && signatures.get(left) !== signatures.get(right)) onUnresolved?.(left / fps)
+  }
 
   // 仅跳过被同位置、同文案两帧夹住的单个空帧，不能跨过真实换句或连续空帧。
   for (const [frame, sample] of samples) {
@@ -505,6 +544,8 @@ export async function scanVideoSubtitles(
     roi?: NormalizedRect
     signal?: AbortSignal
     onProgress?: (progress: VideoOcrProgress) => void
+    onUnresolved?: (timeSec: number) => void
+    sampleTimes?: number[]
   },
 ): Promise<DetectedSubtitleSegment[]> {
   const controller = new AbortController()
@@ -533,9 +574,10 @@ export async function scanVideoSubtitles(
     }
   })()
 
-  const [reader] = await Promise.all([createReader(signal), videoReady])
-
+  let reader: Awaited<ReturnType<typeof createReader>> | undefined
   try {
+    await videoReady
+    reader = await createReader(signal)
     const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0
     const vw = video.videoWidth || 0
     const vh = video.videoHeight || 0
@@ -562,13 +604,23 @@ export async function scanVideoSubtitles(
       await seekVideo(video, t, signal)
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch)
       const blob = await canvasToBlob(canvas)
-      const lines = await reader.read(blob)
+      const lines = await reader!.read(blob)
       return extractFrameClusters(lines, cw, ch, roi, { cjkOnly: true, minScore: 0.55 })
     }
 
-    return await scanSubtitleTimeline(duration, options.fps, readFrameClusters, options.onProgress)
+    if (options.sampleTimes) {
+      const checks: DetectedSubtitleSegment[] = []
+      for (const t of options.sampleTimes) {
+        for (const cluster of await readFrameClusters(t)) {
+          checks.push({ sourceText: cluster.text, startSec: t, endSec: t + 1 / options.fps,
+            x: cluster.x, y: cluster.y, w: cluster.w, h: cluster.h, confidence: cluster.score })
+        }
+      }
+      return checks
+    }
+    return await scanSubtitleTimeline(duration, options.fps, readFrameClusters, options.onProgress, options.onUnresolved)
   } finally {
-    reader.close()
+    reader?.close()
     video.pause()
     video.src = ''
   }

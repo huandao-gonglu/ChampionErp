@@ -160,6 +160,8 @@ def _run_model_translation(
         },
         lambda value: _normalize_translation_result(value, expected_keys),
         temperature=0.1,
+        # 批量译文须完整校验后才能使用，无逐段消费者。一次收齐，避免关闭流时遗留异步迭代器。
+        stream=False,
         **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
     )
 

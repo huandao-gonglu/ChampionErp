@@ -11,6 +11,11 @@ import type { DraftImageWorkbenchController } from '@/composables/useDraftImageW
 import type { ImageBatchSnapshot } from '@/api/imageBatches'
 import type { ImageAsset } from '@/types/workflow'
 
+vi.mock('@/api/videoTasks', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/videoTasks')>(),
+  videoTasks: async () => ({ items: [], more: false, connected: true }),
+}))
+
 vi.mock('@/utils/desktopHandoff', () => ({ launchDesktop: vi.fn() }))
 
 enableAutoUnmount(afterEach)
@@ -42,6 +47,7 @@ describe('草稿图片 V2 工作台', () => {
     await button(wrapper, '移出共用区').trigger('click')
     expect(controller.remove).toHaveBeenCalledWith(['common'])
 
+    await button(wrapper, '添加素材').trigger('click')
     await button(wrapper, '添加图片').trigger('click')
     await wrapper.get('input[aria-label="添加共用图片 red"]').setValue(true)
     await button(wrapper, '添加 1 张').trigger('click')
@@ -432,6 +438,90 @@ async function videoFixture(ids = ['a', 'b']) {
   return { ...env, common, own, press, dialog, inDialog }
 }
 
+describe.each(['yandex', 'ozon', 'mercadolibre'] as const)('%s 草稿视频制作', platform => {
+  it('工具栏可直接合成视频，优先使用选中的图片，否则按草稿共用图顺序带入', async () => {
+    const { wrapper, draft, product, press, dialog, inDialog } = await videoFixture([])
+    draft.platform = platform
+    draft.platforms = [platform]
+    draft.images.push({ assetId: 'red', role: 'detail', order: 1 })
+    await flushPromises()
+    if (platform === 'ozon') await wrapper.get('[data-region="sku"] input[aria-label="选择处理图片 pink"]').setValue(true)
+    const builtin = [{ id: 'builtin:fresh_showcase', name: '轻快展示', source: 'builtin', removable: false, duration: 20 }]
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin, history: [], items: builtin } })
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { video_id: 'b', video_pool: product.videoPool, updated_at: '2' } })
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    try {
+      expect(button(wrapper, '图集合成视频').isVisible()).toBe(true)
+      await press('图集合成视频')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      expect(dialog().find('[data-testid="video-compose-dialog"]').exists()).toBe(true)
+      await inDialog('开始合成视频')
+      expect(post).toHaveBeenCalledWith('/api/video-pool/compose-images', expect.objectContaining({
+        product_id: 'p', image_ids: platform === 'ozon' ? ['pink'] : ['common', 'red'],
+      }))
+      expect(wrapper.emitted('poolChange')).toHaveLength(1)
+      expect(draft.videoAssetIds).toBeUndefined()
+    } finally {
+      canvas.mockRestore()
+      get.mockRestore()
+      post.mockRestore()
+    }
+  })
+
+  it('预览、上传和编辑只更新商品池，发布选择仅对 Yandex 开放', async () => {
+    const { wrapper, common, draft, product, press, dialog, inDialog } = await videoFixture()
+    draft.platform = platform
+    draft.platforms = [platform]
+    await flushPromises()
+    if (platform === 'yandex') {
+      await common('a').setValue(true)
+      draft.skuItems[0]!.overrides.video_asset_ids = []
+    } else {
+      expect(wrapper.find('[aria-label^="随商品发布"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('设置 SKU 视频')
+      expect(wrapper.text()).toContain('不随当前平台的草稿发布')
+    }
+    await wrapper.get('[aria-label="预览视频 b.mp4"]').trigger('click')
+    await flushPromises()
+    expect(dialog().get('video').attributes('src')).toBe('/file?video=b')
+    await inDialog('关闭')
+    const result = { data: { video_id: 'b', video_pool: product.videoPool, updated_at: '2' } }
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue(result)
+    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin: [], history: [] } })
+    try {
+      await press('添加素材')
+      await press('上传或导入视频')
+      const input = dialog().get('input[type=file]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['内容'], 'b.mp4')] })
+      await input.trigger('change')
+      await flushPromises()
+      await inDialog('完成')
+      expect(wrapper.emitted('poolChange')).toHaveLength(1)
+      await wrapper.get('[aria-label="编辑视频 a.mp4"]').trigger('click')
+      await vi.dynamicImportSettled()
+      await flushPromises()
+      await dialog().get('[aria-label="关闭视频原声"]').trigger('click')
+      await inDialog('生成新视频')
+      await flushPromises()
+      expect(wrapper.emitted('poolChange')).toHaveLength(2)
+      if (platform === 'yandex') {
+        expect(common('b').element.checked).toBe(false)
+        expect(draft.videoAssetIds).toEqual(['a'])
+        expect(draft.skuItems[0]!.overrides.video_asset_ids).toEqual([])
+      } else {
+        expect(draft.videoAssetIds).toBeUndefined()
+        expect(draft.skuItems.every(row => row.overrides.video_asset_ids === undefined)).toBe(true)
+        await press('发布预览')
+        expect(dialog().find('[data-preview-video-sku]').exists()).toBe(false)
+      }
+    } finally {
+      get.mockRestore()
+      post.mockRestore()
+    }
+  })
+})
+
 describe('Yandex 图片和视频混排', () => {
   it('视频与图片在同一网格，全选、取消和批量处理图片都不改变视频的发布选择', async () => {
     const { wrapper, common, draft, controller, press, inDialog } = await videoFixture()
@@ -455,9 +545,10 @@ describe('Yandex 图片和视频混排', () => {
     expect(draft.videoAssetIds).toEqual(['a'])
     await common('a').setValue(false)
     expect(draft.videoAssetIds).toEqual([])
-    draft.platform = 'ozon'
+    draft.targetSites = [{ platform: 'ozon', site: 'global', language: 'ru', listingCurrency: 'RUB' }]
     await flushPromises()
-    expect(wrapper.find('[data-video-id]').exists()).toBe(false)
+    expect(wrapper.find('[data-video-id]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label^="随商品发布"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('设置 SKU 视频')
   })
 
@@ -584,41 +675,6 @@ describe('Yandex 图片和视频混排', () => {
     expect(draft.skuItems[0]!.overrides).not.toHaveProperty('video_asset_ids')
   })
 
-  it('上传和处理音频只更新素材池，预览和重复入池不改变草稿引用', async () => {
-    const { wrapper, common, draft, product, press, dialog, inDialog } = await videoFixture()
-    await common('a').setValue(true)
-    draft.skuItems[0]!.overrides.video_asset_ids = []
-    await wrapper.get('[aria-label="预览视频 b.mp4"]').trigger('click')
-    await flushPromises()
-    expect(dialog().get('video').attributes('src')).toBe('/file?video=b')
-    await inDialog('关闭')
-    const result = { data: { video_id: 'b', video_pool: product.videoPool, updated_at: '2' } }
-    const post = vi.spyOn(apiClient, 'post').mockResolvedValue(result)
-    const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { builtin: [], history: [] } })
-    try {
-      await press('添加素材')
-      await press('上传或导入视频')
-      const input = dialog().get('input[type=file]')
-      Object.defineProperty(input.element, 'files', { value: [new File(['内容'], 'b.mp4')] })
-      await input.trigger('change')
-      await flushPromises()
-      await inDialog('完成')
-      expect(wrapper.emitted('poolChange')).toHaveLength(1)
-      await wrapper.get('[aria-label="处理音频 a.mp4"]').trigger('click')
-      await flushPromises()
-      await dialog().get('input[value="mute"]').setValue()
-      await inDialog('生成新视频')
-      await flushPromises()
-      expect(wrapper.emitted('poolChange')).toHaveLength(2)
-      expect(common('b').element.checked).toBe(false)
-      expect(draft.videoAssetIds).toEqual(['a'])
-      expect(draft.skuItems[0]!.overrides.video_asset_ids).toEqual([])
-    } finally {
-      get.mockRestore()
-      post.mockRestore()
-    }
-  })
-
   it('未导入的采集源视频直接与图片混排在 Yandex 共用区，导入后原地替换为正式视频卡不重复', async () => {
     const { wrapper, draft, product } = await videoFixture([])
     const sourceUrl = 'https://cloud.video.taobao.com/play/u/1/p/2/e/6/t/1/4001.mp4'
@@ -644,8 +700,8 @@ describe('Yandex 图片和视频混排', () => {
       // 导入进行中时不弹出阻塞弹窗，仅在卡片上展示蒙层进度条，其他图片操作仍可正常勾选
       expect(document.querySelector('dialog[open]')).toBeNull()
       const overlay = sourceCard.get('[data-testid="video-progress-overlay"]')
-      expect(overlay.text()).toContain('正在下载源视频')
-      expect(overlay.text()).toContain('%')
+      expect(overlay.text()).toContain('正在登记视频任务')
+      expect(overlay.text()).not.toContain('%')
       await button(area, '全选图片').trigger('click')
       expect(wrapper.text()).toContain('处理图片（1）')
 
@@ -664,11 +720,11 @@ describe('Yandex 图片和视频混排', () => {
       post.mockRestore()
     }
 
-    // 切换到非 Yandex 平台时隐藏待导入采集视频卡
+    // 切换平台后仍可导入同一商品的源视频
     product.videoPool = []
     draft.platform = 'ozon'
     await flushPromises()
-    expect(wrapper.find(`[data-source-video-url="${sourceUrl}"]`).exists()).toBe(false)
+    expect(wrapper.find(`[data-source-video-url="${sourceUrl}"]`).exists()).toBe(true)
   })
 
   it('Yandex 草稿共用区源视频导入失败时，错误直接显示在对应视频卡片上', async () => {

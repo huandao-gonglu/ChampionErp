@@ -37,6 +37,7 @@ from erp_web.schemas.product_facts import (
 )
 from erp_web.stores.product_mutation import product_mutation, product_resource_locks
 from erp_web.marketplace_registry import marketplace_site, platform_title_limit
+from erp_web.product_model.video_preparation import image_candidates, selection_snapshot, video_platform_block
 from erp_web.product_model import (
     PLATFORMS,
     apply_copy_payload_to_draft,
@@ -940,6 +941,67 @@ class ProductStore:
     def update_video_pool(self, product_id: str, *, asset: dict | None = None, remove_id: str = "") -> dict:
         """合并当前商品最新素材，移除前核对所有草稿，不改写草稿和历史发布快照。"""
         return self._db.update_video_pool(product_id, asset=asset, remove_id=remove_id)
+
+    def video_preparation_block(self, product: dict, draft: dict, *, adopt: bool) -> str:
+        """与草稿列表共享类目、禁售和站点事实。单独制作商品素材不要求可发布。"""
+        if not product or product.get("product_id") != draft.get("product_id"):
+            return "商品和草稿归属不一致"
+        selected = {row["sku_id"] for row in draft.get("sku_items", []) if row.get("selected")}
+        active = {row["id"] for row in product.get("sku_items", []) if row.get("active", True)}
+        if not selected or not selected.issubset(active):
+            return "请核对草稿已选 SKU 和当前在用规格"
+        if not draft.get("site") or not draft.get("target_sites"):
+            return "请先确认目标站点"
+        progress = compute_draft_progress(draft_progress_facts_from_raw(draft, product=product),
+                                          forbidden_categories=self._forbidden_categories_map(),
+                                          ancestor_ids_loader=self._category_ancestors_loader)
+        if progress.get("forbidden"):
+            return "草稿类目命中禁售限制"
+        if not adopt:
+            return ""
+        if reason := video_platform_block(draft):
+            return reason
+        if any(not t.get("category_id") for t in draft["target_sites"]):
+            return "请先确认草稿类目"
+        protected = {"published", "real_publish_success", "success", "publishing", "archived"}
+        if any(row.get(k) in protected for row in [draft, *draft["target_sites"]] for k in ("status", "publish_status")):
+            return "草稿正在发布、已发布或已归档，不能修改选片"
+        return ""
+
+    @product_mutation("draft")
+    def adopt_draft_video(self, draft_id: str, *, baseline: dict, video_id: str, source_id: str = "",
+                          images: list[dict] | None = None, require_applied: bool = False) -> list[str]:
+        """短锁内重读最新内容，只提交视频选择。沿用草稿保存的版本校验和预检失效规则。"""
+        draft = self.draft_record(draft_id)
+        if not draft or draft.get("product_id") != baseline["product_id"]:
+            raise ValueError("草稿已删除或商品发生变化")
+        product = self._db.load_product_model(draft["product_id"], include_drafts=False)
+        if reason := self.video_preparation_block(product, draft, adopt=True):
+            raise ValueError(reason)
+        current = selection_snapshot(draft)
+        if current != baseline and current != {**baseline, "shared": [video_id]}:
+            raise ValueError("制作期间站点、已选 SKU 或视频选择发生变化，已保留当前选择")
+        pool = {row["id"] for row in product["source"].get("video_pool", [])}
+        if video_id not in pool or (source_id and source_id not in pool):
+            raise ValueError("原片或成片已移出当前商品")
+        if images:
+            allowed = {row["id"]: row["sha256"] for row in image_candidates(product, draft)}
+            chosen = {row["asset_id"] for row in draft.get("images", [])}
+            for i, row in enumerate(images, 1):
+                key = row["id"]
+                if (key not in allowed or allowed[key] not in ("", row["sha256"]) or (require_applied and key not in chosen)):
+                    raise ValueError(f"第 {i} 张图片已变化或不再适用")
+        targets = [key for key, override in current["skus"].items() if override is None]
+        if not targets:
+            raise ValueError("已选 SKU 均有独立视频设置")
+        if current["shared"] == [video_id]:
+            return targets
+        payload = {"draft_id": draft_id, "updated_at": draft["updated_at"], "target_sites": draft["target_sites"],
+                   "video_asset_ids": [video_id]}
+        _, error, _ = self.save_draft_content(payload, include_product_drafts=False)
+        if error:
+            raise ValueError(error["error"])
+        return targets
 
     @product_mutation("product")
     def assign_upcs_to_product(

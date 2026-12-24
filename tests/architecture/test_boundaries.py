@@ -293,6 +293,23 @@ def test_desktop_runtime_has_no_business_initialization_or_backend_packaging():
     assert 'collect_submodules("erp_web")' not in (ROOT / 'scripts/desktop_runtime.spec').read_text()
 
 
+def test_video_computation_is_desktop_only():
+    backend = python_files("erp_web")
+    for path, target in imported_targets(backend):
+        assert target.split(".")[0] not in {"desktop_runtime", "cv2", "ffmpeg", "av"}, path
+    for path in backend:
+        tree = parse_python(path)
+        assert not any(isinstance(node, ast.Constant) and isinstance(node.value, str)
+                       and node.value.lower() in {"ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe"}
+                       for node in ast.walk(tree)), path
+    assert not forbidden_calls([*python_files("erp_shared"), *[p for p in backend if p.name.startswith("video_")]],
+                               {"probe_video", "finalize_video_file", "inpaint_video_regions", "cv2.VideoCapture"})
+    spec = (ROOT / "scripts/desktop_runtime.spec").read_text()
+    assert all(resource in spec for resource in ("ffmpeg", "ffprobe", "opencv-python-headless", "numpy",
+                                                "NotoSansCJKsc-Regular.otf", "OFL.txt"))
+    assert "opencv" not in (ROOT / "requirements.txt").read_text()
+
+
 def test_desktop_transport_routes_use_contracts_and_do_not_become_ai_tools():
     from erp_web.http_route_units.desktop_routes import HANDLED_PATHS
     from erp_web.schemas.requests import REQUEST_CONTRACTS

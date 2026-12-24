@@ -3,7 +3,7 @@
 import cv2
 import numpy as np
 
-from erp_web.services.video_inpaint_service import inpaint_frame_sequence
+from desktop_runtime.video.inpaint import inpaint_frame_sequence
 
 
 BOX = {"x": 55 / 360, "y": 78 / 240, "w": 250 / 360, "h": 77 / 240}
@@ -82,7 +82,7 @@ def test_inpaint_uses_clear_background_at_subtitle_boundary():
 
 
 def test_inpaint_never_borrows_across_deleted_segment():
-    from erp_web.services.video_edit_service import VideoCut
+    from erp_shared.video_edit import VideoCut
 
     background = np.full((240, 360, 3), (241, 188, 94), np.uint8)
     other = background.copy()
@@ -92,3 +92,14 @@ def test_inpaint_never_borrows_across_deleted_segment():
     result = inpaint_frame_sequence(frames, [{**BOX, "start_sec": 0.16}], joins=cut.joins)
     assert np.array_equal(result[3], other)
     assert cv2.absdiff(result[4], background)[COVERED].mean() < 2
+
+
+def test_spatial_ground_repair_preserves_texture_and_seams_without_donors():
+    rng = np.random.default_rng(9)
+    ground = rng.integers(100, 227, (240, 360, 3), np.uint8)
+    ground = cv2.GaussianBlur(ground, (3, 3), 0.6)
+    cv2.line(ground, (54, 0), (232, 239), (20, 20, 20), 3)
+    scene = _with_plate(ground)
+    result = inpaint_frame_sequence([scene], [BOX])[0]
+    assert result[101:135, 191:270].std() > 10
+    assert result[119, 140:148].min() < 65

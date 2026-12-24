@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref } from 'vue'
 import {
   PhDownloadSimple,
   PhFilmStrip,
@@ -25,12 +25,16 @@ import {
   type VideoPoolResult,
 } from '@/api/productVideos'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import { videoProject, taskLabels, type VideoTask, type VideoProjectView } from '@/api/videoTasks'
 import { clearSubmittedVideoDraft } from '@/composables/useVideoEditHistory'
 import { sourceVideoPositionLabel } from '@/utils/draftVideos'
+import VideoTaskList from './VideoTaskList.vue'
 import VideoBgmPicker from './VideoBgmPicker.vue'
-import VideoComposeDialog from './VideoComposeDialog.vue'
-import VideoEditDialog, { type VideoEditSubmitPayload } from './VideoEditDialog.vue'
+import type { VideoEditSubmitPayload } from './VideoEditDialog.vue'
 import type { BackendSourceVideoAsset, BackendVideoAsset, ImageAsset } from '@/types/workflow'
+
+const VideoEditDialog = defineAsyncComponent(() => import('./VideoEditDialog.vue'))
+const VideoComposeDialog = defineAsyncComponent(() => import('./VideoComposeDialog.vue'))
 
 const props = defineProps<{
   productId: string
@@ -64,7 +68,8 @@ const sourceImportErrors = reactive<Record<string, string>>({})
 const reprocessTasks = reactive<Record<string, VideoTaskProgress>>({})
 const videoActionErrors = reactive<Record<string, string>>({})
 const composeTasks = reactive<Record<string, VideoTaskProgress>>({})
-const taskTimers = new Map<string, ReturnType<typeof setInterval>>()
+const pending = new AbortController()
+const uploadTask = ref<VideoTask>()
 
 const uploadAudioMode = ref<VideoAudioMode>('keep')
 const uploadBgmId = ref('')
@@ -85,6 +90,8 @@ type BgmPickerTarget = { kind: 'upload' } | { kind: 'source'; url: string }
 const bgmPickerTarget = ref<BgmPickerTarget | null>(null)
 
 const editingAsset = ref<BackendVideoAsset | null>(null)
+const editorProject = ref<VideoProjectView>()
+const slidesProject = ref<VideoProjectView>()
 const editBgmId = ref('')
 const composingOpen = ref(false)
 const composeInitialImageIds = ref<string[]>([])
@@ -96,73 +103,17 @@ let disposed = false
 onBeforeUnmount(() => {
   disposed = true
   controller?.abort()
-  for (const timer of taskTimers.values()) clearInterval(timer)
-  taskTimers.clear()
+  pending.abort()
 })
 
-function startTaskProgress(
-  store: Record<string, VideoTaskProgress>,
-  key: string,
-  timerKey: string,
-  phases: { early: string; middle: string; late: string },
-) {
-  const existing = taskTimers.get(timerKey)
-  if (existing) clearInterval(existing)
-  store[key] = { progress: 12, label: phases.early }
-  const timer = setInterval(() => {
-    const task = store[key]
-    if (!task) {
-      clearInterval(timer)
-      taskTimers.delete(timerKey)
-      return
-    }
-    if (task.progress < 40) {
-      task.progress = Math.min(42, task.progress + 9)
-    } else if (task.progress < 78) {
-      task.progress = Math.min(80, task.progress + 4)
-      task.label = phases.middle
-    } else if (task.progress < 92) {
-      task.progress = Math.min(92, task.progress + 1.5)
-      task.label = phases.late
-    }
-  }, 450)
-  taskTimers.set(timerKey, timer)
-}
-
-function stopTaskProgress(store: Record<string, VideoTaskProgress>, key: string, timerKey: string) {
-  const timer = taskTimers.get(timerKey)
-  if (timer) {
-    clearInterval(timer)
-    taskTimers.delete(timerKey)
+function observeTask(store: Record<string, VideoTaskProgress>, key: string) {
+  store[key] = { progress: 0, label: '正在登记视频任务' }
+  return {
+    signal: pending.signal,
+    onTask(task: VideoTask) {
+      if (!disposed) store[key] = { progress: task.progress || 0, label: taskLabels[task.status] || '正在处理' }
+    },
   }
-  delete store[key]
-}
-
-function importPhaseLabels(mode: VideoAudioMode) {
-  if (mode === 'mute') {
-    return { early: '正在下载源视频…', middle: '正在静音并转码…', late: '正在校验并生成封面…' }
-  }
-  if (mode === 'replace_bgm') {
-    return { early: '正在下载源视频…', middle: '正在配乐并转码…', late: '正在校验并生成封面…' }
-  }
-  return { early: '正在下载源视频…', middle: '正在按标准转码…', late: '正在校验并生成封面…' }
-}
-
-function reprocessPhaseLabels(mode: VideoAudioMode, hasVisual: boolean) {
-  if (hasVisual) {
-    return {
-      early: '正在准备原视频与图层…',
-      middle: '正在渲染画面打码/裁剪/字幕…',
-      late: '正在校验并保存新视频…',
-    }
-  }
-  if (mode === 'mute') {
-    return { early: '正在准备视频…', middle: '正在无损静音…', late: '正在校验并保存…' }
-  }
-  if (mode === 'mix_bgm') {
-    return { early: '正在准备视频…', middle: '正在混音原声与背景音乐…', late: '正在校验并保存…' }
-  }
-  return { early: '正在准备视频…', middle: '正在替换背景音乐…', late: '正在校验并保存…' }
 }
 
 const uploading = computed(() => progress.value !== null)
@@ -224,8 +175,8 @@ function syncBgmLibrary(data: { builtin?: VideoBgmItem[]; history?: VideoBgmItem
   bgmLoaded.value = true
   const validIds = new Set(allBgms.value.map(item => item.id))
   if (uploadBgmId.value && !validIds.has(uploadBgmId.value)) uploadBgmId.value = defaultBgmId.value
-  if (editBgmId.value && !validIds.has(editBgmId.value)) editBgmId.value = defaultBgmId.value
-  if (composeBgmId.value && !validIds.has(composeBgmId.value)) composeBgmId.value = defaultBgmId.value
+  if (editBgmId.value && !validIds.has(editBgmId.value) && !editorProject.value) editBgmId.value = defaultBgmId.value
+  if (composeBgmId.value && !validIds.has(composeBgmId.value) && !slidesProject.value) composeBgmId.value = defaultBgmId.value
   if (sourceOptionBgmId.value && !validIds.has(sourceOptionBgmId.value)) sourceOptionBgmId.value = defaultBgmId.value
   for (const key of Object.keys(sourceBgmIds)) {
     if (sourceBgmIds[key] && !validIds.has(sourceBgmIds[key]!)) {
@@ -375,19 +326,17 @@ function closeSourceImporter() {
 
 async function runSourceImport(url: string, mode: VideoAudioMode, bgmId: string) {
   if (!url || !props.productId || sourceImportTasks[url]) return
-  const timerKey = `import:${url}`
   delete sourceImportErrors[url]
-  startTaskProgress(sourceImportTasks, url, timerKey, importPhaseLabels(mode))
   notice.value = ''
   try {
-    const result = await importSourceVideo(props.productId, url, mode, bgmId)
+    const result = await importSourceVideo(props.productId, url, mode, bgmId, observeTask(sourceImportTasks, url))
     if (disposed) return
     delete sourceImportErrors[url]
     applyImportedResult(result)
   } catch (e) {
     if (!disposed) sourceImportErrors[url] = (e as Error).message || '导入采集视频失败'
   } finally {
-    stopTaskProgress(sourceImportTasks, url, timerKey)
+    delete sourceImportTasks[url]
   }
 }
 
@@ -442,6 +391,7 @@ defineExpose({
   openSourceImporter,
   importSource,
   openAudioEditor,
+  openProject,
   remove,
   busy,
   composing,
@@ -462,7 +412,7 @@ async function upload() {
   canResume.value = false
   progress.value = 0
   try {
-    const result = await send(controller.signal, n => { progress.value = n })
+    const result = await send(controller.signal, n => { progress.value = n }, row => { uploadTask.value = row })
     if (disposed) return
     applyImportedResult(result)
     send = undefined
@@ -476,6 +426,7 @@ async function upload() {
     error.value = controller.signal.aborted ? '上传已暂停' : (e as Error).message
   } finally {
     progress.value = null
+    uploadTask.value = undefined
   }
 }
 
@@ -515,11 +466,37 @@ async function importSource(item: BackendSourceVideoAsset) {
   await runSourceImport(url, mode, bgmId)
 }
 
+async function openProject(projectId: string) {
+  const product = props.productId
+  if (!product || props.loading || editingAsset.value || composingOpen.value) return
+  try {
+    error.value = notice.value = ''
+    const view = await videoProject(product, projectId)
+    if (disposed || product !== props.productId || editingAsset.value || composingOpen.value) return
+    if (view.project.images.length) {
+      slidesProject.value = view
+      composeInitialImageIds.value = view.project.images.map(row => row.id)
+      composeBgmId.value = view.project.options.bgm_id || ''
+      composingOpen.value = true
+    } else {
+      if (!view.source) throw new Error('工程原片已缺失或内容发生变化，请恢复原素材后再继续编辑')
+      editorProject.value = view
+      editingAsset.value = view.source
+      editBgmId.value = view.project.options.bgm_id || ''
+    }
+    void ensureBgmLibrary()
+  } catch (e) {
+    if (!disposed && product === props.productId) error.value = (e as Error).message || '读取工程失败'
+  }
+}
+
 function openAudioEditor(item: BackendVideoAsset) {
   if (props.loading || reprocessTasks[item.id]) return
   if (canResume.value) { openAdd(); return }
   delete videoActionErrors[item.id]
   notice.value = ''
+  if (item.project_id) return openProject(item.project_id)
+  editorProject.value = undefined
   editingAsset.value = item
   bgmError.value = ''
   void ensureBgmLibrary()
@@ -537,21 +514,13 @@ async function confirmVideoEdit(payload: VideoEditSubmitPayload) {
     bgmError.value = '请先选择或上传背景音乐'
     return
   }
-  const hasVisual = Boolean(
-    visual.segments?.length
-    || (visual.masks && visual.masks.length)
-    || visual.crop
-    || (visual.subtitles && visual.subtitles.length),
-  )
   bgmError.value = ''
   // 立即关闭弹窗，由对应视频卡片蒙层展示处理进度，不阻挡其他操作。
   editingAsset.value = null
   delete videoActionErrors[target.id]
-  const timerKey = `reprocess:${target.id}`
-  startTaskProgress(reprocessTasks, target.id, timerKey, reprocessPhaseLabels(mode, hasVisual))
   notice.value = ''
   try {
-    const result = await reprocessPoolVideo(props.productId, target.id, mode, bgmId, visual)
+    const result = await reprocessPoolVideo(props.productId, target.id, mode, bgmId, visual, observeTask(reprocessTasks, target.id))
     clearSubmittedVideoDraft(payload.receipt)
     if (disposed) return
     delete videoActionErrors[target.id]
@@ -559,7 +528,7 @@ async function confirmVideoEdit(payload: VideoEditSubmitPayload) {
   } catch (e) {
     if (!disposed) videoActionErrors[target.id] = (e as Error).message || '处理视频失败'
   } finally {
-    stopTaskProgress(reprocessTasks, target.id, timerKey)
+    delete reprocessTasks[target.id]
   }
 }
 
@@ -567,6 +536,7 @@ function openComposeImages(initialImageIds?: string[]) {
   if (props.loading || !props.productId) return
   if (canResume.value) { openAdd(); return }
   error.value = notice.value = bgmError.value = ''
+  slidesProject.value = undefined
   composeInitialImageIds.value = [...(initialImageIds || [])]
   adding.value = false
   composingOpen.value = true
@@ -582,21 +552,15 @@ async function confirmComposeImages(request: ComposeImagesVideoRequest) {
   if (props.loading || !props.productId) return
   composingOpen.value = false
   const key = `compose-${composeSeq++}`
-  const timerKey = `compose:${key}`
-  startTaskProgress(composeTasks, key, timerKey, {
-    early: '正在读取所选商品图片…',
-    middle: '正在合成动效转场视频…',
-    late: '正在校验并保存至素材池…',
-  })
   error.value = notice.value = ''
   try {
-    const result = await composeImagesVideo(request)
+    const result = await composeImagesVideo(request, observeTask(composeTasks, key))
     if (disposed) return
     applyImportedResult(result)
   } catch (e) {
     if (!disposed) error.value = (e as Error).message || '图集合成视频失败'
   } finally {
-    stopTaskProgress(composeTasks, key, timerKey)
+    delete composeTasks[key]
   }
 }
 
@@ -621,11 +585,12 @@ async function remove(item: BackendVideoAsset) {
 </script>
 
 <template>
+  <VideoTaskList v-if="productId" :product-id="productId" @edit="openProject" @pool-change="emit('poolChange', $event)" />
   <div v-if="!adding && progress !== null" role="status" class="flex flex-wrap items-center gap-2 rounded-lg border border-accent-200 bg-accent-50/80 px-3 py-1.5 text-xs dark:border-dark-700 dark:bg-dark-900/60">
     <PhSpinnerGap :size="14" class="animate-spin text-primary-600 dark:text-primary-400" aria-hidden="true" />
-    <span>正在上传{{ uploadingFilename ? `「${uploadingFilename}」` : '视频' }}：{{ progress === 99 ? '转码并校验中…' : progress + '%' }}</span>
-    <progress class="w-32" :value="progress" max="100" />
-    <button type="button" class="btn btn-outline btn-xs" @click="controller?.abort()">暂停</button>
+    <span>{{ uploadingFilename }} · {{ uploadTask ? taskLabels[uploadTask.status] : '上传中 ' + progress + '%' }}</span>
+    <progress class="w-32" :value="uploadTask ? uploadTask.progress : progress" max="100" />
+    <button v-if="!uploadTask" type="button" class="btn btn-outline btn-xs" @click="controller?.abort()">暂停</button>
   </div>
   <div
     v-for="(task, idx) in activeComposeList"
@@ -637,15 +602,15 @@ async function remove(item: BackendVideoAsset) {
   >
     <PhSpinnerGap :size="14" class="animate-spin text-primary-600 dark:text-primary-400" aria-hidden="true" />
     <span>{{ task.label }}</span>
-    <progress class="w-32" :value="Math.round(task.progress)" max="100" />
-    <span class="tabular-nums">{{ Math.round(task.progress) }}%</span>
+    <progress class="w-32" :value="task.progress || undefined" max="100" />
+    <span v-if="task.progress" class="tabular-nums">{{ Math.round(task.progress) }}%</span>
   </div>
   <p v-if="!adding && (notice || error)" :role="error ? 'alert' : 'status'" class="break-all text-xs" :class="error ? 'text-danger-600' : 'muted'">
     {{ error || notice }}
   </p>
   <WorkspaceDialog :open="adding" title="添加视频" width="680px" @close="closeAdd">
     <div v-if="adding" class="grid gap-3" @dragover.prevent @drop.stop.prevent="choose($event.dataTransfer?.files[0])">
-      <p class="text-sm">上传和导入只保存到商品素材池。请在 Yandex 草稿中勾选要发布的视频。</p>
+      <p class="text-sm">视频保存到商品素材池。仅 Yandex 支持在草稿中勾选视频随商品发布。</p>
       <div class="flex flex-wrap items-center gap-2">
         <select
           :value="uploadAudioMode"
@@ -687,8 +652,8 @@ async function remove(item: BackendVideoAsset) {
         可拖入 MP4（最大 100 MB、最长 20 分钟），分辨率、帧率或编码不达标时会自动转为平台标准（H.264、长边 1080–1920 像素、20–30 帧/秒）。
       </div>
       <div v-if="progress !== null" class="flex items-center gap-2 text-sm">
-        <progress class="w-40" :value="progress" max="100" />{{ progress === 99 ? '正在转码并校验视频' : progress + '%' }}
-        <button type="button" class="btn btn-outline btn-sm" @click="controller?.abort()">暂停</button>
+        <progress class="w-40" :value="uploadTask ? uploadTask.progress : progress" max="100" />{{ uploadTask ? taskLabels[uploadTask.status] : progress + '%' }}
+        <button v-if="!uploadTask" type="button" class="btn btn-outline btn-sm" @click="controller?.abort()">暂停</button>
       </div>
       <div v-if="error" role="alert" class="flex items-center gap-2 text-sm text-red-600 dark:text-red-400">
         {{ error }}
@@ -755,7 +720,7 @@ async function remove(item: BackendVideoAsset) {
                     :style="{ width: `${Math.round(sourceImportTasks[item.url!]!.progress)}%` }"
                   />
                 </div>
-                <span class="text-caption tabular-nums text-white/80">{{ Math.round(sourceImportTasks[item.url!]!.progress) }}%</span>
+                <span v-if="sourceImportTasks[item.url!]?.progress" class="text-caption tabular-nums text-white/80">{{ Math.round(sourceImportTasks[item.url!]!.progress) }}%</span>
               </div>
             </div>
             <div class="mt-2 flex items-center gap-1.5">
@@ -791,7 +756,7 @@ async function remove(item: BackendVideoAsset) {
                 :disabled="loading || !productId || !!sourceImportTasks[item.url!]"
                 @click="importSource(item)"
               >
-                <PhDownloadSimple :size="14" />{{ sourceImportTasks[item.url!] ? '转码导入中…' : sourceImportErrors[item.url!] ? '重试导入' : '导入素材池' }}
+                <PhDownloadSimple :size="14" />{{ sourceImportTasks[item.url!] ? sourceImportTasks[item.url!]!.label : sourceImportErrors[item.url!] ? '重试导入' : '导入素材池' }}
               </button>
             </div>
             <div
@@ -964,8 +929,10 @@ async function remove(item: BackendVideoAsset) {
   </WorkspaceDialog>
 
   <VideoEditDialog
+    v-if="editingAsset"
     :product-id="productId"
     :asset="editingAsset"
+    :project-view="editorProject"
     :builtin-bgms="builtinBgms"
     :history-bgms="historyBgms"
     :bgm-id="editBgmId"
@@ -983,10 +950,12 @@ async function remove(item: BackendVideoAsset) {
   />
 
   <VideoComposeDialog
+    v-if="composingOpen"
     :open="composingOpen"
     :product-id="productId"
     :images="availableImages"
     :initial-image-ids="composeInitialImageIds"
+    :project-view="slidesProject"
     :default-title="productTitle"
     :builtin-bgms="builtinBgms"
     :history-bgms="historyBgms"

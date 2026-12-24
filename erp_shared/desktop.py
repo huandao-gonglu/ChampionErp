@@ -6,8 +6,11 @@ from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
+from .video_contracts import DesktopVideoParams
+
 DesktopOperation = Literal[
     'browser.status', 'collect.read', 'collect.verify',
+    'video.normalize', 'video.render', 'video.inspect', 'video.audio', 'video.preview',
     'browser.ai.open', 'browser.ai.chat', 'canvas.check', 'canvas.edit',
     'canvas.accounts', 'canvas.account.login', 'canvas.account.logout', 'canvas.account.toggle',
     'cli.run', 'cli.status', 'config.read', 'config.write', 'auth.open',
@@ -109,6 +112,8 @@ class AuthParams(ActionParams):
 
 
 ACTION_PARAMS: dict[str, type[ActionParams]] = {
+    'video.normalize': DesktopVideoParams, 'video.render': DesktopVideoParams,
+    'video.inspect': DesktopVideoParams, 'video.audio': DesktopVideoParams, 'video.preview': DesktopVideoParams,
     'browser.status': ActionParams,
     'collect.read': CollectReadParams, 'collect.verify': VerificationParams,
     'browser.ai.open': ModelParams, 'browser.ai.chat': ModelParams, 'canvas.check': ModelParams,

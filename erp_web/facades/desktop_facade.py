@@ -1,5 +1,8 @@
 """桌面连接 HTTP 边界；关联由进程内连接服务管理。"""
 from erp_web.context import get_context
+from .translation_facade import text_translate_payload
+from erp_web.services import video_exchange, video_jobs
+from erp_web.stores.video_job_store import VideoJobStore
 from erp_web.services.desktop_connection_service import current_desktop_client, current_desktop_connection
 from erp_web.services.account_request import current_session
 from erp_web.schemas.api import DesktopInstallers
@@ -59,3 +62,28 @@ def acknowledge_handoff(body):
 
 def desktop_installers(body) -> DesktopInstallers:
     return available_installers()
+
+
+def video_claim(body):
+    ctx = get_context()
+    return {"ok": True, "task": video_exchange.claim(ctx, VideoJobStore(ctx.paths.data_dir), body["lane"])}
+
+
+def video_progress(body):
+    ctx = get_context()
+    return video_exchange.progress(ctx, VideoJobStore(ctx.paths.data_dir), body)
+
+
+def video_read(body):
+    ctx = get_context()
+    return video_exchange.read_chunk(ctx, VideoJobStore(ctx.paths.data_dir), body)
+
+
+def video_write(body):
+    ctx = get_context()
+    return video_exchange.write_chunk(ctx, VideoJobStore(ctx.paths.data_dir), body)
+
+
+def video_report(body):
+    ctx = get_context()
+    return video_jobs.report(ctx, VideoJobStore(ctx.paths.data_dir), body, translate=text_translate_payload)

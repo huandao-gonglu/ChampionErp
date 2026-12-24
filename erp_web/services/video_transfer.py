@@ -7,7 +7,8 @@ from zipfile import ZipFile
 
 from erp_web.product_model.video_model import MAX_VIDEO_BYTES, VIDEO_ID, references_video, validate_video_bindings
 from erp_web.schemas.requests import RequestValidationError
-from erp_web.services.video_service import probe_video, video_path
+from erp_web.services.video_service import video_path
+from erp_web.services.video_jobs import inspect_archive_video
 
 
 def export_video_paths(source: dict, app_dir: Path, paths: dict[str, Path], total: list[int],
@@ -67,7 +68,7 @@ def check_archive_videos(products: list[dict], zf: ZipFile, total: list[int], li
                 path, poster = Path(tmp) / "video.mp4", Path(tmp) / "poster.jpg"
                 path.write_bytes(raw)
                 try:
-                    asset = probe_video(path, poster, Path(str(item.get("filename") or "视频.mp4")).name[:240], digest)
+                    asset = inspect_archive_video(path, poster, Path(str(item.get("filename") or "视频.mp4")).name[:240])
                 except ValueError as exc:
                     raise RequestValidationError(str(exc)) from exc
                 checked[digest] = (asset, raw, poster.read_bytes())
@@ -77,6 +78,8 @@ def check_archive_videos(products: list[dict], zf: ZipFile, total: list[int], li
 def restored_video_asset(base_asset: dict, raw_item: dict, source: dict | None) -> dict:
     """基于探测结果构造入库元数据，仅当来源链接仍属于当前商品源视频时保留关联。"""
     asset = dict(base_asset)
+    if raw_item.get("kind") in {"original", "derived"}:
+        asset["kind"] = raw_item["kind"]
     raw_url = str(raw_item.get("source_url") or "").strip() if isinstance(raw_item, dict) else ""
     if raw_url and isinstance(source, dict):
         known = {

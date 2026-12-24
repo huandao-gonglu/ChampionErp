@@ -61,6 +61,21 @@ def _to_rgb_white_bg(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
+def _draw_position_guides(draw, left, top, width, height, font):
+    """刻度放在缩略图外，表示去除网格和留白后的单图百分比。"""
+    ink = (37, 75, 132)
+    for amount in range(0, 101, 10):
+        x = left + round((width - 1) * amount / 100)
+        y = top + round((height - 1) * amount / 100)
+        draw.line((x, top - 6, x, top - 1), fill=ink)
+        draw.line((left - 6, y, left - 1, y), fill=ink)
+        if amount % 20 == 0:
+            if width >= 160:
+                draw.text((x, top - 14), str(amount), anchor="mm", font=font, fill=ink)
+            if height >= 160:
+                draw.text((left - 8, y), str(amount), anchor="rm", font=font, fill=ink)
+
+
 def build_contact_sheets(
     tiles: Sequence[ContactSheetTile],
     *,
@@ -70,6 +85,7 @@ def build_contact_sheets(
     header_height: int = 28,
     gutter: int = 8,
     quality: int = 82,
+    position_guides: bool = False,
 ) -> list[bytes]:
     """将多张商品原图拼成带编号和素材 ID 标题栏的 JPEG 联系表，供视觉模型一次快筛。"""
 
@@ -78,6 +94,8 @@ def build_contact_sheets(
     safe_per_sheet = max(1, int(per_sheet))
     safe_columns = max(1, int(columns))
     font = _load_contact_sheet_font(15)
+    scale_font = _load_contact_sheet_font(13) if position_guides else None
+    extent = tile_size - (68 if position_guides else 4)
     cell_w = tile_size
     cell_h = tile_size + header_height
     sheets: list[bytes] = []
@@ -114,10 +132,12 @@ def build_contact_sheets(
             )
             with Image.open(io.BytesIO(tile.data)) as raw_image:
                 rgb = _to_rgb_white_bg(ImageOps.exif_transpose(raw_image))
-                thumb = ImageOps.contain(rgb, (tile_size - 4, tile_size - 4), Image.Resampling.LANCZOS)
+                thumb = ImageOps.contain(rgb, (extent, extent), Image.Resampling.LANCZOS)
             px = x0 + (cell_w - thumb.width) // 2
             py = y0 + header_height + (tile_size - thumb.height) // 2
             sheet.paste(thumb, (px, py))
+            if position_guides:
+                _draw_position_guides(draw, px, py, thumb.width, thumb.height, scale_font)
 
         output = io.BytesIO()
         sheet.save(output, format="JPEG", quality=quality, optimize=True)

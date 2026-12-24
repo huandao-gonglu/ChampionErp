@@ -48,6 +48,7 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       sourcemap: false,
       rollupOptions: {
+        ...(isDesktopBuild ? { input: { main: 'index.html', videoOcr: 'video-ocr.html' } } : {}),
         output: {
           manualChunks: {
             vue: ['vue', 'vue-router', 'pinia'],

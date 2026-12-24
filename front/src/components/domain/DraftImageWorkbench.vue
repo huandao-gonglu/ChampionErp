@@ -43,9 +43,15 @@ const props = defineProps<{ draft: DraftDetail; productContext: DraftProductCont
 const emit = defineEmits<{ poolChange: [result: VideoPoolResult] }>()
 const videoPanel = ref<InstanceType<typeof ProductVideoPanel>>()
 const videoSkuIds = ref<string[]>([])
-const videos = computed(() => props.draft.platform === 'yandex' ? draftVideoState(props.draft, props.productContext) : undefined)
+// 商品视频可跨平台制作和编辑。只有支持随草稿发布的平台才计算选片和 SKU 覆盖。
+const videos = computed(() => {
+  const { draft, productContext } = props
+  if (draft.platform !== 'yandex' || draft.targetSites.some(target => target.platform !== 'yandex')) return
+  return draftVideoState(draft, productContext)
+})
+const commonVideos = computed(() => videos.value?.common ?? props.productContext.videoPool ?? [])
 const unimportedSourceVideos = computed(() =>
-  videos.value ? pendingSourceVideos(props.productContext.sourceVideos, props.productContext.videoPool) : [],
+  pendingSourceVideos(props.productContext.sourceVideos, props.productContext.videoPool),
 )
 const videoActionBusy = computed(() => busy.value || Boolean(videoPanel.value?.uploadControlBusy) || Boolean(videoPanel.value?.canResume))
 const videoSummary = computed(() => {
@@ -63,7 +69,7 @@ function imageVideoLabel(id: string) {
 }
 function dropVideo(event: DragEvent) {
   const file = event.dataTransfer?.files[0]
-  if (file && videos.value) videoPanel.value?.openAdd(file)
+  if (file) videoPanel.value?.openAdd(file)
 }
 const selected = ref<string[]>([])
 const preview = ref<ImageAsset | null>(null)
@@ -168,7 +174,7 @@ const canOpenImageSet = computed(() => !!(currentIds.value.length || hasSkuTarge
 const selectedCommon = computed(() => selected.value.filter(id => commonIds.value.includes(id)))
 const available = computed(() => props.productContext.imagePool.filter(image => !commonIds.value.includes(image.id)))
 const regions = computed(() => [
-  { id: 'common' as const, title: videos.value ? '共用素材' : '共用主图', ids: commonIds.value },
+  { id: 'common' as const, title: '共用素材', ids: commonIds.value },
   { id: 'sku' as const, title: videos.value ? 'SKU 素材' : 'SKU 图片', ids: skuIds.value },
 ])
 const visibleBoundSkuIds = computed(() => (skuFilter.value === 'missing' ? [] : skuIds.value))
@@ -289,12 +295,12 @@ watch(busy, value => { if (value) dragging.value = '' })
 </script>
 
 <template>
-  <section v-show="!imageSetOpen" class="space-y-5" :aria-label="videos ? '草稿图片与视频' : '草稿图片处理'" @dragover.prevent @drop.prevent="dropVideo">
+  <section v-show="!imageSetOpen" class="space-y-5" aria-label="草稿图片与视频" @dragover.prevent @drop.prevent="dropVideo">
     <!-- 顶部状态与次操作行 -->
     <header class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1 space-y-1">
         <div class="flex flex-wrap items-center gap-2">
-          <h2 class="card-title">{{ videos ? '图片与视频' : '图片处理' }}</h2>
+          <h2 class="card-title">图片与视频</h2>
           <span v-if="draft.platform" class="status-badge">{{ draft.platform }} · {{ draft.language }}</span>
           <span
             v-if="imagesReady"
@@ -342,29 +348,28 @@ watch(busy, value => { if (value) dragging.value = '' })
     <!-- 粘性双区工具栏：左侧主流程与勾选批处理，右侧撤销/重做 -->
     <div
       class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-accent-200 bg-accent-50 px-3.5 py-2.5 shadow-sm dark:border-dark-700 dark:bg-dark-900"
-      :aria-label="videos ? '图片与视频工具栏' : '图片处理工具栏'"
+      aria-label="图片与视频工具栏"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <ToolbarPopover v-if="videos" label="添加素材" :width="216" :disabled="busy">
+        <ToolbarPopover label="添加素材" :width="216" :disabled="busy">
           <template #trigger><PhPlus :size="14" />添加素材</template>
           <template #default="{ close }">
             <button type="button" class="btn btn-ghost btn-sm w-full !justify-start" @click="close(); open('add')">
               <PhImageSquare :size="16" />添加图片
             </button>
-            <button type="button" class="btn btn-ghost btn-sm w-full !justify-start" @click="close(); videoPanel?.openAdd()">
+            <button type="button" class="btn btn-ghost btn-sm w-full !justify-start" :disabled="!productContext.productId" @click="close(); videoPanel?.openAdd()">
               <PhVideoCamera :size="16" />上传或导入视频
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm w-full !justify-start"
-              :disabled="!productContext.imagePool.length"
-              @click="close(); videoPanel?.openComposeImages(selected.length ? selected : commonIds)"
-            >
-              <PhFilmStrip :size="16" />图集合成视频
             </button>
             <p v-if="unimportedSourceVideos.length" class="muted px-2 pt-1 text-xs">有 {{ unimportedSourceVideos.length }} 个采集视频待导入</p>
           </template>
         </ToolbarPopover>
+        <button
+          type="button" class="btn btn-outline btn-sm"
+          :disabled="videoActionBusy || !productContext.productId || !productContext.imagePool.length"
+          @click="videoPanel?.openComposeImages(selected.length ? selected : commonIds)"
+        >
+          <PhFilmStrip :size="14" />图集合成视频
+        </button>
         <ToolbarPopover v-if="videos" label="批量处理图片" :width="216">
           <template #trigger>{{ selected.length ? `处理图片（${selected.length}）` : '批量处理图片' }}</template>
           <template #default="{ close }">
@@ -406,9 +411,6 @@ watch(busy, value => { if (value) dragging.value = '' })
             :disabled="!!imageReason || busy || !canProcess" @click="open(action.key)"
           >
             <component :is="action.icon" :size="14" aria-hidden="true" />{{ action.label }}
-          </button>
-          <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="open('add')">
-            <PhPlus :size="14" aria-hidden="true" />添加图片
           </button>
         </template>
         <button v-if="!videos || selected.length" class="btn btn-outline btn-sm" type="button" :disabled="!selected.length" @click="selected = []">{{ videos ? '取消图片选择' : '取消选择' }}</button>
@@ -527,7 +529,7 @@ watch(busy, value => { if (value) dragging.value = '' })
     </p>
 
     <ProductVideoPanel
-      v-if="videos" :key="draft.draftId" ref="videoPanel" :product-id="productContext.productId"
+      v-if="productContext.productId" :key="draft.draftId" ref="videoPanel" :product-id="productContext.productId"
       :source-videos="productContext.sourceVideos" :images="productContext.imagePool"
       :product-title="productContext.title" :loading="busy" @pool-change="emit('poolChange', $event)"
     />
@@ -546,12 +548,13 @@ watch(busy, value => { if (value) dragging.value = '' })
       <header class="flex flex-wrap items-center gap-2.5">
         <h3 class="text-sm font-bold text-accent-950 dark:text-white">{{ region.title }}</h3>
         <p class="text-xs text-accent-500 dark:text-accent-400">
-          <template v-if="videos && region.id === 'common'">
-            {{ region.ids.length }} 张图片 · 已选 {{ videos.shared.length }} / {{ maxVideos }} 个视频
+          <template v-if="region.id === 'common'">
+            {{ region.ids.length }} 张图片
+            <span v-if="videos"> · 已选 {{ videos.shared.length }} / {{ maxVideos }} 个视频</span>
+            <span v-else> · {{ commonVideos.length }} 个商品视频</span>
             <span v-if="unimportedSourceVideos.length"> · {{ unimportedSourceVideos.length }} 个采集视频待导入</span>
-            <span v-if="videos.shared.length && !videos.following" class="text-warning-700 dark:text-warning-300"> · 当前没有 SKU 跟随共用视频</span>
+            <span v-if="videos?.shared.length && !videos.following" class="text-warning-700 dark:text-warning-300"> · 当前没有 SKU 跟随共用视频</span>
           </template>
-          <template v-else-if="region.id === 'common'">{{ region.ids.length }} 张 · 每个 SKU 都携带 · 悬停可快捷调序或设为首图</template>
           <template v-else>
             {{ region.ids.length }} 张独立原图<span v-if="hasMissingSkus"> · {{ missingGroupCount }} 组缺图待补</span>
             <span v-if="videoSummary"> · {{ videoSummary }}</span>
@@ -802,7 +805,8 @@ watch(busy, value => { if (value) dragging.value = '' })
         </article>
 
         <DraftRegionVideos
-          v-if="videos && (region.id === 'common' || skuFilter === 'all')"
+          v-if="region.id === 'common' || (videos && skuFilter === 'all')"
+          :items="region.id === 'common' ? commonVideos : videos?.exclusive ?? []"
           :videos="videos" :region="region.id" :disabled="videoActionBusy"
           :reprocess-task="id => videoPanel?.reprocessTask(id)"
           :video-error="id => videoPanel?.videoError(id) || ''"
@@ -810,7 +814,7 @@ watch(busy, value => { if (value) dragging.value = '' })
           @clear-error="videoPanel?.clearVideoError($event)"
           @change-shared="draft.videoAssetIds = $event" @edit-skus="videoSkuIds = $event"
         />
-        <template v-if="videos && region.id === 'common'">
+        <template v-if="region.id === 'common'">
           <SourceVideoCard
             v-for="(item, idx) in unimportedSourceVideos"
             :key="item.url"
@@ -885,17 +889,17 @@ watch(busy, value => { if (value) dragging.value = '' })
       </div>
 
       <p
-        v-if="region.id === 'common' ? !region.ids.length && !videos?.common.length && !unimportedSourceVideos.length : (!visibleBoundSkuIds.length && !showMissingCards && !(skuFilter === 'all' && videos?.exclusive.length))"
+        v-if="region.id === 'common' ? !region.ids.length && !commonVideos.length && !unimportedSourceVideos.length : (!visibleBoundSkuIds.length && !showMissingCards && !(skuFilter === 'all' && videos?.exclusive.length))"
         class="muted py-6 text-xs"
       >
-        {{ region.id === 'common' ? '暂无共用图片，可从上方添加。' : '暂无独立的 SKU 图片。' }}
+        {{ region.id === 'common' ? '暂无共用素材，可从上方添加图片或视频。' : '暂无独立的 SKU 图片。' }}
       </p>
     </section>
 
     <footer class="flex flex-wrap items-center justify-between gap-4 border-t border-accent-200 pt-3 text-xs text-accent-500 dark:border-dark-700 dark:text-accent-400">
       <span>共 {{ currentIds.length }} 张图片（已去重）</span>
-      <span v-if="videos">上传、导入和处理音频只保存视频素材。勾选后保存草稿，正式发布时才会将所选视频提交到 Yandex。</span>
-      <span v-else>点击图片可放大查看；悬停共用图可一键设主图或左右调序</span>
+      <span v-if="videos">视频保存到商品素材池。勾选视频并保存草稿后，所选视频才会随商品发布到 Yandex。</span>
+      <span v-else>视频保存到商品素材池，不随当前平台的草稿发布。</span>
     </footer>
     <input ref="input" type="file" accept="image/*" multiple class="hidden" @change="files" />
   </section>

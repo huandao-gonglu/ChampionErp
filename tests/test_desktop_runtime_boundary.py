@@ -566,6 +566,13 @@ def test_overlapping_desktop_poll_supersedes_orphaned_waiter_without_400_or_drop
     monkeypatch.setitem(desktop_routes.POST_HANDLERS, '/api/desktop/poll', lambda _body: {'ok': True, 'calls': []})
     assert desktop_routes.handle_post(DisconnectedHandler(), urlsplit('/api/desktop/poll')) is True
 
+    # 客户端退出时，disconnect 可先于最后一个长轮询返回。409 写回失败也不能二次响应。
+    def unavailable(_body):
+        raise DesktopUnavailable()
+
+    monkeypatch.setitem(desktop_routes.POST_HANDLERS, '/api/desktop/poll', unavailable)
+    assert desktop_routes.handle_post(DisconnectedHandler(), urlsplit('/api/desktop/poll')) is True
+
 
 def test_call_timeout_while_connected_does_not_abort_queued_image_batch(tmp_path):
     from erp_web.services.image_batch_service import run_image_batch

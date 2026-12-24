@@ -8,6 +8,7 @@ const path = require('node:path')
 const { URL } = require('node:url')
 const { createEmbeddedBrowser } = require('./embedded-browser.cjs')
 const { mountLayout } = require('./verification/layout.cjs')
+const { createVideoRecognition } = require('./video-ocr.cjs')
 const { runtimeExecutable, startRuntime } = require('./runtime.cjs')
 const { normalizeBackendUrl, createAccountConnection } = require('./connection.cjs')
 const { registerLocalConfig } = require('./local-config.cjs')
@@ -251,6 +252,10 @@ function serveFrontend(req, res, requestUrl, frontendRoot) {
   sendFrontendFile(res, indexPath)
 }
 
+const videoRecognition = createVideoRecognition({
+  WebContentsView, session: electronSession, frontend: getFrontendRoot(), development: developmentFrontend,
+})
+
 async function connectAccount(backendBaseUrl) {
   const previous = desktopConnection
   let localApi
@@ -264,7 +269,7 @@ async function connectAccount(backendBaseUrl) {
     }
   }
   const link = createAccountConnection(backendBaseUrl, runtime, {
-    connectOptions: { localApi },
+    connectOptions: { localApi, video: { root: path.join(app.getPath('userData'), 'backend', 'video'), ocr: videoRecognition } },
     session: accountSession, client: desktopClient, onChange: notifyConnectionChanged,
     onUpdateAvailable: (info) => { updates?.notifyAvailable?.(info) },
   })

@@ -6,7 +6,6 @@ import json
 import math
 import os
 import re
-import subprocess
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -23,7 +22,6 @@ SHARED_BGM_ID = re.compile(r"^shared:([a-f0-9]{64})$")
 USER_BGM_ID = re.compile(r"^user:([a-f0-9]{64})$")
 
 _index_lock = threading.Lock()
-_audio_slots = threading.BoundedSemaphore(2)
 
 
 def _utc_now() -> str:
@@ -223,74 +221,6 @@ def resolve_bgm_path(
     raise ValueError("背景音乐编号无效，请重新选择")
 
 
-def _probe_and_normalize_audio(src_path: Path, dest_mp3: Path) -> float:
-    try:
-        with _audio_slots:
-            raw = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v", "error",
-                    "-protocol_whitelist", "file",
-                    "-i", str(src_path),
-                    "-select_streams", "a",
-                    "-show_entries", "format=duration:stream=codec_type",
-                    "-of", "json",
-                ],
-                check=True,
-                capture_output=True,
-                timeout=20,
-            )
-            info = json.loads(raw.stdout)
-            streams = [s for s in (info.get("streams") or []) if isinstance(s, dict) and s.get("codec_type") == "audio"]
-            if not streams:
-                raise ValueError("未检测到有效音频流，请上传有效的音频文件")
-            duration = float((info.get("format") or {}).get("duration"))
-            if not (math.isfinite(duration) and MIN_BGM_DURATION <= duration <= MAX_BGM_DURATION):
-                raise ValueError("背景音乐时长需为 1 秒至 10 分钟")
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-v", "error",
-                    "-protocol_whitelist", "file",
-                    "-i", str(src_path),
-                    "-vn",
-                    "-map", "0:a:0",
-                    "-c:a", "libmp3lame",
-                    "-b:a", "128k",
-                    "-ar", "44100",
-                    "-ac", "2",
-                    "-y", str(dest_mp3),
-                ],
-                check=True,
-                capture_output=True,
-                timeout=120,
-            )
-            out_probe = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v", "error",
-                    "-protocol_whitelist", "file",
-                    "-i", str(dest_mp3),
-                    "-show_entries", "format=duration",
-                    "-of", "json",
-                ],
-                check=True,
-                capture_output=True,
-                timeout=20,
-            )
-            out_duration = float((json.loads(out_probe.stdout).get("format") or {}).get("duration"))
-            if not (math.isfinite(out_duration) and MIN_BGM_DURATION <= out_duration <= MAX_BGM_DURATION):
-                raise ValueError("背景音乐转码后时长异常，请检查音频文件")
-            return round(out_duration, 2)
-    except FileNotFoundError as exc:
-        raise ValueError("音频服务缺少 FFmpeg 或 ffprobe，请联系管理员安装") from exc
-    except ValueError:
-        raise
-    except (subprocess.SubprocessError, KeyError, TypeError, ValueError, OSError) as exc:
-        raise ValueError("无法读取音频文件，请上传完整的 MP3 / M4A / WAV / AAC / OGG 音频") from exc
-
-
 def _store_bgm_in_root(
     target_root: Path,
     raw_bytes: bytes,
@@ -312,7 +242,8 @@ def _store_bgm_in_root(
         src = Path(tmp) / f"source{suffix}"
         out = Path(tmp) / "normalized.mp3"
         src.write_bytes(raw_bytes)
-        duration = _probe_and_normalize_audio(src, out)
+        from .video_jobs import normalize_uploaded_audio
+        duration = normalize_uploaded_audio(src, out)
         with out.open("rb") as fh:
             digest = hashlib.file_digest(fh, "sha256").hexdigest()
         target = _stored_audio_path(target_root, digest)

@@ -205,6 +205,24 @@ class DesktopConnections:
                 return False
             return True
 
+    def video_identity(self, key: str) -> tuple[str, str, set[str]]:
+        """视频回传必须属于原设备和已认证的当前连接，业务库不保存设备凭据。"""
+        with self.condition:
+            connection = self._get(key)
+            if not connection.api_device_id:
+                raise DesktopUnavailable("当前桌面没有可验证的设备身份，请重新登录。")
+            active = {hashlib.sha256(k.encode()).hexdigest() for k, value in list(self.connections.items())
+                      if value.api_device_id == connection.api_device_id and self._live(k)}
+            return connection.api_device_id, hashlib.sha256(key.encode()).hexdigest(), active
+
+    def video_devices(self) -> set[str]:
+        with self.condition:
+            return {device for k in list(self.connections)
+                    if self._live(k) and (device := self.connections[k].api_device_id)}
+
+    def has_video_device(self) -> bool:
+        return bool(self.video_devices())
+
     def matches_api_device(self, key, device_id):
         with self.condition:
             return bool(device_id and self._live(key) and self.connections[key].api_device_id == device_id)

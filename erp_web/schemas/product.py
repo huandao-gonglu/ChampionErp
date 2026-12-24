@@ -84,6 +84,9 @@ class VideoAsset(TypedDict):
     fps: float
     codec: str
     source_url: NotRequired[str]
+    kind: NotRequired[str]
+    project_id: NotRequired[str]
+    source_id: NotRequired[str]
 
 
 class ProductSource(TypedDict, total=False):

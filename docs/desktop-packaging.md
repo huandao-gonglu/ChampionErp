@@ -72,6 +72,21 @@ macOS 沿用 `~/Library/Application Support/Champion ERP/backend` 作为本机�
 
 采集图片逐张通过后端素材入口交接，商品仍由 `ProductStore` 保存；Canvas 源图由后端读取，返回图片经原图片服务校验和保存。本机绝对路径不能成为商品素材持久引用。
 
+## 视频任务与桌面资源
+
+网页或桌面均可提交视频制作。登录同站点、同账号的桌面客户端后才能处理。普通上传、导入、字幕识别、二次编辑和图集任务可等待桌面。含视频的归档导入、配乐上传需要在当前事务内完成本机校验，操作前先连接桌面。服务器缺少视频程序也能调度任务。
+
+- `front/desktop/video.cjs` 在主进程启动识别和渲染两条领取通道。单台客户端各运行一路，优先处理手动任务。工作区按站点和设备身份、任务及步骤编号隔离。媒体走专用分片请求，逐片检查位置并核对文件摘要。业务账号与设备身份由当前桌面连接核验。
+- 识别独立于编辑抽屉。`video-ocr.cjs` 通过独立 [WebContentsView](https://www.electronjs.org/docs/latest/api/web-contents-view) 和 [会话协议](https://www.electronjs.org/docs/latest/api/protocol) 加载本机页面、WASM、模型及当前步骤的 MP4。安装版使用 `app.asar/dist-desktop`。执行器仅接收固定媒体动作，拒绝从普通工具通道启动这些动作。
+- 计算开始前记录领取设备，服务重启或连接中断后由原设备核对步骤回执。已有结果仅续传，无法确认时转为结果未知。暂停在步骤边界生效。取消通知本机终止对应工作，已入池原件和工程保留。重新制作需明确发起。
+- 领域库保留跨连接的任务和文件。已安装的 Pydantic AI 原生 Deferred 管理工具等待、结果投递和会话恢复，平台任务库负责跨进程媒体、验收和采用。如果原生能力将来涵盖设备级结果对账，可移除相应适配。
+
+开发环境由 `scripts/dev.sh` 安装 `requirements.txt` 和 `requirements-desktop.txt`。本机视频处理还需 PATH 提供带 H.264 编码器的 FFmpeg 和 ffprobe。服务器部署只安装 `requirements.txt`。构建机需要桌面依赖用于生成和检查第三方声明。
+
+打包时 `scripts/desktop_runtime.spec` 收集当前平台的两个媒体程序及动态库、OpenCV、NumPy、Pillow、Noto Sans CJK 和许可证。默认取 FFmpeg 安装前缀下的许可证文件，其他发行方式用 `FFMPEG_LICENSE_DIR` 指向与实际二进制配套且含 LICENSE、COPYING 或 NOTICE 的目录。安装版只查找包内媒体程序，缺件时报错。独立执行器不导入 `erp_web`。
+
+可将 `ERP_TEST_VIDEO_RESOURCES` 指向应用的 Resources 目录，运行 `.venv/bin/python -m pytest tests/test_desktop_video_protocol.py -q`。隔离验收客户端 `scripts/verify_packaged_video.cjs` 只连接本机临时服务，加载包中连接、识别页面和执行器，macOS 测试将子进程 PATH 限为系统目录。测试样片由测试环境预先生成，接收任务的业务端禁止启动 FFmpeg 和 ffprobe。
+
 ## 构建
 
 同时发布服务器、网页和可选桌面更新时，在项目根目录执行 `.venv/bin/python scripts/release.py`。构建用 Mac 也通过客户端检查更新。需要强制升级时加 `--desktop-update required`；仅发布服务器和网页时加 `--server-only`。详见[统一编译与发布](server-deployment.md#统一编译与发布)。

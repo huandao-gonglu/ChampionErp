@@ -7,7 +7,9 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from erp_web.product_model.bundle_model import is_bundle_sku
 from erp_web.product_model.draft_image_model import draft_image_refs_from_pool, normalize_draft_image_refs
-from erp_web.product_model.image_preparation import image_bindings, image_content_fingerprint, image_preparation_status
+from erp_web.product_model.image_preparation import (
+    evaluate_image_set_batch, image_batch_source, image_bindings, image_content_fingerprint, image_preparation_status,
+)
 from erp_web.release_guard import release_guard
 from erp_web.runtime_units.image_pool import append_images_to_product_pool
 from erp_web.runtime_units.market_capability_support import assert_target_mutable
@@ -486,116 +488,6 @@ def _generate(
     return _response(draft_id, fingerprint, "generated", note, batch=batch, synthesized_sku_count=synthesized_count)
 
 
-def _batch_source(batch) -> str:
-    if getattr(batch, "preparation_fingerprint", "") or str(getattr(batch, "conversation_id", "") or "").startswith(
-        "draft_image_prepare_"
-    ):
-        return "ai"
-    return "manual"
-
-
-def _evaluate_image_set_batch(product: dict, draft: dict, batch) -> dict:
-    plan = batch.image_set
-    pool_ids = {
-        str(item.get("id") or "")
-        for item in product.get("source", {}).get("image_pool", [])
-        if isinstance(item, dict) and item.get("id") and str(item.get("status") or "").lower() != "empty"
-    }
-    current_common_ids = {ref["asset_id"] for ref in normalize_draft_image_refs(draft.get("images"))}
-    selected_sku_ids = {row["sku_id"] for row in draft.get("sku_items", []) if row.get("selected")}
-    sku_override_map = {
-        row["sku_id"]: str((row.get("overrides") or {}).get("image_asset_id") or "")
-        for row in draft.get("sku_items", [])
-    }
-    items_by_key = {item.source_id: item for item in batch.items}
-    pages = []
-    applicable_common_count = 0
-    applicable_sku_count = 0
-    applicable_count = 0
-    unselected_sku_pages: list[str] = []
-    successful_existing = []
-
-    for page in plan.pages:
-        item = items_by_key.get(page.key)
-        status = item.status if item else "failed"
-        outcome_unknown = bool(item.outcome_unknown) if item else False
-        asset_id = (
-            item.result_asset_ids[0]
-            if (item and item.status == "success" and not item.outcome_unknown and item.result_asset_ids)
-            else ""
-        )
-        asset_exists = bool(asset_id and asset_id in pool_ids)
-        if page.scope == "sku":
-            active_skus = [sid for sid in page.sku_ids if sid in selected_sku_ids]
-            unselected_skus = [sid for sid in page.sku_ids if sid not in selected_sku_ids]
-            skus_selected = bool(page.sku_ids) and not unselected_skus
-            applied = bool(asset_exists and active_skus and all(sku_override_map.get(sid) == asset_id for sid in active_skus))
-            if unselected_skus:
-                unselected_sku_pages.append(page.key)
-            if asset_exists and skus_selected:
-                applicable_sku_count += 1
-            if asset_exists and active_skus:
-                applicable_count += 1
-        else:
-            unselected_skus = []
-            skus_selected = True
-            applied = bool(asset_exists and asset_id in current_common_ids)
-            if asset_exists:
-                applicable_common_count += 1
-                applicable_count += 1
-        entry = {
-            "key": page.key,
-            "scope": page.scope,
-            "role": page.role,
-            "title": page.title,
-            "sku_ids": list(page.sku_ids),
-            "sku_source_mode": page.sku_source_mode,
-            "status": status,
-            "outcome_unknown": outcome_unknown,
-            "error": item.error if item else "",
-            "asset_id": asset_id,
-            "asset_exists": asset_exists,
-            "skus_selected": skus_selected,
-            "unselected_sku_ids": unselected_skus,
-            "applied": applied,
-        }
-        if asset_exists:
-            successful_existing.append(entry)
-        pages.append(entry)
-
-    queued = sum(item.status == "queued" for item in batch.items)
-    running = sum(item.status == "running" for item in batch.items)
-    success = sum(item.status == "success" and not item.outcome_unknown for item in batch.items)
-    failed = sum(item.status == "failed" for item in batch.items)
-    unknown_count = sum(bool(item.outcome_unknown) for item in batch.items)
-    terminal = not (queued or running)
-    already_applied = bool(successful_existing) and all(entry["applied"] for entry in successful_existing)
-    return {
-        "batch_id": batch.conversation_id,
-        "batch_draft_id": batch.draft_id,
-        "source": _batch_source(batch),
-        "created_at": batch.created_at,
-        "updated_at": batch.updated_at,
-        "style": plan.style,
-        "preset_id": plan.preset_id,
-        "aspect_ratio": plan.aspect_ratio,
-        "terminal": terminal,
-        "total": len(batch.items),
-        "completed": success + failed,
-        "queued": queued,
-        "running": running,
-        "success": success,
-        "failed": failed,
-        "unknown_count": unknown_count,
-        "already_applied": already_applied,
-        "applicable_common_count": applicable_common_count,
-        "applicable_sku_count": applicable_sku_count,
-        "applicable_count": applicable_count,
-        "unselected_sku_pages": unselected_sku_pages,
-        "pages": pages,
-    }
-
-
 def pending_image_set_summary(image_batches, product: dict, draft: dict) -> dict | None:
     """返回当前草稿尚未完全应用或仍在生成的最新套图摘要；已应用或无可应用页时返回 None。"""
     if image_batches is None:
@@ -606,7 +498,7 @@ def pending_image_set_summary(image_batches, product: dict, draft: dict) -> dict
     batch = image_batches.latest_image_set_for_draft(draft_id)
     if batch is None or batch.image_set is None:
         return None
-    info = _evaluate_image_set_batch(product, draft, batch)
+    info = evaluate_image_set_batch(product, draft, batch)
     if info["already_applied"]:
         return None
     if info["terminal"] and info["applicable_count"] == 0:
@@ -626,7 +518,7 @@ def pending_image_set_summary(image_batches, product: dict, draft: dict) -> dict
 
 
 def _batch_list_summary(product: dict, draft: dict, batch) -> dict:
-    info = _evaluate_image_set_batch(product, draft, batch)
+    info = evaluate_image_set_batch(product, draft, batch)
     return {
         "batch_id": info["batch_id"],
         "draft_id": info["batch_draft_id"],
@@ -700,7 +592,7 @@ def inspect_draft_image_set(context, draft_id: str, *, batch_id: str = "") -> di
             "unselected_sku_pages": [],
             "pages": [],
         }
-    evaluated = _evaluate_image_set_batch(product, draft, batch)
+    evaluated = evaluate_image_set_batch(product, draft, batch)
     return {**base, **evaluated, "updated_at": str(draft.get("updated_at") or "")}
 
 
@@ -740,7 +632,7 @@ def apply_draft_image_set(
                 )
 
         plan = batch.image_set
-        source = _batch_source(batch)
+        source = image_batch_source(batch)
         pages_by_key = {page.key: page for page in plan.pages}
         items_by_key = {item.source_id: item for item in batch.items}
         pool_ids = {

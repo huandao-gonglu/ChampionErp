@@ -1,7 +1,9 @@
 """普通业务查询组合根：只声明一次，自动生成页面路由及 AI 可发现的数据目录。"""
 from erp_web.schemas.ai_sku_strategy import AI_SKU_STRATEGY_TEMPLATE_VERSION
 from erp_web.schemas.business_data import BundleSimulationDataParameters, DashboardAnalyticsParameters, DraftDataParameters, DraftImageSetParameters, DraftIndexParameters, NoDataParameters, PricingDataParameters, ProductDataParameters, ProductIndexParameters
-from erp_web.schemas.business_data import QuotaParameters
+from erp_web.schemas.business_data import QuotaParameters, VideoProjectParameters, VideoTaskParameters
+from erp_web.services.video_projects import project_view, task_view
+from erp_web.services.video_preparation_view import draft_video_preparation
 from erp_web.schemas.collection import CollectionLinkQuery
 from erp_web.schemas.sku_ocr import SkuOcrQuery
 from erp_web.services.sku_ocr import product_ocr
@@ -60,6 +62,10 @@ BUSINESS_QUERIES = BusinessQueries((
                   lambda context, _: {'ok': True, **context.config.load_app_config()['pricing_templates']}, permission='pricing.read', http_path='/api/pricing/templates'),
     BusinessQuery('draft.content', '草稿完整业务资料，可展开 pricing 参数、sku_items 及已保存核价明细；不重新核价。', DraftDataParameters,
                   draft_content, '', ('draft_id', 'product_id', 'platform', 'title', 'updated_at'), permission='draft.read'),
+    BusinessQuery('draft.video_preparation', '草稿的可用源片、适用图片及顺序、共用选片、SKU 例外和可复用工程。完整列表按字段读取，任务明细见 video.tasks。',
+                  DraftDataParameters, draft_video_preparation, '',
+                  ('draft_id', 'product_id', 'action', 'reason', 'source_count', 'image_count', 'selected', 'sku_exception_count'),
+                  permission='draft.read'),
     BusinessQuery('draft.image_set', '草稿已生成套图批次（含工作台手动生成及对话生成）：返回批次状态、各共用主图与 SKU 页结果/页面 key、是否已应用到草稿，以及同草稿/同商品可用批次列表；只读不生图。', DraftImageSetParameters,
                   lambda context, request: inspect_draft_image_set(context, request.draft_id, batch_id=request.batch_id), '',
                   ('draft_id', 'has_image_set', 'batch_id', 'source', 'terminal', 'draft_busy', 'total', 'success', 'failed', 'unknown_count', 'already_applied', 'applicable_common_count', 'applicable_sku_count', 'pages', 'batches', 'product_batches'),
@@ -144,6 +150,14 @@ BUSINESS_QUERIES = BusinessQueries((
                   QuotaParameters, onebound_quota_view,
                   '', ('active_provider', 'configured', 'authorized', 'buyer', 'key'),
                   permission='order.read'),
+    BusinessQuery('video.tasks', '按商品、草稿或任务编号查看视频制作进度、选材、质检和采用回执。按 offset、limit 继续。',
+                  VideoTaskParameters, task_view, 'items',
+                  ('draft_id', 'task_id', 'status', 'preset', 'step', 'progress', 'reason', 'video_id', 'project_id', 'adoption'),
+                  permission='product.read'),
+    BusinessQuery('video.project', '商品视频工程的原始素材、校对、处理选项和质检，可按字段展开字幕与时间轴。',
+                  VideoProjectParameters, project_view, '',
+                  ('project_id', 'project.preset', 'project.source_id', 'project.images', 'project.output_id',
+                   'project.quality.passed', 'missing_images', 'missing_music'), permission='product.read'),
     BusinessQuery('video.bgm_library',
                   '商品视频可用的背景音乐列表：包含系统内置轻音乐（含管理员上传的共享音源）与当前账号上传的历史音频。',
                   NoDataParameters,

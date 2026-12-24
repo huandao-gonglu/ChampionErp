@@ -2,38 +2,19 @@
 from __future__ import annotations
 
 import io
-import math
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-MAX_VIDEO_MASKS = 60
-MAX_VIDEO_SEGMENTS = 60
-MAX_VIDEO_SUBTITLES = 60
-MAX_COMPOSE_IMAGES = 12
-MIN_COMPOSE_IMAGES = 1
+from erp_shared.video_contracts import MAX_COMPOSE_IMAGES, MIN_COMPOSE_IMAGES
+from erp_shared.video_edit import VideoCut, slide_timing
+from .tools import asset_path, run_media
 
-VIDEO_MASK_STYLES = frozenset({"inpaint", "blur", "mosaic", "solid", "delogo"})
-VIDEO_SUBTITLE_ERASE_MODES = frozenset({"blur", "inpaint", "mosaic", "solid", "delogo", "none"})
-VIDEO_SUBTITLE_POSITIONS = frozenset({"bottom", "center", "top"})
-VIDEO_SUBTITLE_FONT_SIZES = frozenset({"small", "medium", "large"})
-VIDEO_SUBTITLE_BG_STYLES = frozenset({"bar", "solid_bar", "outline"})
-COMPOSE_ASPECT_RATIOS: dict[str, tuple[int, int]] = {
-    "1:1": (1080, 1080),
-    "9:16": (1080, 1920),
-    "16:9": (1920, 1080),
-}
-COMPOSE_TRANSITIONS = frozenset({"fade", "slideleft", "wipeleft", "none"})
-COMPOSE_MOTIONS = frozenset({"ken_burns", "zoom_in", "static"})
-COMPOSE_FIT_MODES = frozenset({"blur_fill", "white_pad", "cover"})
-
-_HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
-_DEFAULT_FONT_PATH = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "NotoSansCJKsc-Regular.otf"
+_DEFAULT_FONT_PATH = asset_path("fonts", "NotoSansCJKsc-Regular.otf")
 _FALLBACK_FONT_PATHS = (
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     "/System/Library/Fonts/PingFang.ttc",
@@ -42,282 +23,9 @@ _FALLBACK_FONT_PATHS = (
 )
 
 
-def _finite_float(raw: Any, name: str) -> float:
-    if isinstance(raw, bool):
-        raise ValueError(f"{name} 必须是有效数字")
-    try:
-        value = float(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} 必须是有效数字") from exc
-    if not math.isfinite(value):
-        raise ValueError(f"{name} 必须是有限数字")
-    return value
-
-
-def _optional_time(raw: Any, name: str) -> float | None:
-    if raw is None or raw == "":
-        return None
-    value = _finite_float(raw, name)
-    if value < 0 or value > 1200:
-        raise ValueError(f"{name} 需在 0 至 1200 秒之间")
-    return round(value, 3)
-
-
-def _normalize_hex_color(raw: Any, default: str) -> str:
-    text = str(raw or "").strip()
-    if not text:
-        return default
-    match = _HEX_COLOR_RE.fullmatch(text)
-    if not match:
-        raise ValueError("颜色值格式无效，请使用 #RRGGBB")
-    return f"#{match.group(1).upper()}"
-
-
 def _hex_to_rgb(color: str) -> tuple[int, int, int]:
     cleaned = color.lstrip("#")
     return int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16)
-
-
-@dataclass(frozen=True)
-class VideoCut:
-    """原片中按顺序保留的帧范围，左闭右开。字幕、打码和配乐使用剪辑后的时间。"""
-
-    ranges: tuple[tuple[int, int], ...]
-    fps: float
-
-    @property
-    def duration(self) -> float:
-        return sum(end - start for start, end in self.ranges) / self.fps
-
-    @property
-    def joins(self) -> frozenset[int]:
-        """成片中每个非连续片段的首帧。禁止无痕修补跨越剪辑接缝。"""
-        offset = 0
-        joins = set()
-        for start, end in self.ranges[:-1]:
-            offset += end - start
-            joins.add(offset)
-        return frozenset(joins)
-
-    def video_filter(self) -> str:
-        # 先按播放器同一帧率建立时间基，再筛选帧，避免多次拼接累计时间误差。
-        keep = "+".join(f"between(n,{start},{end - 1})" for start, end in self.ranges)
-        return f"fps={self.fps:.9f}:start_time=0,select='{keep}',setpts=N"
-
-    def audio_filter(self, source: str) -> str:
-        # 原声按样本切分。短音轨补静音，避免原声不足时提前截断混音。
-        rate = 44100
-        count = len(self.ranges)
-        last = round(self.ranges[-1][1] * rate / self.fps)
-        outputs = "".join(f"[raw{i}]" for i in range(count))
-        parts = [f"[{source}]aresample={rate}:async=1:first_pts=0,apad=whole_len={last},asplit={count}{outputs}"]
-        for i, (start, end) in enumerate(self.ranges):
-            begin = round(start * rate / self.fps)
-            stop = round(end * rate / self.fps)
-            parts.append(f"[raw{i}]atrim=start_sample={begin}:end_sample={stop},asetpts=PTS-STARTPTS[part{i}]")
-        inputs = "".join(f"[part{i}]" for i in range(count))
-        parts.append(f"{inputs}concat=n={count}:v=0:a=1[cut_audio]")
-        return ";".join(parts)
-
-
-def normalize_video_segments(raw: Any, *, duration: float, fps: float) -> VideoCut | None:
-    if raw is None:
-        return None
-    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_VIDEO_SEGMENTS:
-        raise ValueError(f"请保留 1 至 {MAX_VIDEO_SEGMENTS} 个视频片段")
-    if not 20 <= fps <= 30:
-        raise ValueError("无法按源视频帧率剪辑，请重新导入视频")
-    total = max(1, math.floor(duration * fps + 0.5))
-    ranges: list[tuple[int, int]] = []
-    for idx, item in enumerate(raw, 1):
-        if not isinstance(item, dict):
-            raise ValueError(f"第 {idx} 个视频片段格式无效")
-        start, end = item.get("start_frame"), item.get("end_frame")
-        if type(start) is not int or type(end) is not int or not 0 <= start < end <= total:
-            raise ValueError(f"第 {idx} 个视频片段帧范围无效")
-        if ranges and start < ranges[-1][1]:
-            raise ValueError("视频片段须按原片顺序排列且不能重叠")
-        if ranges and start == ranges[-1][1]:
-            ranges[-1] = (ranges[-1][0], end)
-        else:
-            ranges.append((start, end))
-    if ranges == [(0, total)]:
-        raise ValueError("分割未改变视频内容，请删除不需要的片段")
-    return VideoCut(tuple(ranges), fps)
-
-
-def normalize_video_masks(raw: Any) -> list[dict[str, Any]]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError("打码区域参数格式无效")
-    if len(raw) > MAX_VIDEO_MASKS:
-        raise ValueError(f"单次最多设置 {MAX_VIDEO_MASKS} 个打码遮罩区域")
-    result: list[dict[str, Any]] = []
-    for idx, item in enumerate(raw, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(f"第 {idx} 个打码区域格式无效")
-        style = str(item.get("style") or "inpaint").strip().lower()
-        if style not in VIDEO_MASK_STYLES:
-            raise ValueError(f"第 {idx} 个打码样式不支持，仅支持周围像素补齐、高斯模糊、马赛克、纯色遮罩或去水印")
-        x = _finite_float(item.get("x"), f"第 {idx} 个区域的 x")
-        y = _finite_float(item.get("y"), f"第 {idx} 个区域的 y")
-        w = _finite_float(item.get("w"), f"第 {idx} 个区域的宽度")
-        h = _finite_float(item.get("h"), f"第 {idx} 个区域的高度")
-        if x < -0.001 or y < -0.001 or x >= 0.99 or y >= 0.99:
-            raise ValueError(f"第 {idx} 个打码区域位置超出画面范围")
-        x = max(0.0, min(0.99, x))
-        y = max(0.0, min(0.99, y))
-        w = min(max(w, 0.0), 1.0 - x)
-        h = min(max(h, 0.0), 1.0 - y)
-        if w < 0.01 or h < 0.01:
-            raise ValueError(f"第 {idx} 个打码区域过小")
-
-        strength_raw = item.get("strength", 2)
-        try:
-            strength = int(strength_raw)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"第 {idx} 个打码强度无效") from exc
-        strength = max(1, min(3, strength))
-
-        opacity = 0.78
-        if item.get("opacity") not in (None, ""):
-            opacity = _finite_float(item.get("opacity"), f"第 {idx} 个区域的透明度")
-            opacity = max(0.1, min(1.0, opacity))
-        color = _normalize_hex_color(item.get("color"), "#000000")
-
-        start_sec = _optional_time(item.get("start_sec"), f"第 {idx} 个区域的开始时间")
-        end_sec = _optional_time(item.get("end_sec"), f"第 {idx} 个区域的结束时间")
-        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
-            raise ValueError(f"第 {idx} 个打码区域的结束时间必须大于开始时间")
-
-        result.append({
-            "x": round(x, 4),
-            "y": round(y, 4),
-            "w": round(w, 4),
-            "h": round(h, 4),
-            "style": style,
-            "strength": strength,
-            "color": color,
-            "opacity": round(opacity, 3),
-            "start_sec": start_sec,
-            "end_sec": end_sec,
-        })
-    return result
-
-
-def normalize_video_crop(raw: Any) -> dict[str, float] | None:
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise ValueError("画面裁剪参数格式无效")
-    crop: dict[str, float] = {}
-    for side, label in (("top", "顶部"), ("bottom", "底部"), ("left", "左侧"), ("right", "右侧")):
-        val = raw.get(side, 0.0)
-        num = 0.0 if val in (None, "") else _finite_float(val, f"{label}裁剪比例")
-        if num < 0.0 or num > 0.79:
-            raise ValueError(f"{label}裁剪比例需在 0% 至 79% 之间")
-        crop[side] = round(num, 4)
-    if crop["top"] + crop["bottom"] > 0.80:
-        raise ValueError("上下合计裁剪比例不能超过 80%（至少保留 20% 画面高度）")
-    if crop["left"] + crop["right"] > 0.80:
-        raise ValueError("左右合计裁剪比例不能超过 80%（至少保留 20% 画面宽度）")
-    if max(crop.values()) < 0.001:
-        return None
-    return crop
-
-
-def normalize_video_subtitles(raw: Any) -> list[dict[str, Any]]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError("字幕参数格式无效")
-    if len(raw) > MAX_VIDEO_SUBTITLES:
-        raise ValueError(f"单次最多添加 {MAX_VIDEO_SUBTITLES} 条字幕")
-    result: list[dict[str, Any]] = []
-    for idx, item in enumerate(raw, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(f"第 {idx} 条字幕格式无效")
-        text = str(item.get("text") or "").strip()
-        if not text:
-            continue
-        if len(text) > 200:
-            raise ValueError(f"第 {idx} 条字幕不能超过 200 个字符")
-        position = str(item.get("position") or "bottom").strip().lower()
-        if position not in VIDEO_SUBTITLE_POSITIONS:
-            raise ValueError(f"第 {idx} 条字幕位置无效")
-        font_size = str(item.get("font_size") or "medium").strip().lower()
-        if font_size not in VIDEO_SUBTITLE_FONT_SIZES:
-            raise ValueError(f"第 {idx} 条字幕字号无效")
-        bg_style = str(item.get("bg_style") or "outline").strip().lower()
-        if bg_style not in VIDEO_SUBTITLE_BG_STYLES:
-            raise ValueError(f"第 {idx} 条字幕样式无效")
-        erase_mode = str(item.get("erase_mode") or "none").strip().lower()
-        if erase_mode not in VIDEO_SUBTITLE_ERASE_MODES:
-            raise ValueError(f"第 {idx} 条字幕原字消除方式无效")
-
-        has_rect = item.get("w") not in (None, "") and item.get("h") not in (None, "")
-        rect_x: float | None = None
-        rect_y: float | None = None
-        rect_w: float | None = None
-        rect_h: float | None = None
-        if has_rect:
-            rx = _finite_float(item.get("x", 0.0), f"第 {idx} 条字幕区域 x")
-            ry = _finite_float(item.get("y", 0.0), f"第 {idx} 条字幕区域 y")
-            rw = _finite_float(item.get("w"), f"第 {idx} 条字幕区域宽度")
-            rh = _finite_float(item.get("h"), f"第 {idx} 条字幕区域高度")
-            if rx < -0.001 or ry < -0.001 or rx >= 0.97 or ry >= 0.97:
-                raise ValueError(f"第 {idx} 条字幕区域位置超出画面范围")
-            rx = max(0.0, min(0.96, rx))
-            ry = max(0.0, min(0.96, ry))
-            rw = min(max(rw, 0.0), 1.0 - rx)
-            rh = min(max(rh, 0.0), 1.0 - ry)
-            if rw < 0.04 or rh < 0.03:
-                raise ValueError(f"第 {idx} 条字幕区域过小")
-            rect_x, rect_y, rect_w, rect_h = round(rx, 4), round(ry, 4), round(rw, 4), round(rh, 4)
-        elif item.get("y") not in (None, ""):
-            custom_y = _finite_float(item.get("y"), f"第 {idx} 条字幕纵向位置")
-            if custom_y < 0.05 or custom_y > 0.95:
-                raise ValueError(f"第 {idx} 条字幕纵向位置需在 5% 至 95% 之间")
-            rect_y = round(custom_y, 4)
-
-        text_color = _normalize_hex_color(item.get("text_color"), "#FFFFFF")
-        bg_color = _normalize_hex_color(item.get("bg_color"), "#000000")
-        default_opacity = 0.94 if bg_style == "solid_bar" else 0.72
-        bg_opacity = default_opacity
-        if item.get("bg_opacity") not in (None, ""):
-            bg_opacity = max(0.2, min(1.0, _finite_float(item.get("bg_opacity"), f"第 {idx} 条字幕底色透明度")))
-
-        start_sec = _optional_time(item.get("start_sec"), f"第 {idx} 条字幕开始时间")
-        end_sec = _optional_time(item.get("end_sec"), f"第 {idx} 条字幕结束时间")
-        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
-            raise ValueError(f"第 {idx} 条字幕的结束时间必须大于开始时间")
-
-        result.append({
-            "text": text,
-            "position": position,
-            "x": rect_x,
-            "y": rect_y,
-            "w": rect_w,
-            "h": rect_h,
-            "font_size": font_size,
-            "bg_style": bg_style,
-            "erase_mode": erase_mode,
-            "text_color": text_color,
-            "bg_color": bg_color,
-            "bg_opacity": round(bg_opacity, 3),
-            "start_sec": start_sec,
-            "end_sec": end_sec,
-        })
-    return result
-
-
-def has_visual_edits(
-    masks: list[dict[str, Any]],
-    crop: dict[str, float] | None,
-    subtitles: list[dict[str, Any]],
-) -> bool:
-    return bool(masks) or bool(crop) or bool(subtitles)
 
 
 def _enable_expr(start_sec: float | None, end_sec: float | None) -> str:
@@ -356,7 +64,6 @@ def _wrap_subtitle_lines(
     text: str,
     font: Any,
     max_width: float,
-    max_lines: int = 4,
 ) -> list[str]:
     lines: list[str] = []
     for paragraph in text.splitlines():
@@ -371,8 +78,6 @@ def _wrap_subtitle_lines(
             if current and _measure_text_width(draw, candidate, font) > max_width:
                 lines.append(current.rstrip())
                 current = ""
-                if len(lines) >= max_lines:
-                    return lines
             if _measure_text_width(draw, (current + token).rstrip(), font) <= max_width:
                 current += token
             else:
@@ -381,15 +86,11 @@ def _wrap_subtitle_lines(
                     if current and _measure_text_width(draw, (current + ch).rstrip(), font) > max_width:
                         lines.append(current.rstrip())
                         current = ch.lstrip()
-                        if len(lines) >= max_lines:
-                            return lines
                     else:
                         current += ch
         if current.strip():
             lines.append(current.strip())
-        if len(lines) >= max_lines:
-            break
-    return lines[:max_lines] or [text[:40]]
+    return lines or [text]
 
 
 def _layout_subtitle_in_box(
@@ -402,7 +103,7 @@ def _layout_subtitle_in_box(
     font_px = start_font_px
     while True:
         font = _load_subtitle_font(font_px)
-        lines = _wrap_subtitle_lines(draw, text, font, max(48.0, max_text_width), max_lines=6)
+        lines = _wrap_subtitle_lines(draw, text, font, max(48.0, max_text_width - 4))
         line_gap = max(4, int(round(font_px * 0.22)))
         metrics: list[tuple[str, float, float]] = []
         for line in lines:
@@ -411,8 +112,11 @@ def _layout_subtitle_in_box(
             lh = float(max(font_px, bbox[3] - bbox[1]))
             metrics.append((line, lw, lh))
         total_h = sum(m[2] for m in metrics) + line_gap * max(0, len(metrics) - 1)
-        if max_text_height is None or total_h <= max_text_height or font_px <= 16:
+        if (len(lines) <= 6 and (max_text_height is None or total_h <= max_text_height)
+                and all(width <= max_text_width + 2 for _, width, _ in metrics)):
             return font, font_px, metrics, line_gap, total_h
+        if font_px <= 16:
+            raise ValueError("字幕超出可用排版区域，请缩短译文或扩大字幕区域")
         font_px = max(16, int(round(font_px * 0.86)))
 
 
@@ -422,7 +126,11 @@ def render_subtitle_overlay_png(
     height: int,
     dest_path: Path,
 ) -> None:
-    """使用 Pillow 将单条字幕渲染为透明底 PNG，支持精确画布矩形区域与多语言排版。"""
+    render_subtitle(subtitle, width, height).save(dest_path, format="PNG", optimize=False)
+
+
+def render_subtitle(subtitle: dict[str, Any], width: int, height: int) -> Image.Image:
+    """渲染透明图层。导出与本机成片抽检共用同一排版。"""
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
 
@@ -476,7 +184,7 @@ def render_subtitle_overlay_png(
             cursor_y = layout_top + max(pad_y, (layout_h - total_text_h) / 2.0)
             for line, lw, lh in line_metrics:
                 tx = int(round(layout_left + max(pad_x, (layout_w - lw) / 2.0)))
-                ty = int(round(cursor_y))
+                ty = int(round(cursor_y)) - draw.textbbox((0, 0), line, font=font)[1]
                 draw.text(
                     (tx + shadow_offset, ty + shadow_offset),
                     line,
@@ -492,8 +200,7 @@ def render_subtitle_overlay_png(
                     stroke_fill=(15, 15, 15, 245),
                 )
                 cursor_y += lh + line_gap
-            canvas.save(dest_path, format="PNG", optimize=False)
-            return
+            return canvas
 
         pad_x = max(10, min(28, int(round(box_w * 0.05))))
         pad_y = max(6, min(20, int(round(box_h * 0.12))))
@@ -516,7 +223,7 @@ def render_subtitle_overlay_png(
         cursor_y = top_y + max(pad_y, (box_h - total_text_h) / 2.0)
         for line, lw, lh in line_metrics:
             tx = int(round(left_x + max(pad_x, (box_w - lw) / 2.0)))
-            ty = int(round(cursor_y))
+            ty = int(round(cursor_y)) - draw.textbbox((0, 0), line, font=font)[1]
             draw.text(
                 (tx, ty),
                 line,
@@ -527,8 +234,7 @@ def render_subtitle_overlay_png(
             )
             cursor_y += lh + line_gap
 
-        canvas.save(dest_path, format="PNG", optimize=False)
-        return
+        return canvas
 
     horiz_margin = max(24, int(round(width * 0.05)))
     pad_x = max(18, int(round(base_font_px * 0.55)))
@@ -581,7 +287,7 @@ def render_subtitle_overlay_png(
         )
         cursor_y += lh + line_gap
 
-    canvas.save(dest_path, format="PNG", optimize=False)
+    return canvas
 
 
 def _remap_subtitle_for_crop(subtitle: dict[str, Any], crop: dict[str, float] | None) -> dict[str, Any] | None:
@@ -814,49 +520,11 @@ def build_video_edit_filter_graph(
     return ";".join(parts), extra_input_args, extra_asset_paths, (tw, th)
 
 
-def normalize_compose_options(raw: dict[str, Any]) -> dict[str, Any]:
-    aspect_ratio = str(raw.get("aspect_ratio") or "1:1").strip()
-    if aspect_ratio not in COMPOSE_ASPECT_RATIOS:
-        raise ValueError("画幅仅支持 1:1、9:16 或 16:9")
-
-    sec_raw = raw.get("seconds_per_image", 3.0)
-    seconds_per_image = _finite_float(sec_raw, "单图展示时长")
-    if seconds_per_image < 1.5 or seconds_per_image > 8.0:
-        raise ValueError("单图展示时长需在 1.5 至 8 秒之间")
-
-    transition = str(raw.get("transition") or "fade").strip().lower()
-    if transition not in COMPOSE_TRANSITIONS:
-        raise ValueError("转场效果仅支持淡入淡出、左滑、擦除或无转场")
-
-    motion = str(raw.get("motion") or "ken_burns").strip().lower()
-    if motion not in COMPOSE_MOTIONS:
-        raise ValueError("运镜效果仅支持智能推拉摇移、缓慢放大或静止")
-
-    fit_mode = str(raw.get("fit_mode") or "blur_fill").strip().lower()
-    if fit_mode not in COMPOSE_FIT_MODES:
-        raise ValueError("画面适配模式仅支持模糊背景填充、纯白留边或铺满裁切")
-
-    audio_mode = str(raw.get("audio_mode") or "mute").strip().lower()
-    if audio_mode not in {"mute", "replace_bgm"}:
-        raise ValueError("图集合成视频的音频仅支持静音或背景音乐")
-
-    subtitles = normalize_video_subtitles(raw.get("subtitles"))
-    title_overlay = str(raw.get("title_overlay") or "").strip()
-    if title_overlay and not subtitles:
-        subtitles = normalize_video_subtitles([{"text": title_overlay, "position": "bottom", "bg_style": "bar"}])
-
-    filename = str(raw.get("filename") or "").strip()[:180]
-    return {
-        "aspect_ratio": aspect_ratio,
-        "dimensions": COMPOSE_ASPECT_RATIOS[aspect_ratio],
-        "seconds_per_image": round(seconds_per_image, 2),
-        "transition": transition,
-        "motion": motion,
-        "fit_mode": fit_mode,
-        "audio_mode": audio_mode,
-        "subtitles": subtitles,
-        "filename": filename,
-    }
+def _slide_crop(options: dict, index: int) -> dict | None:
+    if not options.get("image_crops"):
+        return None
+    key = options["image_ids"][index]
+    return next((crop for crop in options["image_crops"] if crop["image_id"] == key), None)
 
 
 def _prepare_slide_image(
@@ -866,7 +534,8 @@ def _prepare_slide_image(
     fit_mode: str,
     oversample: float,
     dest_path: Path,
-) -> None:
+    crop: dict | None = None,
+) -> tuple[int, int]:
     tw, th = target_size
     cw = max(2, int(round(tw * oversample / 2.0)) * 2)
     ch = max(2, int(round(th * oversample / 2.0)) * 2)
@@ -875,9 +544,18 @@ def _prepare_slide_image(
             img = ImageOps.exif_transpose(opened)
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
-            src = img.copy()
+            src = img
     except Exception as exc:
         raise ValueError("存在无法解析的商品图片，请更换图片后重试") from exc
+
+    # 先按原图比例取景，前景与模糊背景共用同一范围，避免被排除的文字再次入画。
+    if crop:
+        x, y = crop["x"], crop["y"]
+        box = (round(x * src.width), round(y * src.height),
+               round((x + crop["w"]) * src.width), round((y + crop["h"]) * src.height))
+        if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+            raise ValueError("图集裁剪区域太小，请保留更多商品画面")
+        src = src.crop(box)
 
     if fit_mode == "cover":
         if src.mode == "RGBA":
@@ -908,7 +586,8 @@ def _prepare_slide_image(
         blur_radius = max(18, min(cw, ch) // 34)
         bg = bg.filter(ImageFilter.GaussianBlur(radius=blur_radius))
         bg = ImageEnhance.Brightness(bg).enhance(0.84)
-        fg = ImageOps.contain(src, (cw, ch), method=Image.Resampling.LANCZOS)
+        # 为推拉摇移保留安全边距，避免商品边缘或图中文字在运动中出画。
+        fg = ImageOps.contain(src, (round(cw * 0.94), round(ch * 0.94)), method=Image.Resampling.LANCZOS)
         ox = (cw - fg.width) // 2
         oy = (ch - fg.height) // 2
         if fg.mode == "RGBA":
@@ -918,6 +597,32 @@ def _prepare_slide_image(
         canvas = bg
 
     canvas.save(dest_path, format="JPEG", quality=94, optimize=False)
+    return src.size
+
+
+def _slide_motion_filter(motion: str, index: int, frames: int) -> str:
+    """在输出画幅上按浮点坐标采样，避免 zoompan 把慢速运镜截断到偶数像素。"""
+    progress = f"on/{frames - 1}"
+    direction = 0 if motion == "zoom_in" else index % 4
+    if direction == 0:
+        zoom = f"(1+0.05*{progress})"
+    elif direction == 1:
+        zoom = f"(1.05-0.05*{progress})"
+    else:
+        zoom = "1.028"
+
+    def bounds(size: str, pan: bool) -> tuple[str, str]:
+        # 取景框四角沿同一条直线运动，宽高比不变。平移从一端走到另一端。
+        origin = f"({size}-{size}/{zoom})*" + (progress if pan else "0.5")
+        return origin, f"{origin}+{size}/{zoom}"
+
+    left, right = bounds("W", direction == 2)
+    top, bottom = bounds("H", direction == 3)
+    return (
+        f"perspective=x0={left}:y0={top}:x1={right}:y1={top}:"
+        f"x2={left}:y2={bottom}:x3={right}:y3={bottom}:"
+        "sense=source:eval=frame:interpolation=cubic"
+    )
 
 
 def render_composed_images_mp4(
@@ -946,50 +651,23 @@ def render_composed_images_mp4(
     if audio_mode == "replace_bgm" and (bgm_path is None or not bgm_path.is_file()):
         raise ValueError("请选择有效的背景音乐")
 
-    td = min(0.5, round(dur / 3.0, 2)) if (count >= 2 and transition != "none") else 0.0
-    total_duration = round(count * dur - max(0, count - 1) * td, 3)
-    frames = max(fps, int(round(dur * fps)))
-    denom = max(1, frames - 1)
-    oversample = 1.0 if motion == "static" else 1.25
-
-    with tempfile.TemporaryDirectory(prefix="compose_vid_") as tmp:
+    frames, overlap, total = slide_timing(count, dur, transition, fps)
+    dur, td, total_duration = frames / fps, overlap / fps, total / fps
+    with tempfile.TemporaryDirectory(dir=dest_path.parent, prefix="compose_vid_") as tmp:
         tmp_dir = Path(tmp)
         input_args: list[str] = []
         filter_parts: list[str] = []
 
         for idx, raw in enumerate(image_bytes_list):
             slide_path = tmp_dir / f"slide_{idx}.jpg"
-            _prepare_slide_image(raw, (tw, th), fit_mode=fit_mode, oversample=oversample, dest_path=slide_path)
-            if motion == "static":
-                input_args.extend([
-                    "-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}",
-                    "-protocol_whitelist", "file", "-i", str(slide_path),
-                ])
-                filter_parts.append(
-                    f"[{idx}:v]scale={tw}:{th}:flags=lanczos,setsar=1,fps={fps},settb=AVTB,format=yuv420p[s{idx}]"
-                )
-            else:
-                input_args.extend(["-protocol_whitelist", "file", "-i", str(slide_path)])
-                if motion == "zoom_in" or (motion == "ken_burns" and idx % 4 == 0):
-                    z_expr = f"1+0.10*min(1,on/{denom})"
-                    x_expr = "iw/2-(iw/zoom/2)"
-                    y_expr = "ih/2-(ih/zoom/2)"
-                elif idx % 4 == 1:
-                    z_expr = f"max(1,1.10-0.10*min(1,on/{denom}))"
-                    x_expr = "iw/2-(iw/zoom/2)"
-                    y_expr = "ih/2-(ih/zoom/2)"
-                elif idx % 4 == 2:
-                    z_expr = "1.08"
-                    x_expr = f"(iw-iw/zoom)*min(1,on/{denom})"
-                    y_expr = "ih/2-(ih/zoom/2)"
-                else:
-                    z_expr = "1.08"
-                    x_expr = "iw/2-(iw/zoom/2)"
-                    y_expr = f"(ih-ih/zoom)*min(1,on/{denom})"
-                filter_parts.append(
-                    f"[{idx}:v]zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={tw}x{th}:fps={fps},"
-                    f"setsar=1,fps={fps},settb=AVTB,format=yuv420p[s{idx}]"
-                )
+            _prepare_slide_image(raw, (tw, th), fit_mode=fit_mode, oversample=1, dest_path=slide_path,
+                                 crop=_slide_crop(options, idx))
+            input_args.extend(["-framerate", str(fps), "-protocol_whitelist", "file", "-i", str(slide_path)])
+            # 仅解码一次静态底图。循环帧共享输入，运镜仍由同一个 FFmpeg 进程完成。
+            filters = ["format=yuv420p", f"loop=loop={frames - 1}:size=1:start=0"]
+            if motion != "static":
+                filters.append(_slide_motion_filter(motion, idx, frames))
+            filter_parts.append(f"[{idx}:v]{','.join(filters)},setsar=1,settb=AVTB[s{idx}]")
 
         if count == 1:
             cur = "s0"
@@ -1056,35 +734,8 @@ def render_composed_images_mp4(
         ]
         try:
             with transcode_slots:
-                subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+                run_media(cmd, check=True, capture_output=True, timeout=300)
         except FileNotFoundError as exc:
-            raise ValueError("视频服务缺少 FFmpeg 或 ffprobe，请联系管理员安装") from exc
+            raise ValueError("本机视频组件缺失，请重新安装桌面客户端") from exc
         except (subprocess.SubprocessError, OSError) as exc:
             raise ValueError("图集合成视频失败，请检查所选图片或调整参数后重试") from exc
-
-
-__all__ = [
-    "COMPOSE_ASPECT_RATIOS",
-    "COMPOSE_FIT_MODES",
-    "COMPOSE_MOTIONS",
-    "COMPOSE_TRANSITIONS",
-    "MAX_COMPOSE_IMAGES",
-    "MAX_VIDEO_MASKS",
-    "MAX_VIDEO_SUBTITLES",
-    "MIN_COMPOSE_IMAGES",
-    "VIDEO_MASK_STYLES",
-    "VIDEO_SUBTITLE_BG_STYLES",
-    "VIDEO_SUBTITLE_ERASE_MODES",
-    "VIDEO_SUBTITLE_FONT_SIZES",
-    "VIDEO_SUBTITLE_POSITIONS",
-    "build_video_edit_filter_graph",
-    "VideoCut",
-    "has_visual_edits",
-    "normalize_compose_options",
-    "normalize_video_crop",
-    "normalize_video_masks",
-    "normalize_video_segments",
-    "normalize_video_subtitles",
-    "render_composed_images_mp4",
-    "render_subtitle_overlay_png",
-]

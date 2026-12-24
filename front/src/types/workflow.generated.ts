@@ -18,7 +18,7 @@ export interface BackendAiSkuStrategyDefault {
 
 export interface BackendDesktopCall {
   id: string
-  operation: "browser.status" | "collect.read" | "collect.verify" | "browser.ai.open" | "browser.ai.chat" | "canvas.check" | "canvas.edit" | "canvas.accounts" | "canvas.account.login" | "canvas.account.logout" | "canvas.account.toggle" | "cli.run" | "cli.status" | "config.read" | "config.write" | "auth.open"
+  operation: "browser.status" | "collect.read" | "collect.verify" | "video.normalize" | "video.render" | "video.inspect" | "video.audio" | "video.preview" | "browser.ai.open" | "browser.ai.chat" | "canvas.check" | "canvas.edit" | "canvas.accounts" | "canvas.account.login" | "canvas.account.logout" | "canvas.account.toggle" | "cli.run" | "cli.status" | "config.read" | "config.write" | "auth.open"
   params: Record<string, unknown>
   timeout: number
 }
@@ -1178,6 +1178,9 @@ export interface BackendVideoAsset {
   fps: number
   codec: string
   source_url?: string
+  kind?: string
+  project_id?: string
+  source_id?: string
 }
 
 export interface BackendProductSource {

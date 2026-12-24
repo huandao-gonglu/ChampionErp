@@ -23,6 +23,8 @@ async def prepare_chat_tools(
         else:
             draft_ids = support.target_draft_ids
         if draft_ids:
+            # 素材选择和待采用状态只在草稿摘要中，属性读取无法替代。
+            disclosed.add("draft_read")
             disclosed.add("draft_attributes_read_batch" if len(set(draft_ids)) > 1 else "draft_attributes_read")
 
     # 仅提前展示已有授权入口。搜索结果与跨轮恢复仍由 ToolSearch 管理。

@@ -4,11 +4,53 @@ from __future__ import annotations
 
 from typing import Callable
 
+from erp_shared.video_contracts import ATTENTION_STATES
+from erp_web.schemas.video_capabilities import DraftVideoSnapshot, DraftVideosWaitRequest
+from erp_web.services.video_projects import receipt
 from erp_web.schemas.image_capabilities import DraftImagesPrepareResult, DraftImagesWaitResult
 from erp_web.schemas.domain_jobs import (
     JobLifecycleStatus,
     JobStateSnapshot,
 )
+
+
+class DraftVideoJobStatusReader:
+    """读取同一批次的原任务，任何一次读取都不触发制作、模型或采用。"""
+
+    def __init__(self, load, video_devices):
+        self.load = load
+        self.video_devices = video_devices
+
+    def read_job_state(self, job_id: str) -> DraftVideoSnapshot:
+        try:
+            group = DraftVideosWaitRequest.group_members(job_id)
+        except ValueError:
+            return DraftVideoSnapshot(status="failed", error="视频等待组引用无效")
+        items = []
+        online = self.video_devices()
+        for target in group:
+            job = self.load(target.task_id)
+            if not job or job["draft_id"] != target.draft_id:
+                return DraftVideoSnapshot(status="failed", error=f"未找到属于草稿 {target.draft_id} 的视频任务")
+            items.append(receipt(job, online=online))
+        states = [item["status"] for item in items]
+        done = states.count("completed")
+        pending = sum(s not in ATTENTION_STATES for s in states)
+        if pending:
+            status = "running"
+        elif done == len(items):
+            status = "success"
+        elif all(s == "cancelled" for s in states):
+            status = "cancelled"
+        elif all(s in {"failed", "unknown", "cancelled"} for s in states):
+            status = "failed"
+        else:
+            status = "partial"
+        summary = f"视频共 {len(items)} 项，已完成 {done} 项，待处理 {pending} 项"
+        if other := len(items) - done - pending:
+            summary += f"，跳过、待核对或未完成 {other} 项"
+        return DraftVideoSnapshot(status=status, summary=summary, items=items,
+                                  last_external_status=states[0] if len(set(states)) == 1 else status)
 
 
 class DraftImageJobStatusReader:

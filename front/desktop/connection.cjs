@@ -1,4 +1,5 @@
 const http = require('node:http')
+const { startVideoWorker } = require('./video.cjs')
 const https = require('node:https')
 
 function normalizeBackendUrl(value) {
@@ -90,7 +91,7 @@ function requestJson(baseUrl, pathname, data, connectionId = '', timeoutMs = 250
 }
 
 async function connectDesktop(baseUrl, runtime, {
-  onDisconnected = () => {}, onUpdateAvailable = () => {}, session, client = '', localApi,
+  onDisconnected = () => {}, onUpdateAvailable = () => {}, session, client = '', localApi, video,
   pollTimeoutMs = 35000, pollRetryBudgetMs = 40000, resultTimeoutMs = 90000,
   pollRetryDelaysMs = [500, 1000, 2000, 3000], resultRetryDelaysMs = [1000, 2000, 4000],
 } = {}) {
@@ -156,6 +157,7 @@ async function connectDesktop(baseUrl, runtime, {
     try {
       let reply
       try {
+        if (call.operation?.startsWith('video.')) throw new Error('视频仅允许通过绑定的任务通道执行。')
         if (call.operation === 'config.write') throw new Error('业务后端不能修改本机连接配置，请在桌面设置中保存。')
         reply = call.operation === 'api.request' ? await executeApi(call)
           : await runtime.perform(call, (asset) => sendIdempotent('/api/desktop/asset', { id: call.id, asset }, resultTimeoutMs))
@@ -207,6 +209,12 @@ async function connectDesktop(baseUrl, runtime, {
         }
       }
     }
+  }
+  if (video && localApi?.token) {
+    startVideoWorker({ ...video, baseUrl, runtime, deviceToken: localApi.token, signal: controller.signal,
+      headers: { ...session?.headers(), 'X-Champion-Desktop': id, ...(client ? { 'X-Champion-Client': client } : {}) },
+      send: (name, body) => send('/api/desktop/video/' + name, body, id, name === 'report' ? 300000 : 25000, controller.signal),
+    })
   }
   void poll()
   return connection

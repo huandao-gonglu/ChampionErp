@@ -20,6 +20,20 @@ class QuotaParameters(DataModel):
     entry_limit: int = Field(default=500, ge=1, le=500)
 
 
+class VideoTaskParameters(DataModel):
+    product_id: Identity
+    draft_id: str = Field(default="", max_length=160)
+    task_id: str = Field(default="", pattern=r"^[0-9a-f]{32}$")
+    pool_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    offset: int = Field(default=0, ge=0, le=2_147_483_647)
+    limit: int = Field(default=30, ge=1, le=200)
+
+
+class VideoProjectParameters(DataModel):
+    product_id: Identity
+    project_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class DraftDataParameters(DataModel):
     draft_id: str = Field(min_length=1, max_length=160)
 

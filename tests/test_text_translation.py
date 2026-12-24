@@ -64,6 +64,7 @@ def test_text_translation_uses_one_use_case_and_caches_in_l2_glossary() -> None:
         },
     }
     assert kwargs["temperature"] == 0.1
+    assert kwargs["stream"] is False
 
 
 def test_text_translation_bypass_cache_and_cache_only() -> None:

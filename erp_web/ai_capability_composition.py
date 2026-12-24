@@ -24,6 +24,7 @@ from erp_web.runtime_units.draft_capabilities import DRAFT_QUERY_AI_CAPABILITIES
 from erp_web.runtime_units.draft_edit_capabilities import DRAFT_EDIT_AI_CAPABILITIES
 from erp_web.runtime_units.draft_changes_capability import DRAFT_CHANGES_AI_CAPABILITIES
 from erp_web.runtime_units.image_capabilities import IMAGE_AI_CAPABILITIES
+from erp_web.runtime_units.video_capabilities import VIDEO_AI_CAPABILITIES
 from erp_web.runtime_units.market_prepare_capabilities import (
     MARKET_PREPARE_AI_CAPABILITIES,
 )
@@ -95,6 +96,7 @@ ALL_AI_CAPABILITIES = (
     *DRAFT_CHANGES_AI_CAPABILITIES,
     *CONTENT_CAPABILITIES,
     *IMAGE_CAPABILITIES,
+    *VIDEO_AI_CAPABILITIES,
     *PLATFORM_QUERY_CAPABILITIES,
     *UPC_CAPABILITIES,
     *DRAFT_PRICING_AI_CAPABILITIES,
@@ -132,6 +134,7 @@ GLOBAL_CHAT_CAPABILITIES = frozenset(
         "product_read",
         "product_image_read",
         "draft_images_wait",
+        "draft_videos_wait",
         "draft_attributes_read",
         "draft_attributes_read_batch",
         "draft_sku_variants_check",
@@ -234,6 +237,7 @@ _WRITE_CAPABILITIES = frozenset(
         "image_translate",
         "image_edit",
         "draft_images_prepare",
+        "draft_videos_prepare",
         "draft_image_set_apply",
         "upc_assign",
         "upc_import",

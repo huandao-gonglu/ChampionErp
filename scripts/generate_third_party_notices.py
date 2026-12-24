@@ -75,7 +75,9 @@ def read_notices(folder: Path) -> list[tuple[str, str]]:
 
 def python_dependencies():
     pending = []
-    for filename in ['requirements.txt']:
+    for filename in ['requirements.txt', 'requirements-desktop.txt']:
+        if not (ROOT / filename).exists():
+            continue
         for line in (ROOT / filename).read_text().splitlines():
             if line.strip() and not line.startswith(('#', '-')):
                 pending.append(Requirement(line))

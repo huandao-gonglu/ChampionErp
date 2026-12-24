@@ -2,10 +2,11 @@ import { nextTick } from 'vue'
 import { DOMWrapper, enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
-import * as videoSubtitleOcr from '@/utils/videoSubtitleOcr'
+import * as videoSubtitleOcr from '@/api/videoTasks'
 import ProductVideoPanel from '../ProductVideoPanel.vue'
 
 beforeEach(() => {
+  vi.spyOn(videoSubtitleOcr, 'videoTasks').mockResolvedValue({ items: [], more: false, connected: true })
   // jsdom 不提供媒体解码和画布上下文。实际取样参数由编辑器专项用例验证。
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -202,10 +203,11 @@ describe('视频素材管理', () => {
         bgm_id: uploadedBgm.id,
       })
 
-      // 在视频池卡片上点「编辑视频」：在背景音乐轨展开选曲器，先选中历史曲目再删除末尾 × 后自动回退内置曲目并生成新视频
+      // 在视频池卡片上点「编辑视频」：在背景音乐轨展开选曲器，删除历史曲目后需明确重选音乐才能生成新视频
       await wrapper.get('button[aria-label="关闭添加视频"]').trigger('click')
       wrapper.vm.openAudioEditor(pool[0]!)
       await flushPromises()
+      await vi.dynamicImportSettled()
       await wrapper.get('[data-testid="btn-open-bgm-picker"]').trigger('click')
       await flushPromises()
       await wrapper.get('[data-testid="bgm-group-history"] button[aria-pressed]').trigger('click')
@@ -214,6 +216,9 @@ describe('视频素材管理', () => {
       await flushPromises()
       expect(post).toHaveBeenNthCalledWith(3, '/api/video-bgm/remove', { bgm_id: uploadedBgm.id })
       expect(wrapper.get('[data-testid="bgm-group-history"]').text()).toContain('上传过的音频会自动记录在这里')
+      expect(wrapper.findAll('button').find(btn => btn.text() === '生成新视频')!.attributes('disabled')).toBeDefined()
+      await wrapper.get('[data-testid="bgm-group-builtin"] button[aria-pressed]').trigger('click')
+      await flushPromises()
 
       await wrapper.findAll('button').find(btn => btn.text() === '生成新视频')!.trigger('click')
       await flushPromises()
@@ -313,7 +318,7 @@ describe('视频素材管理', () => {
       await optionDialog.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
       await flushPromises()
       expect(wrapper.findAll('dialog[open]').some(d => d.text().includes('导入采集视频'))).toBe(false)
-      expect(wrapper.vm.sourceImportTask(sourceVideo.url)?.progress).toBeGreaterThan(0)
+      expect(wrapper.vm.sourceImportTask(sourceVideo.url)).toMatchObject({ progress: 0, label: '正在登记视频任务' })
       resolveImport({ data: { video_id: asset.id, video_pool: [asset], updated_at: '30' } })
       await flushPromises()
       expect(post).toHaveBeenCalledWith('/api/video-pool/import-source', {
@@ -352,6 +357,7 @@ describe('视频素材管理', () => {
       })
       wrapper.vm.openAudioEditor(orig)
       await flushPromises()
+      await vi.dynamicImportSettled()
       await nextTick()
       const findOpenDrawer = (testId: string) => {
         const el = Array.from(document.body.querySelectorAll('dialog[open][data-variant="drawer"]'))
@@ -424,7 +430,7 @@ describe('视频素材管理', () => {
       expect(editDrawer.get('[data-testid="btn-ops-toggle"]').attributes('aria-expanded')).toBe('true')
 
       // 5) 字幕直达：点「限定区」划定识别范围，再点「提取并翻译字幕」
-      const scanSpy = vi.spyOn(videoSubtitleOcr, 'scanVideoSubtitles').mockResolvedValueOnce([
+      const scanSpy = vi.spyOn(videoSubtitleOcr, 'scanDesktopSubtitles').mockResolvedValueOnce([
         { sourceText: '极速发货', startSec: 0.5, endSec: 3.0, x: 0.15, y: 0.65, w: 0.7, h: 0.15, confidence: 0.95 },
         { sourceText: '防滑耐磨', startSec: 3.0, endSec: 6.0, x: 0.1, y: 0.65, w: 0.8, h: 0.15, confidence: 0.94 },
       ])
@@ -446,8 +452,8 @@ describe('视频素材管理', () => {
         await editDrawer.get('[data-testid="auto-detect-subtitles-btn"]').trigger('click')
         await flushPromises()
         expect(scanSpy).toHaveBeenCalledWith(
-          '/file?video=' + orig.id,
-          expect.objectContaining({ fps: orig.fps, roi: { x: 0.1, y: 0.6, w: 0.8, h: 0.3 } }),
+          'p1', orig.id,
+          expect.objectContaining({ roi: { x: 0.1, y: 0.6, w: 0.8, h: 0.3 } }),
         )
         expect(post).toHaveBeenCalledWith('/api/text-translate', expect.objectContaining({
           target_language: 'ru',
@@ -528,7 +534,7 @@ describe('视频素材管理', () => {
       expect(wrapper.emitted('poolChange')).toHaveLength(1)
 
       // 6) 已有译文时切换到仅去除原字幕，无痕补齐并叠加背景音乐和原声。
-      const scanEraseSpy = vi.spyOn(videoSubtitleOcr, 'scanVideoSubtitles').mockResolvedValueOnce([
+      const scanEraseSpy = vi.spyOn(videoSubtitleOcr, 'scanDesktopSubtitles').mockResolvedValueOnce([
         { sourceText: '测试去字幕', startSec: 1.0, endSec: 2.5, x: 0.1, y: 0.8, w: 0.8, h: 0.12, confidence: 0.93 },
       ])
       post.mockResolvedValueOnce({
@@ -540,6 +546,7 @@ describe('视频素材管理', () => {
       try {
         wrapper.vm.openAudioEditor(orig)
         await flushPromises()
+        await vi.dynamicImportSettled()
         await nextTick()
         const reopen = findOpenDrawer('video-edit-dialog')!
         expect(reopen).toBeDefined()
@@ -575,6 +582,7 @@ describe('视频素材管理', () => {
         // 再次打开测试「操作」区点裁剪泡泡右上角 × 撤回裁剪 + 正常遮罩点击关闭
         wrapper.vm.openAudioEditor(orig)
         await flushPromises()
+        await vi.dynamicImportSettled()
         await nextTick()
         const reopen2 = findOpenDrawer('video-edit-dialog')!
         const stage2 = reopen2.get('[data-testid="video-edit-stage"]')
@@ -648,6 +656,7 @@ describe('视频素材管理', () => {
       const backdrop = () => new DOMWrapper(document.body.querySelector('[data-testid="workspace-dialog-backdrop"]')!)
       wrapper.vm.openComposeImages()
       await flushPromises()
+      await vi.dynamicImportSettled()
       await nextTick()
       const composeDrawer = findOpenDrawer('video-compose-dialog')!
       expect(composeDrawer).toBeDefined()
@@ -689,6 +698,7 @@ describe('视频素材管理', () => {
       // 再次打开测试正常遮罩点击关闭
       wrapper.vm.openComposeImages(['img-orig'])
       await flushPromises()
+      await vi.dynamicImportSettled()
       await nextTick()
       const reopen = findOpenDrawer('video-compose-dialog')!
       expect(reopen).toBeDefined()
@@ -815,6 +825,7 @@ describe('视频素材管理', () => {
       // 1. 视频编辑抽屉：初始保留原声且未选配乐；在背景音乐轨点选曲目后自动静音原声并支持实时同步试听
       wrapper.vm.openAudioEditor(orig)
       await flushPromises()
+      await vi.dynamicImportSettled()
       await nextTick()
       const editDrawer = findOpenDrawer('video-edit-dialog')!
       const videoEl = editDrawer.get('video').element as HTMLVideoElement
@@ -897,6 +908,7 @@ describe('视频素材管理', () => {
       // 2. 图集合成抽屉：实时动态画布预览 + 字幕实时显现 + 同步播放/静音背景音乐
       wrapper.vm.openComposeImages()
       await flushPromises()
+      await vi.dynamicImportSettled()
       await nextTick()
       const composeDrawer = findOpenDrawer('video-compose-dialog')!
       expect(composeDrawer.find('[data-testid="compose-preview-stage"]').exists()).toBe(true)

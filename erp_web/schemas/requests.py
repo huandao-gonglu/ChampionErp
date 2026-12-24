@@ -241,6 +241,20 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
     '/api/desktop-handoff/acknowledge': RequestContract(fields={'request_id': STRING}, required=('request_id',)),
     '/api/desktop-handoff/installers': RequestContract(),
     '/api/desktop/poll': RequestContract(),
+    '/api/desktop/video/claim': RequestContract(fields={'lane': STRING}, required=('lane',)),
+    '/api/desktop/video/progress': RequestContract(fields={
+        'task_id': STRING, 'ticket': STRING, 'progress': FieldRule('integer', minimum=0, maximum=100), 'start': BOOLEAN,
+    }, required=('task_id', 'ticket')),
+    '/api/desktop/video/read': RequestContract(fields={
+        'task_id': STRING, 'ticket': STRING, 'name': STRING, 'offset': FieldRule('integer', minimum=0),
+    }, required=('task_id', 'ticket', 'name', 'offset')),
+    '/api/desktop/video/write': RequestContract(fields={
+        'task_id': STRING, 'ticket': STRING, 'name': STRING, 'offset': FieldRule('integer', minimum=0),
+        'size': FieldRule('integer', minimum=1, maximum=100_000_000),
+    }, required=('task_id', 'ticket', 'name', 'offset', 'size')),
+    '/api/desktop/video/report': RequestContract(fields={
+        'task_id': STRING, 'ticket': STRING, 'ok': BOOLEAN, 'result': OBJECT, 'error': STRING, 'outcome_unknown': BOOLEAN,
+    }, required=('task_id', 'ticket', 'ok')),
     '/api/desktop/disconnect': RequestContract(),
     '/api/desktop/result': RequestContract(fields={'id': STRING, 'ok': BOOLEAN, 'result': OBJECT, 'error': STRING, 'error_code': STRING, 'outcome_unknown': BOOLEAN, 'trace': OBJECT, 'api_part': OBJECT}, required=('id', 'ok')),
     '/api/desktop/asset': RequestContract(fields={'id': STRING, 'asset': OBJECT}, required=('id', 'asset')),
@@ -467,10 +481,16 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         required=("product_id", "source_url"),
         fields={"source_url": STRING, "audio_mode": VIDEO_AUDIO_MODE, "bgm_id": STRING},
     ),
+    "/api/video-pool/scan": _contract(required=("product_id", "video_id"), fields={"video_id": STRING, "roi": OBJECT}),
+    "/api/video-pool/control": _contract(required=("product_id", "task_id", "action"),
+                                         fields={"task_id": STRING, "action": STRING}),
     "/api/video-pool/reprocess": _contract(
         required=("product_id", "video_id"),
         fields={
             "video_id": STRING,
+            "parent_id": STRING,
+            "corrections": ARRAY,
+            "scan_task_id": STRING,
             "audio_mode": VIDEO_AUDIO_MODE,
             "bgm_id": STRING,
             "segments": ARRAY,
@@ -483,6 +503,8 @@ REQUEST_CONTRACTS: dict[str, RequestContract] = {
         required=("product_id", "image_ids"),
         fields={
             "image_ids": STRING_ARRAY,
+            "image_crops": ARRAY,
+            "parent_id": STRING,
             "aspect_ratio": VIDEO_COMPOSE_ASPECT_RATIO,
             "seconds_per_image": FieldRule("number", minimum=1.5, maximum=8.0),
             "transition": VIDEO_COMPOSE_TRANSITION,

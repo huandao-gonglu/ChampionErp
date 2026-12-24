@@ -249,7 +249,7 @@ watch(() => props.images, () => {
     </div>
 
     <ProductVideoPanel
-      v-if="productId" ref="videoPanel" :product-id="productId" :source-videos="sourceVideos"
+      v-if="productId" :key="productId" ref="videoPanel" :product-id="productId" :source-videos="sourceVideos"
       :images="images" :loading="loading" @pool-change="emit('poolChange', $event)"
     />
     <div v-if="visibleImages.length || visibleVideos.length || visibleSourceVideos.length" class="mt-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,12.5rem),1fr))] gap-3">

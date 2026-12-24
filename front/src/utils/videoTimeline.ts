@@ -1,6 +1,7 @@
 import type { VideoSegment } from '@/api/productVideos'
 
 export const MAX_VIDEO_SEGMENTS = 60
+export const MAX_VIDEO_SUBTITLES = 60
 
 export interface TimelineClip extends VideoSegment {
   offset: number

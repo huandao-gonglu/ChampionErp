@@ -151,6 +151,9 @@ def test_native_run_uses_current_system_prompts_and_ignores_legacy_copies(tmp_pa
     assert len(ui.chat_service.instructions()) < 8000
     for capability in (
         "draft_images_prepare",
+        "draft_videos_prepare",
+        "draft_videos_wait",
+        "video.bgm_library",
         "product.sku_ocr",
         "order_buyer_chat_send",
     ):
@@ -160,6 +163,8 @@ def test_native_run_uses_current_system_prompts_and_ignores_legacy_copies(tmp_pa
             not in sections["business"] + sections["execution"] + sections["response"]
         )
     assert "draft_images_prepare" in observed[0] and "systemAgents.md" in observed[0]
+    assert "套图和视频、仅套图、仅视频、都不做" in observed[0]
+    assert "无字幕保留原片即停" in observed[0]
     assert "已退役旧" not in observed[0]
 
 

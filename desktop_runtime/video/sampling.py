@@ -128,8 +128,11 @@ def _crosses_plate(vertical: _Direction, lateral: _Direction) -> bool:
     section = slice(m, -m if m else None)
     above = vertical.first[section] - side_color
     below = vertical.last[section] - side_color
-    common = ((above * below > 0) & (np.minimum(np.abs(above), np.abs(below)) > 46)).sum(axis=1)
-    return bool(np.mean(common >= 2) > 0.18)
+    # 阴影有时只在红、绿通道可见。比较一段连续的色块，排除散落的高反差颗粒。
+    above = cv2.blur(above[None], (15, 1))[0]
+    below = cv2.blur(below[None], (15, 1))[0]
+    common = (above * below > 0) & (np.minimum(np.abs(above), np.abs(below)) > 32)
+    return bool(np.mean(common.any(axis=1)) > 0.15)
 
 
 def directional_fill(frame: np.ndarray, rect: Plate) -> tuple[np.ndarray, float]:
@@ -174,6 +177,113 @@ def directional_fill(frame: np.ndarray, rect: Plate) -> tuple[np.ndarray, float]
     if axis.sideways:
         synth = synth.swapaxes(0, 1)
     return np.ascontiguousarray(np.clip(synth + 0.5, 0, 255), dtype=np.uint8), axis.cost
+
+
+def extend_texture(frame: np.ndarray, rect: Plate, spatial: np.ndarray) -> np.ndarray:
+    """从相邻完整背景带取二维纹理，避免逐列或逐行拉长颗粒。仅用密集纹理，排除孤立前景轮廓。"""
+    x, y, w, h = rect.x, rect.y, rect.w, rect.h
+    if min(w, h) < 18:
+        return spatial
+    depth = min(h, 144)
+    ribbons = [frame[max(0, y-depth):y, x:x+w], frame[y+h:y+h+depth, x:x+w]]
+    samples = []
+    for band in ribbons:
+        if band.shape[0] < depth * 0.6:
+            continue
+        # 纹理只随同一帧的地面变化，不在视频中逐帧叠入随机噪点。
+        side = max(5, min(19, h // 5) | 1)
+        delta = cv2.subtract(band, cv2.GaussianBlur(band, (side, side), 0), dtype=cv2.CV_16S)
+        magnitude = np.max(np.abs(delta), axis=2)
+        density = cv2.blur((magnitude > 10).astype(np.float32), (39, 29))
+        weight = cv2.GaussianBlur(np.clip((density - 0.06) / 0.16, 0, 1), (35, 19), 0)
+        if float(weight.mean()) < 0.2:
+            continue
+        # 连续的高对比轮廓可能是鞋底、手或道路分隔线，限制其向洞内传播。
+        detail = np.clip(delta, -90, 90).astype(np.float32)
+        # 区分散点和贯穿多行的高反差直线。直接平移后者会在地砖或跑道上留下双线。
+        ink = (delta.mean(axis=2) < -58).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        spans = np.max(stats[:, 2:4], axis=1)
+        selected = (spans > 30) & (stats[:, cv2.CC_STAT_AREA] < 8 * spans)
+        selected[0] = False
+        if n > 1 and np.any(selected):
+            linear = cv2.dilate(selected[labels].astype(np.uint8), np.ones((11, 11), np.uint8))
+            # 平移一小块相邻纹理填回去，避免续接一条地砖缝时又多出两条模糊平行带。
+            offset = min(30, w // 3)
+            clean = detail * (1 - linear[..., None])
+            replacement = np.roll(clean, offset, axis=1)
+            weight_line = cv2.GaussianBlur(linear.astype(np.float32), (9, 9), 0)[..., None]
+            detail += (replacement - detail) * weight_line
+        if len(band) != h:
+            detail = cv2.resize(detail, (w, h))
+            weight = cv2.resize(weight, (w, h))
+        samples.append((detail, weight[..., None]))
+    if not samples:
+        # 双侧都是虚焦背景时保留渐变，避免沿直边复制一条窄色带。
+        if min(len(band) for band in ribbons) >= 6 and all(
+            cv2.absdiff(band, cv2.GaussianBlur(band, (9, 9), 0)).mean() < 2 for band in ribbons
+        ):
+            return _smooth_background(frame, rect, spatial)
+        return spatial
+    detail, weight = samples[-1]
+    if len(samples) == 2:
+        top, top_weight = samples[0]
+        # 靠下的采样通常为完整地面。只在上侧明显更可信时引入其纹理。
+        mix = np.clip(top_weight - weight, 0, 1)
+        detail = detail * (1 - mix) + top * mix
+        weight = np.maximum(weight, top_weight)
+    base = cv2.GaussianBlur(spatial, (53, 21), 0).astype(np.float32)
+    texture = base + detail
+    mix = cv2.GaussianBlur(np.clip(weight[..., 0] * 1.2, 0.7, 1), (21, 21), 0)[..., None]
+    return _connect_edges(frame, rect, np.clip(spatial + (texture - spatial) * mix, 0, 255).astype(np.uint8))
+
+
+def _smooth_background(frame: np.ndarray, rect: Plate, spatial: np.ndarray) -> np.ndarray:
+    x, y, w, h = rect.x, rect.y, rect.w, rect.h
+    margin = min(24, y, frame.shape[0] - y - h)
+    extended = frame[y-margin:y+h+margin, x:x+w].copy()
+    extended[margin:margin+h] = spatial
+    return cv2.GaussianBlur(extended, (31, 49), 0)[margin:margin+h]
+
+
+def _connect_edges(frame: np.ndarray, rect: Plate, repaired: np.ndarray) -> np.ndarray:
+    """只有上下端同时支持同一直线时，才续接被遮挡的接缝。"""
+    x, y, w, h = rect.x, rect.y, rect.w, rect.h
+    depth = min(h, 72, y, frame.shape[0] - y - h)
+    if depth < 38:
+        return repaired
+
+    def candidates(band, edge):
+        gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+        ink = cv2.subtract(cv2.GaussianBlur(gray, (19, 19), 0), gray) > 58
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            _, y0, dw, dh, area = stats[i]
+            if (max(dw, dh) < depth * 0.49 or dh < depth * 0.2
+                    or min(abs(edge - y0), abs(edge - y0 - dh)) > depth * 0.34 or area > 9 * dh):
+                continue
+            ys, xs = np.where(labels == i)
+            slope, intercept = np.polyfit(ys, xs, 1)
+            sx = round(intercept + edge * slope) - x
+            if (abs(slope) > 3 or not -4 < sx < w + 4
+                    or np.mean(np.abs(xs - (ys * slope + intercept))) / np.hypot(1, slope) > 2.2):
+                continue
+            yield sx, slope, np.median(band[ys, xs], axis=0).astype(int)
+
+    upper = candidates(frame[y-depth:y], depth)
+    lower = list(candidates(frame[y+h:y+h+depth], 0))
+    used = []
+    for start, slope, top in upper:
+        for end, other, bottom in lower:
+            if (abs(slope - other) > 0.16 or abs(start + slope * h - end) > 0.22 * h
+                    or abs(end - other * h - start) > 0.22 * h or np.max(np.abs(top - bottom)) > 78
+                    or any(abs(start - point) < 10 for point in used)):
+                continue
+            used.append(start)
+            color = tuple(int(c) for c in ((top + bottom) / 2))
+            cv2.line(repaired, (start, 0), (end, h-1), color, max(1, h // 40), cv2.LINE_AA)
+            break
+    return repaired
 
 
 def local_displacements(

@@ -137,9 +137,13 @@ wait_for_url() {
 }
 
 # 按依赖文件离线检查版本及可选依赖，避免另存一套包名和版本号。
-if ! "$PY" -m pip install --dry-run --no-index --disable-pip-version-check --quiet -r "$ROOT_DIR/requirements.txt" >/dev/null 2>&1; then
-  echo "[setup] 后端依赖缺失或版本不符，正在安装…"
-  "$PY" -m pip install --disable-pip-version-check --quiet -r "$ROOT_DIR/requirements.txt"
+requirements=(-r "$ROOT_DIR/requirements.txt" -r "$ROOT_DIR/requirements-desktop.txt")
+if ! "$PY" -m pip install --dry-run --no-index --disable-pip-version-check --quiet "${requirements[@]}" >/dev/null 2>&1; then
+  echo "[setup] 后端或本机执行器依赖缺失或版本不符，正在安装…"
+  "$PY" -m pip install --disable-pip-version-check --quiet "${requirements[@]}"
+fi
+if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+  echo "[提示] 开发版视频处理需要 ffmpeg 和 ffprobe，请安装后重启桌面端。" >&2
 fi
 
 if ! command -v pnpm >/dev/null 2>&1; then

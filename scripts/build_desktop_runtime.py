@@ -27,6 +27,8 @@ def _input_digest(root: Path) -> str:
                 if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
                     files.append(path)
     for rel in (
+        "erp_web/assets/fonts/NotoSansCJKsc-Regular.otf",
+        "erp_web/assets/fonts/OFL.txt",
         "scripts/desktop_runtime_entry.py",
         "scripts/desktop_runtime.spec",
         "scripts/build_desktop_runtime.py",
@@ -42,6 +44,16 @@ def _input_digest(root: Path) -> str:
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
+    for name in ("ffmpeg", "ffprobe"):
+        path = shutil.which(name)
+        if not path:
+            raise RuntimeError(f"打包视频执行器缺少 {name}")
+        digest.update(Path(path).read_bytes())
+        digest.update(subprocess.check_output([path, "-version"]))
+    license_dir = Path(os.environ.get("FFMPEG_LICENSE_DIR", Path(shutil.which("ffmpeg")).resolve().parent.parent))
+    for file in sorted(license_dir.iterdir()):
+        if file.is_file() and file.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")):
+            digest.update(file.read_bytes())
     return digest.hexdigest()[:24]
 
 

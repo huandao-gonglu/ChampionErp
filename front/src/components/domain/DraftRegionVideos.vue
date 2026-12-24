@@ -7,7 +7,8 @@ import ProductVideoCard from './ProductVideoCard.vue'
 import VideoOrderButtons from './VideoOrderButtons.vue'
 
 const props = defineProps<{
-  videos: DraftVideoState
+  items: BackendVideoAsset[]
+  videos?: DraftVideoState
   region: 'common' | 'sku'
   disabled: boolean
   reprocessTask?: (id: string) => { progress: number; label: string } | undefined
@@ -21,15 +22,13 @@ const emit = defineEmits<{
   editSkus: [ids: string[]]
 }>()
 
-const cards = computed(() => {
-  const { common, exclusive, shared, byVideo } = props.videos
-  return (props.region === 'common' ? common : exclusive).map(item => {
-    const owners = byVideo.get(item.id) ?? []
-    return { item, owners, owner: owners.length === 1 ? owners[0] : undefined, shared: shared.includes(item.id) }
-  })
-})
+const cards = computed(() => props.items.map(item => {
+  const owners = props.videos?.byVideo.get(item.id) ?? []
+  return { item, owners, owner: owners.length === 1 ? owners[0] : undefined, shared: props.videos?.shared.includes(item.id) }
+}))
 
 function toggle(id: string, checked: boolean) {
+  if (!props.videos) return
   const ids = props.videos.shared
   if (checked && ids.length >= maxVideos) return
   emit('changeShared', checked ? [...ids, id] : ids.filter(key => key !== id))
@@ -46,7 +45,7 @@ function toggle(id: string, checked: boolean) {
     :error="videoError?.(item.id)"
     @preview="emit('preview', item)" @edit-audio="emit('editAudio', item)" @clear-error="emit('clearError', item.id)"
   >
-    <div v-if="region === 'common'" class="flex flex-wrap items-center justify-between gap-1">
+    <div v-if="videos && region === 'common'" class="flex flex-wrap items-center justify-between gap-1">
       <label class="flex min-h-6 cursor-pointer items-center gap-1.5" :class="shared ? 'font-semibold text-primary-700 dark:text-primary-300' : 'muted text-xs'">
         <input
           type="checkbox" class="size-4 accent-primary-600" :checked="shared"
@@ -57,7 +56,7 @@ function toggle(id: string, checked: boolean) {
       </label>
       <VideoOrderButtons :id="item.id" :ids="videos.shared" :name="item.filename" :disabled="disabled" @reorder="emit('changeShared', $event)" />
     </div>
-    <div v-else class="flex items-center justify-between gap-1">
+    <div v-else-if="videos" class="flex items-center justify-between gap-1">
       <label v-if="owner" class="flex min-h-6 min-w-0 cursor-pointer items-center gap-1.5 font-semibold text-primary-700 dark:text-primary-300" :title="owner.name + ' 专属'">
         <input
           type="checkbox" class="size-4 shrink-0 accent-primary-600" checked :disabled="disabled"

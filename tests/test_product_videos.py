@@ -13,8 +13,32 @@ from erp_web.marketplaces.publisher import PublishAdapterError
 from erp_web.product_model.video_model import PENDING_VIDEO, validate_video_bindings
 from erp_web.runtime_units.publish_videos import materialize_yandex_videos
 from erp_web.services import video_service, s3_image_storage
+from desktop_runtime.video import engine
 from tests.image_hosting_test_utils import FakeS3, configure
 from tests.test_draft_transfer import _DummyHandler
+
+
+@pytest.fixture
+def video_client(tmp_path):
+    from tests.video_desktop_client import connected_video_client
+    with connected_video_client(get_context(), tmp_path / "local") as calls:
+        yield calls
+
+
+def _video_response(handler):
+    """与网页一致。短任务可以直接返回视频，长任务从原编号续读并核对入池结果。"""
+    from erp_web.schemas.business_data import VideoTaskParameters
+    from erp_web.services.video_jobs import _wait
+    from erp_web.services.video_projects import task_view
+    from erp_web.stores.video_job_store import VideoJobStore
+
+    response, status = handler.json_responses[0]
+    if status == 200 and response.get("task_id") and not response.get("video_id"):
+        ctx = get_context()
+        task = _wait(VideoJobStore(ctx.paths.data_dir), response["task_id"], 25)
+        assert task.get("video_id"), (task["status"], task.get("reason"))
+        response = task_view(ctx, VideoTaskParameters(product_id=task["product_id"], task_id=task["task_id"]))
+    return response, status
 
 
 def seed(context):
@@ -57,6 +81,7 @@ def test_draft_pool_and_sku_overrides(app_dir):
             validate_video_bindings(data["product"], {**draft, "video_asset_ids": invalid})
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_mp4_http_upload_and_poster(app_dir, tmp_path, monkeypatch):
     ctx = get_context()
@@ -73,7 +98,7 @@ def test_mp4_http_upload_and_poster(app_dir, tmp_path, monkeypatch):
                              "Size-Bytes": str(len(raw)), "Offset": str(pos)}.items():
             handler.headers["X-Video-" + field] = value
         assert handle_post(handler, handler.path)
-        result, status = handler.json_responses[0]
+        result, status = _video_response(handler)
         assert status == 200
     assert result["video_id"] == digest
     assert result["video_pool"][0]["width"] == 1080
@@ -206,6 +231,7 @@ def _audio_stream_count(path) -> int:
     return len(json.loads(raw.stdout).get("streams") or [])
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_auto_transcode_and_mute_upload(app_dir, tmp_path):
     ctx = get_context()
@@ -232,7 +258,7 @@ def test_auto_transcode_and_mute_upload(app_dir, tmp_path):
         }.items():
             handler.headers["X-Video-" + field] = value
         assert handle_post(handler, handler.path)
-        return handler.json_responses[0]
+        return _video_response(handler)
 
     keep_res, status = upload_once("1" * 32, "keep")
     assert status == 200
@@ -262,11 +288,12 @@ def test_auto_transcode_and_mute_upload(app_dir, tmp_path):
         ],
         check=True,
     )
-    muted_asset = video_service.finalize_video_file(root, compliant_audio, "合标.mp4", audio_mode="mute")
+    muted_asset = engine.finalize_video_file(root, compliant_audio, "合标.mp4", audio_mode="mute")
     assert muted_asset["width"] == 1080 and muted_asset["height"] == 600
     assert _audio_stream_count(video_service.video_path(root, muted_asset["id"])) == 0
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_import_source_video_route_security_and_modes(app_dir, tmp_path, monkeypatch):
     import json
@@ -284,7 +311,7 @@ def test_import_source_video_route_security_and_modes(app_dir, tmp_path, monkeyp
 
     # 防 SSRF：下载层拒绝私网地址
     with pytest.raises(ValueError, match="本机|非公开|HTTPS"):
-        video_service.download_source_video("https://127.0.0.1/test.mp4", tmp_path / "blocked.mp4")
+        engine.download_source_video("https://127.0.0.1/test.mp4", tmp_path / "blocked.mp4")
 
     # 未在当前商品 source_videos 中的链接直接拒绝
     bad_handler = _DummyHandler(
@@ -305,7 +332,7 @@ def test_import_source_video_route_security_and_modes(app_dir, tmp_path, monkeyp
         check=True,
     )
     sample_bytes = sample.read_bytes()
-    monkeypatch.setattr(video_service, "download_source_video", lambda url, dest, **kw: dest.write_bytes(sample_bytes))
+    monkeypatch.setattr(engine, "download_source_video", lambda url, dest, **kw: dest.write_bytes(sample_bytes))
 
     def call_import(audio_mode: str):
         handler = _DummyHandler(
@@ -313,7 +340,7 @@ def test_import_source_video_route_security_and_modes(app_dir, tmp_path, monkeyp
             json.dumps({"product_id": "video-test", "source_url": source_url, "audio_mode": audio_mode}).encode(),
         )
         assert handle_post(handler, handler.path)
-        return handler.json_responses[0]
+        return _video_response(handler)
 
     keep_res, s1 = call_import("keep")
     mute_res, s2 = call_import("mute")
@@ -328,6 +355,7 @@ def test_import_source_video_route_security_and_modes(app_dir, tmp_path, monkeyp
     assert _audio_stream_count(video_service.video_path(root, mute_res["video_id"])) == 0
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_bgm_library_builtin_history_admin_shared_and_file_security(app_dir, tmp_path):
     import json
@@ -441,6 +469,7 @@ def test_bgm_library_builtin_history_admin_shared_and_file_security(app_dir, tmp
     assert after_del["history"] == []
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, monkeypatch):
     import json
@@ -467,7 +496,7 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
         check=True,
     )
     src_bytes = src_mp4.read_bytes()
-    monkeypatch.setattr(video_service, "download_source_video", lambda url, dest, **kw: dest.write_bytes(src_bytes))
+    monkeypatch.setattr(engine, "download_source_video", lambda url, dest, **kw: dest.write_bytes(src_bytes))
 
     # 1. 源视频导入并配内置音乐
     imp = _DummyHandler(
@@ -475,9 +504,9 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
         json.dumps({"product_id": "video-test", "source_url": source_url, "audio_mode": "replace_bgm", "bgm_id": "builtin:warm_epiano"}).encode(),
     )
     assert handle_post(imp, imp.path)
-    imp_res, s1 = imp.json_responses[0]
+    imp_res, s1 = _video_response(imp)
     assert s1 == 200
-    bgm_video = imp_res["video_pool"][0]
+    bgm_video = next(item for item in imp_res["video_pool"] if item["id"] == imp_res["video_id"])
     assert bgm_video["width"] == 1080
     assert bgm_video["source_url"] == source_url
     assert "配乐-温暖电钢琴" in bgm_video["filename"]
@@ -491,7 +520,7 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
         json.dumps({"product_id": "video-test", "video_id": bgm_video["id"], "audio_mode": "mute"}).encode(),
     )
     assert handle_post(re_mute, re_mute.path)
-    mute_res, s2 = re_mute.json_responses[0]
+    mute_res, s2 = _video_response(re_mute)
     assert s2 == 200
     assert _audio_stream_count(video_service.video_path(root, mute_res["video_id"])) == 0
     assert video_service.video_path(root, bgm_video["id"]).read_bytes() == orig_bytes
@@ -506,7 +535,7 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
         }).encode(),
     )
     assert handle_post(re_bgm, re_bgm.path)
-    bgm2_res, s3 = re_bgm.json_responses[0]
+    bgm2_res, s3 = _video_response(re_bgm)
     assert s3 == 200
     bgm2 = next(item for item in bgm2_res["video_pool"] if item["id"] == bgm2_res["video_id"])
     assert bgm2["filename"] == "商品展示（配乐-轻快展示）.mp4"
@@ -522,7 +551,7 @@ def test_replace_bgm_for_source_upload_and_pool_reprocess(app_dir, tmp_path, mon
     }.items():
         up.headers["X-Video-" + field] = value
     assert handle_post(up, up.path)
-    up_res, s4 = up.json_responses[0]
+    up_res, s4 = _video_response(up)
     assert s4 == 200
     up_asset = next(item for item in up_res["video_pool"] if item["id"] == up_res["video_id"])
     assert up_asset["filename"] == "本地实拍（配乐-静谧氛围）.mp4"
@@ -558,6 +587,7 @@ def test_builtin_bgm_endpoints_require_admin_role():
         assert exc_info.value.error_code == "FORBIDDEN"
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_reprocess_video_visual_masks_crop_subtitles_and_validation(app_dir, tmp_path):
     import json
@@ -575,7 +605,7 @@ def test_reprocess_video_visual_masks_crop_subtitles_and_validation(app_dir, tmp
         check=True,
     )
     root = ctx.paths.data_dir / "videos"
-    orig_asset = video_service.finalize_video_file(root, src_mp4, "1688原视频.mp4")
+    orig_asset = engine.finalize_video_file(root, src_mp4, "1688原视频.mp4")
     ctx.products.update_video_pool("video-test", asset=orig_asset)
     orig_bytes = video_service.video_path(root, orig_asset["id"]).read_bytes()
 
@@ -653,7 +683,7 @@ def test_reprocess_video_visual_masks_crop_subtitles_and_validation(app_dir, tmp
         }).encode(),
     )
     assert handle_post(edit_req, edit_req.path)
-    edit_res, status_ok = edit_req.json_responses[0]
+    edit_res, status_ok = _video_response(edit_req)
     assert status_ok == 200
     assert edit_res["video_id"] != orig_asset["id"]
     edited = next(item for item in edit_res["video_pool"] if item["id"] == edit_res["video_id"])
@@ -678,13 +708,14 @@ def test_reprocess_video_visual_masks_crop_subtitles_and_validation(app_dir, tmp
         }).encode(),
     )
     assert handle_post(erase_only_req, erase_only_req.path)
-    erase_res, status_erase = erase_only_req.json_responses[0]
+    erase_res, status_erase = _video_response(erase_only_req)
     assert status_erase == 200
     erased = next(item for item in erase_res["video_pool"] if item["id"] == erase_res["video_id"])
     assert erased["filename"] == "1688原视频（去字幕）.mp4"
     assert 1.8 <= erased["duration"] <= 2.2
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_compose_images_video_route_and_modes(app_dir, tmp_path):
     import json
@@ -753,7 +784,7 @@ def test_compose_images_video_route_and_modes(app_dir, tmp_path):
         }).encode(),
     )
     assert handle_post(compose_bgm, compose_bgm.path)
-    res1, st1 = compose_bgm.json_responses[0]
+    res1, st1 = _video_response(compose_bgm)
     assert st1 == 200
     v1 = next(item for item in res1["video_pool"] if item["id"] == res1["video_id"])
     assert v1["width"] == 1080 and v1["height"] == 1080
@@ -779,7 +810,7 @@ def test_compose_images_video_route_and_modes(app_dir, tmp_path):
         }).encode(),
     )
     assert handle_post(compose_vertical, compose_vertical.path)
-    res2, st2 = compose_vertical.json_responses[0]
+    res2, st2 = _video_response(compose_vertical)
     assert st2 == 200
     v2 = next(item for item in res2["video_pool"] if item["id"] == res2["video_id"])
     assert v2["width"] == 1080 and v2["height"] == 1920
@@ -790,7 +821,7 @@ def test_compose_images_video_route_and_modes(app_dir, tmp_path):
 def test_video_inpaint_stroke_mask_temporal_borrowing_and_antighost():
     import cv2
     import numpy as np
-    from erp_web.services.video_inpaint_service import inpaint_frame_sequence
+    from desktop_runtime.video.inpaint import inpaint_frame_sequence
 
     # 构造带真实高频颗粒 + 对角斜线的 460x380 大画布，模拟雪地/纹理场景
     rng = np.random.default_rng(42)
@@ -875,6 +906,7 @@ def test_video_inpaint_stroke_mask_temporal_borrowing_and_antighost():
     assert float(np.mean(np.abs(erased_pill_area.astype(np.float32) - green_bg[by : by + bh, bx : bx + bw].astype(np.float32)))) < 12.0
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, tmp_path):
     import json
@@ -894,7 +926,7 @@ def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, t
         ],
         check=True,
     )
-    orig = video_service.finalize_video_file(root, src_with_audio, "带原声.mp4")
+    orig = engine.finalize_video_file(root, src_with_audio, "带原声.mp4")
     ctx.products.update_video_pool("video-test", asset=orig)
 
     mix_req = _DummyHandler(
@@ -907,7 +939,7 @@ def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, t
         }).encode(),
     )
     assert handle_post(mix_req, mix_req.path)
-    mix_res, s1 = mix_req.json_responses[0]
+    mix_res, s1 = _video_response(mix_req)
     assert s1 == 200
     mixed = next(item for item in mix_res["video_pool"] if item["id"] == mix_res["video_id"])
     assert mixed["filename"] == "带原声（混音-温暖电钢琴）.mp4"
@@ -928,7 +960,7 @@ def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, t
         }).encode(),
     )
     assert handle_post(combo_req, combo_req.path)
-    combo_res, s2 = combo_req.json_responses[0]
+    combo_res, s2 = _video_response(combo_req)
     assert s2 == 200
     combo = next(item for item in combo_res["video_pool"] if item["id"] == combo_res["video_id"])
     assert combo["filename"] == "带原声（打码-裁剪-字幕-混音-轻快展示）.mp4"
@@ -945,7 +977,7 @@ def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, t
         ],
         check=True,
     )
-    silent_asset = video_service.finalize_video_file(root, src_silent, "无声原片.mp4")
+    silent_asset = engine.finalize_video_file(root, src_silent, "无声原片.mp4")
     ctx.products.update_video_pool("video-test", asset=silent_asset)
     silent_mix = _DummyHandler(
         "/api/video-pool/reprocess",
@@ -957,7 +989,7 @@ def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, t
         }).encode(),
     )
     assert handle_post(silent_mix, silent_mix.path)
-    silent_res, s3 = silent_mix.json_responses[0]
+    silent_res, s3 = _video_response(silent_mix)
     assert s3 == 200
     assert _audio_stream_count(video_service.video_path(root, silent_res["video_id"])) == 1
 
@@ -968,6 +1000,7 @@ def test_mix_bgm_audio_for_compliant_visual_inpaint_and_silent_source(app_dir, t
 
 
 
+@pytest.mark.usefixtures("video_client")
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 工具")
 def test_video_cut_removes_middle_frames_and_original_audio(app_dir, tmp_path):
     """删除绿色片段，核对切口前后帧、原声、成片时间轴打码以及原文件。"""
@@ -986,7 +1019,7 @@ def test_video_cut_removes_middle_frames_and_original_audio(app_dir, tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", *inputs, "-filter_complex",
                     "[0:v][1:a][2:v][3:a][4:v][5:a]concat=n=3:v=1:a=1[v][a]",
                     "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-c:a", "aac", "-y", str(src)], check=True)
-    asset = video_service.finalize_video_file(root, src, "三色.mp4")
+    asset = engine.finalize_video_file(root, src, "三色.mp4")
     ctx.products.update_video_pool("video-test", asset=asset)
     orig = video_service.video_path(root, asset["id"])
     before = orig.read_bytes()
@@ -995,7 +1028,7 @@ def test_video_cut_removes_middle_frames_and_original_audio(app_dir, tmp_path):
         body = {"product_id": "video-test", "video_id": asset["id"], "segments": segments, **kwargs}
         req = _DummyHandler("/api/video-pool/reprocess", json.dumps(body).encode())
         handle_post(req, req.path)
-        result, status = req.json_responses[0]
+        result, status = _video_response(req)
         assert status == 200
         return video_service.video_path(root, result["video_id"])
 
@@ -1034,7 +1067,7 @@ def test_video_cut_removes_middle_frames_and_original_audio(app_dir, tmp_path):
     assert frames[24, 5, 8, 0] > 235 and frames[25:35, 5, 8].max() < 10 and frames[35, 5, 8, 2] > 235
 
     # 配乐在成片时间轴上连续播放，无痕处理先选帧后打码，不能再剪一次。
-    mixed = video_service.reprocess_pool_video(root, asset["id"], "混音.mp4", audio_mode="mix_bgm",
+    mixed = engine.reprocess_pool_video(root, asset["id"], "混音.mp4", audio_mode="mix_bgm",
         bgm_path=orig, segments=keep, masks=[{"x": 0.1, "y": 0.1, "w": 0.15, "h": 0.1,
                                             "style": "inpaint", "start_sec": 1, "end_sec": 1.3}])
     path = video_service.video_path(root, mixed["id"])

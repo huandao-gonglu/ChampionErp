@@ -94,7 +94,16 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            requirements-desktop.txt
             front/src/legal/third-party-notices.json
+
+      - name: 为桌面协议测试准备媒体工具
+        if: env.SKIP_TESTS != 'true'
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
 
       - name: 安装发布检查所需 Python 依赖
         run: |
@@ -106,7 +115,7 @@ jobs:
           pathlib.Path(os.environ['RUNNER_TEMP'], 'notice-constraints.txt').write_text('\n'.join(lines) + '\n')
           PY
           if [ "$SKIP_TESTS" = "true" ]; then
-            python3 -m pip install --disable-pip-version-check -c "$RUNNER_TEMP/notice-constraints.txt" packaging -r requirements.txt
+            python3 -m pip install --disable-pip-version-check -c "$RUNNER_TEMP/notice-constraints.txt" packaging -r requirements.txt -r requirements-desktop.txt
           else
             python3 -m pip install --disable-pip-version-check -c "$RUNNER_TEMP/notice-constraints.txt" packaging -r requirements-dev.txt
           fi
@@ -217,6 +226,7 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            requirements-desktop.txt
             requirements-desktop-build.txt
             front/src/legal/third-party-notices.json
 
@@ -230,6 +240,15 @@ jobs:
           restore-keys: |
             macos-electron-${{ runner.arch }}-
 
+      - name: 准备本机媒体组件与随包声明
+        run: |
+          set -euo pipefail
+          if ! brew list --versions ffmpeg >/dev/null; then
+            brew install ffmpeg
+          fi
+          echo "$(brew --prefix ffmpeg)/bin" >> "$GITHUB_PATH"
+          echo "FFMPEG_LICENSE_DIR=$(brew --prefix ffmpeg)" >> "$GITHUB_ENV"
+
       - name: 缓存本机执行器与构建 wheel
         uses: actions/cache@v4
         with:
@@ -241,6 +260,7 @@ jobs:
               hashFiles(
                 'desktop_runtime/**',
                 'erp_shared/**',
+                'erp_web/assets/fonts/**',
                 'scripts/desktop_runtime_entry.py',
                 'scripts/desktop_runtime.spec',
                 'scripts/build_desktop_runtime.py',
@@ -262,7 +282,7 @@ jobs:
           pathlib.Path(os.environ['RUNNER_TEMP'], 'notice-constraints.txt').write_text('\n'.join(lines) + '\n')
           PY
           if [ "$SKIP_TESTS" = "true" ]; then
-            python3 -m pip install --disable-pip-version-check -c "$RUNNER_TEMP/notice-constraints.txt" packaging -r requirements.txt
+            python3 -m pip install --disable-pip-version-check -c "$RUNNER_TEMP/notice-constraints.txt" packaging -r requirements.txt -r requirements-desktop.txt
           else
             python3 -m pip install --disable-pip-version-check -c "$RUNNER_TEMP/notice-constraints.txt" packaging -r requirements-dev.txt
           fi

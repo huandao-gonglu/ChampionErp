@@ -10,6 +10,7 @@ import time
 from erp_web.release_guard import release_guard
 from erp_web.context import AppContext, AppPaths, bind_context
 from erp_web.services.desktop_connection_service import server_worker_context
+from erp_web.services.draft_video_jobs import scan_video_jobs
 from erp_web.db import ErpDatabase
 from erp_web.stores.account_store import AccountStore
 from erp_web.services.account_service import AccountService
@@ -109,6 +110,7 @@ class AccountRuntime:
                     agent = db.execute("SELECT 1 FROM ai_deferred_requests LIMIT 1").fetchone()
                 if (context.paths.data_dir / "collection-links.sqlite3").exists():
                     context.collection_links.mark_interrupted()
+                scan_video_jobs(context, startup=True)
                 if publish:
                     from erp_web.runtime_units.publish_adapter import mark_interrupted_publish_jobs
                     mark_interrupted_publish_jobs()
@@ -153,6 +155,7 @@ class AccountRuntime:
             for identity, context in contexts:
                 try:
                     with bind_context(context):
+                        scan_video_jobs(context)
                         # 只为实际使用对话的空间装配领域 Job，不在注册时启动整套服务。
                         if context._agent_calls is not None:
                             service = self._jobs.get(identity)

@@ -30,11 +30,13 @@ import { useVideoEditHistory, type VideoDraftReceipt } from '@/composables/useVi
 import VideoEditTimeline from './VideoEditTimeline.vue'
 import VideoSubtitleLayer from './VideoSubtitleLayer.vue'
 import VideoBgmPicker from './VideoBgmPicker.vue'
+import { scanDesktopSubtitles, type VideoCorrection, type VideoProjectView } from '@/api/videoTasks'
+import { hasLocalOperations } from '@/utils/desktop'
 import { translateText } from '@/api/workflow/translation'
-import { MAX_VIDEO_SUBTITLES, scanVideoSubtitles, type NormalizedRect } from '@/utils/videoSubtitleOcr'
+import type { NormalizedRect } from '@/utils/videoSubtitleOcr'
 import { renderInpaintPreviewCanvas, type PreviewInpaintBox } from '@/utils/videoInpaintPreview'
 import {
-  MAX_VIDEO_SEGMENTS, outputClip, placeSegments, projectSpan, removeInterval,
+  MAX_VIDEO_SEGMENTS, MAX_VIDEO_SUBTITLES, outputClip, placeSegments, projectSpan, removeInterval,
   toEditedTime, toSourceTime, validSegments,
 } from '@/utils/videoTimeline'
 import type { BackendVideoAsset } from '@/types/workflow'
@@ -92,6 +94,7 @@ export interface VideoEditSubmitPayload {
 const props = defineProps<{
   productId: string
   asset: BackendVideoAsset | null
+  projectView?: VideoProjectView
   builtinBgms: VideoBgmItem[]
   historyBgms: VideoBgmItem[]
   bgmId: string
@@ -155,6 +158,7 @@ const selectedMaskUid = ref('')
 const cropBox = reactive<RectBox>({ x: 0, y: 0, w: 1, h: 1 })
 const subtitles = ref<EditableSubtitle[]>([])
 const selectedSubUid = ref('')
+const scanTaskId = ref('')
 const scanRoi = ref<NormalizedRect | null>(null)
 const targetLanguage = ref('ru')
 const autoSubRunning = ref(false)
@@ -266,6 +270,9 @@ const submissionIssue = computed(() => {
   if (invalidTime.value) return invalidTime.value
   if (missingTranslation.value >= 0) return `第 ${missingTranslation.value + 1} 条缺少译文，请补充译文或选择「仅去除原字幕」`
   if (languageChanged.value) return `现有字幕尚未切换为${languageName.value}，请重新翻译`
+  if (props.projectView?.missing_music && selectedBgmId.value && selectedBgmId.value === props.projectView.project.options.bgm_id) {
+    return '原配乐已变化，请换曲或移除配乐'
+  }
   if (selectedBgmId.value && !activeBgmItem.value && !props.bgmLoading) return '原配乐不可用，请换曲或移除配乐'
   if (subtitles.value.some(s => s.text.length > 200) && showTranslatedSubtitles.value) return '单条字幕最多 200 字，请缩短译文'
   const eraseCount = subtitles.value.filter(s =>
@@ -281,7 +288,7 @@ function snapshot() {
     originalAudio: origAudioOn.value, music: selectedBgmId.value,
     translated: showTranslatedSubtitles.value, language: targetLanguage.value,
     maskStyle: defaultMaskStyle.value, erase: defaultSubtitleEraseMode.value,
-    background: defaultSubtitleBgStyle.value, roi: scanRoi.value,
+    background: defaultSubtitleBgStyle.value, roi: scanRoi.value, scanTaskId: scanTaskId.value,
   }
 }
 function restore(state: ReturnType<typeof snapshot>) {
@@ -307,6 +314,7 @@ function restore(state: ReturnType<typeof snapshot>) {
   defaultSubtitleEraseMode.value = state.erase
   defaultSubtitleBgStyle.value = state.background
   scanRoi.value = state.roi
+  scanTaskId.value = state.scanTaskId || ''
   for (const item of [...state.masks, ...state.subtitles]) {
     seq = Math.max(seq, (Number(item.uid.split('-').at(-1)) || 0) + 1)
   }
@@ -577,6 +585,7 @@ function resetCrop() {
 }
 
 function resetAllEdits() {
+  scanTaskId.value = ''
   if (segments.value.length) {
     pausePreview()
     segments.value = []
@@ -615,16 +624,66 @@ function resetEditor(asset: BackendVideoAsset | null) {
   resetAllEdits()
 }
 
-watch([() => props.productId, () => props.asset?.id], ([productId, id]) => {
+function loadSavedProject(view: VideoProjectView) {
+  const { options, ocr, corrections, target_language, preset } = view.project
+  const region = options.crop || {}
+  const x = region.left || 0
+  const y = region.top || 0
+  Object.assign(cropBox, { x, y, w: 1 - x - (region.right || 0), h: 1 - y - (region.bottom || 0) })
+  segments.value = options.segments || []
+  origAudioOn.value = ['keep', 'mix_bgm'].includes(options.audio_mode)
+  selectedBgmId.value = options.bgm_id || ''
+  targetLanguage.value = TARGET_LANGUAGES.find(row => row.code === target_language || row.label === target_language)?.code
+    || (target_language || 'ru').split('-')[0]!
+  scanRoi.value = view.project.roi || null
+  const detected = ocr.segments || []
+  const trusted = (ocr.trusted || []).map(i => detected[i]!)
+  const linked = new Set(corrections.map(row => row.mask_index).filter(n => n != null))
+  const autoErase = preset === 'clean' && trusted.length && options.masks?.length === trusted.length
+  const remainingMasks = (options.masks || []).filter((_, i) => !linked.has(i) && !autoErase)
+  masks.value = remainingMasks.map(row => ({ ...row, uid: nextUid('mask') }))
+  subtitles.value = (options.subtitles || []).map((row, i) => {
+    const correction = corrections.find(entry => entry.subtitle_index === i)
+    const mask = correction?.mask_index != null ? options.masks?.[correction.mask_index] : undefined
+    return { ...row, uid: nextUid('sub'), x: row.x ?? 0.08, y: row.y ?? 0.78, w: row.w ?? 0.84, h: row.h ?? 0.14,
+      sourceText: correction?.source_text ?? (preset === 'translate' ? trusted[i]?.sourceText : undefined),
+      translatedTo: correction?.translated_to || targetLanguage.value,
+      eraseBox: mask && { x: mask.x, y: mask.y, w: mask.w, h: mask.h }, erase_mode: mask?.style || row.erase_mode }
+  })
+  for (const [index, mask] of (options.masks || []).entries()) {
+    const change = corrections.find(row => row.mask_index === index && row.subtitle_index == null)
+    if (autoErase || change) {
+      subtitles.value.push({ uid: nextUid('sub'), text: '', sourceText: change?.source_text || trusted[index]?.sourceText,
+        x: mask.x, y: mask.y, w: mask.w, h: mask.h, erase_mode: mask.style,
+        start_sec: mask.start_sec, end_sec: mask.end_sec, bg_style: 'outline', font_size: 'medium' })
+    }
+  }
+  if (!subtitles.value.length && !masks.value.length && !view.project.quality.passed) {
+    subtitles.value = detected.filter((_, i) => !ocr.excluded?.includes(i)).map(row => ({
+      uid: nextUid('sub'), text: '', sourceText: row.sourceText, start_sec: row.startSec, end_sec: row.endSec,
+      x: row.x, y: row.y, w: row.w, h: row.h, erase_mode: 'inpaint', bg_style: 'outline', font_size: 'medium',
+    }))
+    autoSubError.value = view.project.quality.review_points?.[0]?.reason || '请检查识别结果'
+  }
+  showTranslatedSubtitles.value = !!options.subtitles?.length || preset === 'translate'
+  selectedSubUid.value = subtitles.value[0]?.uid || ''
+  selectedMaskUid.value = masks.value[0]?.uid || ''
+  defaultSubtitleEraseMode.value = subtitles.value[0]?.erase_mode || 'inpaint'
+  defaultSubtitleBgStyle.value = subtitles.value[0]?.bg_style || 'outline'
+  if (view.missing_music) localError.value = '原配乐已失效，请重新选曲'
+}
+
+watch([() => props.productId, () => props.asset?.id, () => props.projectView?.project_id], ([productId, id, key]) => {
   resetEditor(props.asset)
-  history.begin(productId, id || '')
+  if (id && props.projectView) loadSavedProject(props.projectView)
+  history.begin(productId, id && key ? id + ':' + key : id || '')
 }, { immediate: true })
 
 // 同步删除当前选中历史音源后的回退逻辑
 watch(allBgmItems, (items, oldItems) => {
   if (!selectedBgmId.value) return
   if (oldItems.some(item => item.id === selectedBgmId.value) && !items.some(item => item.id === selectedBgmId.value)) {
-    selectedBgmId.value = props.defaultBgmId || ''
+    localError.value = '原配乐不可用，请选择新曲目或移除配乐'
   }
 })
 
@@ -1414,17 +1473,13 @@ async function runSubtitleScan() {
   autoSubAbort = controller
 
   try {
-    const scanned = await scanVideoSubtitles('/file?video=' + props.asset.id, {
-      fps: props.asset.fps,
+    let scanId = ''
+    let review = ''
+    const scanned = await scanDesktopSubtitles(props.productId, props.asset.id, {
       roi: scanRoi.value || undefined,
       signal: controller.signal,
-      onProgress: (p) => {
-        if (p.phase === 'loading') {
-          autoSubStatus.value = '正在加载本机字幕识别引擎…'
-        } else {
-          autoSubStatus.value = `正在逐帧识别中文字幕（${p.done} / ${p.total} 帧）…`
-        }
-      },
+      onProgress: text => { autoSubStatus.value = text },
+      onTrack: (id, reason) => { scanId = id; review = reason },
     })
     if (controller.signal.aborted) return
     // 识别输入来自原片，两种模式都只处理剪辑后保留的时段。
@@ -1460,6 +1515,8 @@ async function runSubtitleScan() {
         return
       }
     }
+    scanTaskId.value = scanId
+    autoSubError.value ||= review
     subtitles.value = segments.map((seg, idx) => ({
       uid: nextUid('sub'),
       sourceText: seg.sourceText,
@@ -1557,6 +1614,7 @@ const activeInpaintPreviewBoxes = computed<PreviewInpaintBox[]>(() => {
 })
 
 function refreshInpaintPreview() {
+  if (!hasLocalOperations()) return
   const clip = hasCuts.value ? videoClips.value[videoIndex.value] : undefined
   renderInpaintPreviewCanvas(inpaintCanvasEl.value, videoEl.value, activeInpaintPreviewBoxes.value, clip?.start_frame)
 }
@@ -1679,12 +1737,26 @@ function handleSubmit() {
     end_sec: m.end_sec ?? null,
   }))
 
+  const corrections: VideoCorrection[] = []
+  for (const sub of subtitles.value) {
+    if (!sub.sourceText) continue
+    const subtitleIndex = showTranslatedSubtitles.value ? validSubtitles.value.indexOf(sub) : -1
+    if (subtitleIndex >= 0) {
+      corrections.push({ source_text: sub.sourceText, translated_to: sub.translatedTo, subtitle_index: subtitleIndex })
+    }
+  }
   // 分离后原字遮挡独立提交为同一时段的遮罩。联动时仍由字幕本身执行遮挡。
   for (const s of subtitles.value) {
     if (showTranslatedSubtitles.value && !s.eraseBox) continue
     const style = s.erase_mode || defaultSubtitleEraseMode.value
     if (style === 'none') continue
     const { x, y, w, h } = s.eraseBox ?? s
+    if (s.sourceText) {
+      const index = showTranslatedSubtitles.value ? validSubtitles.value.indexOf(s) : -1
+      const linked = index >= 0 ? corrections.find(row => row.subtitle_index === index) : undefined
+      if (linked) linked.mask_index = cleanedMasks.length
+      else corrections.push({ source_text: s.sourceText, mask_index: cleanedMasks.length })
+    }
     cleanedMasks.push({
       x, y, w, h, style, strength: 2, color: '#000000', opacity: style === 'solid' ? 0.92 : 0.82,
       start_sec: s.start_sec ?? null, end_sec: s.end_sec ?? null,
@@ -1710,6 +1782,9 @@ function handleSubmit() {
     audioMode: mode,
     bgmId: chosenBgm,
     visual: {
+      parent_id: props.projectView?.project_id,
+      scan_task_id: scanTaskId.value || undefined,
+      corrections,
       segments: hasCuts.value ? segments.value : undefined,
       masks: cleanedMasks.length ? cleanedMasks : undefined,
       crop: cleanedCrop,

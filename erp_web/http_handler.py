@@ -93,6 +93,7 @@ def _response_diagnostics(data: Any) -> dict[str, Any]:
 # 已接任务所需的桌面回执、进度读取和用户停止操作，在等待期间仍可用。
 _DRAIN_ALLOWED_POST_PATHS = frozenset({
     "/api/desktop/connect", "/api/desktop/poll", "/api/desktop/asset", "/api/desktop/result",
+    "/api/desktop/video/progress", "/api/desktop/video/read", "/api/desktop/video/write", "/api/desktop/video/report",
     "/api/desktop/disconnect", "/api/v1/ai-chat/cancel", "/api/wechat/verify",
     "/api/draft-images/state", "/api/load-draft", "/api/load-product",
     "/api/account/login", "/api/account/logout", "/api/internal/newapi/session", "/api/internal/newapi/user",

@@ -15,7 +15,7 @@ const props = defineProps<{
 }>()
 defineEmits<{ preview: []; editAudio: []; clearError: [] }>()
 
-const percent = computed(() => Math.max(5, Math.min(100, Math.round(props.progress ?? 12))))
+const percent = computed(() => Math.max(0, Math.min(100, Math.round(props.progress ?? 0))))
 </script>
 
 <template>
@@ -60,21 +60,21 @@ const percent = computed(() => Math.max(5, Math.min(100, Math.round(props.progre
       >
         <PhSpinnerGap :size="22" class="animate-spin text-primary-400" aria-hidden="true" />
         <span class="text-xs font-medium leading-snug">{{ progressLabel || '正在处理音频…' }}</span>
-        <div class="h-1.5 w-full max-w-[140px] overflow-hidden rounded-full bg-white/20">
+        <div v-if="percent" class="h-1.5 w-full max-w-[140px] overflow-hidden rounded-full bg-white/20">
           <div
             class="h-full rounded-full bg-primary-400 transition-[width] duration-300 ease-out"
             :class="percent >= 88 ? 'animate-pulse' : ''"
             :style="{ width: `${percent}%` }"
           />
         </div>
-        <span class="text-caption tabular-nums text-white/80">{{ percent }}%</span>
+        <span v-if="percent" class="text-caption tabular-nums text-white/80">{{ percent }}%</span>
       </div>
     </div>
 
     <div class="flex flex-1 flex-col justify-between gap-1.5 p-2.5 text-xs">
       <div class="flex items-center justify-between gap-1">
         <span class="truncate font-semibold" :title="asset.filename">{{ asset.filename }}</span>
-        <button type="button" class="btn btn-ghost shrink-0 !p-1" title="编辑视频（打码 / 裁剪 / 字幕 / 音频）" :aria-label="`编辑视频 ${asset.filename}`" :disabled="disabled || processing" @click="$emit('editAudio')">
+        <button type="button" class="btn btn-ghost shrink-0 !p-1" :title="asset.project_id ? '继续编辑' : '编辑视频（打码 / 裁剪 / 字幕 / 音频）'" :aria-label="(asset.project_id ? '继续编辑 ' : '编辑视频 ') + asset.filename" :disabled="disabled || processing" @click="$emit('editAudio')">
           <PhSlidersHorizontal :size="15" />
         </button>
       </div>

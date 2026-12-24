@@ -130,7 +130,8 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
     *(AiCapabilityCoverageEntry(method='POST', path='/api/desktop/' + suffix,
         business_domain='本机连接协议', disposition='excluded',
         reason='仅 Electron 主进程使用的调用关联与素材交接；模型不能选择桌面或消费传输协议。')
-      for suffix in ('connect', 'poll', 'result', 'asset', 'disconnect')),
+      for suffix in ('connect', 'poll', 'result', 'asset', 'disconnect', 'video/claim', 'video/progress',
+                     'video/read', 'video/write', 'video/report')),
     *(AiCapabilityCoverageEntry(method='POST', path='/api/desktop-handoff/' + suffix,
         business_domain='桌面导航交接', disposition='excluded',
         reason='网页与同账号桌面之间的短期页面交接和确认，不提供业务执行或设备授权。')
@@ -860,22 +861,28 @@ AI_CAPABILITY_COVERAGE_MANIFEST: tuple[AiCapabilityCoverageEntry, ...] = (
         method="POST",
         path="/api/video-pool/import-source",
         business_domain="视频",
-        disposition="internal_only",
-        reason="用户在商品或草稿编辑页选择已采集源视频，安全下载并按音频选项转码导入视频池。",
+        disposition="capability", capability_names=("draft_videos_prepare", "draft_videos_wait"),
     ),
     AiCapabilityCoverageEntry(
         method="POST",
         path="/api/video-pool/reprocess",
         business_domain="视频",
         disposition="internal_only",
-        reason="用户在视频池对已有视频执行画面打码、边缘裁剪、字幕叠加、静音或替换背景音乐，生成新视频入池。",
+        reason="时间轴、自由打码和裁剪仅供手动编辑，主对话经 draft_videos_prepare 按预设制作。",
     ),
     AiCapabilityCoverageEntry(
         method="POST",
         path="/api/video-pool/compose-images",
         business_domain="视频",
-        disposition="internal_only",
-        reason="用户在商品素材池或草稿图片工作台选择多张商品图，按画幅、动效、转场与配乐一键合成动态展示视频入池。",
+        disposition="capability", capability_names=("draft_videos_prepare", "draft_videos_wait"),
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST", path="/api/video-pool/scan", business_domain="视频",
+        disposition="internal_only", reason="手动编辑器指定识别区域，AI 通过视频制作预设发起。",
+    ),
+    AiCapabilityCoverageEntry(
+        method="POST", path="/api/video-pool/control", business_domain="视频",
+        disposition="internal_only", reason="用户在视频任务列表暂停、继续或取消制作。",
     ),
     AiCapabilityCoverageEntry(
         method="POST", path="/api/video-pool/remove", business_domain="视频",

@@ -29,6 +29,7 @@ config/local-backup/
 data/category_cache/
 data/images/
 data/videos/
+data/video-jobs/
 data/video_bgm/
 data/video_bgm_builtin/
 data/exports/

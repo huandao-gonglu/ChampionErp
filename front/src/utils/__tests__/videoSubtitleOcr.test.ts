@@ -161,3 +161,16 @@ describe('视频硬字幕 OCR 提取与时间轴聚类', () => {
     expect(segments.map(s => [s.startSec, s.endSec])).toEqual([[0, 1.333], [1.433, 2]])
   })
 })
+
+it('密集采样时合并被相同原句包围的低分错字，型号变化保持独立', () => {
+  const samples = (a: string, b: string) => [a, b, b, a].map((text, index) => ({
+    timeSec: index * 0.1, clusters: [{ ...subtitle(text), score: text === a ? 0.96 : 0.88 }],
+  }))
+  expect(mergeOcrTimeline(samples('适合多种场合', '适合会种场合'), 0.1, 0.4)).toHaveLength(1)
+  expect(mergeOcrTimeline(samples('适合 1 号', '适合 2 号'), 0.1, 0.4)).toHaveLength(3)
+})
+
+it('先报告完整的第 61 段和总数，禁止截断后返回成功', () => {
+  const samples = Array.from({ length: 63 }, (_, index) => ({ timeSec: index, clusters: [subtitle('第' + index + '款')] }))
+  expect(() => mergeOcrTimeline(samples, 1, 63)).toThrow('识别到 63 段')
+})

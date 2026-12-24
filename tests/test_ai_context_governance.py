@@ -263,7 +263,7 @@ def test_current_draft_reader_ignores_previous_selections_and_does_not_grant_per
     common = {"business_data_catalog", "business_data_read"}
     tools = [
         ToolDefinition(name=name, defer_loading=True)
-        for name in (*common, "draft_attributes_read", "draft_attributes_read_batch", "product_sku_facts_update")
+        for name in (*common, "draft_read", "draft_attributes_read", "draft_attributes_read_batch", "product_sku_facts_update")
     ]
     support = SimpleNamespace(target_draft_ids=("old-1", "old-2"), page_context=None)
     deps = SimpleNamespace(permissions={"product.read", "draft.read"}, tool_runtime=SimpleNamespace(run_support=support))
@@ -273,9 +273,9 @@ def test_current_draft_reader_ignores_previous_selections_and_does_not_grant_per
         support.page_context = page
         return {t.name for t in asyncio.run(prepare_chat_tools(ctx, tools)) if not t.defer_loading}
 
-    assert visible(None) == common | {"draft_attributes_read_batch"}
-    assert visible({"draft_id": "new"}) == common | {"draft_attributes_read"}
-    assert visible({"selected_draft_ids": ["new", "new"]}) == common | {"draft_attributes_read"}
+    assert visible(None) == common | {"draft_read", "draft_attributes_read_batch"}
+    assert visible({"draft_id": "new"}) == common | {"draft_read", "draft_attributes_read"}
+    assert visible({"selected_draft_ids": ["new", "new"]}) == common | {"draft_read", "draft_attributes_read"}
     assert visible({"selected_draft_ids": []}) == common
     deps.permissions = {"draft.read"}
     assert visible({"draft_id": "new"}) == common

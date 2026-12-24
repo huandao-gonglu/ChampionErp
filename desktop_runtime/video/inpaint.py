@@ -5,13 +5,16 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
+
+from desktop_runtime.operation import check_cancellation
+from .tools import binary
 from typing import Any
 
 import cv2
 import numpy as np
 
-from erp_web.services.video_inpaint_sampling import (
-    Plate, borrow_local_pixels, detect_plate, directional_fill, local_displacements,
+from .sampling import (
+    Plate, borrow_local_pixels, detect_plate, directional_fill, extend_texture, local_displacements,
 )
 
 __all__ = [
@@ -481,6 +484,8 @@ def _build_valid_mask(width: int, height: int, slot: _FrameSlot, jobs: list[_Pix
         plate = slot.plate(j_idx, job)
         if plate is not None:
             valid[plate.region] = 0
+            # 浅色地面会吞掉字幕底条边缘，供体必须同时避开整个原始识别区。
+            valid[job.y:job.y+job.h, job.x:job.x+job.w] = 0
             continue
         # 供体无效区适当外扩，避免供体帧中紧贴字幕的实色白底帽/边框被借到目标帧
         pad_x = max(12, int(round(job.w * 0.05)))
@@ -631,8 +636,6 @@ def _stable_plate(
     target: _FrameSlot, window: list[_FrameSlot], job_idx: int, job: _PixelJob,
 ) -> Plate | None:
     plate = target.plate(job_idx, job)
-    if plate is None:
-        return None
     # 用同一字幕的前后帧消除浅色地面吞掉白底边缘造成的跳动。
     nearby = [s.plate(job_idx, job) for s in window
               if abs(s.index - target.index) <= 10 and job_idx in s.active_job_indices]
@@ -641,6 +644,17 @@ def _stable_plate(
         return plate
     bounds = np.array([(p.x, p.y, p.x + p.w, p.y + p.h) for p in detected])
     left, top, right, bottom = np.median(bounds, axis=0).astype(int).tolist()
+    if plate is None:
+        # 白底与浅色地面重合时可能找不到成对的直边。只在同场景、同句且笔画仍一致时沿用边界。
+        if np.max(np.median(np.abs(bounds - [left, top, right, bottom]), axis=0)) > 5:
+            return None
+        reference = min((s for s in window if job_idx in s.active_job_indices
+                         and s.plates.get(job_idx) is not None), key=lambda s: abs(s.index - target.index))
+        inset = max(2, (bottom - top) // 7)
+        region = np.s_[top+inset:bottom-inset, left+inset:right-inset]
+        if cv2.absdiff(target.gray_frame()[region], reference.gray_frame()[region]).mean() > 10:
+            return None
+        return Plate(left, top, right - left, bottom - top)
     if abs(plate.y - top) > 5 or abs(plate.h - (bottom - top)) > 8:
         return plate
     # 同一手动框可能覆盖多句字幕。只补足轻微缺边，不能拿相邻短句的宽度裁掉当前长句。
@@ -657,18 +671,8 @@ def _repair_plate(
     height, width = frame.shape[:2]
     x, y, w, h = rect.x, rect.y, rect.w, rect.h
     spatial, cost = directional_fill(frame, rect)
-    # 难以判断结构时保留原来的纹理修补，不把噪点沿长距离拉丝。
-    if cost > 12:
-        l, t = max(0, x-24), max(0, y-24)
-        patch = frame[t:y+h+24, l:x+w+24]
-        hole = np.zeros(patch.shape[:2], np.uint8)
-        inside = np.s_[y-t:y-t+h, x-l:x-l+w]
-        hole[inside] = 255
-        texture = _texture_aware_pill_fill(patch, hole)[inside]
-        # 只取高频颗粒。直接在两种底色间切换会导致运动时突然跳色。
-        detail = cv2.subtract(texture, cv2.GaussianBlur(texture, (9, 9), 0), dtype=cv2.CV_16S)
-        gain = min(0.8, (cost - 12) / 20)
-        spatial = np.clip(spatial + gain * np.clip(detail, -35, 35), 0, 255).astype(np.uint8)
+    if cost > 10:
+        spatial = extend_texture(frame, rect, spatial)
 
     samples, supports = [], []
     usable = np.zeros((h, w), dtype=bool)
@@ -1105,13 +1109,13 @@ def inpaint_video_regions(
     # 有剪辑时只把保留帧送入修补窗口，遮罩时段与成片共用同一时间轴。
     frame_filter = input_filter or f"fps={safe_fps:.6f}"
     dec_cmd = [
-        "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file",
+        binary("ffmpeg"), "-nostdin", "-v", "error", "-protocol_whitelist", "file",
         "-f", "mov", "-i", str(source_path),
         "-vf", f"{frame_filter},scale={width}:{height}",
         "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
     ]
     enc_cmd = [
-        "ffmpeg", "-nostdin", "-v", "error",
+        binary("ffmpeg"), "-nostdin", "-v", "error",
         "-f", "rawvideo", "-pix_fmt", "bgr24",
         "-s", f"{width}x{height}",
         "-r", f"{safe_fps:.6f}",
@@ -1166,6 +1170,7 @@ def inpaint_video_regions(
             assert dec.stdout is not None and enc.stdin is not None
             frame_idx = 0
             while True:
+                check_cancellation()
                 raw = _read_exact(dec.stdout, frame_bytes)
                 if len(raw) < frame_bytes:
                     break

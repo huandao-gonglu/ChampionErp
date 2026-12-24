@@ -83,7 +83,12 @@ from erp_web.runtime_units.source_collect_workflows import (
     collect_batch_products,
     collect_source_product,
 )
-from erp_web.runtime_units.domain_job_readers import DraftImageJobStatusReader
+from erp_web.runtime_units.domain_job_readers import DraftImageJobStatusReader, DraftVideoJobStatusReader
+from erp_web.schemas.video_capabilities import DRAFT_VIDEO_JOB_TYPE
+from erp_web.runtime_units.video_capabilities import VideoCapabilityScope
+from .translation_facade import text_translate_payload
+from erp_web.stores.video_job_store import VideoJobStore
+from erp_web.services.video_preparation_view import preparation_view
 from erp_web.runtime_units.store_auth_capabilities import StoreAuthCapabilityScope
 from erp_web.runtime_units.store_credentials import test_store_auth
 from erp_web.ai_capability_composition import (
@@ -237,12 +242,14 @@ def build_capability_binding_scope(
             ProductWriteCapabilityScope: ProductWriteCapabilityScope(
                 products=context.products,
                 image_batches=context.image_batches,
+                video_summary=lambda product, draft: preparation_view(context, product, draft),
                 sku_readings=sku_readings,
             ),
             ContentCapabilityScope: ContentCapabilityScope(
                 products=context.products,
                 app_config_loader=context.config.load_app_config,
             ),
+            VideoCapabilityScope: VideoCapabilityScope(context=context, translate=text_translate_payload),
             ImageCapabilityScope: ImageCapabilityScope(
                 context=context, chat_config=chat_config, sku_readings=sku_readings,
             ),
@@ -299,6 +306,8 @@ def build_job_status_readers(
 
     return {
         ONLINE_PRODUCT_JOB_TYPE: OnlineProductJobReader(OnlineProductCapabilityScope(lambda: active_context.online_products).job),
+        DRAFT_VIDEO_JOB_TYPE: DraftVideoJobStatusReader(
+            VideoJobStore(active_context.paths.data_dir).get, active_context.desktop_connections.video_devices),
         DRAFT_IMAGE_JOB_TYPE: DraftImageJobStatusReader(
             lambda key: active_context.image_batches.preparation(key),
             lambda key: active_context.image_batches.get(key),
@@ -532,9 +541,9 @@ def build_global_chat_toolset(context: AppContext | None = None, *, chat_config:
 
         return replace(binding, executor=execute)
 
-    # 图片处理与浏览器采集工具在网页端可能触发桌面代执行或自动唤起桌面，必须走顶层直接调用，不放入 run_code 沙箱。
+    # 桌面交接和长任务登记走顶层工具，保留明确的用户选择范围、操作标识和回执。
     direct_only_tools = frozenset({
-        'draft_images_prepare', 'image_translate', 'image_edit',
+        'draft_images_prepare', 'draft_videos_prepare', 'image_translate', 'image_edit',
         'collect_1688', 'source_collect', 'collect_batch',
     })
 

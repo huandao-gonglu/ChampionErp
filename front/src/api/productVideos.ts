@@ -1,5 +1,6 @@
 import type { BackendVideoAsset } from '@/types/workflow'
 import { apiClient } from './client'
+import { completedVideo, type VideoCorrection, type VideoObserver } from './videoTasks'
 
 export type VideoAudioMode = 'keep' | 'mute' | 'replace_bgm' | 'mix_bgm'
 export type VideoMaskStyle = 'inpaint' | 'blur' | 'mosaic' | 'solid' | 'delogo'
@@ -56,15 +57,28 @@ export interface VideoSegment {
 }
 
 export interface VideoReprocessVisualOptions {
+  parent_id?: string
+  corrections?: VideoCorrection[]
+  scan_task_id?: string
   segments?: VideoSegment[]
   masks?: VideoMaskItem[]
   crop?: VideoCropConfig | null
   subtitles?: VideoSubtitleItem[]
 }
 
+export interface SlideCrop {
+  image_id: string
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface ComposeImagesVideoRequest {
+  parent_id?: string
   product_id: string
   image_ids: string[]
+  image_crops?: SlideCrop[]
   aspect_ratio?: ComposeAspectRatio
   seconds_per_image?: number
   transition?: ComposeTransition
@@ -114,7 +128,9 @@ export function videoUpload(file: File, productId: string, audioMode: VideoAudio
   if (usesBgm(audioMode) && !bgmId.trim()) throw new Error('请先选择背景音乐')
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
   let offset = 0
-  return async (signal: AbortSignal, progress: (n: number) => void): Promise<VideoPoolResult> => {
+  let registered: (VideoPoolResult & { task_id?: string }) | undefined
+  return async (signal: AbortSignal, progress: (n: number) => void, onTask?: VideoObserver['onTask']): Promise<VideoPoolResult> => {
+    if (registered) return completedVideo(productId, registered, { signal, onTask })
     let restarted = false
     while (offset < file.size) {
       const end = Math.min(file.size, offset + chunkBytes)
@@ -130,7 +146,7 @@ export function videoUpload(file: File, productId: string, audioMode: VideoAudio
       if (usesBgm(audioMode) && bgmId.trim()) {
         headers['X-Video-Bgm-Id'] = encodeURIComponent(bgmId.trim())
       }
-      const result = await apiClient.post<VideoPoolResult & { offset?: number }>(
+      const result = await apiClient.post<VideoPoolResult & { offset?: number, task_id?: string }>(
         '/api/video-pool/upload', file.slice(offset, end, 'video/mp4'), {
           signal,
           headers,
@@ -147,7 +163,10 @@ export function videoUpload(file: File, productId: string, audioMode: VideoAudio
       })
       if (!result) continue
       const { data } = result
-      if (end === file.size && data.video_id && data.video_pool) return data
+      if (end === file.size && (data.video_id || data.task_id)) {
+        registered = data
+        return completedVideo(productId, registered, { signal, onTask })
+      }
       if (end === file.size || data.offset !== end) throw new Error('视频上传未完成，请重新选择文件')
       offset = end
     }
@@ -155,7 +174,7 @@ export function videoUpload(file: File, productId: string, audioMode: VideoAudio
   }
 }
 
-export async function importSourceVideo(productId: string, sourceUrl: string, audioMode: VideoAudioMode = 'keep', bgmId = '') {
+export async function importSourceVideo(productId: string, sourceUrl: string, audioMode: VideoAudioMode = 'keep', bgmId = '', observer?: VideoObserver) {
   if (usesBgm(audioMode) && !bgmId.trim()) throw new Error('请先选择背景音乐')
   const payload: Record<string, string> = {
     product_id: productId,
@@ -163,7 +182,7 @@ export async function importSourceVideo(productId: string, sourceUrl: string, au
     audio_mode: audioMode,
   }
   if (usesBgm(audioMode) && bgmId.trim()) payload.bgm_id = bgmId.trim()
-  return (await apiClient.post<VideoPoolResult>('/api/video-pool/import-source', payload)).data
+  return completedVideo(productId, (await apiClient.post<VideoPoolResult>('/api/video-pool/import-source', payload)).data, observer)
 }
 
 function hasEffectiveCrop(crop?: VideoCropConfig | null): boolean {
@@ -177,6 +196,7 @@ export async function reprocessPoolVideo(
   audioMode: VideoAudioMode,
   bgmId = '',
   visual?: VideoReprocessVisualOptions,
+  observer?: VideoObserver,
 ) {
   if (usesBgm(audioMode) && !bgmId.trim()) throw new Error('请先选择背景音乐')
   const masks = (visual?.masks || []).filter(m => m.w >= 0.01 && m.h >= 0.01)
@@ -191,15 +211,20 @@ export async function reprocessPoolVideo(
     audio_mode: audioMode,
   }
   if (usesBgm(audioMode) && bgmId.trim()) payload.bgm_id = bgmId.trim()
+  if (visual?.parent_id) payload.parent_id = visual.parent_id
+  if (visual?.scan_task_id) payload.scan_task_id = visual.scan_task_id
+  if (visual?.corrections?.length) payload.corrections = visual.corrections
   if (masks.length) payload.masks = masks
   if (visual?.segments?.length) payload.segments = visual.segments
   if (crop) payload.crop = crop
   if (subtitles.length) payload.subtitles = subtitles
-  return (await apiClient.post<VideoPoolResult>('/api/video-pool/reprocess', payload)).data
+  return completedVideo(productId, (await apiClient.post<VideoPoolResult>('/api/video-pool/reprocess', payload)).data, observer)
 }
 
-export async function composeImagesVideo(request: ComposeImagesVideoRequest) {
+export async function composeImagesVideo(request: ComposeImagesVideoRequest, observer?: VideoObserver) {
   if (!request.image_ids.length) throw new Error('请至少选择 1 张商品图片')
+  if (request.image_ids.length > 12) throw new Error('最多选择 12 张商品图片')
+  if (new Set(request.image_ids).size !== request.image_ids.length) throw new Error('所选商品图片重复')
   if (request.audio_mode === 'replace_bgm' && !request.bgm_id?.trim()) {
     throw new Error('请先选择背景音乐')
   }
@@ -207,6 +232,8 @@ export async function composeImagesVideo(request: ComposeImagesVideoRequest) {
     product_id: request.product_id,
     image_ids: request.image_ids,
   }
+  if (request.parent_id) payload.parent_id = request.parent_id
+  if (request.image_crops?.length) payload.image_crops = request.image_crops
   if (request.aspect_ratio) payload.aspect_ratio = request.aspect_ratio
   if (request.seconds_per_image !== undefined) payload.seconds_per_image = request.seconds_per_image
   if (request.transition) payload.transition = request.transition
@@ -220,7 +247,7 @@ export async function composeImagesVideo(request: ComposeImagesVideoRequest) {
     if (cleaned.length) payload.subtitles = cleaned
   }
   if (request.filename?.trim()) payload.filename = request.filename.trim()
-  return (await apiClient.post<VideoPoolResult>('/api/video-pool/compose-images', payload)).data
+  return completedVideo(request.product_id, (await apiClient.post<VideoPoolResult>('/api/video-pool/compose-images', payload)).data, observer)
 }
 
 export async function removeVideo(productId: string, id: string) {

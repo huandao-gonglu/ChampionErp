@@ -24,6 +24,9 @@ from .operation import remaining_seconds
 def dispatch(config, operation, params):
     params = validate_action(operation, params)
     timeout = max(1, int(remaining_seconds(3600)))
+    if operation.startswith('video.'):
+        from .video.executor import execute_video
+        return execute_video(config.directory, operation, params)
     if operation == 'config.read':
         return {'models': config.read()}
     if operation == 'config.write':

@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Callable, Protocol
 
 from erp_web.runtime_units.draft_category_resolution import (
     resolve_draft_category_pairs,
@@ -423,6 +423,7 @@ class ProductWriteCapabilityScope:
 
     products: ProductDraftWriteStore
     image_batches: Any = None
+    video_summary: Callable[[dict, dict], dict] | None = None
     sku_readings: SkuImageReadings = field(default_factory=SkuImageReadings)
 
 
@@ -593,11 +594,11 @@ def product_delete(
 
 @ai_tool(
     name=DRAFT_READ_TOOL,
-    description="按 draft_id 读取草稿公共资料、所选 SKU 编码/库存和逐 SKU 核价摘要。条码、包装及成本属于 SKU，可用 draft_attributes_read(scope=sku) 读取有效资料。",
+    description="完整准备草稿或处理素材时首先调用。按 draft_id 读取草稿公共资料、所选 SKU 编码/库存、核价摘要、image_preparation 套图与 video_preparation 视频素材和采用情况。仅完整准备时将两项未说明的素材选择合并询问一次。条码、包装及成本属于 SKU，可用 draft_attributes_read(scope=sku) 读取有效资料。",
     permission="draft.read",
     side_effect="none",
     recovery_policy="retry_safe",
-    version="2",
+    version="3",
 )
 def draft_read(
     request: DraftReadRequest,
@@ -617,6 +618,7 @@ def draft_read(
     draft = result.get("draft") or {}
     product = result.get("product") or {}
     image_prep = image_preparation_status(product, draft)
+    video_prep = scope.video_summary(product, draft) if scope.video_summary else {}
     if scope.image_batches is not None:
         from erp_web.runtime_units.draft_image_prepare import pending_image_set_summary
         pending_set = pending_image_set_summary(scope.image_batches, product, draft)
@@ -641,7 +643,7 @@ def draft_read(
     }
     return DraftReadResult(
         draft=_ai_draft_read_view(draft).model_copy(
-            update={"image_preparation": image_prep, "copy_coverage": copy_coverage_view}
+            update={"image_preparation": image_prep, "video_preparation": video_prep, "copy_coverage": copy_coverage_view}
         ),
         product_context=_ai_draft_product_context(scope.products.draft_product_context(product)),
     )

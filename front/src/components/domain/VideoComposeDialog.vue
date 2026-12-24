@@ -13,13 +13,16 @@ import {
   PhX,
 } from '@phosphor-icons/vue'
 import WorkspaceDialog from '@/components/shared/WorkspaceDialog.vue'
+import VideoSlideImage from './VideoSlideImage.vue'
 import VideoBgmPicker from './VideoBgmPicker.vue'
+import type { VideoProjectView } from '@/api/videoTasks'
 import type { ImageAsset } from '@/types/workflow'
 import { handleImageFallback, imageFallbackUrl, imagePreviewUrl, imageSourceLabel } from '@/utils/draftImages'
 import type {
   ComposeAspectRatio,
   ComposeFitMode,
   ComposeImagesVideoRequest,
+  SlideCrop,
   ComposeMotion,
   ComposeTransition,
   VideoBgmItem,
@@ -31,6 +34,7 @@ const props = defineProps<{
   productId: string
   images: ImageAsset[]
   initialImageIds?: string[]
+  projectView?: VideoProjectView
   defaultTitle?: string
   builtinBgms: VideoBgmItem[]
   historyBgms: VideoBgmItem[]
@@ -55,6 +59,7 @@ const MAX_IMAGES = 12
 
 const bgmPickerRef = ref<InstanceType<typeof VideoBgmPicker> | null>(null)
 const selectedIds = ref<string[]>([])
+const crops = ref(new Map<string, SlideCrop>())
 const filterLang = ref('all')
 const aspectRatio = ref<ComposeAspectRatio>('1:1')
 const secondsPerImage = ref(3)
@@ -77,8 +82,21 @@ let bgmAudio: HTMLAudioElement | null = null
 let loadedBgmSrc = ''
 
 const imageMap = computed(() => new Map(props.images.map(item => [item.id, item])))
+const unavailableIds = computed(() => new Set(props.projectView?.missing_images.map(
+  position => props.projectView?.project.images[position - 1]?.id,
+)))
+const orderedImages = computed(() => selectedIds.value.map(id => unavailableIds.value.has(id) ? undefined : imageMap.value.get(id)))
+const missing = computed(() => orderedImages.value.flatMap((image, index) => image ? [] : [index + 1]))
+const selectionError = computed(() => {
+  if (missing.value.length) return '第 ' + missing.value.join('、') + ' 张图片缺失或已变化，请移出或重新选择'
+  if (selectedIds.value.length > MAX_IMAGES) return '已超过 12 张上限，请移出多余图片'
+  if (new Set(selectedIds.value).size !== selectedIds.value.length) return '重复选图，请移出重复项'
+  if (audioMode.value === 'replace_bgm' && props.projectView?.missing_music
+      && effectiveBgmId.value === props.projectView.project.options.bgm_id) return '原配乐失效，请重新选曲'
+  return ''
+})
 const selectedImages = computed(() =>
-  selectedIds.value.map(id => imageMap.value.get(id)).filter((item): item is ImageAsset => Boolean(item)),
+  orderedImages.value.filter((item): item is ImageAsset => Boolean(item)),
 )
 const languageOptions = computed(() => {
   const langs = new Set<string>()
@@ -99,18 +117,13 @@ const activeBgmItem = computed(() => {
   return [...props.builtinBgms, ...props.historyBgms].find(item => item.id === id) || null
 })
 
-const transitionDuration = computed(() => {
-  const n = selectedImages.value.length
-  const dur = Number(secondsPerImage.value) || 3
-  return n >= 2 && transition.value !== 'none' ? Math.min(0.5, Number((dur / 3).toFixed(2))) : 0
-})
-
+// 与桌面 slide_timing 一致，按整帧计算每个镜头和重叠区间。
+const fps = 25
+const slideFrames = computed(() => Math.round((Number(secondsPerImage.value) || 3) * fps))
+const overlapFrames = computed(() => selectedImages.value.length >= 2 && transition.value !== 'none' ? Math.floor(fps / 2) : 0)
 const estimatedDuration = computed(() => {
   const n = selectedImages.value.length
-  if (!n) return 0
-  const dur = Number(secondsPerImage.value) || 3
-  const td = transitionDuration.value
-  return Math.max(0.5, Number((n * dur - Math.max(0, n - 1) * td).toFixed(1)))
+  return (n * slideFrames.value - (n - 1) * overlapFrames.value) / fps
 })
 
 const previewStageStyle = computed(() => {
@@ -128,60 +141,46 @@ const previewAudioBadge = computed(() => {
   return activeBgmItem.value ? `预览音频：${activeBgmItem.value.name}` : '预览音频：请选择背景音乐'
 })
 
-// 按当前时间轴计算正在展示的幻灯片、转场过渡进度与运镜变换
 const previewFrame = computed(() => {
   const imgs = selectedImages.value
   if (!imgs.length) return null
-  const dur = Math.max(0.5, Number(secondsPerImage.value) || 3)
-  const td = transitionDuration.value
-  const step = Math.max(0.1, dur - td)
-  const t = Math.max(0, Math.min(estimatedDuration.value, previewTime.value))
-  const idx = Math.min(imgs.length - 1, Math.floor(t / step))
-  const localT = t - idx * step
-  const progress = Math.max(0, Math.min(1, localT / dur))
-
-  const hasNext = idx < imgs.length - 1 && td > 0 && localT >= step
-  const transProgress = hasNext ? Math.max(0, Math.min(1, (localT - step) / td)) : 0
-  const nextLocalT = hasNext ? localT - step : 0
-  const nextProgress = Math.max(0, Math.min(1, nextLocalT / dur))
-
+  const frame = Math.max(0, Math.min(estimatedDuration.value * fps - 1, previewTime.value * fps))
+  const step = slideFrames.value - overlapFrames.value
+  const currentIndex = Math.min(imgs.length - 1, Math.floor(frame / step))
+  const local = frame - currentIndex * step
+  // 转场从新图的第一帧开始，前后两张图在重叠区间各自继续运镜。
+  const blending = currentIndex > 0 && local < overlapFrames.value
+  const indexes = blending ? [currentIndex - 1, currentIndex] : [currentIndex]
   return {
-    current: imgs[idx]!,
-    currentIndex: idx,
-    currentProgress: progress,
-    next: hasNext ? imgs[idx + 1]! : null,
-    nextIndex: idx + 1,
-    nextProgress,
-    transProgress,
+    currentIndex,
+    layers: indexes.map(index => ({
+      image: imgs[index]!,
+      transform: motionTransform(index, (frame - index * step) / (slideFrames.value - 1)),
+      style: blending ? transitionStyle(index === currentIndex, local / overlapFrames.value) : undefined,
+    })),
   }
 })
 
-function motionTransform(slideIndex: number, progress: number): string {
-  const p = Math.max(0, Math.min(1, progress))
+function motionTransform(index: number, progress: number): string {
   if (motion.value === 'static') return 'scale(1)'
-  if (motion.value === 'zoom_in' || (motion.value === 'ken_burns' && slideIndex % 4 === 0)) {
-    return `scale(${(1 + 0.1 * p).toFixed(4)})`
-  }
-  if (slideIndex % 4 === 1) {
-    return `scale(${(1.1 - 0.1 * p).toFixed(4)})`
-  }
-  if (slideIndex % 4 === 2) {
-    const tx = (-3.5 + 7 * p).toFixed(2)
-    return `scale(1.08) translateX(${tx}%)`
-  }
-  const ty = (-3.5 + 7 * p).toFixed(2)
-  return `scale(1.08) translateY(${ty}%)`
+  const p = Math.max(0, Math.min(1, progress))
+  const direction = motion.value === 'zoom_in' ? 0 : index % 4
+  if (direction === 0) return `scale(${(1 + 0.05 * p).toFixed(4)})`
+  if (direction === 1) return `scale(${(1.05 - 0.05 * p).toFixed(4)})`
+  // 桌面取景框向右或下移动，预览中的整张底图相应向左或上移动。
+  const axis = direction === 2 ? 'X' : 'Y'
+  return `translate${axis}(${(1.4 - 2.8 * p).toFixed(3)}%) scale(1.028)`
 }
 
-function nextLayerStyle(transProgress: number): Record<string, string> {
+function transitionStyle(incoming: boolean, progress: number) {
   if (transition.value === 'slideleft') {
-    return { transform: `translateX(${((1 - transProgress) * 100).toFixed(2)}%)` }
+    return { transform: `translateX(${((Number(incoming) - progress) * 100).toFixed(2)}%)` }
   }
+  if (!incoming) return
   if (transition.value === 'wipeleft') {
-    const rightInset = ((1 - transProgress) * 100).toFixed(2)
-    return { clipPath: `inset(0 ${rightInset}% 0 0)` }
+    return { clipPath: `inset(0 0 0 ${((1 - progress) * 100).toFixed(2)}%)` }
   }
-  return { opacity: transProgress.toFixed(3) }
+  return { opacity: progress.toFixed(3) }
 }
 
 function stopSyncBgm(clearSrc = false) {
@@ -312,14 +311,13 @@ function formatSec(value: number) {
 
 const canSubmit = computed(() => {
   if (!props.open || !props.productId || props.bgmUploading) return false
-  if (!selectedImages.value.length) return false
+  if (!selectedImages.value.length || selectionError.value) return false
   if (audioMode.value === 'replace_bgm' && !effectiveBgmId.value) return false
   return true
 })
 
 function pickDefaultImages(): string[] {
-  const validPool = new Set(props.images.map(item => item.id))
-  const explicit = (props.initialImageIds || []).filter(id => validPool.has(id)).slice(0, MAX_IMAGES)
+  const explicit = [...(props.initialImageIds || [])]
   if (explicit.length) return explicit
   // 优先自动带入已翻译/AI处理过的目标语言图片，其次按顺序取前 5 张。
   const translated = props.images.filter(item => item.targetLanguage && item.targetLanguage !== 'original')
@@ -344,7 +342,21 @@ watch(() => props.open, (isOpen) => {
   subtitleText.value = ''
   subtitleBgStyle.value = 'bar'
   filename.value = props.defaultTitle ? `${props.defaultTitle}-图集展示` : ''
-})
+  const saved = props.projectView?.project.options
+  crops.value = new Map(saved?.image_crops?.map(crop => [crop.image_id, crop]))
+  if (saved) {
+    aspectRatio.value = saved.aspect_ratio || '1:1'
+    secondsPerImage.value = saved.seconds_per_image ?? 3
+    motion.value = saved.motion || 'ken_burns'
+    transition.value = saved.transition || 'fade'
+    fitMode.value = saved.fit_mode || 'blur_fill'
+    userChangedAudio.value = true
+    audioMode.value = saved.audio_mode === 'replace_bgm' ? 'replace_bgm' : 'mute'
+    subtitleText.value = saved.subtitles?.[0]?.text || ''
+    subtitleBgStyle.value = saved.subtitles?.[0]?.bg_style || 'bar'
+    filename.value = saved.filename || ''
+  }
+}, { immediate: true })
 
 watch(() => props.bgmLoading, (loading) => {
   if (!loading && props.open && !userChangedAudio.value && !effectiveBgmId.value) {
@@ -412,7 +424,8 @@ function selectTopVisible() {
 
 function handleSubmit() {
   localError.value = ''
-  const ids = selectedImages.value.map(item => item.id)
+  if (selectionError.value) { localError.value = selectionError.value; return }
+  const ids = [...selectedIds.value]
   if (!ids.length) {
     localError.value = '请至少选择 1 张商品图片'
     return
@@ -427,6 +440,8 @@ function handleSubmit() {
   emit('submit', {
     product_id: props.productId,
     image_ids: ids,
+    image_crops: ids.flatMap(id => crops.value.get(id) ?? []),
+    parent_id: props.projectView?.project_id,
     aspect_ratio: aspectRatio.value,
     seconds_per_image: secondsPerImage.value,
     transition: transition.value,
@@ -435,8 +450,9 @@ function handleSubmit() {
     audio_mode: audioMode.value,
     bgm_id: chosenBgm || undefined,
     subtitles: trimmedSub
-      ? [{ text: trimmedSub, bg_style: subtitleBgStyle.value }]
-      : undefined,
+      ? [{ ...props.projectView?.project.options.subtitles?.[0], text: trimmedSub, bg_style: subtitleBgStyle.value },
+         ...(props.projectView?.project.options.subtitles?.slice(1) || [])]
+      : props.projectView?.project.options.subtitles?.slice(1),
     filename: filename.value.trim() || undefined,
   })
 }
@@ -469,47 +485,24 @@ function handleSubmit() {
             class="relative w-full overflow-hidden bg-black"
             :style="previewStageStyle"
           >
-            <!-- 当前帧 -->
-            <div class="absolute inset-0 overflow-hidden" :class="fitMode === 'white_pad' ? 'bg-white' : 'bg-black'">
-              <img
-                v-if="fitMode === 'blur_fill'"
-                :src="imagePreviewUrl(previewFrame.current)"
-                alt=""
-                class="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover brightness-[0.84] blur-[14px]"
-                @error="handleImageFallback($event, imageFallbackUrl(previewFrame.current, 'preview'))"
-              />
-              <img
-                :src="imagePreviewUrl(previewFrame.current)"
-                alt=""
-                class="pointer-events-none relative block h-full w-full"
-                :class="fitMode === 'cover' ? 'object-cover' : fitMode === 'white_pad' ? 'object-contain p-[3%]' : 'object-contain'"
-                :style="{ transform: motionTransform(previewFrame.currentIndex, previewFrame.currentProgress) }"
-                @error="handleImageFallback($event, imageFallbackUrl(previewFrame.current, 'preview'))"
-              />
-            </div>
-
-            <!-- 下一帧（转场叠层） -->
             <div
-              v-if="previewFrame.next"
+              v-for="layer in previewFrame.layers"
+              :key="layer.image.id"
               class="absolute inset-0 overflow-hidden"
               :class="fitMode === 'white_pad' ? 'bg-white' : 'bg-black'"
-              :style="nextLayerStyle(previewFrame.transProgress)"
+              :style="layer.style"
             >
-              <img
-                v-if="fitMode === 'blur_fill'"
-                :src="imagePreviewUrl(previewFrame.next)"
-                alt=""
-                class="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover brightness-[0.84] blur-[14px]"
-                @error="handleImageFallback($event, imageFallbackUrl(previewFrame.next, 'preview'))"
-              />
-              <img
-                :src="imagePreviewUrl(previewFrame.next)"
-                alt=""
-                class="pointer-events-none relative block h-full w-full"
-                :class="fitMode === 'cover' ? 'object-cover' : fitMode === 'white_pad' ? 'object-contain p-[3%]' : 'object-contain'"
-                :style="{ transform: motionTransform(previewFrame.nextIndex, previewFrame.nextProgress) }"
-                @error="handleImageFallback($event, imageFallbackUrl(previewFrame.next, 'preview'))"
-              />
+              <div data-testid="compose-motion" class="absolute inset-0" :style="{ transform: layer.transform }">
+                <VideoSlideImage
+                  v-if="fitMode === 'blur_fill'"
+                  :image="layer.image" :crop="crops.get(layer.image.id)" cover
+                  class="absolute inset-0 scale-110 brightness-[0.84] blur-[14px]"
+                />
+                <VideoSlideImage
+                  :image="layer.image" :crop="crops.get(layer.image.id)" :cover="fitMode === 'cover'"
+                  class="relative" :class="{ 'p-[3%]': fitMode !== 'cover' }"
+                />
+              </div>
             </div>
 
             <!-- 卖点字幕预览 -->
@@ -555,7 +548,7 @@ function handleSubmit() {
             class="h-1.5 min-w-[120px] flex-1 accent-primary-600"
             min="0"
             :max="Math.max(0.1, estimatedDuration)"
-            step="0.1"
+            :step="1 / fps"
             :value="previewTime"
             :disabled="!selectedImages.length"
             aria-label="合成视频预览进度"
@@ -587,21 +580,22 @@ function handleSubmit() {
           </div>
         </div>
 
-        <div v-if="selectedImages.length" class="flex gap-2 overflow-x-auto pb-1">
+        <p v-if="selectionError" role="alert" class="text-xs text-danger-600">{{ selectionError }}</p>
+        <div v-if="selectedIds.length" class="flex gap-2 overflow-x-auto pb-1">
           <div
-            v-for="(img, idx) in selectedImages"
-            :key="img.id"
+            v-for="(img, idx) in orderedImages"
+            :key="selectedIds[idx] + '-' + idx"
             data-testid="compose-selected-item"
             class="flex w-24 shrink-0 flex-col overflow-hidden rounded-md border border-primary-300 bg-white dark:border-primary-500/40 dark:bg-dark-900"
           >
             <div class="relative aspect-square bg-accent-50 dark:bg-dark-800">
-              <img
-                :src="imagePreviewUrl(img)"
-                alt=""
-                loading="lazy"
-                class="h-full w-full object-contain"
-                @error="handleImageFallback($event, imageFallbackUrl(img, 'preview'))"
-              />
+              <span v-if="!img" class="grid h-full place-content-center text-xs text-danger-600">图片不可用</span>
+              <VideoSlideImage v-else :image="img" :crop="crops.get(img.id)" class="relative" />
+              <button
+                v-if="img && crops.has(img.id)" type="button"
+                class="absolute bottom-1 left-1 rounded bg-black/70 px-1.5 py-0.5 text-xs text-white"
+                :aria-label="`恢复第 ${idx + 1} 张全图`" @click="crops.delete(img.id)"
+              >恢复全图</button>
               <span class="absolute left-1 top-1 rounded bg-primary-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{{ idx + 1 }}</span>
               <button
                 type="button"
@@ -617,7 +611,7 @@ function handleSubmit() {
                 <PhArrowLeft :size="12" />
               </button>
               <span class="muted text-[10px]">{{ secondsPerImage }}s</span>
-              <button type="button" class="btn btn-ghost !p-0.5" :disabled="idx === selectedImages.length - 1" :aria-label="`后移第 ${idx + 1} 张`" @click="moveSelected(idx, 1)">
+              <button type="button" class="btn btn-ghost !p-0.5" :disabled="idx === selectedIds.length - 1" :aria-label="`后移第 ${idx + 1} 张`" @click="moveSelected(idx, 1)">
                 <PhArrowRight :size="12" />
               </button>
             </div>

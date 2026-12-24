@@ -22,7 +22,8 @@ class ProductImageReadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     product_id: TrimmedText = Field(min_length=1, max_length=160)
     asset_id: TrimmedText = Field(default="", max_length=200, description="留空按 mode 列出或网格快筛商品图片；传入素材 ID 高清读取指定原图。")
-    mode: Literal["auto", "list", "read", "locate", "measure"] = Field(
+    task_id: TrimmedText = Field(default="", max_length=32, description="视频选材传原任务 ID。locate 核对图集候选，video_preview 查看源片。")
+    mode: Literal["auto", "list", "read", "locate", "measure", "video_preview"] = Field(
         default="auto",
         description=(
             "默认 auto（传 asset_id 时高清读单图，留空时列出候选原图并将 SKU/组合子件原图排在最前）；"
@@ -38,13 +39,21 @@ class ProductImageReadRequest(BaseModel):
     asset_ids: list[Annotated[TrimmedText, StringConstraints(min_length=1, max_length=200)]] = Field(
         default_factory=list,
         max_length=24,
-        description="measure 必填 1 至 24 张本款绑定原图 ID。locate 可指定素材 ID 列表，留空时自动优先纳入全部 SKU/组合子件原图及详情/主图原图（最多 24 张）。",
+        description="video_preview 传 1 至 4 个候选 ref。measure 必填 1 至 24 张本款绑定原图 ID。locate 可指定素材 ID 列表，留空时自动优先纳入全部 SKU/组合子件原图及详情/主图原图（最多 24 张）。",
     )
     source_only: bool = Field(default=True, description="提取商品事实只读取采集原图。明确查看加工效果时可设为 false。")
     question: TrimmedText = Field(default="转录可辨认的原文，并描述图片主体。", max_length=2000)
 
     @model_validator(mode="after")
     def _validate_mode(self):
+        if self.mode == "video_preview":
+            refs = [self.asset_id] if self.asset_id else self.asset_ids
+            if (not self.draft_id or len(self.task_id) != 32 or (self.asset_id and self.asset_ids)
+                    or not 1 <= len(refs) <= 4 or len(set(refs)) != len(refs)):
+                raise ValueError("视频预览需要 draft_id、task_id 和 1 至 4 个候选引用")
+            return self
+        if self.task_id and (self.mode != "locate" or not self.draft_id or len(self.task_id) != 32):
+            raise ValueError("视频图集选材需使用 locate 并传原 draft_id 和 task_id")
         if self.mode == "read" and not self.asset_id:
             raise ValueError("mode='read' 时必须提供 asset_id。")
         if self.mode == "locate" and self.asset_id:

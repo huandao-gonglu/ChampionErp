@@ -18,6 +18,11 @@ import ProductEditorPanel from '@/components/domain/ProductEditorPanel.vue'
 import ProductVideoPanel from '@/components/domain/ProductVideoPanel.vue'
 import WorkflowView from '../WorkflowView.vue'
 
+vi.mock('@/api/videoTasks', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/videoTasks')>(),
+  videoTasks: async () => ({ items: [], more: false, connected: true }),
+}))
+
 const rows = ['first', 'second'].map(id => normalizeProductIndexItem({ product_id: id, title: id }))
 function response(productId: string) {
   return { ok: true, product: { ...createEmptyProduct(), productId, name: productId }, productsIndex: rows, imagePool: [] }
@@ -136,10 +141,10 @@ it('草稿工作台原地替换视图，跳去补商品后可返回草稿再返�
   } finally { wrapper.unmount() }
 })
 
-it('Yandex 草稿导入视频只更新商品素材池，勾选发布后才启用保存按钮', async () => {
+it.each(['yandex', 'ozon', 'mercadolibre'] as const)('%s 草稿可制作视频，入池不触发草稿保存', async platform => {
   const { wrapper, store } = await setup('drafts')
   try {
-    const draft = { draftId: 'draft-1', productId: 'first', platform: 'yandex' as const }
+    const draft = { draftId: 'draft-1', productId: 'first', platform }
     vi.spyOn(draftImagesApi, 'fetchDraftImageState').mockResolvedValue({ unchanged: true, batch: null } as never)
     vi.spyOn(store, 'loadDraft').mockImplementation(async () => {
       Object.assign(store.currentDraft, draft)
@@ -152,6 +157,7 @@ it('Yandex 草稿导入视频只更新商品素材池，勾选发布后才启用
     const workspace = wrapper.getComponent(DraftWorkspacePanel)
     await workspace.findAll('button[role="tab"]').find(tab => tab.text().includes('图片与视频'))!.trigger('click')
     await flushPromises()
+    expect(workspace.get('[aria-label="图片与视频工具栏"]').text()).toContain('图集合成视频')
     const panel = workspace.get('[data-region="common"]')
     workspace.getComponent(ProductVideoPanel).vm.$emit('poolChange', {
       video_id: 'a', updated_at: '2026-12-17T00:00:00Z',
@@ -164,6 +170,10 @@ it('Yandex 草稿导入视频只更新商品素材池，勾选发布后才启用
     expect(panel.text()).toContain('演示.mp4')
     const save = () => workspace.get('[data-testid="page-save-button"]')
     expect(save().attributes('disabled')).toBeDefined()
+    if (platform !== 'yandex') {
+      expect(panel.find('input[aria-label="随商品发布 演示.mp4"]').exists()).toBe(false)
+      return
+    }
     await panel.get('input[aria-label="随商品发布 演示.mp4"]').setValue(true)
     await flushPromises()
     expect(store.currentDraft.videoAssetIds).toEqual(['a'])
@@ -217,7 +227,7 @@ it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上�
     }
 
     // 全部 6 个子页签均常驻顶栏「保存草稿」，未修改时禁用
-    for (const label of ['编辑文本', '编辑图片', '类目/属性', 'SKU', '核价', '发布预检']) {
+    for (const label of ['编辑文本', '图片与视频', '类目/属性', 'SKU', '核价', '发布预检']) {
       await switchTab(label)
       expect(saveBtn().text()).toBe('保存草稿')
       expect(saveBtn().attributes('disabled')).toBeDefined()
@@ -244,7 +254,7 @@ it('商品编辑与草稿编辑顶栏保存按钮在全部子页签常驻右上�
     // 修改草稿文本后，在图片/预检等任意页签均启用「保存草稿」，点击后显示保存中并在顶栏展示「草稿已保存」
     draftEnv.store.currentDraft.title = '新标题'
     await flushPromises()
-    await switchTab('编辑图片')
+    await switchTab('图片与视频')
     expect(saveBtn().text()).toBe('保存草稿')
     expect(saveBtn().attributes('disabled')).toBeUndefined()
 
@@ -382,7 +392,7 @@ it('商品素材池与页签直接展示待导入采集视频，导入后原地�
     await sourceCard.findAll('button').find(btn => btn.text().includes('导入素材池'))!.trigger('click')
     await flushPromises()
     expect(wrapper.find('dialog[open]').exists()).toBe(false)
-    expect(sourceCard.get('[data-testid="video-progress-overlay"]').text()).toContain('正在下载源视频')
+    expect(sourceCard.get('[data-testid="video-progress-overlay"]').text()).toContain('正在登记视频任务')
 
     resolveImport({ data: { video_id: importedAsset.id, video_pool: [importedAsset], updated_at: '2026-12-21T00:00:00Z' } })
     await flushPromises()

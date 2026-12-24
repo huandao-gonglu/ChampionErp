@@ -23,7 +23,7 @@ defineEmits<{
 
 const label = computed(() => props.item.title?.trim() || `采集视频 ${props.index + 1}`)
 const positionLabel = computed(() => sourceVideoPositionLabel(props.item.position))
-const percent = computed(() => Math.max(5, Math.min(100, Math.round(props.progress ?? 12))))
+const percent = computed(() => Math.max(0, Math.min(100, Math.round(props.progress ?? 0))))
 </script>
 
 <template>
@@ -84,14 +84,14 @@ const percent = computed(() => Math.max(5, Math.min(100, Math.round(props.progre
       >
         <PhSpinnerGap :size="22" class="animate-spin text-primary-400" aria-hidden="true" />
         <span class="text-xs font-medium leading-snug">{{ progressLabel || '正在下载并转码…' }}</span>
-        <div class="h-1.5 w-full max-w-[140px] overflow-hidden rounded-full bg-white/20">
+        <div v-if="percent" class="h-1.5 w-full max-w-[140px] overflow-hidden rounded-full bg-white/20">
           <div
             class="h-full rounded-full bg-primary-400 transition-[width] duration-300 ease-out"
             :class="percent >= 88 ? 'animate-pulse' : ''"
             :style="{ width: `${percent}%` }"
           />
         </div>
-        <span class="text-caption tabular-nums text-white/80">{{ percent }}%</span>
+        <span v-if="percent" class="text-caption tabular-nums text-white/80">{{ percent }}%</span>
       </div>
     </div>
 

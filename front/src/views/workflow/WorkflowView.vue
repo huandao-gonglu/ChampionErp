@@ -1190,7 +1190,6 @@ watch(activeNav, key => {
           <div v-if="draftWorkspaceOpen" v-show="!editorOpen">
             <DraftWorkspacePanel
               :active-tab="draftWorkspaceTab"
-              :video-enabled="currentDraft.platform === 'yandex'"
               :draft-title="draftWorkspaceTitle"
               :draft-id="currentDraft.draftId"
               :sync-message="draftSyncMessage"
