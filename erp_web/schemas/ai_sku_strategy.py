@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 AiSkuStrategyMode = Literal["as_is", "value_first", "profit_first", "custom"]
 AI_SKU_STRATEGY_MODES = ("as_is", "value_first", "profit_first", "custom")
-AI_SKU_STRATEGY_TEMPLATE_VERSION = "v2"
+AI_SKU_STRATEGY_TEMPLATE_VERSION = "v3"
 MAX_CUSTOM_STRATEGY_CHARS = 1000
 
 STRATEGY_LABELS: dict[AiSkuStrategyMode, str] = {
@@ -110,6 +110,18 @@ _VALUE_FIRST_RULES = (
 )
 
 
+_VALUE_FIRST_QUANTITY_RULES = (
+    "数量档验收（仅经营优化或整套准备）：逐款区分可补充耗材、耐用品、不同适配和不同配比套装。"
+    "对滤网、尘袋、抹布等低货值轻小耗材，首批就用 pack_multipliers（如 [2,4]，按实际消耗、起订和运费档选倍数）"
+    "或显式候选比较同款补充装。原厂一包多件按实际可比量展开。同卡组显式纳入拟保留档，如 a 和 a_x2，调整后重核选仓。"
+    "unsubmitted_sku_count=0 仅表示已提交。逐市场检查 quantity_count，只有一档的耗材必须补算或逐组说明缺货、装箱等具体障碍，"
+    "优先复核 shipping_above_cost_ids，不能将不同适配或混合套装充作同款数量档。"
+    "逐档看 quantity_steps。review_smaller 表示大档总价不高，或加价不超10%且增量至少50%。"
+    "逐组给出小档的独立用途证据和去留结论。证据不足或估算会反转时保留待核，禁止自动删款。"
+    "多稿合批，脚本仅回传差异、缺口、异常与关键报价，按需展开。"
+)
+
+
 def sku_strategy_instructions(strategy: dict[str, Any] | None) -> str:
     """生成本条任务消息绑定的经营策略指令（不修改 UserPromptPart 原文，不授予额外权限）。"""
     if not isinstance(strategy, dict):
@@ -156,6 +168,8 @@ def sku_strategy_instructions(strategy: dict[str, Any] | None) -> str:
             lines.append(f"策略要求：{comparison_rules}保留平均单件售价最低的可行方案。{gradient_rule}")
         else:
             lines.append(f"策略要求：{comparison_rules}{gradient_rule}\n{_VALUE_FIRST_RULES}")
+            if version != "v2":
+                lines.append(_VALUE_FIRST_QUANTITY_RULES)
     elif mode == "profit_first":
         lines.append(
             f"策略要求：{comparison_rules}"

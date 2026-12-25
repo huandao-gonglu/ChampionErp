@@ -120,13 +120,23 @@ class MissingSkuFactItem(BaseModel):
     candidate_reference_ids: list[str] = Field(default_factory=list)
 
 
+class SkuSourceCheck(BaseModel):
+    """按原图实际展示的内容核对单一子件组合。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    sku_id: TrimmedText = Field(min_length=1, max_length=160, description="待补图的组合 SKU ID")
+    asset_id: TrimmedText = Field(min_length=1, max_length=200, description="该组合当前子件原图 ID")
+    reuse: bool = Field(strict=True, description="已读图且款式、型号、实发数量和配件均符合才允许复用")
+    shown_quantity: int | None = Field(default=None, ge=1, strict=True, description="复用时必填，图中实际展示的子件销售单位数")
+
+
 class DraftImagesPrepareRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     draft_id: Annotated[TrimmedText, StringConstraints(min_length=1, max_length=160)]
     decision: Literal["auto", "keep", "regenerate"] = Field(default="auto", description=(
         "完整准备默认 auto：未手动修改时按预设生成共用主图及 SKU 套图；已处理则返回待确认。"
         "用户明确保留现图时用 keep；明确要求生成套图或确认重做时用 regenerate。不得代替用户确认。"))
-    expected_fingerprint: str = Field(default="", max_length=64, description="keep/regenerate 须传最近读取的 image_preparation.fingerprint，防止确认期间图片变化。")
+    expected_fingerprint: str = Field(default="", max_length=64, description="超量确认传本次 needs_confirmation 返回的 fingerprint，保持原范围与核图结果。keep/regenerate 传当前图片指纹。")
     mode: ImageSetPlanMode = Field(
         default="preset_direct",
         description="preset_direct 直接按内置系统提示词+风格预设+用户补充出图（默认、零规划等待）；custom_plan 使用主 AI 自行策划的 custom_pages 逐页出图。",
@@ -158,14 +168,30 @@ class DraftImagesPrepareRequest(BaseModel):
         default=False,
         description="若缺图 SKU 外观模糊且用户明确表示先跳过这些规格时设为 true；默认 false 会在缺失视觉事实时返回待补全清单。",
     )
-    scope: Literal["all", "common_only"] = Field(
-        default="all",
-        description="生成范围：all 同时生成共用主图和 SKU 图；common_only 仅生成共用主图（适合超多 SKU 草稿先出主图）。",
+    scope: Literal["all", "common_only", "sku_only"] = Field(
+        description="必选。仅补缺失 SKU 图用 sku_only，保留共用图和已绑定图。整套重绘用 all，仅共用图用 common_only。prompt 不能改变范围。",
+    )
+    sku_source_checks: list[SkuSourceCheck] = Field(
+        default_factory=list, exclude_if=lambda checks: not checks,
+        description="仅 sku_only。对提示核图的同款组合，逐款提供原图核对结果。符合直接复用，不符合再合成。",
     )
     confirm_large_batch: bool = Field(
         default=False,
-        description="单草稿预计生成超过动态自动上限（基础 20 张 + 组合 SKU 图张数，兜底上限 60 张）时，须经用户确认后设为 true 并传入最新 expected_fingerprint 才提交全量批次。",
+        description="单草稿预计生成超过动态自动上限（基础 20 张 + 组合 SKU 图张数，兜底上限 60 张）时，须经用户确认后设为 true 并传入 expected_fingerprint 才提交该范围。",
     )
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if self.scope == "sku_only":
+            if self.mode != "preset_direct" or self.custom_pages or self.count or self.common_strategy:
+                raise ValueError("sku_only 仅补缺图，不能指定共用页、张数或共用图策略。")
+            if self.decision == "keep":
+                raise ValueError("sku_only 自动保留已有图片，补缺图请使用 auto。")
+            if len({check.sku_id for check in self.sku_source_checks}) != len(self.sku_source_checks):
+                raise ValueError("同一组合 SKU 不能重复提交原图核对结果。")
+        elif self.sku_source_checks:
+            raise ValueError("仅 sku_only 可以指定 sku_source_checks。")
+        return self
 
 
 class DraftImagesPrepareResult(BaseModel):
@@ -179,6 +205,7 @@ class DraftImagesPrepareResult(BaseModel):
     generated_count: int = 0
     failed_count: int = 0
     synthesized_sku_count: int = 0
+    reused_sku_count: int = 0
     missing_skus: list[MissingSkuFactItem] = Field(default_factory=list)
 
 
@@ -422,6 +449,7 @@ __all__ = [
     "DraftImageSetApplyRequest",
     "DraftImageSetApplyResult",
     "DraftImagesPrepareRequest",
+    "SkuSourceCheck",
     "DraftImagesPrepareResult",
     "DraftImagesWaitRequest",
     "ImageEditRequest",

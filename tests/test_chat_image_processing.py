@@ -148,7 +148,7 @@ def test_automatic_image_preparation_checks_endpoint_before_creating_job(monkeyp
     config["ai_models"].insert(0, local_config()["ai_models"][0])
     config["ai_use_case_bindings"]["image.translate"] = {"model_id": "canvas"}
     monkeypatch.setattr(context.config, "load_app_config", lambda: config)
-    request = DraftImagesPrepareRequest(draft_id=draft["draft_id"], count=3)
+    request = DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all", count=3)
     with pytest.raises(ImageDesktopRequired) as blocked:
         prepare_draft_images(request, context=context, operation_key="prepare")
     assert not context.image_batches.latest_preparation(draft["draft_id"])
@@ -191,7 +191,7 @@ def test_draft_images_prepare_runs_direct_not_in_python_and_hands_off_on_web(mon
             retries.extend(script_errors)
             yield {0: DeltaToolCall(
                 name="draft_images_prepare",
-                json_args=json.dumps({"draft_id": draft["draft_id"], "decision": "auto"}),
+                json_args=json.dumps({"draft_id": draft["draft_id"], "scope": "all", "decision": "auto"}),
                 tool_call_id="prep-direct",
             )}
         else:
@@ -257,7 +257,7 @@ def test_web_chat_draft_images_prepare_delegates_silently_when_desktop_online(mo
         elif not returns:
             yield {0: DeltaToolCall(
                 name="draft_images_prepare",
-                json_args=json.dumps({"draft_id": draft["draft_id"], "decision": "auto", "count": 1}),
+                json_args=json.dumps({"draft_id": draft["draft_id"], "scope": "all", "decision": "auto", "count": 1}),
                 tool_call_id="prep-online",
             )}
         else:
@@ -293,7 +293,7 @@ def test_web_chat_draft_images_prepare_auto_launches_desktop_and_resumes_without
         elif not returns:
             yield {0: DeltaToolCall(
                 name="draft_images_prepare",
-                json_args=json.dumps({"draft_id": draft["draft_id"], "decision": "auto", "count": 1}),
+                json_args=json.dumps({"draft_id": draft["draft_id"], "scope": "all", "decision": "auto", "count": 1}),
                 tool_call_id="prep-launch",
             )}
         else:

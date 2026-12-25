@@ -390,7 +390,11 @@ def test_strategy_persisted_on_message_and_preserved_across_deferred_and_fork(tm
 
 
 def test_value_first_keeps_old_tasks_and_other_modes_separate():
-    assert AI_SKU_STRATEGY_TEMPLATE_VERSION == "v2"
+    assert AI_SKU_STRATEGY_TEMPLATE_VERSION == "v3"
+    current = sku_strategy_instructions({"mode": "value_first"})
+    assert all(word in current for word in ("pack_multipliers", "quantity_steps", "review_smaller", "shipping_above_cost_ids"))
+    v2 = sku_strategy_instructions({"mode": "value_first", "template_version": "v2"})
+    assert "comparison_group" in v2 and "pack_multipliers" not in v2
     v1 = sku_strategy_instructions({"mode": "value_first", "template_version": "v1"})
     assert "模板版本 v1" in v1 and "保留平均单件售价最低" in v1
     assert "comparison_group" not in v1
@@ -423,6 +427,12 @@ def test_value_groups_separate_width_and_currency_and_ignore_unavailable_sizes()
     assert regular.quantity_count == 3 and regular.excluded_count == 1
     assert regular.baseline_candidate_id == "short"
     assert regular.lowest_unit_price_candidate_id == "double"
+    first, second = regular.quantity_steps
+    assert (first.smaller_id, first.larger_id) == ("short", "normal")
+    assert first.extra_price == 5.76 and first.extra_units == 5
+    assert first.price_increase_percent == 9.01 and first.unit_saving_percent == 45.5
+    assert first.review_smaller and not second.review_smaller
+    assert not by_group["35mm", "CNY"].quantity_steps
     assert regular.extra_price == 34.37 and regular.extra_units == 15
     assert regular.unit_saving_percent == pytest.approx(61.57, abs=.01)
     assert by_group["35mm", "CNY"].unit_saving_percent is None
@@ -1878,6 +1888,7 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
                 assert joint.comparison_group == "海绵"
                 assert joint.lowest_unit_price_candidate_id == "b2"
                 assert joint.extra_price == 11.43 and joint.extra_units == 1
+                assert joint.quantity_steps[0].extra_price == 11.43
                 assert sim.co_publish_groups[0].feasible is True
                 assert sim.co_publish_groups[0].yandex_warehouse_id == "wh-b"
                 assert len(sim.co_publish_groups[0].displaced_skus) == 1
@@ -1938,6 +1949,8 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
             assert trimmed_res.items[0].result.unsubmitted_sku_count == 4
             assert len(trimmed_res.items[0].result.market_summaries) == 1
             assert trimmed_res.items[0].result.co_publish_groups[0].yandex_warehouse_id == "wh-b"
+            assert trimmed_res.items[0].result.quantity_steps_omitted
+            assert not trimmed_res.items[0].result.market_summaries[0].quantity_steps
             # 进一步压低预算会省略市场汇总，但不能将 d2 原本就空的同卡组标为省略。
             smaller, hint = bundle_pricing_simulation._fit_batch_simulation_items_to_budget(
                 trimmed_res.items, budget_bytes=1500,
@@ -1950,6 +1963,7 @@ def test_draft_bundle_pricing_simulate_batch_shares_single_session_and_unifies_c
             latest_d1 = app.bundle_simulations.get(d1["draft_id"], trimmed_res.items[0].result.simulation_id)
             assert latest_d1 is not None
             assert len(latest_d1["payload"]["candidates"]) == 2
+            assert latest_d1["payload"]["co_publish_groups"][0]["market_summaries"][0]["quantity_steps"]
     finally:
         app.close()
 
@@ -1985,6 +1999,54 @@ def _simulation_batch(count):
         {"draft_id": f"d{i}", "candidates": [{"candidate_id": "s1", "name": "单件", "sku_id": "sku-1"}]}
         for i in range(count)
     ]})
+
+
+def test_pack_multipliers_compared_in_one_batch_with_stock_and_shipping(simulation_drafts):
+    app, product = simulation_drafts
+    before = deepcopy(product)
+    session = _FakePricingSession()
+    request = DraftBundlePricingSimulateRequest.model_validate({
+        "draft_id": "d1",
+        "candidates": [
+            {"candidate_id": "p", "name": "原厂10张", "sku_id": "sku-pack10", "comparison_group": "海绵擦",
+             "comparable_units": 10, "comparable_unit_label": "张", "pack_multipliers": [2, 4]},
+            {"candidate_id": "a", "name": "海绵", "sku_id": "sku-1", "comparison_group": "单块"},
+            {"candidate_id": "b", "name": "库存不足", "sku_id": "sku-lowstock", "comparison_group": "库存",
+             "pack_multipliers": [2]},
+        ],
+        "co_publish_groups": [{"group_id": "pair", "candidate_ids": ["p", "p_x2"]}],
+    })
+    result = bundle_pricing_simulation.simulate_bundle_pricing(
+        request, product_store=app.products, simulation_store=app.bundle_simulations, session_factory=lambda: session,
+    )
+    assert product == before and result.candidate_count == 6
+    assert len(session.calls) == 1
+    rows = {c.candidate_id: c for c in result.candidates}
+    assert rows["p_x2"].comparable_units == 20 and rows["p_x4"].comparable_units == 40
+    assert rows["p_x4"].cost_cny == 32 and rows["p_x4"].available_stock == 50
+    assert rows["p_x4"].components[0].sku_id == "sku-pack10"
+    assert rows["p_x4"].components[0].quantity == 4 and not rows["b_x2"].feasible
+    assert result.co_publish_groups[0].candidate_ids == ["p", "p_x2"]
+    groups = {g.comparison_group: g for g in result.market_summaries}
+    assert groups["海绵擦"].quantity_count == 3
+    assert groups["海绵擦"].quantity_steps[0].extra_units == 10
+    assert not groups["海绵擦"].shipping_above_cost_ids
+    assert groups["单块"].shipping_above_cost_ids == ["a"]
+    assert groups["库存"].quantity_count == 1 and not groups["库存"].quantity_steps
+    stored = app.bundle_simulations.get("d1", result.simulation_id)["payload"]
+    assert stored["market_summaries"][0]["quantity_steps"] == [s.model_dump() for s in groups["海绵擦"].quantity_steps]
+
+
+@pytest.mark.parametrize("multipliers", [[1], [2, 2], [2.5], [1001], list(range(2, 51))])
+def test_pack_expansion_rejects_invalid_or_excess_candidates(multipliers):
+    with pytest.raises(ValueError):
+        DraftBundlePricingSimulateRequest.model_validate({
+            "draft_id": "d1", "candidates": [
+                {"candidate_id": "a", "name": "原包", "sku_id": "x", "comparison_group": "A",
+                 "pack_multipliers": multipliers},
+                {"candidate_id": "b", "name": "原包B", "sku_id": "y"},
+            ],
+        })
 
 
 def test_pricing_failure_is_not_a_commercial_exclusion(simulation_drafts):

@@ -24,8 +24,11 @@ from tests.test_image_sets import image_model, setup_sources
 
 
 def prepare(draft, **kwargs):
+    if kwargs.setdefault("scope", "all") != "sku_only":
+        kwargs.setdefault("common_strategy", "preset_slots")
+        kwargs.setdefault("count", 3)
     submitted = prepare_draft_images(
-        DraftImagesPrepareRequest(draft_id=draft["draft_id"], common_strategy=kwargs.pop("common_strategy", "preset_slots"), count=kwargs.pop("count", 3), **kwargs),
+        DraftImagesPrepareRequest(draft_id=draft["draft_id"], **kwargs),
         context=get_context(),
     )
     return wait_result(submitted)
@@ -117,6 +120,129 @@ def test_auto_preset_direct_generates_common_bound_and_clear_missing_sku_and_reu
     count = len(calls)
     assert state(draft)["status"] == "generated"
     assert prepare(draft).status == "generated" and len(calls) == count
+
+
+def test_sku_only_protects_existing_images_and_rejects_scope_expansion(monkeypatch, app_dir):
+    product, draft, raw = setup_sources(app_dir)
+    calls = image_model(monkeypatch, raw)
+    with pytest.raises(ValueError, match="scope"):
+        DraftImagesPrepareRequest(draft_id=draft["draft_id"], prompt="只补 SKU 图")
+    with pytest.raises(ValueError, match="共用"):
+        DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="sku_only", count=3)
+    draft["images"] = [{"asset_id": "pink", "role": "main", "order": 0}]
+    draft["sku_items"][0].setdefault("overrides", {})["image_asset_id"] = "common"
+    saved, status = product_facade.save_draft_payload({"draft": draft})
+    assert status == 200 and state(draft)["status"] == "needs_confirmation"
+    before = saved["draft"]
+    with pytest.raises(BusinessCapabilityError, match="未绑定"):
+        prepare(draft, scope="sku_only", sku_visual_specs=[{
+            "sku_ids": [before["sku_items"][0]["sku_id"]], "reference_image_ids": ["common"],
+            "visual_description": "试图重画已有绑定",
+        }])
+    result = prepare(draft, scope="sku_only", prompt="也改主图")
+    assert result.status == "generated" and result.planned_count == len(calls) == 1
+    assert result.synthesized_sku_count == 1 and "共用图" in result.message
+    ctx = get_context()
+    after = ctx.products.draft_record(draft["draft_id"])
+    assert after["images"] == before["images"]
+    assert after["sku_items"][0]["overrides"] == before["sku_items"][0]["overrides"]
+    assert after["sku_items"][1]["overrides"]["image_asset_id"]
+    assert state(draft)["status"] == "needs_confirmation"
+    assert prepare(draft, scope="sku_only").status == "kept" and len(calls) == 1
+    assert all(page.scope == "sku" for page in ctx.image_batches.get(result.batch_id).image_set.pages)
+
+
+def _pair_draft(app_dir, *, mixed=False):
+    product, draft, raw = setup_sources(app_dir)
+    ctx = get_context()
+    product["sku_items"].append({
+        "id": "pair", "name": "双只原盒", "active": True,
+        "bundle_components": [{"sku_id": product["sku_items"][0]["id"], "quantity": 2}],
+    })
+    ctx.products.save_product(product)
+    draft = ctx.products.draft_record(draft["draft_id"])
+    draft["sku_items"] = [row for row in draft["sku_items"] if mixed and row["sku_id"] == "fact-1"]
+    draft["sku_items"].append({"sku_id": "pair", "sku": "pair", "selected": True, "overrides": {}})
+    ctx.products.save_draft_content(draft)
+    return ctx.products.draft_record(draft["draft_id"]), raw
+
+
+def test_sku_only_same_item_pair_reuses_checked_source_without_generation(monkeypatch, app_dir):
+    draft, _ = _pair_draft(app_dir)
+    ctx = get_context()
+    monkeypatch.setattr("erp_web.runtime_units.draft_image_prepare.require_model_platform",
+                        lambda *args, **kwargs: pytest.fail("原图复用不需要生图模型"))
+    first = prepare(draft, scope="sku_only")
+    assert first.status == "needs_sku_visual_facts" and not first.batch_id
+    assert first.missing_skus[0].candidate_reference_ids == ["red"]
+    check = {"sku_id": "pair", "asset_id": "red", "reuse": True, "shown_quantity": 2}
+    for bad in ({"shown_quantity": 1}, {"asset_id": "pink"}, {"sku_id": "fact-1"}):
+        with pytest.raises(BusinessCapabilityError, match="组合"):
+            prepare(draft, scope="sku_only", sku_source_checks=[{**check, **bad}])
+    result = prepare(draft, scope="sku_only", sku_source_checks=[check])
+    assert result.status == "kept" and result.reused_sku_count == 1 and result.generated_count == 0
+    assert ctx.image_batches.latest_preparation(draft["draft_id"]) is None
+    after = ctx.products.draft_record(draft["draft_id"])
+    assert after["images"] == draft["images"]
+    assert after["sku_items"][0]["overrides"]["image_asset_id"] == "red"
+
+
+@pytest.mark.parametrize("reuse", [True, False])
+def test_sku_only_mixed_reuse_and_generation(monkeypatch, app_dir, reuse):
+    draft, raw = _pair_draft(app_dir, mixed=True)
+    calls = image_model(monkeypatch, raw)
+    result = prepare(draft, scope="sku_only", sku_source_checks=[{
+        "sku_id": "pair", "asset_id": "red", "reuse": reuse, "shown_quantity": 2 if reuse else 1,
+    }])
+    assert result.status == "generated" and result.reused_sku_count == int(reuse)
+    assert result.generated_count == len(calls) == (1 if reuse else 2)
+    after = get_context().products.draft_record(draft["draft_id"])
+    assert after["images"] == draft["images"]
+    assets = {row["sku_id"]: row["overrides"]["image_asset_id"] for row in after["sku_items"]}
+    assert assets["fact-1"] and assets["pair"] and (assets["pair"] == "red") == reuse
+
+
+def test_sku_only_large_batch_counts_only_missing_and_keeps_scope(monkeypatch, app_dir):
+    product, draft, raw = setup_sources(app_dir)
+    calls = image_model(monkeypatch, raw)
+    monkeypatch.setattr("erp_web.runtime_units.draft_image_prepare.LARGE_IMAGE_BATCH_THRESHOLD", 0)
+    first = prepare(draft, scope="sku_only")
+    assert first.status == "needs_confirmation" and first.planned_count == 1
+    assert "sku_only" in first.message and "common_only" not in first.message and not calls
+    with pytest.raises(BusinessCapabilityError, match="确认时不一致"):
+        prepare(draft, scope="all", confirm_large_batch=True, expected_fingerprint=first.fingerprint)
+    assert not calls
+    result = prepare(draft, scope="sku_only", confirm_large_batch=True, expected_fingerprint=first.fingerprint)
+    assert result.status == "generated" and len(calls) == 1
+    assert get_context().products.draft_record(draft["draft_id"])["images"] == draft["images"]
+
+
+def test_sku_only_concurrent_binding_keeps_manual_image_and_does_not_partially_apply(monkeypatch, app_dir):
+    draft, raw = _pair_draft(app_dir, mixed=True)
+    ctx = get_context()
+    image_model(monkeypatch, raw)
+    from erp_web.runtime_units import draft_image_prepare
+    run_batch = draft_image_prepare.run_image_batch
+
+    def replace_before_adoption(**kwargs):
+        # 活动批次会拒绝人工保存。模拟批次结束、任务采用前的短窗口。
+        result = run_batch(**kwargs)
+        latest = ctx.products.draft_record(draft["draft_id"])
+        row = next(row for row in latest["sku_items"] if row["sku_id"] == "fact-1")
+        row.setdefault("overrides", {})["image_asset_id"] = "pink"
+        _, error, _ = ctx.products.save_draft_content(latest)
+        assert not error
+        return result
+
+    monkeypatch.setattr(draft_image_prepare, "run_image_batch", replace_before_adoption)
+    result = prepare(draft, scope="sku_only", sku_source_checks=[{
+        "sku_id": "pair", "asset_id": "red", "reuse": True, "shown_quantity": 2,
+    }])
+    assert result.status == "failed" and "未替换" in result.message
+    after = ctx.products.draft_record(draft["draft_id"])
+    assert after["images"] == draft["images"]
+    assets = {row["sku_id"]: row.get("overrides", {}).get("image_asset_id") for row in after["sku_items"]}
+    assert assets["fact-1"] == "pink" and not assets["pair"]
 
 
 def test_ambiguous_missing_sku_requires_visual_facts_then_succeeds_with_ai_specs(monkeypatch, app_dir):
@@ -277,7 +403,7 @@ def test_three_drafts_queue_and_preserve_other_edits(app_dir, monkeypatch):
     jobs = []
     try:
         for draft in drafts:
-            request = DraftImagesPrepareRequest(draft_id=draft["draft_id"], count=3, common_strategy="preset_slots")
+            request = DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all", count=3, common_strategy="preset_slots")
             job = prepare_draft_images(request, context=context)
             jobs.append(job)
             assert job.status == "queued" and prepare_draft_images(request, context=context) == job
@@ -341,6 +467,7 @@ def test_chat_prepares_materials_before_native_wait_and_resumes_with_adopted_res
         if "draft_images_prepare" not in replies:
             name = "draft_images_prepare"
             args["count"] = 3
+            args["scope"] = "all"
         elif "draft_attributes_read" not in replies:
             assert replies["draft_images_prepare"]["status"] == "queued"
             name = "draft_attributes_read"
@@ -389,7 +516,7 @@ def test_interrupted_preparation_keeps_receipt_without_resubmission(app_dir, mon
     _, draft, _ = setup_sources(app_dir)
     scheduled = []
     monkeypatch.setattr(release_guard, "start_thread", lambda *args: scheduled.append(args))
-    request = DraftImagesPrepareRequest(draft_id=draft["draft_id"])
+    request = DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all")
     context = get_context()
     queued = prepare_draft_images(request, context=context)
     reopened = ImageBatchStore(context.image_batches.path)
@@ -460,7 +587,7 @@ def test_saved_page_allows_versioned_edit_before_adoption(monkeypatch, app_dir):
     monkeypatch.setattr(image_set_service, "generate_page", hold_later_pages)
     monkeypatch.setattr(context.image_batches, "update_item", record)
     job = prepare_draft_images(
-        DraftImagesPrepareRequest(draft_id=draft["draft_id"], count=3, common_strategy="preset_slots"),
+        DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all", count=3, common_strategy="preset_slots"),
         context=context,
     )
     try:
@@ -616,7 +743,7 @@ def test_large_batch_requires_confirmation_and_supports_common_only_and_confirm(
 
     calls = image_model(monkeypatch, raw)
     # 1. 默认按预设全部 6 个固定槽位 + 22 个 SKU = 28 张 > 20，拦截并返回 needs_confirmation。
-    blocked = prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"]), context=context)
+    blocked = prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all"), context=context)
     assert blocked.status == "needs_confirmation"
     assert blocked.planned_count == 28
     assert "超过单次自动提交上限" in blocked.message and not calls
@@ -633,7 +760,7 @@ def test_large_batch_requires_confirmation_and_supports_common_only_and_confirm(
     latest_fp = image_preparation_status(context.products.load_product_from_index(product["product_id"], ""), context.products.draft_record(draft["draft_id"]))["fingerprint"]
     full = wait_result(prepare_draft_images(
         DraftImagesPrepareRequest(
-            draft_id=draft["draft_id"],
+            draft_id=draft["draft_id"], scope="all",
             decision="regenerate",
             expected_fingerprint=latest_fp,
             confirm_large_batch=True,
@@ -681,7 +808,7 @@ def test_large_batch_threshold_dynamically_expands_for_bundle_skus(monkeypatch, 
     draft = context.products.draft_record(draft["draft_id"])
 
     calls = image_model(monkeypatch, raw)
-    result = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"]), context=context))
+    result = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all"), context=context))
     assert result.status == "generated"
     assert result.generated_count == 28 and len(calls) == 28
 
@@ -726,7 +853,7 @@ def test_large_batch_threshold_caps_at_sixty_even_with_many_bundle_skus(monkeypa
     draft = context.products.draft_record(draft["draft_id"])
 
     calls = image_model(monkeypatch, raw)
-    blocked = prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"]), context=context)
+    blocked = prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all"), context=context)
     assert blocked.status == "needs_confirmation"
     assert blocked.planned_count == 62
     assert "兜底上限（60 张）" in blocked.message
@@ -748,7 +875,7 @@ def test_large_batch_threshold_caps_at_sixty_even_with_many_bundle_skus(monkeypa
     monkeypatch.setattr(context.image_batches, "finish_preparation", notify_finished)
     queued = prepare_draft_images(
         DraftImagesPrepareRequest(
-            draft_id=draft["draft_id"],
+            draft_id=draft["draft_id"], scope="all",
             decision="regenerate",
             expected_fingerprint=latest_fp,
             confirm_large_batch=True,
@@ -812,7 +939,7 @@ def test_retry_after_partial_failure_reuses_succeeded_pages(monkeypatch, app_dir
         return real_generate(**kwargs)
 
     monkeypatch.setattr(image_set_service, "generate_page", flaky_generate)
-    first = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"]), context=context))
+    first = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all"), context=context))
     assert first.status == "failed" and first.generated_count >= 1 and first.failed_count == 1
     first_count = len(attempts)
 
@@ -820,7 +947,7 @@ def test_retry_after_partial_failure_reuses_succeeded_pages(monkeypatch, app_dir
     attempts.clear()
     retried = wait_result(prepare_draft_images(
         DraftImagesPrepareRequest(
-            draft_id=draft["draft_id"],
+            draft_id=draft["draft_id"], scope="all",
             decision="regenerate",
             expected_fingerprint=first.fingerprint,
         ),
@@ -899,8 +1026,8 @@ def test_draft_images_wait_supports_batches_and_includes_draft_label(monkeypatch
     context.products.save_product(product2)
 
     image_model(monkeypatch, raw)
-    job1 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft1["draft_id"]), context=context))
-    job2 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft2["draft_id"]), context=context))
+    job1 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft1["draft_id"], scope="all"), context=context))
+    job2 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft2["draft_id"], scope="all"), context=context))
     assert job1.status == "generated" and job2.status == "generated"
 
     scope = ImageCapabilityScope(context=context)
@@ -991,7 +1118,7 @@ def test_manual_image_set_inspect_and_apply_to_draft(monkeypatch, app_dir):
 
     # 3. draft_images_prepare(auto) 不会忽视手动套图而重复生图，也不会触发桌面交接。
     call_count = len(calls)
-    assert prepare_image_desktop_handoff(context, "draft_images_prepare", {"draft_id": draft["draft_id"]}) is None
+    assert prepare_image_desktop_handoff(context, "draft_images_prepare", {"draft_id": draft["draft_id"], "scope": "all"}) is None
     auto_res = prepare(draft)
     assert auto_res.status == "needs_confirmation" and auto_res.batch_id == request_id
     assert "draft_image_set_apply" in auto_res.message
@@ -1233,7 +1360,7 @@ def test_background_prepare_detaches_parent_request_operation_deadline(monkeypat
         max_operation_requests=1,
     ):
         queued = prepare_draft_images(
-            DraftImagesPrepareRequest(draft_id=draft["draft_id"], count=2),
+            DraftImagesPrepareRequest(draft_id=draft["draft_id"], scope="all", count=2),
             context=context,
         )
     assert queued.status == "queued"
@@ -1264,11 +1391,11 @@ def test_draft_images_wait_group_summary_reports_succeeded_drafts_and_partial_im
     context.products.save_product(product2)
 
     image_model(monkeypatch, raw, fail_scene=False)
-    job1 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft1["draft_id"], count=2), context=context))
+    job1 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft1["draft_id"], scope="all", count=2), context=context))
     assert job1.status == "generated"
 
     image_model(monkeypatch, raw, fail_scene=True)
-    job2 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft2["draft_id"], common_strategy="preset_slots", count=4), context=context))
+    job2 = wait_result(prepare_draft_images(DraftImagesPrepareRequest(draft_id=draft2["draft_id"], scope="all", common_strategy="preset_slots", count=4), context=context))
     assert job2.status == "failed"
 
     ref = draft_images_wait(

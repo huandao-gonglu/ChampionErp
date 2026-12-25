@@ -914,6 +914,9 @@ def prepare_image_desktop_handoff(context, tool_name: str, arguments: dict[str, 
             request = DraftImagesPrepareRequest.model_validate(arguments)
         except ValidationError:
             return None
+        # 仅补图可能只需复用子件原图。由实际准备逻辑在确认需要生成后再请求桌面。
+        if request.scope == "sku_only":
+            return None
         draft = context.products.draft_record(request.draft_id)
         if not draft:
             return None
@@ -1067,16 +1070,15 @@ def image_edit(
 
 @ai_tool(
     name="draft_images_prepare",
-    description=("准备草稿套图（共用主图、已有原图 SKU 及缺图 SKU 补画）。默认走预设直出（mode='preset_direct'，零规划等待，自动套用内置系统规则+平台默认风格预设，可用 preset_id/prompt 覆写风格）。"
-                 "自动检查已选 SKU 是否缺图：规格差异明确（如颜色/件数清楚）的缺图 SKU 会自动按基准图+规格事实合并合成；"
-                 "若存在外观模糊的缺图 SKU，返回 status='needs_sku_visual_facts' 及 missing_skus 清单，此时先用 product_image_read 查看来源原图，再用 sku_visual_specs 描述外观并指定基准参考图 ID 重新提交（图与资料均看不清时向用户询问，严禁编造）。"
-                 "单草稿自动提交上限为基础 20 张 + 组合 SKU 图张数（兜底上限 60 张）；超过时返回 needs_confirmation（普通 SKU 偏多时应先核查是否重复生成），需向用户确认改为仅共用图（scope='common_only'）或明确确认全量（confirm_large_batch=true + expected_fingerprint）。"
-                 "如需深度重组杂乱素材，可用 mode='custom_plan' 传入主 AI 自己策划的 custom_pages。"
-                 "确认要做套图后先用 auto。已有加工图返回 needs_confirmation，明确保留用 keep，确认重做用 regenerate 并传 fingerprint（未完成批次重做会自动复用上次已成功单页）。"
-                 "queued 表示已提交，立即继续其他资料准备，完成后用 draft_images_wait 等待回执。"),
+    description=("准备草稿图片。必须显式传 scope。仅补齐 SKU 图片传 sku_only，保留所有共用图和已有绑定，只处理已选启用的缺图 SKU。"
+                 "同款组合先按 missing_skus 用 product_image_read 核对子件原图，返回 sku_source_checks，符合直接复用。"
+                 "整套生成传 all，仅生成共用图传 common_only。范围由 scope 决定，prompt 仅控制画面。"
+                 "默认预设直出。外观不明返回 needs_sku_visual_facts，核对原图后补 sku_visual_specs，不编造。"
+                 "先用 auto。已有加工图的整套重做或超量生成需确认，保持原范围，按回执传 expected_fingerprint，重做用 regenerate，超量用 confirm_large_batch。"
+                 "queued 表示已提交，继续其他资料准备，完成后用 draft_images_wait 等待回执。"),
     permission="image.write", side_effect="write", approval_required=False,
     idempotency="required", idempotency_keys=("operation_key",), recovery_policy="manual",
-    version="3",
+    version="4",
 )
 def draft_images_prepare(
     request: DraftImagesPrepareRequest,

@@ -186,8 +186,9 @@ def draft_pricing_apply_batch(
 
 _COMPARISON_GUIDE = (
     "同用途可替代规格填相同 comparison_group 和 comparable_unit_label，comparable_units 填实际可比数量。"
-    "market_summaries 按市场、组、单位、币种分行，quantity_count 为可行数量档数，最低均价档相对试算中最小可行档"
-    "的总价差、增量和单位降幅见 extra_price、extra_units、unit_saving_percent。Yandex 同卡看 co_publish_groups 内的汇总。"
+    "补充装可在原款上填 pack_multipliers=[2,4]，展开后每稿最多50个候选。同卡用 co_publish_groups 显式含新 ID（如 a_x2），按同卡汇总判断。"
+    "market_summaries 按市场、组、单位、币种分行。quantity_count 是可行档数，单档运费高于采购成本见 shipping_above_cost_ids。"
+    "quantity_steps 给出相邻档增量，review_smaller 提示复核小档独立用途。extra_price、extra_units、unit_saving_percent 为最低均价档相对最小档的差额。"
 )
 
 
@@ -206,7 +207,7 @@ _COMPARISON_GUIDE = (
     permission="pricing.read",
     side_effect="none",
     recovery_policy="retry_safe",
-    version="2",
+    version="3",
 )
 def draft_bundle_pricing_simulate(
     request: DraftBundlePricingSimulateRequest,
@@ -225,14 +226,14 @@ def draft_bundle_pricing_simulate(
         "跨多份草稿（最多 50 份）批量模拟组合方案核价；服务端共享单个 PricingSession 合批查询汇率、物流与官方佣金及统一选仓，大幅减少外部 API 次数。"
         "多份草稿试算优先使用本工具，不要在脚本里循环并发调用单个 draft_bundle_pricing_simulate。"
         f"{_COMPARISON_GUIDE}unsubmitted_sku_count 为本次未单独提交的已选规格数，详情读 unsubmitted_sku_ids。"
-        "超大批次按需省略候选、同卡组或市场汇总，按 candidates_omitted、co_publish_groups_omitted、summary_omitted 和 detail_hint 续读。"
+        "超大批次按 candidates_omitted、quantity_steps_omitted、co_publish_groups_omitted、summary_omitted 和 detail_hint 续读完整结果。"
         "全部完整明细均已持久化，可通过 business_data_read 读取 draft.bundle_simulations 查看。"
         "单份草稿版本冲突或参数异常仅记录该项失败，不影响其他草稿完成试算与只读记录保存。"
     ),
     permission="pricing.read",
     side_effect="none",
     recovery_policy="retry_safe",
-    version="2",
+    version="3",
 )
 def draft_bundle_pricing_simulate_batch(
     request: DraftBundlePricingSimulateBatchRequest,

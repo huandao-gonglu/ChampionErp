@@ -50,6 +50,7 @@ from erp_web.runtime_units.draft_pricing import (
 from erp_web.runtime_units.market_capability_support import load_draft
 from erp_web.runtime_units.pricing_runtime import PricingSession
 from erp_web.schemas.bundle_simulation import (
+    BundleQuantityStep,
     BundleSimulationBatchCandidateResult,
     BundleSimulationBatchCoPublishGroupResult,
     BundleSimulationBatchQuoteResult,
@@ -71,6 +72,7 @@ from erp_web.schemas.bundle_simulation import (
     TempPackageRangeInput,
 )
 from erp_web.schemas.draft_pricing import DraftPricingRequest
+from erp_web.schemas.product_facts import BundleComponentInput
 from erp_web.services.ai_run_cancellation import RunCancelled, check_cancellation
 from erp_web.services.batch_output import json_bytes, shrink_largest
 from erp_web.services.capability_errors import BusinessCapabilityError
@@ -539,6 +541,30 @@ def _build_market_summaries(
     return summaries
 
 
+def _quantity_steps(rows) -> list[BundleQuantityStep]:
+    tiers = {}
+    for row in sorted(rows, key=lambda r: (r[0].comparable_units, r[2], r[0].total_units, r[0].candidate_id)):
+        tiers.setdefault(row[0].comparable_units, row)
+    ordered = list(tiers.values())
+    steps = []
+    for (small, sq, small_price), (large, lq, large_price) in zip(ordered, ordered[1:]):
+        total = Decimal(str(sq.total_price))
+        delta = Decimal(str(lq.total_price)) - total
+        units = Decimal(str(small.comparable_units))
+        gain = Decimal(str(large.comparable_units)) - units
+        # 只提示复核，独立用途和包装估算的不确定性依然由运营判断。
+        steps.append(BundleQuantityStep(
+            smaller_id=small.candidate_id,
+            larger_id=large.candidate_id,
+            extra_price=float(round(delta, 2)),
+            extra_units=float(round(gain, 6)),
+            price_increase_percent=float(round(100 * delta / total, 2)),
+            unit_saving_percent=float(round(100 * (1 - large_price / small_price), 2)),
+            review_smaller=delta <= 0 or (delta * 10 <= total and gain * 2 >= units),
+        ))
+    return steps
+
+
 def _comparison_summary(
     t_key: str,
     group: str,
@@ -644,6 +670,12 @@ def _comparison_summary(
         comparable_unit_label=label,
         currency=currency,
         quantity_count=quantity_count,
+        quantity_steps=_quantity_steps(by_unit_price),
+        shipping_above_cost_ids=[
+            cand.candidate_id for cand, quote, _ in by_unit_price
+            if quantity_count == 1 and not cand.is_bundle and cand.cost_cny is not None
+            and quote.shipping_cost_cny is not None and quote.shipping_cost_cny > cand.cost_cny
+        ],
         baseline_candidate_id=baseline_id,
         extra_price=extra_price,
         extra_units=extra_units,
@@ -657,6 +689,21 @@ def _comparison_summary(
         ranking_sensitive_candidate_ids=sorted(sensitive),
         common_yandex_warehouse_for_feasible=common_wh,
     )
+
+
+def _expand_pack_candidates(request: DraftBundlePricingSimulateRequest):
+    """只展开明确提交的同款倍数，与手工组合共用库存、成本、装箱和同卡核价。"""
+    for cand in request.candidates:
+        yield cand
+        for n in cand.pack_multipliers:
+            yield BundleSimulationCandidateInput(
+                candidate_id=cand.pack_id(n),
+                name=f"{cand.name[:150]} × {n}",
+                bundle_components=(BundleComponentInput(sku_id=cand.sku_id, quantity=n),),
+                comparable_units=float(Decimal(str(cand.comparable_units or 1)) * n),
+                comparable_unit_label=cand.comparable_unit_label,
+                comparison_group=cand.comparison_group,
+            )
 
 
 def _prepare_bundle_simulation(
@@ -718,7 +765,7 @@ def _prepare_bundle_simulation(
     candidate_records: list[dict[str, Any]] = []
     feasible_entries: list[dict[str, Any]] = []
 
-    for cand in request.candidates:
+    for cand in _expand_pack_candidates(request):
         check_cancellation()
         components_view: list[BundleSimulationComponentView] = []
         is_bundle = False
@@ -1381,8 +1428,7 @@ def simulate_bundle_pricing(
 
 _BATCH_SIMULATION_SAFE_OUTPUT_BYTES = 210_000
 _BATCH_SIMULATION_OMITTED_HINT = (
-    "按 draft_id、simulation_id 和 next_offset 续读 draft.bundle_simulations，"
-    "path 选 candidates、co_publish_groups 或 market_summaries。"
+    "按 draft_id、simulation_id 和 next_offset 续读 draft.bundle_simulations 对应字段。"
 )
 
 
@@ -1477,6 +1523,27 @@ def _batch_simulation_serialized_bytes(
     return json_bytes(payload)
 
 
+def _omit_quantity_steps(item: DraftBundlePricingSimulateBatchItem) -> DraftBundlePricingSimulateBatchItem:
+    result = item.result
+    if not result:
+        return item
+
+    def compact(summaries):
+        return [summary.model_copy(update={"quantity_steps": []}) if summary.quantity_steps else summary
+                for summary in summaries]
+
+    if not any(s.quantity_steps for g in [result, *result.co_publish_groups] for s in g.market_summaries):
+        return item
+    reduced = result.model_copy(update={
+        "market_summaries": compact(result.market_summaries),
+        "co_publish_groups": [
+            g.model_copy(update={"market_summaries": compact(g.market_summaries)}) for g in result.co_publish_groups
+        ],
+        "quantity_steps_omitted": True,
+    })
+    return item.model_copy(update={"result": reduced})
+
+
 def _fit_batch_simulation_items_to_budget(
     items: list[DraftBundlePricingSimulateBatchItem],
     *,
@@ -1503,6 +1570,8 @@ def _fit_batch_simulation_items_to_budget(
             return item.model_copy(update={"result": reduced})
 
         excess = shrink_largest(current, excess, project)
+        if excess > 0 and flag == "candidates_omitted":
+            excess = shrink_largest(current, excess, _omit_quantity_steps)
         if excess <= 0:
             return current, hint
 

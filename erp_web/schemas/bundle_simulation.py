@@ -53,6 +53,14 @@ class BundleSimulationCandidateInput(BaseModel):
         description="能相互替代的购买方案用同一组名（如透明25mm）。不同用途、适配或规格分组，独立于同卡选仓。",
     )
     temp_package: TempPackageRangeInput | None = None
+    pack_multipliers: tuple[Annotated[int, Field(ge=2, le=1000, strict=True)], ...] = Field(
+        default=(), max_length=49,
+        description="同款补充装的额外试算倍数，如 [2,4]。仅限非组合 sku_id，必须指定 comparison_group。"
+                    "生成候选 ID 如 a_x2，同卡请显式列入。各档独立推算包装，不沿用单件临时尺寸。",
+    )
+
+    def pack_id(self, multiplier: int) -> str:
+        return f"{self.candidate_id}_x{multiplier}"
 
     @model_validator(mode="after")
     def validate_source(self) -> "BundleSimulationCandidateInput":
@@ -60,6 +68,12 @@ class BundleSimulationCandidateInput(BaseModel):
         has_bundle = bool(self.bundle_components)
         if has_sku == has_bundle:
             raise ValueError("每个候选必须且只能指定 sku_id 或 bundle_components 之一。")
+        if self.pack_multipliers:
+            if not has_sku or not self.comparison_group:
+                raise ValueError("同款倍数试算须指定 sku_id 和 comparison_group，不能嵌套组合。")
+            for multiple in self.pack_multipliers:
+                if len(self.pack_id(multiple)) > 80 or (self.comparable_units or 1) * multiple > 100_000:
+                    raise ValueError("展开同款倍数后候选 ID 超过 80 字符或可比数量超过 100000。")
         if has_bundle:
             ids = [comp.sku_id for comp in self.bundle_components]
             if len(set(ids)) != len(ids):
@@ -105,8 +119,11 @@ class DraftBundlePricingSimulateRequest(BaseModel):
     @model_validator(mode="after")
     def validate_unique_candidates(self) -> "DraftBundlePricingSimulateRequest":
         ids = [item.candidate_id for item in self.candidates]
+        ids.extend(item.pack_id(n) for item in self.candidates for n in item.pack_multipliers)
+        if len(ids) > 50:
+            raise ValueError("展开倍数后每份草稿最多试算 50 个候选，请按可比组分批。")
         if len(set(ids)) != len(ids):
-            raise ValueError("candidate_id 不得重复。")
+            raise ValueError("candidate_id 不得重复，请检查候选 ID 和同款倍数。")
         known = set(ids)
         group_ids = [group.group_id for group in self.co_publish_groups]
         if len(set(group_ids)) != len(group_ids):
@@ -178,6 +195,19 @@ class BundleSimulationCandidateResult(BaseModel):
     quotes: list[BundleSimulationQuoteResult] = Field(default_factory=list)
 
 
+class BundleQuantityStep(BaseModel):
+    """相邻可购档的实际增量，同一数量只取总价最低的可行候选。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    smaller_id: str
+    larger_id: str
+    extra_price: float
+    extra_units: float
+    price_increase_percent: float
+    unit_saving_percent: float
+    review_smaller: bool
+
+
 class BundleSimulationMarketSummary(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -186,6 +216,8 @@ class BundleSimulationMarketSummary(BaseModel):
     comparable_unit_label: str = ""
     currency: str = ""
     quantity_count: int = 0
+    quantity_steps: list[BundleQuantityStep] = Field(default_factory=list, exclude_if=lambda steps: not steps)
+    shipping_above_cost_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
     baseline_candidate_id: str = ""
     extra_price: float | None = None
     extra_units: float | None = None
@@ -342,6 +374,7 @@ class DraftBundlePricingSimulateBatchDraftResult(BaseModel):
     co_publish_groups: list[BundleSimulationBatchCoPublishGroupResult] = Field(default_factory=list)
     candidates_omitted: bool = False
     co_publish_groups_omitted: bool = False
+    quantity_steps_omitted: bool = Field(default=False, exclude_if=lambda value: not value)
     summary_omitted: bool = False
 
 
@@ -366,6 +399,7 @@ class DraftBundlePricingSimulateBatchResult(BaseModel):
 
 
 __all__ = [
+    "BundleQuantityStep",
     "BundleSimulationBatchCandidateResult",
     "BundleSimulationBatchCoPublishGroupResult",
     "BundleSimulationBatchQuoteResult",

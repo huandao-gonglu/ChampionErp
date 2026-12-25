@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from hashlib import sha256
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from erp_web.product_model.bundle_model import is_bundle_sku
@@ -71,7 +72,16 @@ def _generation_inputs(product, draft, reference_ids):
         item["id"]: (item.get("path") or item.get("local_path"), item.get("content_sha256"))
         for item in product.get("source", {}).get("image_pool", []) if item["id"] in reference_ids
     }
-    return image_content_fingerprint(product, draft), draft.get("platform"), draft.get("language"), active, locations
+    # 生成期间可能发生组合重配、子件换图或规格更名，不能将旧画面应用到新规格。
+    relevant = active | {
+        component["sku_id"] for sku in product.get("sku_items", []) if sku["id"] in active
+        for component in sku.get("bundle_components") or ()
+    }
+    facts = {
+        sku["id"]: (sku.get("name"), sku.get("options"), sku.get("bundle_components"), sku.get("image_asset_id"))
+        for sku in product.get("sku_items", []) if sku["id"] in relevant
+    }
+    return image_content_fingerprint(product, draft), draft.get("platform"), draft.get("language"), active, locations, facts
 
 
 def _load(products, draft_id):
@@ -160,32 +170,102 @@ def _reusable_batch_items(store, product, draft_id: str, fingerprint: str, plan)
     return retained
 
 
+def _batch_confirmation(request, fingerprint):
+    """仅补图的确认须绑定原范围，不能被整套重绘沿用或把已核准复用的图改为付费生成。"""
+    if request.scope != "sku_only":
+        return fingerprint
+    scope = request.model_dump_json(exclude={"expected_fingerprint", "confirm_large_batch", "decision"})
+    return sha256(f"{fingerprint}:{scope}".encode()).hexdigest()
+
+
+def _check_bundle_images(request, product, groups, missing_ids):
+    """同款多件装的原图可能已展示整盒。核实后直接绑定，不能根据起订量猜画面。"""
+    skus = {sku["id"]: sku for sku in product.get("sku_items", [])}
+    checks = {check.sku_id: check for check in request.sku_source_checks}
+    reuse = {}
+    pending = []
+    for group in groups:
+        if not group.get("is_bundle"):
+            continue
+        for sid in group["sku_ids"]:
+            components = skus[sid].get("bundle_components") or []
+            if sid not in missing_ids or len(components) != 1:
+                continue
+            component = components[0]
+            asset = skus.get(component["sku_id"], {}).get("image_asset_id")
+            if not asset or asset not in group["candidate_reference_ids"]:
+                continue
+            quantity = int(component["quantity"])
+            check = checks.pop(sid, None)
+            if not check:
+                pending.append(MissingSkuFactItem(
+                    group_key=group["group_key"], sku_ids=[sid], names=[skus[sid].get("name") or sid],
+                    options_summary=f"核对子件原图是否已展示 {quantity} 份。{group['options_summary']}",
+                    candidate_reference_ids=[asset],
+                ))
+            elif check.asset_id != asset or (check.reuse and check.shown_quantity != quantity):
+                raise BusinessCapabilityError("SKU_SOURCE_MISMATCH", "子件原图或画面数量与当前组合不符，请重新核对。")
+            elif check.reuse:
+                reuse[sid] = asset
+    if checks:
+        raise BusinessCapabilityError("SKU_SOURCE_MISMATCH", "原图复用仅适用于本草稿已选、启用、缺图的同款组合。")
+    return reuse, pending
+
+
+def _save_sku_images(products, product, draft, assets):
+    """仅合入缺失的 SKU 覆盖，保留已经核定的共用图决策，不把补图当作整套完成。"""
+    bound = dict(image_bindings(product, draft)["skus"])
+    if any(sid not in bound or bound[sid] for sid in assets):
+        raise BusinessCapabilityError("DRAFT_IMAGES_CHANGED", "补图目标已有图片或已取消勾选，未替换任何图片。")
+    changed = deepcopy(draft)
+    for row in changed["sku_items"]:
+        if row["sku_id"] in assets:
+            row.setdefault("overrides", {})["image_asset_id"] = assets[row["sku_id"]]
+    state = image_preparation_status(product, draft)
+    fingerprint = image_content_fingerprint(product, changed)
+    preparation = {}
+    if state["status"] in {"kept", "generated"}:
+        preparation = {**draft["image_preparation"], "fingerprint": fingerprint}
+    _, error, _ = products.save_draft_content(changed, image_preparation=preparation)
+    if error:
+        raise BusinessCapabilityError("DRAFT_SAVE_FAILED", error["error"])
+    return fingerprint
+
+
 def prepare_draft_images(request, *, context, operation_key="", handoff_fingerprint=""):
     products = context.products
     draft_id = request.draft_id
     store = context.image_batches
+    sku_only = request.scope == "sku_only"
+    reuse = {}
+    arguments = request.model_dump_json()
     batch_id = "draft_image_prepare_" + (uuid5(NAMESPACE_URL, operation_key).hex if operation_key else uuid4().hex)
     with store.lock, products.mutation_scope({"draft_id": draft_id}):
         product, draft = _load(products, draft_id)
         for target in [draft, *draft.get("target_sites", [])]:
             assert_target_mutable(target)
-        recorded = store.preparation(batch_id, arguments=request.model_dump_json())
+        recorded = store.preparation(batch_id, arguments=arguments)
         if recorded:
             return recorded
         state = image_preparation_status(product, draft)
         fingerprint = state["fingerprint"]
         if handoff_fingerprint and handoff_fingerprint != fingerprint:
             raise BusinessCapabilityError("DRAFT_IMAGES_CHANGED", "交接后草稿图片已变化，请重新核对需要生成的图片。")
-        if (request.decision != "auto" or request.confirm_large_batch) and request.expected_fingerprint != fingerprint:
+        expected = _batch_confirmation(request, fingerprint) if request.confirm_large_batch else fingerprint
+        if (request.decision != "auto" or request.confirm_large_batch) and request.expected_fingerprint != expected:
             raise BusinessCapabilityError("DRAFT_IMAGES_CHANGED", "当前图片与确认时不一致，请重新读取图片状态后决定。")
         previous_job = store.latest_preparation(draft_id)
         if previous_job and previous_job.status == "queued":
             if request.decision == "auto" and previous_job.fingerprint == fingerprint:
-                return previous_job
+                # 防止同一草稿的整套任务被误认作本次仅补图的回执。
+                try:
+                    return store.preparation(previous_job.batch_id, arguments=arguments)
+                except RequestValidationError:
+                    pass
             raise BusinessCapabilityError("DRAFT_IMAGES_BUSY", "草稿有套图任务正在处理，请先核对原批次。")
-        if request.decision == "auto" and state["status"] in {"kept", "generated"}:
+        if not sku_only and request.decision == "auto" and state["status"] in {"kept", "generated"}:
             return _response(draft_id, fingerprint, state["status"], "继续使用当前图片，内容准备无需重复执行；发布资源仍需独立检查。")
-        if request.decision == "auto" and state["status"] == "needs_confirmation":
+        if not sku_only and request.decision == "auto" and state["status"] == "needs_confirmation":
             return _response(draft_id, fingerprint, "needs_confirmation", "当前图片有手动修改或已有加工结果。请确认保留当前图片，还是重新生成共用主图和 SKU 整套图片；默认保留，其他草稿准备可继续。")
         context.image_batches.assert_draft_idle(draft_id)
         if request.decision == "keep":
@@ -217,16 +297,8 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
                 batch=manual_batch,
             )
 
-        config = context.config.load_app_config()
-        try:
-            require_model_platform(config, "image.translate", require_model=True)
-        except ImageDesktopRequired as exc:
-            raise ImageDesktopRequired(str(exc), fingerprint=fingerprint) from None
-        except RequestValidationError as exc:
-            raise BusinessCapabilityError(exc.error_code, str(exc)) from None
-
-        sources = _common_references(context.paths.app_dir, product, draft)
-        if request.mode == "preset_direct" and not sources:
+        sources = [] if sku_only else _common_references(context.paths.app_dir, product, draft)
+        if not sku_only and request.mode == "preset_direct" and not sources:
             return _response(draft_id, fingerprint, "needs_selection", "没有可用的共用参考图，请采集或上传一张可读取且不超过 20 MB 的商品图。")
         if request.mode == "custom_plan" and not request.custom_pages:
             raise BusinessCapabilityError("IMAGE_PLAN_PAGES_REQUIRED", "custom_plan 模式需要提供由 AI 策划的 custom_pages 逐页方案。")
@@ -237,16 +309,36 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
         else:
             inspection = image_set_service.inspect_draft_sku_images(context.paths.app_dir, product, draft)
             covered_by_specs = {sid for spec in request.sku_visual_specs for sid in spec.sku_ids}
+            bindings = image_bindings(product, draft)
+            bound_sku_ids = {sid for sid, asset in bindings["skus"] if asset}
+            missing_groups = inspection["missing_with_facts"] + inspection["missing_needs_visual_fact"]
+            missing_ids = {sid for group in missing_groups for sid in group["sku_ids"]}
+            if sku_only:
+                # 失效或本机读不到的已有绑定也要保护，不能误判为授权替换。
+                missing_ids -= bound_sku_ids
+                if not covered_by_specs <= missing_ids:
+                    raise BusinessCapabilityError("SKU_IMAGE_SCOPE_INVALID", "外观描述只能包含已选、启用且未绑定图片的 SKU。")
+                reuse, pending = _check_bundle_images(request, product, inspection["missing_with_facts"], missing_ids)
+                if covered_by_specs.intersection(reuse):
+                    raise BusinessCapabilityError("SKU_IMAGE_SCOPE_INVALID", "同款 SKU 不能同时复用原图和指定合成。")
+                if pending:
+                    return _response(
+                        draft_id, fingerprint, "needs_sku_visual_facts",
+                        "先用 product_image_read 核对子件原图的型号、件数与配件，按 sku_source_checks 逐款回传。"
+                        "符合时 reuse=true 并填 shown_quantity，否则 reuse=false 再合成。无需重做共用图。",
+                        missing_skus=pending,
+                    )
+            needs_facts = missing_ids - covered_by_specs
             uncovered_ambiguous = [
                 MissingSkuFactItem(
                     group_key=group["group_key"],
-                    sku_ids=group["sku_ids"],
+                    sku_ids=[sid for sid in group["sku_ids"] if sid in needs_facts],
                     names=group["names"],
                     options_summary=group["options_summary"],
                     candidate_reference_ids=group["candidate_reference_ids"],
                 )
                 for group in inspection["missing_needs_visual_fact"]
-                if any(sid not in covered_by_specs for sid in group["sku_ids"])
+                if any(sid in needs_facts for sid in group["sku_ids"])
             ]
             if uncovered_ambiguous and not request.skip_ambiguous_missing_skus:
                 names = "、".join(name for item in uncovered_ambiguous for name in item.names[:3])
@@ -258,17 +350,23 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
                     missing_skus=uncovered_ambiguous,
                 )
 
-            bindings = image_bindings(product, draft)
-            # 已绑独立原图的 SKU + 事实明确可自动合成的缺图 SKU，均纳入同批套图。
-            bound_sku_ids = [sid for sid, asset in bindings["skus"] if asset]
             auto_missing_sku_ids = [
                 sid
                 for group in inspection["missing_with_facts"]
                 for sid in group["sku_ids"]
-                if sid not in covered_by_specs
+                if sid in needs_facts and sid not in reuse
             ]
-            all_sku_ids = list(dict.fromkeys([*bound_sku_ids, *auto_missing_sku_ids]))
+            all_sku_ids = auto_missing_sku_ids if sku_only else list(dict.fromkeys([*sorted(bound_sku_ids), *auto_missing_sku_ids]))
             effective_specs = list(request.sku_visual_specs)
+            if sku_only and not all_sku_ids and not effective_specs:
+                if reuse:
+                    fingerprint = _save_sku_images(products, product, draft, reuse)
+                return DraftImagesPrepareResult(
+                    draft_id=draft_id, status="kept", fingerprint=fingerprint, reused_sku_count=len(reuse),
+                    message=f"已复用 {len(reuse)} 款原图，无需生成。共用图和已有 SKU 图保持不变。",
+                    missing_skus=uncovered_ambiguous,
+                )
+        config = context.config.load_app_config()
         try:
             if request.mode == "custom_plan":
                 plan = image_set_service.build_custom_image_set(
@@ -302,6 +400,10 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
         except ValueError as exc:
             raise BusinessCapabilityError("IMAGE_SET_PLAN_INVALID", str(exc)) from None
 
+        if sku_only:
+            planned = {sid for page in plan.pages for sid in page.sku_ids}
+            if any(page.scope != "sku" for page in plan.pages) or planned != set(all_sku_ids) | covered_by_specs:
+                raise BusinessCapabilityError("SKU_IMAGE_SCOPE_INVALID", "生成计划与待补图 SKU 范围不一致，未提交。")
         synthesized_count = sum(1 for page in plan.pages if page.scope == "sku" and page.sku_source_mode == "synthesized")
         bundle_sku_ids = {
             str(sku.get("id") or "")
@@ -333,19 +435,26 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
                 if common_n + regular_sku_n > LARGE_IMAGE_BATCH_THRESHOLD
                 else ""
             )
+            action = (
+                "仅确认补缺失 SKU 图，保留 sku_only 和原参数，传 confirm_large_batch=true，expected_fingerprint 用本次返回的 fingerprint。"
+                if sku_only else
+                "请向用户确认仅生成共用主图（传 scope='common_only'）或全量生成（传 confirm_large_batch=true 与 expected_fingerprint）。"
+            )
             return _response(
                 draft_id,
-                fingerprint,
+                _batch_confirmation(request, fingerprint),
                 "needs_confirmation",
-                (
-                    f"该草稿套图规模较大，共 {len(plan.pages)} 张（{breakdown}），"
-                    f"超过{limit_note}。{dedup_hint}"
-                    f"请向用户确认：仅生成共用主图（传 scope='common_only'），或明确确认全量生成（传 confirm_large_batch=true 与 expected_fingerprint）。"
-                ),
+                f"共 {len(plan.pages)} 张（{breakdown}），超过{limit_note}。{dedup_hint}{action}",
                 synthesized_sku_count=synthesized_count,
                 planned_count=len(plan.pages),
             )
 
+        try:
+            require_model_platform(config, "image.translate", require_model=True)
+        except ImageDesktopRequired as exc:
+            raise ImageDesktopRequired(str(exc), fingerprint=fingerprint) from None
+        except RequestValidationError as exc:
+            raise BusinessCapabilityError(exc.error_code, str(exc)) from None
         retained_items = _reusable_batch_items(store, product, draft_id, fingerprint, plan)
         pending_count = len(plan.pages) - len(retained_items)
         reuse_note = f"，复用上次已完成 {len(retained_items)} 张、待补画 {pending_count} 张" if retained_items else ""
@@ -354,13 +463,15 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
             if synthesized_count
             else f"套图已提交（共 {len(plan.pages)} 张{reuse_note}），可以继续准备其他资料。"
         )
+        if sku_only:
+            summary_msg = f"仅补缺图，提交 {len(plan.pages)} 张{reuse_note}，另有 {len(reuse)} 款将复用原图。保留共用图及已有 SKU 图。"
         queued = DraftImagesPrepareResult(
             draft_id=draft_id, status="queued", batch_id=batch_id,
             fingerprint=fingerprint, message=summary_msg,
             planned_count=len(plan.pages),
             synthesized_sku_count=synthesized_count,
         )
-        store.start_preparation(queued, request.model_dump_json())
+        store.start_preparation(queued, arguments)
 
     def generate():
         # 后台套图任务独立于触发它的单轮 AI 对话或 HTTP 请求生命周期：
@@ -375,7 +486,7 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
             try:
                 result = _generate(
                     request, context, product, draft, plan, fingerprint, batch_id, config,
-                    synthesized_count, retained_items=retained_items,
+                    synthesized_count, reuse=reuse, retained_items=retained_items,
                 )
             except Exception as exc:
                 result = _response(
@@ -396,12 +507,13 @@ def prepare_draft_images(request, *, context, operation_key="", handoff_fingerpr
 
 
 def _generate(
-    request, context, product, draft, plan, fingerprint, batch_id, config, synthesized_count, *, retained_items=None,
+    request, context, product, draft, plan, fingerprint, batch_id, config, synthesized_count, *, reuse, retained_items=None,
 ):
     products = context.products
     draft_id = request.draft_id
     check_cancellation()
     reference_ids = {rid for page in plan.pages for rid in page.source_image_ids}
+    reference_ids.update(reuse.values())
     inputs = _generation_inputs(product, draft, reference_ids)
     pages = {page.key: page for page in plan.pages}
 
@@ -436,7 +548,7 @@ def _generate(
     run_image_batch(
         store=context.image_batches, app_dir=context.paths.app_dir,
         product_id=product["product_id"], draft_id=draft_id, request_id=batch_id,
-        prompt=f"为草稿生成共用主图和 SKU 套图：{plan.style}",
+        prompt=("仅补缺失 SKU 图：" if request.scope == "sku_only" else "为草稿生成共用主图和 SKU 套图：") + plan.style,
         sources=[{"id": page.key} for page in plan.pages], process=process, persist=persist,
         image_set=plan, retained_items=retained_items, preparation_fingerprint=fingerprint,
         before_create=before_create, max_workers=workers, slot_scope=slot_scope,
@@ -461,15 +573,22 @@ def _generate(
                 "图片在生成期间已变化，生成结果已保留在素材池，未替换当前图片。",
                 batch=batch, synthesized_sku_count=synthesized_count,
             )
-        changed = deepcopy(latest)
         results = {item.source_id: item.result_asset_ids[0] for item in batch.items}
+        sku_assets = {sid: results[page.key] for page in plan.pages if page.scope == "sku" for sid in page.sku_ids}
+        if request.scope == "sku_only":
+            fingerprint = _save_sku_images(products, latest_product, latest, {**reuse, **sku_assets})
+            return _response(
+                draft_id, fingerprint, "generated",
+                f"已为 {len(sku_assets)} 款应用新图，复用 {len(reuse)} 款原图。共用图及已有 SKU 图未改动，请核对合成图外观。",
+                batch=batch, synthesized_sku_count=synthesized_count,
+            ).model_copy(update={"reused_sku_count": len(reuse)})
+        changed = deepcopy(latest)
         common_pages = [page for page in plan.pages if page.scope == "common"]
         if common_pages:
             changed["images"] = [
                 {"asset_id": results[page.key], "role": page.role, "order": index}
                 for index, page in enumerate(common_pages)
             ]
-        sku_assets = {sid: results[page.key] for page in plan.pages if page.scope == "sku" for sid in page.sku_ids}
         for row in changed["sku_items"]:
             if row["sku_id"] in sku_assets:
                 row.setdefault("overrides", {})["image_asset_id"] = sku_assets[row["sku_id"]]
@@ -791,12 +910,11 @@ def apply_draft_image_set(
             item.status == "success" and not item.outcome_unknown and bool(item.result_asset_ids)
             for item in batch.items
         )
-        plan_has_common = any(page.scope == "common" for page in plan.pages)
         plan_has_sku = any(page.scope == "sku" for page in plan.pages)
         mark_prepared = (
             all_batch_succeeded
             and not skipped_sku_ids
-            and (not plan_has_common or bool(applied_common_pages))
+            and bool(applied_common_pages)
             and (not plan_has_sku or bool(applied_sku_pages))
         )
         next_image_prep = (

@@ -1013,7 +1013,7 @@ describe('包装尺寸与重量估算指令', () => {
     await vi.waitFor(() => expect(bodies).toHaveLength(1))
     expect(bodies[0]?.sku_strategy).toEqual({
       mode: 'value_first',
-      template_version: 'v2',
+      template_version: 'v3',
       custom_note: '',
     })
 
@@ -1032,7 +1032,7 @@ describe('包装尺寸与重量估算指令', () => {
     await vi.waitFor(() => expect(bodies).toHaveLength(2))
     expect(bodies[1]?.sku_strategy).toEqual({
       mode: 'profit_first',
-      template_version: 'v2',
+      template_version: 'v3',
       custom_note: '',
     })
 
@@ -1085,7 +1085,7 @@ describe('包装尺寸与重量估算指令', () => {
     await vi.waitFor(() => expect(bodies).toHaveLength(2))
     expect(bodies[1]?.sku_strategy).toEqual({
       mode: 'as_is',
-      template_version: 'v2',
+      template_version: 'v3',
       custom_note: '',
     })
   })
